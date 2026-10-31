@@ -78,6 +78,24 @@ if missing), or `disabled` (skip that instance). Policies live privately in
 
 See [Phase 3](docs/phase3.md) for format coverage, limits, provenance and validation.
 
+## Save and compare assessments
+
+From the project directory, use `GAME` from `discover`. Replace `BEFORE` and
+`AFTER` with full snapshot IDs from `snapshot list`. `save` collects under the
+normal process guard; the other commands use saved history only.
+
+```sh
+./target/debug/gsadvisor snapshot save GAME
+./target/debug/gsadvisor snapshot list GAME
+./target/debug/gsadvisor snapshot compare BEFORE AFTER
+./target/debug/gsadvisor snapshot mark AFTER worked-well
+./target/debug/gsadvisor snapshot reassess AFTER --json
+```
+
+Snapshots retain the redacted report and original coverage/rule versions under
+the tool's XDG data directory. Experience marks are stored separately in its XDG
+state directory. See [history, identity and storage limits](docs/history.md).
+
 ## Manual games, profiles and input sources
 
 - **Game ID**: the label you chose when registering, such as `space-marine-2`.

@@ -1,6 +1,6 @@
 # Source register
 
-Checked: 2026-10-31. This register records research, not completed human rule
+Updated: 2026-11-01. This register records research, not completed human rule
 review. **No rule is currently approved for recommendations.** Store facts and
 references; do not import third-party prose or implementation code into the catalog.
 
@@ -17,9 +17,9 @@ references; do not import third-party prose or implementation code into the cata
 | S009 | [proc_pid_status(5)](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html), man-pages 6.19 | `Uid:` ordering and capabilities; supports checking real UID and empty `CapEff` |
 | S010 | [inotify(7)](https://man7.org/linux/man-pages/man7/inotify.7.html), man-pages 6.19 | No originating PID, self-generated events, queue overflow and pseudo-filesystem limitations; unsuitable as sole start detector |
 | S011 | [clap 4.6.7](https://docs.rs/clap/4.6.7/clap/) | MIT OR Apache-2.0; production CLI dependency locked in Cargo.lock; help/version behavior tested |
-| S012 | [schemars 1.2.3](https://docs.rs/schemars/1.2.3/schemars/) and [serde 1.0.229](https://docs.rs/serde/1.0.229/serde/) | Typed serialization and draft-2020-12 schema generation; checked-in schema/golden contract tests |
+| S012 | [schemars 1.2.3](https://docs.rs/schemars/1.2.3/schemars/) and [serde 1.0.229](https://docs.rs/serde/1.0.229/serde/) | Typed serialization and draft-2020-12 schema generation; checked-in schema/golden contract tests; embedded snapshot report definitions omit standalone `$id` values so references remain rooted in the enclosing schema |
 | S013 | [jsonschema 0.60.2](https://docs.rs/jsonschema/0.60.2/jsonschema/) | Development-only schema validation; default features disabled, including external reference retrieval |
-| S014 | [rustix 1.1.6](https://docs.rs/rustix/1.1.6/rustix/fs/index.html) and downloaded crate source | Safe descriptor-relative storage/collection; process limits, parent-death signal, wait-without-reaping and group termination verified against this release |
+| S014 | [rustix 1.1.6](https://docs.rs/rustix/1.1.6/rustix/fs/index.html) and downloaded crate source | Safe descriptor-relative storage/collection; process limits, parent-death signal, wait-without-reaping and group termination; history uses `renameat_with` / `RenameFlags::NOREPLACE` for atomic create-only publication and `renameat` for separate mutable marks |
 | S015 | [Microsoft PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format), page source revision `55e845e9f3a6a3261f59a2f460f61edc25ffcdd5` (2026-09-10) | PE32/PE32+, section/RVA mapping, import/export and three-level resource tables; data fixtures constructed from format facts |
 | S016 | [VS_VERSIONINFO](https://learn.microsoft.com/en-us/windows/win32/menurc/vs-versioninfo), source revision `310582d9354eaaa9e3619f382f597e966cc65580`; [VS_FIXEDFILEINFO](https://learn.microsoft.com/en-us/windows/win32/api/verrsrc/ns-verrsrc-vs_fixedfileinfo), source revision `9267262487657894a8af112d7165006fed5035a7` | Revisions reported by page metadata; binary length, UTF-16 key, DWORD alignment, fixed signature and numeric versions; arbitrary strings discarded |
 | S017 | [proc_pid_stat(5)](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html) and [PR_SET_PDEATHSIG(2const)](https://man7.org/linux/man-pages/man2/PR_SET_PDEATHSIG.2const.html), man-pages 6.19 | Start time is field 22; parent-death signal is thread-parent based, not retroactive and cleared on fork; worker checks expected parent PID/start time after installing signal |

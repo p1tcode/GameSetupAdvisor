@@ -204,7 +204,7 @@ pub(super) fn declaration(config: &mut Configuration, key: &str, value: &str, so
     );
 }
 
-pub(super) fn assess(
+pub(crate) fn assess(
     binaries: &[Binary],
     declarations: BTreeMap<String, NvapiDeclaration>,
 ) -> Result<(NvapiReport, Vec<Source>), &'static str> {

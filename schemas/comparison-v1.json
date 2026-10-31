@@ -1,0 +1,144 @@
+{
+  "$id": "https://p1tcode.github.io/GameSetupAdvisor/schemas/comparison-v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Comparison",
+  "type": "object",
+  "properties": {
+    "after": {
+      "$ref": "#/$defs/Id"
+    },
+    "after_status": {
+      "$ref": "#/$defs/AnalysisStatus"
+    },
+    "before": {
+      "$ref": "#/$defs/Id"
+    },
+    "before_status": {
+      "$ref": "#/$defs/AnalysisStatus"
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Change"
+      }
+    },
+    "coverage_changed": {
+      "type": "boolean"
+    },
+    "envelope": {
+      "$ref": "#/$defs/ComparisonEnvelope"
+    },
+    "key": {
+      "$ref": "#/$defs/ComparisonKey"
+    },
+    "knowledge_changed": {
+      "type": "boolean"
+    },
+    "schema_version": {
+      "$ref": "#/$defs/SchemaVersion"
+    },
+    "setup_changed": {
+      "description": "Recorded setup fields differ; this can also reflect newly available evidence.",
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "envelope",
+    "before",
+    "after",
+    "key",
+    "before_status",
+    "after_status",
+    "setup_changed",
+    "coverage_changed",
+    "knowledge_changed",
+    "changes"
+  ],
+  "$defs": {
+    "AnalysisStatus": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "partial",
+        "blocked",
+        "aborted",
+        "failed"
+      ]
+    },
+    "Change": {
+      "type": "object",
+      "properties": {
+        "after": true,
+        "area": {
+          "$ref": "#/$defs/ChangeArea"
+        },
+        "before": true,
+        "field": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "area",
+        "field"
+      ]
+    },
+    "ChangeArea": {
+      "type": "string",
+      "enum": [
+        "configuration",
+        "components",
+        "system",
+        "coverage",
+        "knowledge",
+        "assessment"
+      ]
+    },
+    "ComparisonEnvelope": {
+      "type": "string",
+      "enum": [
+        "snapshot_comparison"
+      ]
+    },
+    "ComparisonKey": {
+      "type": "object",
+      "properties": {
+        "game": {
+          "$ref": "#/$defs/GameId"
+        },
+        "local_instance": {
+          "description": "Random per-XDG-data installation token, not a hardware ID or hostname.",
+          "$ref": "#/$defs/Id"
+        },
+        "profile": {
+          "$ref": "#/$defs/GameId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "local_instance",
+        "game",
+        "profile"
+      ]
+    },
+    "GameId": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "Id": {
+      "description": "Full lowercase SHA-256-shaped identifier; never accepted as a path.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "SchemaVersion": {
+      "type": "string",
+      "enum": [
+        "v1"
+      ]
+    }
+  }
+}

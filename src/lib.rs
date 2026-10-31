@@ -9,6 +9,7 @@ pub mod model;
 pub mod privacy;
 pub mod reports;
 pub mod rules;
+pub mod snapshots;
 pub mod storage;
 pub mod versions;
 

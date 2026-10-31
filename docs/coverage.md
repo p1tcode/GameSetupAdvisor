@@ -1,6 +1,7 @@
 # Coverage and development-machine inventory
 
-Checked: 2026-10-31. Package versions, directory presence and explicitly selected
+Implementation updated: 2026-11-01. Environment inventory checked: 2026-10-31.
+Package versions, directory presence and explicitly selected
 configuration key names were inspected. No personal configuration values, game
 names, account IDs or command lines are reproduced here.
 
@@ -8,13 +9,13 @@ names, account IDs or command lines are reproduced here.
 
 | Area | Current state |
 | --- | --- |
-| CLI | Discover, analyze, integration policies, manual register/list/check/inspect, four schemas, text/JSON; both binary names |
+| CLI | Discover, analyze, integration policies, manual register/list/check/inspect, snapshot save/list/show/compare/mark/reassess, seven current schemas, text/JSON; both binary names |
 | Core | Typed facts, conservative version comparison, bounded launch parsing, deterministic rule evaluation and redaction |
 | Quality | Formatting, Clippy, rule/parser/CLI tests, JSON Schema validation, text/JSON goldens, unprivileged smoke check, cargo-deny and CI |
 | Launcher adapters | Native/Flatpak identity discovery; Steam and Faugus supported configuration subsets; limited Lutris YAML and Heroic Legendary reading; per-instance policies |
 | Rule engine / game analysis | Three source-pinned draft settings; hypothetical reviewed rules tested; real recommendations pending human review |
 | PE parser / process guard | Explicit level-2 PE32/PE32+ inspection through a bounded demand-read cache, streaming hashes, 1 GiB file ceiling, normal imports/exports, fixed numeric versions; `/proc` guard and bounded worker; synthetic native/Wine-style targets verified |
-| Reports / snapshots | Integrated automatic assessment plus separate manual/inspection envelopes; snapshot/history storage remains Phase 4 |
+| Reports / snapshots | Immutable automatic v2 captures, separate user-experience marks, same-instance/game/profile comparison, offline reassessment and explicit old-schema rejection; see [history](history.md) |
 | Automatic system collection | PCI GPU vendor/device/driver, module-version file when present, numeric kernel release, session type and declared Vulkan manifest API versions; runtime capabilities unknown |
 
 Manual assertions are recorded as such; they are not detected facts. The registration
@@ -91,3 +92,9 @@ inspection. Space Marine 2 now yields **26/27 usable binary results**, including
 six runner candidates; its four inspected NVAPI copies have unknown versions
 because they do not match the official reference artifacts. Registration
 bytes/timestamps were preserved. See [release-reference verification](phase3.md#dxvk-nvapi-release-reference-verification).
+
+The Phase 4 history slice passes **104 Rust/schema tests** and full validation,
+plus snapshot/mark write-boundary checks. Local history retained both a **26/27**
+partial capture and a later missing-insight abort, with working comparison and
+offline reassessment. Three personal registrations were preserved. See
+[history verification](history.md#verification-2026-11-01).

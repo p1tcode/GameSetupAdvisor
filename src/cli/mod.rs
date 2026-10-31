@@ -1,4 +1,5 @@
 use clap::{Arg, ArgAction, ArgMatches, Command, error::ErrorKind};
+mod snapshots;
 use gamesetupadvisor::{DISPLAY_NAME, TOOL_ID, VERSION};
 use gamesetupadvisor::{
     collection, launch,
@@ -99,6 +100,7 @@ fn command() -> Command {
         ))
         .arg_required_else_help(true)
         .subcommand_required(true)
+        .subcommand(snapshots::command())
         .subcommand(Command::new("discover").about("Discover games from enabled launcher indexes and manual registrations")
             .after_help("Reads identity/index metadata only, including while games run. Settings and binary contents require analyze and a stopped game. Private paths and account IDs are omitted. Native and Flatpak installations are separate integrations.")
             .arg(json()))
@@ -179,7 +181,11 @@ fn command() -> Command {
         .subcommand(Command::new("schema").about("Print a report JSON Schema")
             .arg(Arg::new("inspection").long("inspection").action(ArgAction::SetTrue).conflicts_with_all(["automatic","discovery"]))
             .arg(Arg::new("automatic").long("automatic").action(ArgAction::SetTrue).conflicts_with("discovery"))
-            .arg(Arg::new("discovery").long("discovery").action(ArgAction::SetTrue)))
+            .arg(Arg::new("discovery").long("discovery").action(ArgAction::SetTrue))
+            .arg(Arg::new("snapshot").long("snapshot").action(ArgAction::SetTrue))
+            .arg(Arg::new("comparison").long("comparison").action(ArgAction::SetTrue))
+            .arg(Arg::new("reassessment").long("reassessment").action(ArgAction::SetTrue))
+            .group(clap::ArgGroup::new("schema-kind").args(["inspection","automatic","discovery","snapshot","comparison","reassessment"]).multiple(false)))
 }
 
 fn execute(matches: &ArgMatches) -> Result<i32, (i32, &'static str)> {
@@ -191,6 +197,12 @@ fn execute(matches: &ArgMatches) -> Result<i32, (i32, &'static str)> {
             collection::schema()
         } else if args.get_flag("discovery") {
             collection::discovery_schema()
+        } else if args.get_flag("snapshot") {
+            gamesetupadvisor::snapshots::schema()
+        } else if args.get_flag("comparison") {
+            gamesetupadvisor::snapshots::comparison_schema()
+        } else if args.get_flag("reassessment") {
+            gamesetupadvisor::snapshots::reassessment_schema()
         } else {
             reports::schema()
         };
@@ -198,6 +210,9 @@ fn execute(matches: &ArgMatches) -> Result<i32, (i32, &'static str)> {
             .map_err(|_| (1, "Cannot render report schema."))?;
         emit(&(text + "\n"))?;
         return Ok(0);
+    }
+    if name == "snapshot" {
+        return snapshots::execute(args);
     }
     let registry = Registry::from_environment().map_err(usage)?;
     match name {

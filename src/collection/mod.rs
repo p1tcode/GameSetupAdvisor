@@ -7,7 +7,7 @@ mod formats;
 mod io;
 mod lutris_library;
 mod model;
-mod nvapi;
+pub(crate) mod nvapi;
 pub use nvapi::{
     NvapiCopy, NvapiDeclaration, NvapiFeatureContext, NvapiMatch, NvapiReport, NvapiValue,
 };

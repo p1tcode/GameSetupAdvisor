@@ -242,3 +242,32 @@ before the plan's real-recommendation milestone.
   automatic cancellation measured 112 ms. All five official DLL fingerprints
   matched through real guarded inspection. The local assessment collected 26/27
   usable binaries and four unmatched NVAPI candidates, preserving registrations.
+
+## 2026-11-01 — Phase 4 history slice
+
+- Add explicit `snapshot save/list/show/compare/mark/reassess` operations. Saving
+  uses normal automatic discovery and continuous guarded collection; subsequent
+  history operations use stored evidence only, including while a game runs.
+- Store snapshot v1 with its automatic v2 report as immutable canonical JSON,
+  identified by SHA-256 of the capture. Retain original timestamps, guard outcome,
+  source references and catalog versions. Reject unsupported schemas explicitly.
+- Match comparisons by discovered game key, profile `automatic` and a random
+  per-XDG-data local-instance token. The token is not hardware identity; copied
+  data retains it. Reject mismatched keys rather than guessing installation matches.
+- Compare source-labelled configuration, system facts, coverage and knowledge.
+  Match binary inventory by area/role/hash multiset and copy count, ignoring
+  anonymous scan slots, inode replacements and capture timing. A setup-field
+  difference can reflect newly available evidence; it does not establish causality.
+- Keep mutable user-experience marks in XDG state, separately from XDG data
+  snapshots. A worked-well mark records no recommendation or rule approval.
+  Reassessment applies current catalogs to stored facts and preserves the original.
+- Reuse existing dependencies. Private descriptor-relative, bounded history reads
+  and synced atomic no-replace publication protect immutable records; marks use
+  atomic replacement. Read-only commands create no missing directories.
+- Retain analysis exit codes for capture; successful history reads/marks return 0,
+  while limited stored-evidence reassessment returns 3. Full IDs are required.
+  See [history](history.md) for limits, schema contracts and verification.
+- Verification: all **104 Rust/schema tests** and the full gate passed, followed
+  by strengthened snapshot/mark write-boundary checks. The local trial retained
+  a 26/27 partial capture and a separate missing-insight abort; history comparison
+  and reassessment passed, preserving three personal registrations.

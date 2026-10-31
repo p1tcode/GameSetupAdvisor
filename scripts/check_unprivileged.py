@@ -20,6 +20,8 @@ def main():
     target = root / "target"
     with tempfile.TemporaryDirectory(prefix="unprivileged-", dir=target) as directory:
         sandbox = Path(directory)
+        game = sandbox / 'game'
+        game.mkdir()
         traps = sandbox / "bin"
         traps.mkdir()
         for name in ("sudo", "pkexec", "su"):
@@ -43,6 +45,10 @@ def main():
                 (["--help"], 0), (["--version"], 0), (["-V"], 0), ([], 2),
                 (["list", "--json"], 0), (["schema"], 0),
                 (["check", "missing", "--json"], 2),
+                (["snapshot", "list", "--json"], 0),
+                (["snapshot", "show", "invalid"], 2),
+                (["schema", "--snapshot"], 0), (["schema", "--comparison"], 0),
+                (["schema", "--reassessment"], 0),
             ):
                 result = subprocess.run(
                     [str(target / "debug" / binary), *arguments],
@@ -81,10 +87,30 @@ def main():
                     raise SystemExit("Incorrect JSON analysis status.")
             if registration.read_bytes() != original:
                 raise SystemExit("Read-only assessment changed its registration.")
+            def history_run(*args):
+                return subprocess.run([executable, *args], cwd=sandbox, env=environment,
+                                      capture_output=True, timeout=20)
+            label = 'history-' + binary
+            assert history_run('register', label, '--path', str(game)).returncode == 0
+            discovery = json.loads(history_run('discover', '--json').stdout)
+            key = next(g['key'] for g in discovery['games'] if g['title'] == label + ' (default)')
+            saved = history_run('snapshot', 'save', key, '--json')
+            assert saved.returncode in (3, 4) and not saved.stderr
+            snapshot = json.loads(saved.stdout)
+            snapshot_id = snapshot['id']
+            assert str(game).encode() not in saved.stdout
+            for args, code in [
+                (['show', snapshot_id, '--json'], 0),
+                (['compare', snapshot_id, snapshot_id, '--json'], 0),
+                (['mark', snapshot_id, 'worked-well', '--json'], 0),
+                (['reassess', snapshot_id, '--json'], 3),
+            ]:
+                result = history_run('snapshot', *args)
+                assert result.returncode == code and not result.stderr
         for path in sandbox.rglob("*"):
             relative = path.relative_to(sandbox)
-            if relative not in before and relative.parts[0] != "config":
-                raise SystemExit("Registration wrote outside its XDG configuration area.")
+            if relative not in before and relative.parts[0] not in ('config', 'data', 'state'):
+                raise SystemExit("CLI wrote outside its own XDG areas.")
     print("Unprivileged CLI smoke checks passed (UID != 0, CapEff = 0).")
 
 

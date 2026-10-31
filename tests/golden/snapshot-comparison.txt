@@ -1,0 +1,9 @@
+Snapshot comparison — manual-synthetic
+Before: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (partial)
+After: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb (partial)
+
+configuration — "game.build"
+  before: "100"
+  after: "101"
+
+Changes describe recorded evidence, not performance or causality. Missing inventory may reflect coverage; anonymous file slots are not matched across snapshots.

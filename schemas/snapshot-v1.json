@@ -1,0 +1,1883 @@
+{
+  "$id": "https://p1tcode.github.io/GameSetupAdvisor/schemas/snapshot-v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Snapshot",
+  "type": "object",
+  "properties": {
+    "capture": {
+      "$ref": "#/$defs/Capture"
+    },
+    "envelope": {
+      "$ref": "#/$defs/SnapshotEnvelope"
+    },
+    "id": {
+      "description": "SHA-256 of the canonical Capture object (including capture times and key).",
+      "$ref": "#/$defs/Id"
+    },
+    "schema_version": {
+      "$ref": "#/$defs/SchemaVersion"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "envelope",
+    "id",
+    "capture"
+  ],
+  "$defs": {
+    "AnalysisStatus": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "partial",
+        "blocked",
+        "aborted",
+        "failed"
+      ]
+    },
+    "Architecture": {
+      "type": "string",
+      "enum": [
+        "x86",
+        "x86_64",
+        "arm",
+        "aarch64",
+        "unknown"
+      ]
+    },
+    "Area": {
+      "type": "string",
+      "enum": [
+        "discovery",
+        "launcher",
+        "runner",
+        "prefix",
+        "game",
+        "system",
+        "tools"
+      ]
+    },
+    "Assessment": {
+      "type": "string",
+      "enum": [
+        "suitable",
+        "possible_conflict",
+        "not_relevant",
+        "unclear"
+      ]
+    },
+    "AutomaticEnvelope": {
+      "type": "string",
+      "enum": [
+        "automatic_assessment"
+      ]
+    },
+    "AutomaticReport": {
+      "type": "object",
+      "properties": {
+        "binaries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Binary"
+          }
+        },
+        "configured_tools": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SettingValue"
+          }
+        },
+        "coverage": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Gap"
+          }
+        },
+        "envelope": {
+          "$ref": "#/$defs/AutomaticEnvelope"
+        },
+        "facts": {
+          "$ref": "#/$defs/LaunchProfile"
+        },
+        "game": {
+          "$ref": "#/$defs/GameSummary"
+        },
+        "game_declarations": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SettingValue"
+          }
+        },
+        "guard": {
+          "$ref": "#/$defs/GuardSummary"
+        },
+        "integration": {
+          "$ref": "#/$defs/Instance"
+        },
+        "knowledge_sha256": {
+          "type": "string"
+        },
+        "knowledge_version": {
+          "type": "string"
+        },
+        "launch_chain": {
+          "$ref": "#/$defs/LaunchChain"
+        },
+        "level1_while_running": {
+          "$ref": "#/$defs/RunningPolicy"
+        },
+        "nvapi": {
+          "$ref": "#/$defs/NvapiReport"
+        },
+        "observations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Observation"
+          }
+        },
+        "runner_selection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunnerSelection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "schema_version": {
+          "$ref": "#/$defs/AutomaticSchemaVersion"
+        },
+        "setting_sources": {
+          "type": "object",
+          "properties": {
+            "PROTON_USE_WINED3D": {
+              "type": "string"
+            },
+            "PROTON_VKD3D_LOWLATENCY": {
+              "type": "string"
+            },
+            "STEAM_COMPAT_CONFIG": {
+              "type": "string"
+            },
+            "VKD3D_LOW_LATENCY_OFFSET": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "settings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingReport"
+          }
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Source"
+          }
+        },
+        "status": {
+          "$ref": "#/$defs/AnalysisStatus"
+        },
+        "system": {
+          "$ref": "#/$defs/System"
+        },
+        "tool": {
+          "$ref": "#/$defs/Tool"
+        },
+        "tool_version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "envelope",
+        "tool",
+        "tool_version",
+        "status",
+        "game",
+        "integration",
+        "level1_while_running",
+        "guard",
+        "facts",
+        "launch_chain",
+        "setting_sources",
+        "system",
+        "configured_tools",
+        "game_declarations",
+        "observations",
+        "binaries",
+        "nvapi",
+        "coverage",
+        "settings",
+        "sources",
+        "knowledge_version",
+        "knowledge_sha256"
+      ]
+    },
+    "AutomaticSchemaVersion": {
+      "type": "string",
+      "enum": [
+        "v2"
+      ]
+    },
+    "Availability": {
+      "type": "string",
+      "enum": [
+        "available",
+        "unavailable",
+        "unknown"
+      ]
+    },
+    "Binary": {
+      "type": "object",
+      "properties": {
+        "area": {
+          "$ref": "#/$defs/Area"
+        },
+        "result": {
+          "$ref": "#/$defs/FileReport"
+        },
+        "role": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "area",
+        "role",
+        "result"
+      ]
+    },
+    "Capture": {
+      "type": "object",
+      "properties": {
+        "finished_unix_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "key": {
+          "$ref": "#/$defs/ComparisonKey"
+        },
+        "report": {
+          "$ref": "#/$defs/AutomaticReport"
+        },
+        "started_unix_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "started_unix_ms",
+        "finished_unix_ms",
+        "report"
+      ]
+    },
+    "ChainStatus": {
+      "type": "string",
+      "enum": [
+        "not_collected",
+        "supported",
+        "unsupported"
+      ]
+    },
+    "CollectionIssue": {
+      "type": "string",
+      "enum": [
+        "missing",
+        "unreadable",
+        "unsafe_path",
+        "changed",
+        "too_large",
+        "limit",
+        "unsupported_format",
+        "cancelled",
+        "ambiguous",
+        "unknown_version",
+        "unsupported_chain",
+        "not_collected",
+        "selection_limit",
+        "runtime_unknown",
+        "component_identity_unknown",
+        "launcher_chains_unverified"
+      ]
+    },
+    "ComparisonKey": {
+      "type": "object",
+      "properties": {
+        "game": {
+          "$ref": "#/$defs/GameId"
+        },
+        "local_instance": {
+          "description": "Random per-XDG-data installation token, not a hardware ID or hostname.",
+          "$ref": "#/$defs/Id"
+        },
+        "profile": {
+          "$ref": "#/$defs/GameId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "local_instance",
+        "game",
+        "profile"
+      ]
+    },
+    "CompatFlag": {
+      "type": "string",
+      "enum": [
+        "wined3d",
+        "vkd3d_low_latency"
+      ]
+    },
+    "ComponentFamily": {
+      "type": "string",
+      "enum": [
+        "valve_proton",
+        "cachyos_proton",
+        "vkd3d_low_latency",
+        "unknown"
+      ]
+    },
+    "ComponentIdentity": {
+      "type": "object",
+      "properties": {
+        "family": {
+          "$ref": "#/$defs/ComponentFamily"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Revision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "$ref": "#/$defs/VersionLabel"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "family",
+        "version",
+        "origin"
+      ]
+    },
+    "Diagnostic": {
+      "type": "string",
+      "enum": [
+        "unsupported_launch_syntax",
+        "input_too_large",
+        "omitted_environment",
+        "invalid_value"
+      ]
+    },
+    "Digest": {
+      "description": "Content hash validation also applies to untrusted worker responses.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "EvidenceKind": {
+      "type": "string",
+      "enum": [
+        "included"
+      ]
+    },
+    "EvidenceStrength": {
+      "type": "string",
+      "enum": [
+        "a",
+        "b",
+        "c",
+        "d"
+      ]
+    },
+    "Fact": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "kind"
+      ]
+    },
+    "Fact2": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GraphicsApi"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "kind"
+      ]
+    },
+    "Fact3": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameGeneration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "kind"
+      ]
+    },
+    "Fact4": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "value": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "kind"
+      ]
+    },
+    "Fact5": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GpuVendor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "kind"
+      ]
+    },
+    "FactKind": {
+      "type": "string",
+      "enum": [
+        "included",
+        "configured",
+        "historically_observed"
+      ]
+    },
+    "FeatureProfile": {
+      "type": "object",
+      "properties": {
+        "frame_generation": {
+          "$ref": "#/$defs/Fact3"
+        },
+        "graphics_api": {
+          "$ref": "#/$defs/Fact2"
+        },
+        "low_latency_component": {
+          "$ref": "#/$defs/Fact4"
+        },
+        "low_latency_integration": {
+          "$ref": "#/$defs/Fact4"
+        },
+        "observed_low_latency": {
+          "$ref": "#/$defs/Fact4"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "graphics_api",
+        "frame_generation",
+        "low_latency_component",
+        "low_latency_integration",
+        "observed_low_latency"
+      ]
+    },
+    "FileIdentity": {
+      "type": "object",
+      "properties": {
+        "changed_nanoseconds": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "changed_seconds": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "device": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "inode": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "modified_nanoseconds": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "modified_seconds": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "size": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "device",
+        "inode",
+        "size",
+        "modified_seconds",
+        "modified_nanoseconds",
+        "changed_seconds",
+        "changed_nanoseconds"
+      ]
+    },
+    "FileIssue": {
+      "type": "string",
+      "enum": [
+        "unreadable_or_unsafe_path",
+        "too_large",
+        "not_regular",
+        "changed",
+        "unsupported_format",
+        "malformed_pe",
+        "parser_limit",
+        "worker_failed",
+        "worker_timeout",
+        "worker_output_limit",
+        "worker_protocol",
+        "cancelled"
+      ]
+    },
+    "FileReport": {
+      "type": "object",
+      "properties": {
+        "evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PeEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "identity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "slot": {
+          "description": "One-based position in the explicit selection list; rendered as `$GAME/<file-N>`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "slot"
+      ]
+    },
+    "FixedVersion": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "product": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          },
+          "maxItems": 4,
+          "minItems": 4
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "product"
+      ]
+    },
+    "FrameGeneration": {
+      "type": "string",
+      "enum": [
+        "disabled",
+        "dlss",
+        "fsr",
+        "external"
+      ]
+    },
+    "GameId": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "GameSummary": {
+      "type": "object",
+      "properties": {
+        "build": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instance": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "title",
+        "instance"
+      ]
+    },
+    "Gap": {
+      "type": "object",
+      "properties": {
+        "area": {
+          "$ref": "#/$defs/Area"
+        },
+        "issue": {
+          "$ref": "#/$defs/CollectionIssue"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "area",
+        "source",
+        "issue"
+      ]
+    },
+    "Gpu": {
+      "type": "object",
+      "properties": {
+        "driver": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "driver_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pci_device": {
+          "type": "string"
+        },
+        "vendor": {
+          "$ref": "#/$defs/GpuVendor"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "vendor",
+        "pci_device"
+      ]
+    },
+    "GpuVendor": {
+      "type": "string",
+      "enum": [
+        "nvidia",
+        "amd",
+        "intel",
+        "other"
+      ]
+    },
+    "GraphicsApi": {
+      "type": "string",
+      "enum": [
+        "d3d11",
+        "d3d12",
+        "vulkan"
+      ]
+    },
+    "GuardReason": {
+      "type": "string",
+      "enum": [
+        "target_running",
+        "missing_insight",
+        "host_visibility",
+        "monitor_stale",
+        "invalid_target"
+      ]
+    },
+    "GuardState": {
+      "type": "string",
+      "enum": [
+        "ready",
+        "preflight",
+        "monitoring",
+        "inspecting",
+        "completed",
+        "aborted",
+        "blocked",
+        "failed"
+      ]
+    },
+    "GuardSummary": {
+      "type": "object",
+      "properties": {
+        "maximum_scan_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "partial_insight_processes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "poll_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GuardReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stale_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "state": {
+          "$ref": "#/$defs/GuardState"
+        },
+        "transitions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Transition"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "transitions",
+        "partial_insight_processes",
+        "poll_ms",
+        "stale_ms",
+        "maximum_scan_ms"
+      ]
+    },
+    "Id": {
+      "description": "Full lowercase SHA-256-shaped identifier; never accepted as a path.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "InstallationKind": {
+      "type": "string",
+      "enum": [
+        "native",
+        "flatpak",
+        "manual"
+      ]
+    },
+    "Instance": {
+      "type": "object",
+      "properties": {
+        "detected": {
+          "type": "boolean"
+        },
+        "format": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "installation": {
+          "$ref": "#/$defs/InstallationKind"
+        },
+        "launcher": {
+          "$ref": "#/$defs/Launcher"
+        },
+        "policy": {
+          "$ref": "#/$defs/IntegrationPolicy"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "launcher",
+        "installation",
+        "policy",
+        "detected",
+        "format"
+      ]
+    },
+    "IntegrationPolicy": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "enabled",
+        "disabled"
+      ]
+    },
+    "LaunchChain": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/ChainStatus"
+        },
+        "wrappers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Wrapper"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "wrappers"
+      ]
+    },
+    "LaunchProfile": {
+      "type": "object",
+      "properties": {
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Diagnostic"
+          },
+          "uniqueItems": true
+        },
+        "environment": {
+          "type": "object",
+          "properties": {
+            "PROTON_USE_WINED3D": {
+              "$ref": "#/$defs/Fact"
+            },
+            "PROTON_VKD3D_LOWLATENCY": {
+              "$ref": "#/$defs/Fact"
+            },
+            "STEAM_COMPAT_CONFIG": {
+              "$ref": "#/$defs/Fact"
+            },
+            "VKD3D_LOW_LATENCY_OFFSET": {
+              "$ref": "#/$defs/Fact"
+            }
+          },
+          "additionalProperties": false
+        },
+        "features": {
+          "$ref": "#/$defs/FeatureProfile"
+        },
+        "runner": {
+          "$ref": "#/$defs/ComponentIdentity"
+        },
+        "system": {
+          "$ref": "#/$defs/SystemProfile"
+        },
+        "vkd3d": {
+          "$ref": "#/$defs/ComponentIdentity"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "environment",
+        "diagnostics",
+        "runner",
+        "vkd3d",
+        "features",
+        "system"
+      ]
+    },
+    "Launcher": {
+      "type": "string",
+      "enum": [
+        "steam",
+        "faugus",
+        "lutris",
+        "heroic",
+        "manual"
+      ]
+    },
+    "Library": {
+      "type": "string",
+      "enum": [
+        "d3d11",
+        "d3d12",
+        "dxgi",
+        "vulkan",
+        "nvapi",
+        "nvngx",
+        "streamline"
+      ]
+    },
+    "Method": {
+      "type": "string",
+      "enum": [
+        "index",
+        "configuration",
+        "sysfs",
+        "environment",
+        "static_pe"
+      ]
+    },
+    "NvapiCopy": {
+      "type": "object",
+      "properties": {
+        "area": {
+          "$ref": "#/$defs/Area"
+        },
+        "exact_release_artifact": {
+          "description": "Some only for an exact SHA-256 + size + architecture match with usable evidence.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NvapiMatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        },
+        "slot": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "area",
+        "slot",
+        "kind"
+      ]
+    },
+    "NvapiDeclaration": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        },
+        "source": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "value": {
+          "$ref": "#/$defs/NvapiValue"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "source",
+        "kind",
+        "sources"
+      ]
+    },
+    "NvapiFeatureContext": {
+      "type": "object",
+      "properties": {
+        "applicability": {
+          "$ref": "#/$defs/Unknown"
+        },
+        "description": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "requirements": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "description",
+        "sources",
+        "requirements",
+        "applicability"
+      ]
+    },
+    "NvapiMatch": {
+      "type": "object",
+      "properties": {
+        "artifact": {
+          "description": "Upstream archive member, never an inspected private path.",
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "source",
+        "artifact"
+      ]
+    },
+    "NvapiReport": {
+      "type": "object",
+      "properties": {
+        "catalog_sha256": {
+          "type": "string"
+        },
+        "catalog_version": {
+          "type": "string"
+        },
+        "copies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NvapiCopy"
+          }
+        },
+        "declarations": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/NvapiDeclaration"
+          }
+        },
+        "effective_copy": {
+          "$ref": "#/$defs/Unknown"
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NvapiFeatureContext"
+          }
+        },
+        "recommendation": {
+          "$ref": "#/$defs/Recommendation"
+        },
+        "reference_release": {
+          "type": "string"
+        },
+        "runtime_use": {
+          "$ref": "#/$defs/Unknown"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "catalog_version",
+        "catalog_sha256",
+        "reference_release",
+        "copies",
+        "declarations",
+        "features",
+        "effective_copy",
+        "runtime_use",
+        "recommendation"
+      ]
+    },
+    "NvapiValue": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "integer"
+            },
+            "value": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "empty"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "nonempty"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "Observation": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        },
+        "method": {
+          "$ref": "#/$defs/Method"
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "method",
+        "kind"
+      ]
+    },
+    "Origin": {
+      "type": "string",
+      "enum": [
+        "manual",
+        "environment",
+        "launch_options",
+        "compat_config",
+        "launcher_config",
+        "system_detection",
+        "runner_metadata",
+        "unavailable"
+      ]
+    },
+    "PeEvidence": {
+      "type": "object",
+      "properties": {
+        "architecture": {
+          "$ref": "#/$defs/Architecture"
+        },
+        "component_identity": {
+          "$ref": "#/$defs/Unknown"
+        },
+        "configured_use": {
+          "$ref": "#/$defs/Unknown"
+        },
+        "export_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "exported_symbols": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Symbol"
+          },
+          "uniqueItems": true
+        },
+        "fixed_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FixedVersion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "format": {
+          "$ref": "#/$defs/PeFormat"
+        },
+        "import_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "imported_libraries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Library"
+          },
+          "uniqueItems": true
+        },
+        "imported_symbols": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Symbol"
+          },
+          "uniqueItems": true
+        },
+        "kind": {
+          "$ref": "#/$defs/EvidenceKind"
+        },
+        "runtime_use": {
+          "$ref": "#/$defs/Unknown"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "architecture",
+        "kind",
+        "import_count",
+        "export_count",
+        "imported_libraries",
+        "imported_symbols",
+        "exported_symbols",
+        "configured_use",
+        "runtime_use",
+        "component_identity"
+      ]
+    },
+    "PeFormat": {
+      "type": "string",
+      "enum": [
+        "pe32",
+        "pe32_plus"
+      ]
+    },
+    "Reason": {
+      "type": "string",
+      "enum": [
+        "rule_unreviewed",
+        "version_unknown",
+        "launch_unclear",
+        "api_unknown",
+        "api_not_applicable",
+        "component_unknown",
+        "component_absent",
+        "frame_generation_unknown",
+        "variant_scope_unknown",
+        "integration_unknown",
+        "integration_absent",
+        "documented_frame_generation_limitation",
+        "selection_only",
+        "offset_range",
+        "default_unknown",
+        "configured_value_unknown",
+        "offset_tuning",
+        "hardware_unknown",
+        "hardware_unsupported"
+      ]
+    },
+    "Recommendation": {
+      "type": "string",
+      "enum": [
+        "insufficient_basis",
+        "keep_configured",
+        "keep_default",
+        "review_manual_disable"
+      ]
+    },
+    "Requirement": {
+      "type": "string",
+      "enum": [
+        "pinned_runner",
+        "pinned_component",
+        "graphics_api",
+        "component_presence",
+        "game_integration",
+        "frame_generation_variant",
+        "gpu_vendor"
+      ]
+    },
+    "Review": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "frame_generation_variants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FrameGeneration"
+          }
+        },
+        "reviewer": {
+          "type": "string"
+        },
+        "source_revisions": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Revision"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "reviewer",
+        "date",
+        "source_revisions",
+        "frame_generation_variants"
+      ]
+    },
+    "ReviewStatus": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "source_verified"
+      ]
+    },
+    "Revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "RunnerSelection": {
+      "type": "object",
+      "properties": {
+        "installation_found": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "source",
+        "installation_found"
+      ]
+    },
+    "RunningPolicy": {
+      "type": "string",
+      "enum": [
+        "block"
+      ]
+    },
+    "SchemaVersion": {
+      "type": "string",
+      "enum": [
+        "v1"
+      ]
+    },
+    "SettingId": {
+      "type": "string",
+      "enum": [
+        "proton_use_wined3d",
+        "proton_vkd3d_low_latency",
+        "vkd3d_low_latency_offset"
+      ]
+    },
+    "SettingReport": {
+      "type": "object",
+      "properties": {
+        "assessment": {
+          "$ref": "#/$defs/Assessment"
+        },
+        "availability": {
+          "$ref": "#/$defs/Availability"
+        },
+        "configured": {
+          "$ref": "#/$defs/Fact"
+        },
+        "documented_default": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prerequisites": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Requirement"
+          }
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Reason"
+          }
+        },
+        "recommendation": {
+          "$ref": "#/$defs/Recommendation"
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Review"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "review_status": {
+          "$ref": "#/$defs/ReviewStatus"
+        },
+        "rule_id": {
+          "type": "string"
+        },
+        "rule_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "setting": {
+          "$ref": "#/$defs/SettingId"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "valid_values": {
+          "$ref": "#/$defs/ValueDomain"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "setting",
+        "valid_values",
+        "prerequisites",
+        "rule_id",
+        "rule_version",
+        "review_status",
+        "availability",
+        "configured",
+        "assessment",
+        "reasons",
+        "recommendation",
+        "sources"
+      ]
+    },
+    "SettingValue": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "boolean"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "integer"
+            },
+            "value": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "compat_flags"
+            },
+            "value": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CompatFlag"
+              },
+              "uniqueItems": true
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "SnapshotEnvelope": {
+      "type": "string",
+      "enum": [
+        "snapshot"
+      ]
+    },
+    "Source": {
+      "type": "object",
+      "properties": {
+        "checked": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "strength": {
+          "$ref": "#/$defs/EvidenceStrength"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "url",
+        "revision",
+        "location",
+        "checked",
+        "strength"
+      ]
+    },
+    "Symbol": {
+      "type": "string",
+      "enum": [
+        "d3d11_create_device",
+        "d3d12_create_device",
+        "create_dxgi_factory",
+        "vk_get_instance_proc_addr",
+        "nv_api_query_interface",
+        "nvngx_d3d12_init",
+        "sl_init"
+      ]
+    },
+    "System": {
+      "type": "object",
+      "properties": {
+        "gpus": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Gpu"
+          }
+        },
+        "kernel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vulkan_manifest_api_versions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "gpus",
+        "vulkan_manifest_api_versions"
+      ]
+    },
+    "SystemProfile": {
+      "type": "object",
+      "properties": {
+        "gpu_vendor": {
+          "$ref": "#/$defs/Fact5"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "gpu_vendor"
+      ]
+    },
+    "Tool": {
+      "type": "string",
+      "enum": [
+        "gamesetupadvisor"
+      ]
+    },
+    "Transition": {
+      "type": "object",
+      "properties": {
+        "elapsed_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "state": {
+          "$ref": "#/$defs/GuardState"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "elapsed_ms"
+      ]
+    },
+    "Unknown": {
+      "type": "string",
+      "enum": [
+        "unknown"
+      ]
+    },
+    "ValueDomain": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "integer"
+            },
+            "maximum": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "minimum": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "unit": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "minimum",
+            "maximum",
+            "unit"
+          ]
+        }
+      ]
+    },
+    "VersionLabel": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "Wrapper": {
+      "type": "string",
+      "enum": [
+        "env",
+        "gamemode",
+        "mangohud",
+        "gamescope",
+        "goverlay"
+      ]
+    }
+  }
+}

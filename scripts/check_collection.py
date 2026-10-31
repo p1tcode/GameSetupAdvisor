@@ -42,7 +42,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix='collection-', dir=ROOT / 'target') as directory:
         sandbox = Path(directory)
         env = {'HOME': str(sandbox / 'home'), 'XDG_CONFIG_HOME': str(sandbox / 'config'),
-               'XDG_DATA_HOME': str(sandbox / 'data'), 'PATH': ''}
+               'XDG_DATA_HOME': str(sandbox / 'data'),
+               'XDG_STATE_HOME': str(sandbox / 'state'), 'PATH': ''}
 
         def run(*args):
             return subprocess.run([str(BINARY), *args], env=env, cwd=sandbox,
@@ -52,6 +53,14 @@ def main():
             assert result.returncode == code and not result.stderr, (result.returncode, result.stdout, result.stderr)
             assert str(sandbox) not in result.stdout and 'SYNTHETIC_SECRET' not in result.stdout
             return json.loads(result.stdout)
+
+        def outside_history():
+            # Creating app directories changes their XDG parents' metadata.
+            # Everything outside the two application-owned subtrees must match.
+            return {name: value for name, value in fingerprint(sandbox).items()
+                    if name not in ('data', 'state')
+                    and Path(name).parts[:2] not in (('data', 'gamesetupadvisor'),
+                                                    ('state', 'gamesetupadvisor'))}
 
         policies = decode(run('integrations', '--json'))
         for instance in policies:
@@ -153,6 +162,41 @@ def main():
         assert fingerprint(sandbox) == before
         print('PASS automatic selection including NVAPI limits/modern layouts, Lutris membership, sourced declarations, redaction and write boundaries')
 
+        protected_before = outside_history()
+        first = decode(run('snapshot', 'save', key, '--json'), 3)
+        first_id = first['id']
+        snapshot_path = sandbox / f'data/gamesetupadvisor/snapshots/{first_id}.json'
+        first_bytes = snapshot_path.read_bytes()
+        assert b'SYNTHETIC_SECRET' not in first_bytes and str(sandbox).encode() not in first_bytes
+        assert snapshot_path.stat().st_mode & 0o777 == 0o600
+        marked = decode(run('snapshot', 'mark', first_id, 'worked-well', '--json'))
+        assert marked['basis'] == 'user_experience' and marked['value'] == 'worked_well'
+        assert snapshot_path.read_bytes() == first_bytes
+        assert outside_history() == protected_before
+        wrapper_config = wrapper / 'bgmod.conf'
+        wrapper_config.write_text(wrapper_config.read_text().replace('DXVK_NVAPI_VKREFLEX=1', 'DXVK_NVAPI_VKREFLEX=0'))
+        protected_before = outside_history()
+        second = decode(run('snapshot', 'save', key, '--json'), 3)
+        assert outside_history() == protected_before
+        second_id = second['id']
+        history_before = fingerprint(sandbox)
+        difference = decode(run('snapshot', 'compare', first_id, second_id, '--json'))
+        assert difference['setup_changed'] and not difference['knowledge_changed']
+        assert any(c['field'] == 'nvapi.DXVK_NVAPI_VKREFLEX' and c['before']['value']['value'] == 1 and c['after']['value']['value'] == 0 for c in difference['changes'])
+        entries = decode(run('snapshot', 'list', key, '--json'))
+        assert len(entries) == 2 and any(e['id'] == first_id and e['mark']['value'] == 'worked_well' for e in entries)
+        shown = decode(run('snapshot', 'show', first_id, '--json'))
+        assert shown == first
+        assessed = decode(run('snapshot', 'reassess', first_id, '--json'), 3)
+        assert assessed['based_on'] == first_id and assessed['captured_status'] == 'partial'
+        assert all(s['recommendation'] == 'insufficient_basis' for s in assessed['settings'])
+        for args in [('list', key), ('show', first_id), ('compare', first_id, second_id), ('reassess', first_id)]:
+            readable = run('snapshot', *args)
+            assert readable.returncode == (3 if args[0] == 'reassess' else 0) and not readable.stderr
+            assert all(token not in readable.stdout for token in ('Some(', 'None', 'SYNTHETIC_SECRET', str(sandbox)))
+        assert fingerprint(sandbox) == history_before
+        print('PASS immutable snapshots, separate experience marks, sourced comparison and offline reassessment')
+
         target = game / 'running-game.exe'
         shutil.copyfile(shutil.which('sleep'), target)
         target.chmod(0o700)
@@ -164,6 +208,13 @@ def main():
             assert blocked['guard']['reason'] == 'target_running'
             assert not blocked['binaries'] and not blocked['observations']
             assert not blocked['nvapi']['copies'] and not blocked['nvapi']['declarations']
+            protected_before = outside_history()
+            saved_blocked = decode(run('snapshot', 'save', key, '--json'), 4)
+            assert outside_history() == protected_before
+            assert saved_blocked['capture']['report']['status'] == 'blocked'
+            assert not saved_blocked['capture']['report']['observations']
+            assert decode(run('snapshot', 'show', first_id, '--json')) == first
+            assert decode(run('snapshot', 'reassess', first_id, '--json'), 3)['based_on'] == first_id
         finally:
             terminate(running)
         print('PASS identity discovery while running; selected-game configuration and binary reads blocked')

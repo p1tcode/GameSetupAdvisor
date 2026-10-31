@@ -101,7 +101,11 @@ fn configured(profile: &LaunchProfile, setting: SettingId, reviewed: bool) -> Fa
     Fact::manual(None, FactKind::Configured)
 }
 
-fn assess_rule(profile: &LaunchProfile, catalog: &Catalog, rule: &Rule) -> SettingReport {
+pub(crate) fn assess_rule(
+    profile: &LaunchProfile,
+    catalog: &Catalog,
+    rule: &Rule,
+) -> SettingReport {
     let reviewed = rule.review.is_some();
     let scoped = reviewed
         && if rule.setting == SettingId::ProtonUseWined3d {
