@@ -1,0 +1,6 @@
+{
+  "id": "synthetic-game",
+  "path": "/synthetic/library/game",
+  "launch_options": "PROTON_USE_WINED3D=0 %command%",
+  "environment": ["STEAM_COMPAT_CONFIG=wined3d"]
+}

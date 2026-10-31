@@ -8,13 +8,19 @@ names, account IDs or command lines are reproduced here.
 
 | Area | Current state |
 | --- | --- |
-| CLI | Help and version, both binary names; usage-error behavior |
-| Core | Stable project identity and interface-independent library boundary |
-| Quality | Formatting, Clippy, CLI integration tests, unprivileged smoke check, cargo-deny configuration and CI |
+| CLI | Register named manual profiles, list, check text/JSON, schema, help/version; both binary names |
+| Core | Typed facts, conservative version comparison, bounded launch parsing, deterministic rule evaluation and redaction |
+| Quality | Formatting, Clippy, rule/parser/CLI tests, JSON Schema validation, text/JSON goldens, unprivileged smoke check, cargo-deny and CI |
 | Launcher adapters | None implemented |
-| Rule engine / game analysis | None implemented |
+| Rule engine / game analysis | Three source-pinned draft settings; hypothetical reviewed rules tested; real recommendations pending human review |
 | PE parser / process guard | Temporary technical probes only; no production integration |
-| Reports / snapshots | Not implemented |
+| Reports / snapshots | Versioned text/JSON report chain implemented; snapshot/history storage remains Phase 4 |
+
+Manual assertions are recorded as such; they are not detected facts. The registration
+path is not inspected. See [Phase 1 contracts](phase1.md) for exact supported fields,
+grammar, limits, schema and exit codes. The core currently models only the component
+families and feature facts needed by the initial catalog; system-profile collection,
+launcher identity/build detection and additional version grammars remain later work.
 
 ## Observed environment
 

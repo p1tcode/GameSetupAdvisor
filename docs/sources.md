@@ -17,6 +17,16 @@ references; do not import third-party prose or implementation code into the cata
 | S009 | [proc_pid_status(5)](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html), man-pages 6.19 | `Uid:` ordering and capabilities; supports checking real UID and empty `CapEff` |
 | S010 | [inotify(7)](https://man7.org/linux/man-pages/man7/inotify.7.html), man-pages 6.19 | No originating PID, self-generated events, queue overflow and pseudo-filesystem limitations; unsuitable as sole start detector |
 | S011 | [clap 4.6.7](https://docs.rs/clap/4.6.7/clap/) | MIT OR Apache-2.0; production CLI dependency locked in Cargo.lock; help/version behavior tested |
+| S012 | [schemars 1.2.3](https://docs.rs/schemars/1.2.3/schemars/) and [serde 1.0.229](https://docs.rs/serde/1.0.229/serde/) | Typed serialization and draft-2020-12 schema generation; checked-in schema/golden contract tests |
+| S013 | [jsonschema 0.60.2](https://docs.rs/jsonschema/0.60.2/jsonschema/) | Development-only schema validation; default features disabled, including external reference retrieval |
+| S014 | [rustix 1.1.6](https://docs.rs/rustix/1.1.6/rustix/fs/index.html) and downloaded crate source | Safe `openat`/`mkdirat`/`unlinkat` and directory iteration; application-owned storage only |
+
+Phase 1 rechecked S001's documented override behavior, S002's component-directory
+selection condition and environment mapping, and S003's offset range/default and
+integration/frame-generation limitations. This remains agent research, not human
+approval. Production rules still have no review record. The corresponding
+metadata is bundled in `data/settings/catalog.toml`; original facts and references
+are used without copying third-party implementation code.
 
 Faugus and runner sources are read to understand behavior and formats, not copied
 or translated into this MIT project. Synthetic fixtures contain invented values.

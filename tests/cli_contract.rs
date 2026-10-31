@@ -1,4 +1,11 @@
-use std::process::Command;
+use serde_json::Value;
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    process::{Command, Output},
+};
+use tempfile::TempDir;
+mod support;
 
 const BINARIES: [&str; 2] = [
     env!("CARGO_BIN_EXE_gamesetupadvisor"),
@@ -24,14 +31,246 @@ fn both_entry_points_identify_the_same_project_and_license() {
 }
 
 #[test]
-fn unimplemented_analysis_is_a_usage_error_not_a_successful_report() {
+fn missing_registration_is_a_usage_error_not_a_successful_report() {
     for binary in BINARIES {
-        let output = Command::new(binary)
-            .args(["check", "synthetic-game", "--json"])
-            .output()
-            .unwrap();
+        let sandbox = TempDir::new().unwrap();
+        let output = run(binary, &sandbox, &["check", "synthetic-game", "--json"]);
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
         assert!(!output.stderr.is_empty());
     }
+}
+
+fn run(binary: &str, sandbox: &TempDir, args: &[&str]) -> Output {
+    Command::new(binary)
+        .args(args)
+        .env_clear()
+        .env("HOME", sandbox.path().join("home"))
+        .env("XDG_CONFIG_HOME", sandbox.path().join("config"))
+        .env("PATH", "")
+        .current_dir(sandbox.path())
+        .output()
+        .unwrap()
+}
+
+fn register(binary: &str, sandbox: &TempDir) {
+    let input = support::input();
+    let mut args = vec![
+        "register",
+        &input.id,
+        "--path",
+        &input.path,
+        "--launch-options",
+        &input.launch_options,
+    ];
+    for value in &input.environment {
+        args.extend(["--env", value]);
+    }
+    let output = run(binary, sandbox, &args);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn registration_path(sandbox: &TempDir) -> std::path::PathBuf {
+    sandbox
+        .path()
+        .join("config/gamesetupadvisor/registrations/synthetic-game.default.json")
+}
+
+#[test]
+fn both_commands_complete_the_registration_to_report_chain() {
+    for binary in BINARIES {
+        let sandbox = TempDir::new().unwrap();
+        register(binary, &sandbox);
+        let path = registration_path(&sandbox);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        let before = fs::read(&path).unwrap();
+        let list = run(binary, &sandbox, &["list", "--json"]);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&list.stdout).unwrap(),
+            serde_json::json!([{"game_id":"synthetic-game", "profile_id":"default"}])
+        );
+        let json = run(binary, &sandbox, &["check", "synthetic-game", "--json"]);
+        assert_eq!(json.status.code(), Some(3));
+        assert!(json.stderr.is_empty());
+        assert_eq!(
+            json.stdout,
+            gamesetupadvisor::reports::json(&support::report())
+                .unwrap()
+                .as_bytes()
+        );
+        assert_eq!(
+            json.stdout,
+            run(binary, &sandbox, &["check", "synthetic-game", "--json"]).stdout
+        );
+        let text = run(binary, &sandbox, &["check", "synthetic-game"]);
+        assert_eq!(text.status.code(), Some(3));
+        assert_eq!(
+            text.stdout,
+            gamesetupadvisor::reports::text(&support::report()).as_bytes()
+        );
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+}
+
+#[test]
+fn commands_do_not_inspect_or_modify_target_and_do_not_execute_shell() {
+    let sandbox = TempDir::new().unwrap();
+    let game = sandbox.path().join("game");
+    fs::create_dir(&game).unwrap();
+    fs::write(game.join("sentinel"), b"do not change").unwrap();
+    fs::set_permissions(&game, fs::Permissions::from_mode(0o000)).unwrap();
+    let output = run(
+        BINARIES[0],
+        &sandbox,
+        &[
+            "register",
+            "private",
+            "--path",
+            game.to_str().unwrap(),
+            "--env",
+            "API_TOKEN=invented-sensitive-token",
+            "--launch-options",
+            "$(touch EXECUTED) %command%",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    let report = run(BINARIES[0], &sandbox, &["check", "private", "--json"]);
+    assert_eq!(report.status.code(), Some(3));
+    let public = String::from_utf8(report.stdout).unwrap();
+    for secret in [
+        "invented-sensitive-token",
+        "API_TOKEN",
+        game.to_str().unwrap(),
+        "EXECUTED",
+    ] {
+        assert!(!public.contains(secret));
+    }
+    let stored = fs::read_to_string(
+        sandbox
+            .path()
+            .join("config/gamesetupadvisor/registrations/private.default.json"),
+    )
+    .unwrap();
+    assert!(!stored.contains("invented-sensitive-token"));
+    assert!(!stored.contains("EXECUTED"));
+    assert!(!sandbox.path().join("EXECUTED").exists());
+    fs::set_permissions(&game, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(fs::read(game.join("sentinel")).unwrap(), b"do not change");
+    assert_eq!(fs::read_dir(&game).unwrap().count(), 1);
+}
+
+#[test]
+fn registrations_are_create_only_and_reject_corruption_future_schemas_and_symlinks() {
+    let sandbox = TempDir::new().unwrap();
+    register(BINARIES[0], &sandbox);
+    let path = registration_path(&sandbox);
+    let original = fs::read(&path).unwrap();
+    let duplicate = run(
+        BINARIES[0],
+        &sandbox,
+        &["register", "synthetic-game", "--path", "/other"],
+    );
+    assert_eq!(duplicate.status.code(), Some(2));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    let mut data: Value = serde_json::from_slice(&original).unwrap();
+    data["schema_version"] = "v999".into();
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    let result = run(
+        BINARIES[0],
+        &sandbox,
+        &["check", "synthetic-game", "--json"],
+    );
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("unsupported schema"));
+    fs::write(&path, b"{\"private-token\": corrupt}").unwrap();
+    let result = run(
+        BINARIES[0],
+        &sandbox,
+        &["check", "synthetic-game", "--json"],
+    );
+    assert_eq!(result.status.code(), Some(2));
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("private-token"));
+    fs::remove_file(&path).unwrap();
+    let target = sandbox.path().join("outside.json");
+    fs::write(&target, original).unwrap();
+    symlink(&target, &path).unwrap();
+    assert_eq!(
+        run(BINARIES[0], &sandbox, &["check", "synthetic-game"])
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn symlinked_app_directories_do_not_redirect_writes() {
+    let sandbox = TempDir::new().unwrap();
+    fs::create_dir(sandbox.path().join("config")).unwrap();
+    let outside = sandbox.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    symlink(&outside, sandbox.path().join("config/gamesetupadvisor")).unwrap();
+    let result = run(
+        BINARIES[0],
+        &sandbox,
+        &["register", "test", "--path", "/synthetic/game"],
+    );
+    assert_eq!(result.status.code(), Some(2));
+    assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
+}
+
+#[test]
+fn multiple_profiles_keep_separate_inputs_and_deterministic_listing() {
+    let sandbox = TempDir::new().unwrap();
+    register(BINARIES[0], &sandbox);
+    let result = run(
+        BINARIES[0],
+        &sandbox,
+        &[
+            "register",
+            "synthetic-game",
+            "--profile",
+            "alternate",
+            "--path",
+            "/synthetic/library/game",
+            "--env",
+            "PROTON_USE_WINED3D=1",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(0));
+    let list = run(BINARIES[1], &sandbox, &["list", "--json"]);
+    let ids: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(ids[0]["profile_id"], "alternate");
+    assert_eq!(ids[1]["profile_id"], "default");
+    let alternate = run(
+        BINARIES[1],
+        &sandbox,
+        &[
+            "check",
+            "synthetic-game",
+            "--profile",
+            "alternate",
+            "--json",
+        ],
+    );
+    assert_eq!(alternate.status.code(), Some(3));
+    let report: Value = serde_json::from_slice(&alternate.stdout).unwrap();
+    assert_eq!(report["profile_id"], "alternate");
+    assert_eq!(report["settings"][0]["configured"]["value"]["value"], true);
 }

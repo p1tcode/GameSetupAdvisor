@@ -1,0 +1,393 @@
+//! Versioned, language-neutral facts and reports. No host collection occurs here.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+macro_rules! vocabulary {
+    ($name:ident { $($variant:ident),+ $(,)? }) => {
+        #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name { $($variant),+ }
+    };
+}
+
+vocabulary!(SchemaVersion { V1 });
+vocabulary!(Tool { Gamesetupadvisor });
+vocabulary!(AnalysisStatus {
+    Completed,
+    Partial,
+    Blocked,
+    Aborted,
+    Failed
+});
+vocabulary!(Origin {
+    Manual,
+    Environment,
+    LaunchOptions,
+    CompatConfig,
+    Unavailable
+});
+vocabulary!(FactKind {
+    Included,
+    Configured,
+    HistoricallyObserved
+});
+vocabulary!(GraphicsApi {
+    D3d11,
+    D3d12,
+    Vulkan
+});
+vocabulary!(GpuVendor {
+    Nvidia,
+    Amd,
+    Intel,
+    Other
+});
+vocabulary!(FrameGeneration {
+    Disabled,
+    Dlss,
+    Fsr,
+    External
+});
+vocabulary!(ComponentFamily {
+    ValveProton,
+    CachyosProton,
+    Vkd3dLowLatency,
+    Unknown
+});
+vocabulary!(Diagnostic {
+    UnsupportedLaunchSyntax,
+    InputTooLarge,
+    OmittedEnvironment,
+    InvalidValue
+});
+vocabulary!(SettingId {
+    ProtonUseWined3d,
+    ProtonVkd3dLowLatency,
+    Vkd3dLowLatencyOffset
+});
+vocabulary!(Assessment {
+    Suitable,
+    PossibleConflict,
+    NotRelevant,
+    Unclear
+});
+vocabulary!(Availability {
+    Available,
+    Unavailable,
+    Unknown
+});
+vocabulary!(ReviewStatus {
+    Draft,
+    SourceVerified
+});
+vocabulary!(EvidenceStrength { A, B, C, D });
+vocabulary!(Reason {
+    RuleUnreviewed,
+    VersionUnknown,
+    LaunchUnclear,
+    ApiUnknown,
+    ApiNotApplicable,
+    ComponentUnknown,
+    ComponentAbsent,
+    FrameGenerationUnknown,
+    VariantScopeUnknown,
+    IntegrationUnknown,
+    IntegrationAbsent,
+    DocumentedFrameGenerationLimitation,
+    SelectionOnly,
+    OffsetRange,
+    DefaultUnknown,
+    ConfiguredValueUnknown,
+    OffsetTuning,
+    HardwareUnknown,
+    HardwareUnsupported,
+});
+vocabulary!(Recommendation {
+    InsufficientBasis,
+    KeepConfigured,
+    KeepDefault,
+    ReviewManualDisable
+});
+vocabulary!(RunningPolicy { Block });
+vocabulary!(AnalysisLevel { StoredFacts });
+vocabulary!(CoverageState {
+    Supplied,
+    NotCollected
+});
+vocabulary!(CoverageArea {
+    ManualInput,
+    GameFiles,
+    LauncherFiles,
+    System,
+    RuntimeLogs
+});
+vocabulary!(Requirement {
+    PinnedRunner,
+    PinnedComponent,
+    GraphicsApi,
+    ComponentPresence,
+    GameIntegration,
+    FrameGenerationVariant,
+    GpuVendor
+});
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ValueDomain {
+    Boolean,
+    Integer {
+        minimum: i32,
+        maximum: i32,
+        unit: String,
+    },
+}
+
+#[derive(
+    Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord,
+)]
+pub enum EnvironmentKey {
+    #[serde(rename = "PROTON_USE_WINED3D")]
+    UseWined3d,
+    #[serde(rename = "PROTON_VKD3D_LOWLATENCY")]
+    Vkd3dLowLatency,
+    #[serde(rename = "VKD3D_LOW_LATENCY_OFFSET")]
+    LowLatencyOffset,
+    #[serde(rename = "STEAM_COMPAT_CONFIG")]
+    CompatConfig,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum SettingValue {
+    Boolean(bool),
+    Integer(i32),
+    CompatFlags(BTreeSet<CompatFlag>),
+    Unknown,
+}
+
+vocabulary!(CompatFlag {
+    Wined3d,
+    Vkd3dLowLatency
+});
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Fact<T> {
+    pub value: Option<T>,
+    pub origin: Origin,
+    pub kind: FactKind,
+}
+
+impl<T> Fact<T> {
+    pub fn manual(value: Option<T>, kind: FactKind) -> Self {
+        Self {
+            origin: if value.is_some() {
+                Origin::Manual
+            } else {
+                Origin::Unavailable
+            },
+            value,
+            kind,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentIdentity {
+    pub family: ComponentFamily,
+    // Version labels are retained privately in VersionLabel, redacted when unrecognized.
+    pub version: crate::versions::VersionLabel,
+    pub revision: Option<crate::versions::Revision>,
+    pub origin: Origin,
+}
+
+impl Default for ComponentIdentity {
+    fn default() -> Self {
+        Self {
+            family: ComponentFamily::Unknown,
+            version: Default::default(),
+            revision: None,
+            origin: Origin::Unavailable,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FeatureProfile {
+    pub graphics_api: Fact<GraphicsApi>,
+    pub frame_generation: Fact<FrameGeneration>,
+    pub low_latency_component: Fact<bool>,
+    pub low_latency_integration: Fact<bool>,
+    pub observed_low_latency: Fact<bool>,
+}
+
+impl Default for FeatureProfile {
+    fn default() -> Self {
+        Self {
+            graphics_api: Fact::manual(None, FactKind::Configured),
+            frame_generation: Fact::manual(None, FactKind::Configured),
+            low_latency_component: Fact::manual(None, FactKind::Included),
+            low_latency_integration: Fact::manual(None, FactKind::Included),
+            observed_low_latency: Fact::manual(None, FactKind::HistoricallyObserved),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchProfile {
+    pub environment: BTreeMap<EnvironmentKey, Fact<SettingValue>>,
+    pub diagnostics: BTreeSet<Diagnostic>,
+    pub runner: ComponentIdentity,
+    pub vkd3d: ComponentIdentity,
+    pub features: FeatureProfile,
+    pub system: SystemProfile,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SystemProfile {
+    pub gpu_vendor: Fact<GpuVendor>,
+}
+
+impl Default for SystemProfile {
+    fn default() -> Self {
+        Self {
+            gpu_vendor: Fact::manual(None, FactKind::Included),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(try_from = "String", into = "String")]
+#[schemars(with = "String", extend("minLength" = 1, "maxLength" = 64, "pattern" = "^[a-z0-9][a-z0-9_-]*$"))]
+pub struct GameId(String);
+
+impl TryFrom<String> for GameId {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.is_empty()
+            || value.len() > 64
+            || !value.as_bytes()[0].is_ascii_alphanumeric()
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        {
+            return Err(
+                "game ID must be 1-64 lowercase letters/digits, '-' or '_', starting with a letter/digit",
+            );
+        }
+        Ok(Self(value))
+    }
+}
+
+impl From<GameId> for String {
+    fn from(value: GameId) -> Self {
+        value.0
+    }
+}
+
+impl std::fmt::Display for GameId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Registration {
+    pub id: GameId,
+    pub profile_id: GameId,
+    pub installation: crate::privacy::PrivatePath,
+    pub profile: LaunchProfile,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RegistrationKey {
+    pub game_id: GameId,
+    pub profile_id: GameId,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub id: String,
+    pub url: String,
+    pub revision: String,
+    pub location: String,
+    pub checked: String,
+    pub strength: EvidenceStrength,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Review {
+    pub reviewer: String,
+    pub date: String,
+    pub source_revisions: BTreeMap<String, crate::versions::Revision>,
+    pub frame_generation_variants: Vec<FrameGeneration>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SettingReport {
+    pub setting: SettingId,
+    pub valid_values: ValueDomain,
+    pub prerequisites: Vec<Requirement>,
+    pub rule_id: String,
+    pub rule_version: u32,
+    pub review_status: ReviewStatus,
+    pub review: Option<Review>,
+    pub availability: Availability,
+    pub configured: Fact<SettingValue>,
+    pub documented_default: Option<SettingValue>,
+    pub assessment: Assessment,
+    pub reasons: Vec<Reason>,
+    pub recommendation: Recommendation,
+    pub sources: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Coverage {
+    pub area: CoverageArea,
+    pub state: CoverageState,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    pub analysis_level: AnalysisLevel,
+    pub level1_while_running: RunningPolicy,
+    pub redacted: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("$id" = "https://p1tcode.github.io/GameSetupAdvisor/schemas/report-v1.json"))]
+pub struct Report {
+    pub schema_version: SchemaVersion,
+    pub tool: Tool,
+    pub tool_version: String,
+    pub knowledge_version: String,
+    pub knowledge_sha256: String,
+    pub status: AnalysisStatus,
+    pub game_id: GameId,
+    pub profile_id: GameId,
+    pub installation: crate::privacy::PrivatePath,
+    pub policy: Policy,
+    pub facts: LaunchProfile,
+    pub coverage: Vec<Coverage>,
+    pub settings: Vec<SettingReport>,
+    pub sources: Vec<Source>,
+}

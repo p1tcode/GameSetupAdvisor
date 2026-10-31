@@ -98,8 +98,9 @@ For one command that validates and then launches the CLI:
 
 The runner accepts CLI arguments directly (or after an optional `--`), defaults to
 `--help`, and stops before launch if validation fails. It resolves the project
-directory from its own location. The current application exposes help/version;
-future application subcommands can be passed through the same runner.
+directory from its own location. For example, `./scripts/dev.sh check demo --json`
+validates and assesses a registered game. The runner forwards exit code 3 for a
+partial report; this is expected while the catalog's rules are draft.
 
 To run validation on its own:
 

@@ -1,8 +1,9 @@
 # Initial catalog and version model
 
-Status: Phase 0 engineering selection. These are planned entries, not implemented
-checks. All initial rules remain **draft** until their evidence and applicability
-receive the human review required by PLAN.md §6.
+Status: Phase 1 catalog and candidate rule functions implemented. All initial rules
+remain **draft** until their evidence and applicability receive the human review
+required by PLAN.md §6. Metadata is in `data/settings/catalog.toml`; production
+reports withhold recommendations and reviewed defaults. See `phase1.md` for coverage.
 
 ## Phase 1 starting scope
 

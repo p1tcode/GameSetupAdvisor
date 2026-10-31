@@ -37,7 +37,7 @@ below record implementation choices made within that scope.
   SQLite snapshot consistency, and system-profile collection methods.
 - Before publication: repeat the name collision check and resolve SSH access.
 
-The project has not been pushed or published by this setup step.
+The Phase 0 setup step did not push or publish the project.
 
 ## 2026-10-31 — Rust development tooling
 
@@ -60,3 +60,35 @@ The project has not been pushed or published by this setup step.
 - Added `scripts/dev.sh` to run full validation and then launch the CLI, defaulting
   to help and forwarding supplied arguments. Invocation from outside the project
   passed all validation checks and displayed CLI help successfully.
+
+## 2026-10-31 — Phase 1 manual-input core
+
+- Phase 0 was committed as `c16498c`. At the user's request, Git commits use the
+  chosen repository-local author identity, with a clear commit per engineering phase.
+- Add `register`, `list`, `check` and `schema` to both command names. Named profiles
+  are create-only records in the XDG configuration area. Runtime writes are limited
+  to these explicit registrations; checks render to stdout.
+- Keep assessment pure and restricted to supplied/stored facts (analysis level 0).
+  No game path lookup or host collector is connected before the Phase 2 guard.
+- Use serde and schemars for typed JSON/schema, TOML for compiled-in catalog
+  metadata, and SHA-256 for its content identity. Schema validation is a development
+  dependency with external HTTP/file resolution disabled. Rustix provides safe
+  descriptor-relative storage operations while the crate continues to forbid unsafe code.
+- Preserve separate included/configured/historical facts and explicit unknowns.
+  Candidate rules require pinned revisions, scoped variants and prerequisites;
+  production metadata remains draft. Hypothetical reviews in tests are not human
+  approval. Review records bind each source ID to its exact revision.
+- A dedicated private path type redacts Debug/serialization. Only the local
+  registration envelope retains the path supplied by the user. Raw launch commands,
+  unknown environment fields and unrecognized version labels are discarded on
+  persistence/export. Detailed grammar, limits and compatibility are in `phase1.md`.
+- Use JSON Schema `v1`, deterministic text/JSON golden outputs and documented
+  status exits: 0 completed, 1 internal/output error, 2 usage/registration error,
+  3 partial, 4 blocked and 5 aborted. The latter two await Phase 2.
+- The next host-collection boundary is specified in `phase1.md`; implement it with
+  its first guarded collector instead of adding an unused generic command runner.
+- Phase 1's engineering slice passed the complete shared validation gate: 24 tests,
+  strict Clippy, schema/golden checks, documentation, unprivileged CLI smoke checks
+  and dependency checks with no warnings. `scripts/dev.sh` passed from outside the
+  repository and launched the new CLI help. Human source review remains outstanding
+  before the plan's real-recommendation milestone.

@@ -3,9 +3,12 @@
 Read-only, per-game setup advice for Linux®: compare a game's launcher, runner,
 components and settings with sourced rules, then recommend manual changes.
 
-**Development status:** Phase 0 foundation. The current binaries provide help and
-version information. The analysis engine, adapters and process guard are planned
-in [PLAN.md](PLAN.md); this is not yet a usable game diagnostic release.
+**Development status:** Phase 1 manual-input core. Register games and named launch
+profiles, evaluate supplied settings, and export text or versioned JSON reports.
+The initial catalog remains **draft** pending human source/applicability review,
+so reports explain the available evidence but do not recommend changes yet.
+Game-file inspection, process guarding and launcher adapters are later phases
+in [PLAN.md](PLAN.md).
 
 ## Build and run
 
@@ -33,6 +36,32 @@ cargo run --locked --bin gsadvisor -- --help
 `gamesetupadvisor` and `gsadvisor` are two binary entry points for the same CLI.
 Neither command requires root. Dependency downloads happen during development;
 the application is offline by default.
+
+## Try a local assessment
+
+The path is recorded as supplied; Phase 1 does not open or inspect it:
+
+```sh
+./scripts/dev.sh register demo --path /path/to/game \
+  --launch-options 'PROTON_USE_WINED3D=0 %command%'
+./scripts/dev.sh list
+./scripts/dev.sh check demo
+./scripts/dev.sh check demo --json
+```
+
+After building, use `./target/debug/gsadvisor` for the same commands without
+rerunning development validation. `register --help` lists the optional component,
+API and frame-generation declarations. Use `--profile another-name` on `register`
+and `check` for another launch profile; an existing registration is never overwritten.
+
+**Exit code 3 means a partial report**, as expected while rules are draft or
+evidence is unknown. JSON reports still go to stdout. Local registrations retain
+the supplied path privately under `$XDG_CONFIG_HOME/gamesetupadvisor/registrations/`
+(default `~/.config/gamesetupadvisor/registrations/`); reports replace it with `$GAME`.
+Raw launch commands and unrecognized environment fields are discarded.
+
+See [Phase 1 contracts and usage](docs/phase1.md) and the
+[report schema](schemas/report-v1.json).
 
 ## Development checks
 
@@ -86,6 +115,7 @@ There is no anti-cheat guarantee or promised performance increase.
 - [Initial catalog and version model](docs/catalog.md)
 - [Contribution conventions](CONTRIBUTING.md)
 - [Development tooling](docs/development.md)
+- [Phase 1 contracts and usage](docs/phase1.md)
 
 ## License and affiliation
 

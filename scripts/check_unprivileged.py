@@ -2,6 +2,7 @@
 """Smoke-test every currently available CLI operation without elevation."""
 
 import os
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -38,7 +39,11 @@ def main():
         })
         before = sorted(path.relative_to(sandbox) for path in sandbox.rglob("*"))
         for binary in ("gamesetupadvisor", "gsadvisor"):
-            for arguments, expected in ((["--help"], 0), (["--version"], 0), (["-V"], 0), ([], 2)):
+            for arguments, expected in (
+                (["--help"], 0), (["--version"], 0), (["-V"], 0), ([], 2),
+                (["list", "--json"], 0), (["schema"], 0),
+                (["check", "missing", "--json"], 2),
+            ):
                 result = subprocess.run(
                     [str(target / "debug" / binary), *arguments],
                     cwd=sandbox, env=environment, capture_output=True, timeout=10,
@@ -50,6 +55,36 @@ def main():
         after = sorted(path.relative_to(sandbox) for path in sandbox.rglob("*"))
         if before != after:
             raise SystemExit("CLI smoke run wrote files or attempted elevation.")
+        for binary in ("gamesetupadvisor", "gsadvisor"):
+            executable = str(target / "debug" / binary)
+            result = subprocess.run(
+                [executable, "register", binary, "--path", "/synthetic/unread/game",
+                 "--env", "API_TOKEN=synthetic-secret", "--env", "PROTON_USE_WINED3D=0"],
+                cwd=sandbox, env=environment, capture_output=True, timeout=10,
+            )
+            if result.returncode != 0:
+                raise SystemExit(f"Unprivileged registration failed for {binary}")
+            registration = sandbox / "config/gamesetupadvisor/registrations" / f"{binary}.default.json"
+            original = registration.read_bytes()
+            if b"synthetic-secret" in original or registration.stat().st_mode & 0o777 != 0o600:
+                raise SystemExit("Registration privacy check failed.")
+            for format_args in ([], ["--json"]):
+                result = subprocess.run(
+                    [executable, "check", binary, *format_args],
+                    cwd=sandbox, env=environment, capture_output=True, timeout=10,
+                )
+                if result.returncode != 3 or result.stderr:
+                    raise SystemExit(f"Expected a partial draft-rule report for {binary}")
+                if b"synthetic-secret" in result.stdout or b"/synthetic/unread/game" in result.stdout:
+                    raise SystemExit("Report redaction failed.")
+                if format_args and json.loads(result.stdout)["status"] != "partial":
+                    raise SystemExit("Incorrect JSON analysis status.")
+            if registration.read_bytes() != original:
+                raise SystemExit("Read-only assessment changed its registration.")
+        for path in sandbox.rglob("*"):
+            relative = path.relative_to(sandbox)
+            if relative not in before and relative.parts[0] != "config":
+                raise SystemExit("Registration wrote outside its XDG configuration area.")
     print("Unprivileged CLI smoke checks passed (UID != 0, CapEff = 0).")
 
 

@@ -4,6 +4,14 @@ Date: 2026-10-31
 
 Status: Phase 0 foundation implemented on 2026-10-31: Git tracks the existing remote history, the MIT license is preserved, the Rust library and both CLI entry points build, quality checks pass locally, CI is configured, and decision/source/coverage documents and technical probe notes exist in `docs/`. The CLI currently provides help/version only; game analysis is not implemented. Human rule review and the explicitly recorded probe follow-ups remain outstanding. See [the decision log](docs/decisions.md), [probe findings](docs/probes.md) and [current coverage](docs/coverage.md). `[CHANGED]` Revised 2026-10-31 after a critical review (see "Improvements and changes"). `[CHANGED r2]` Revised again on 2026-10-31 to record Per's decisions (level-1 blocking, privileges, language, license and project name). `[CLARIFIED r2]` The project, formerly called "Linux Game Support" (working title and folder name), is now named GameSetupAdvisor (§13). Earlier inventory statements below describe the review-time state; `docs/coverage.md` records the latest verified state.
 
+Phase 1 update (2026-10-31): the manual-input vertical core is implemented:
+named game/profile registration, limited launch parsing, typed facts and unknowns,
+version-scoped candidate rules, a built-in TOML catalog, redacted text/JSON reports,
+JSON Schema, deterministic golden tests and private XDG registration storage.
+All production rules remain draft; the source-verified recommendation deliverable
+is still gated on human review. This update supersedes the help/version-only
+status above. Exact implemented scope and contracts are in [docs/phase1.md](docs/phase1.md).
+
 ## Improvements and changes (revision 2026-10-31)
 
 The review compared the plan with the actual contents of the repository and with the tools installed on the development machine (only package versions, file names and key names in one configuration file were read; no values were copied). No agreed constraint in §2 has been removed or weakened. Additions and changes are marked inline:
@@ -360,6 +368,10 @@ The user shall be able to mark a snapshot as "setup that worked well". This is t
 Deliverable: The repository builds and runs the quality gate; the §13 choices that block Phase 1 are decided and documented.
 
 ### Phase 1 – Vertical core
+
+Engineering status: implemented (2026-10-31). Source/applicability approval is
+pending; hypothetical reviewed rules are tested without enabling recommendations
+in the production catalog. Phase 2 collection remains disconnected.
 
 - Create the Cargo project, typed models and a versioned report format. `[CHANGED]` Project setup moves to Phase 0; what remains here are the models and the format.
 - Build the settings catalog and a pure rule engine with a small set of verified rules.

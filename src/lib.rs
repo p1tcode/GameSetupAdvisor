@@ -1,6 +1,13 @@
-//! Shared identity for GameSetupAdvisor's interface-independent core.
-//!
-//! Collection, assessment and reporting are introduced in later phases.
+//! Deterministic assessment of explicitly supplied, privacy-filtered game facts.
+
+pub mod catalog;
+pub mod launch;
+pub mod model;
+pub mod privacy;
+pub mod reports;
+pub mod rules;
+pub mod storage;
+pub mod versions;
 
 /// Stable identifier for serialized data and application-owned directories.
 pub const TOOL_ID: &str = "gamesetupadvisor";

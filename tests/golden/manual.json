@@ -1,0 +1,240 @@
+{
+  "schema_version": "v1",
+  "tool": "gamesetupadvisor",
+  "tool_version": "0.1.0-dev",
+  "knowledge_version": "0.1.0",
+  "knowledge_sha256": "f24ab0872934d25a35fbcc53237b6a76952e02be19efc8e6a9893e836edc1b6a",
+  "status": "partial",
+  "game_id": "synthetic-game",
+  "profile_id": "default",
+  "installation": "$GAME",
+  "policy": {
+    "analysis_level": "stored_facts",
+    "level1_while_running": "block",
+    "redacted": true
+  },
+  "facts": {
+    "environment": {
+      "PROTON_USE_WINED3D": {
+        "value": {
+          "kind": "boolean",
+          "value": false
+        },
+        "origin": "launch_options",
+        "kind": "configured"
+      },
+      "STEAM_COMPAT_CONFIG": {
+        "value": {
+          "kind": "compat_flags",
+          "value": [
+            "wined3d"
+          ]
+        },
+        "origin": "environment",
+        "kind": "configured"
+      }
+    },
+    "diagnostics": [],
+    "runner": {
+      "family": "unknown",
+      "version": "unknown",
+      "revision": null,
+      "origin": "manual"
+    },
+    "vkd3d": {
+      "family": "unknown",
+      "version": "unknown",
+      "revision": null,
+      "origin": "unavailable"
+    },
+    "features": {
+      "graphics_api": {
+        "value": null,
+        "origin": "unavailable",
+        "kind": "configured"
+      },
+      "frame_generation": {
+        "value": null,
+        "origin": "unavailable",
+        "kind": "configured"
+      },
+      "low_latency_component": {
+        "value": null,
+        "origin": "unavailable",
+        "kind": "included"
+      },
+      "low_latency_integration": {
+        "value": null,
+        "origin": "unavailable",
+        "kind": "included"
+      },
+      "observed_low_latency": {
+        "value": null,
+        "origin": "unavailable",
+        "kind": "historically_observed"
+      }
+    },
+    "system": {
+      "gpu_vendor": {
+        "value": null,
+        "origin": "unavailable",
+        "kind": "included"
+      }
+    }
+  },
+  "coverage": [
+    {
+      "area": "manual_input",
+      "state": "supplied"
+    },
+    {
+      "area": "game_files",
+      "state": "not_collected"
+    },
+    {
+      "area": "launcher_files",
+      "state": "not_collected"
+    },
+    {
+      "area": "system",
+      "state": "not_collected"
+    },
+    {
+      "area": "runtime_logs",
+      "state": "not_collected"
+    }
+  ],
+  "settings": [
+    {
+      "setting": "proton_use_wined3d",
+      "valid_values": {
+        "kind": "boolean"
+      },
+      "prerequisites": [
+        "pinned_runner",
+        "graphics_api"
+      ],
+      "rule_id": "proton.use_wined3d",
+      "rule_version": 1,
+      "review_status": "draft",
+      "review": null,
+      "availability": "unknown",
+      "configured": {
+        "value": {
+          "kind": "boolean",
+          "value": false
+        },
+        "origin": "launch_options",
+        "kind": "configured"
+      },
+      "documented_default": null,
+      "assessment": "unclear",
+      "reasons": [
+        "rule_unreviewed"
+      ],
+      "recommendation": "insufficient_basis",
+      "sources": [
+        "S001"
+      ]
+    },
+    {
+      "setting": "proton_vkd3d_low_latency",
+      "valid_values": {
+        "kind": "boolean"
+      },
+      "prerequisites": [
+        "pinned_runner",
+        "pinned_component",
+        "graphics_api",
+        "component_presence",
+        "game_integration",
+        "frame_generation_variant",
+        "gpu_vendor"
+      ],
+      "rule_id": "proton.vkd3d_low_latency",
+      "rule_version": 1,
+      "review_status": "draft",
+      "review": null,
+      "availability": "unknown",
+      "configured": {
+        "value": null,
+        "origin": "unavailable",
+        "kind": "configured"
+      },
+      "documented_default": null,
+      "assessment": "unclear",
+      "reasons": [
+        "rule_unreviewed"
+      ],
+      "recommendation": "insufficient_basis",
+      "sources": [
+        "S002",
+        "S003"
+      ]
+    },
+    {
+      "setting": "vkd3d_low_latency_offset",
+      "valid_values": {
+        "kind": "integer",
+        "minimum": 0,
+        "maximum": 500,
+        "unit": "microseconds"
+      },
+      "prerequisites": [
+        "pinned_runner",
+        "pinned_component",
+        "graphics_api",
+        "component_presence",
+        "game_integration",
+        "frame_generation_variant",
+        "gpu_vendor"
+      ],
+      "rule_id": "vkd3d.low_latency_offset",
+      "rule_version": 1,
+      "review_status": "draft",
+      "review": null,
+      "availability": "unknown",
+      "configured": {
+        "value": null,
+        "origin": "unavailable",
+        "kind": "configured"
+      },
+      "documented_default": null,
+      "assessment": "unclear",
+      "reasons": [
+        "rule_unreviewed"
+      ],
+      "recommendation": "insufficient_basis",
+      "sources": [
+        "S002",
+        "S003"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "id": "S001",
+      "url": "https://github.com/ValveSoftware/Proton/blob/bc896217ffcd67f892f952b010f898fe7bd0f0a1/README.md",
+      "revision": "bc896217ffcd67f892f952b010f898fe7bd0f0a1",
+      "location": "Runtime Config Options; lines 293-321",
+      "checked": "2026-10-31",
+      "strength": "a"
+    },
+    {
+      "id": "S002",
+      "url": "https://github.com/CachyOS/proton-cachyos/blob/26827b131c93a1ef9e29f27e0260f1051fccbff5/proton",
+      "revision": "26827b131c93a1ef9e29f27e0260f1051fccbff5",
+      "location": "lines 1214-1218 and 2036",
+      "checked": "2026-10-31",
+      "strength": "a"
+    },
+    {
+      "id": "S003",
+      "url": "https://github.com/netborg-afps/vkd3d-low-latency/blob/f4e0518cdd35fee0629e25367422bcbc17cbc122/README.md",
+      "revision": "f4e0518cdd35fee0629e25367422bcbc17cbc122",
+      "location": "Options; Reflex API Requirements; Status & Limitations",
+      "checked": "2026-10-31",
+      "strength": "a"
+    }
+  ]
+}

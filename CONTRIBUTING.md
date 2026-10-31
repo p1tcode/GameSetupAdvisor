@@ -24,3 +24,8 @@ Add dependencies when used, rather than preinstalling the whole planned stack.
 New collection behavior needs coverage, privacy and write-boundary verification.
 The initial crate forbids unsafe code; any later low-level guard requirement must
 be narrowly scoped and documented before that policy changes.
+
+Create a clear commit at each completed engineering phase. Keep the phase's
+implementation status and outstanding source-review gates explicit. Regenerate
+and review schemas/goldens with `cargo run --locked --example update_contracts`
+only when intentionally changing their contracts; tests must not update them.

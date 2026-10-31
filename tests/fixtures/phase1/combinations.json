@@ -1,0 +1,6 @@
+[
+  {"name":"known-combination","component_revision":"f4e0518cdd35fee0629e25367422bcbc17cbc122","frame_generation":"dlss","expected":"possible_conflict"},
+  {"name":"unknown-component","component_revision":null,"frame_generation":"dlss","expected":"unclear"},
+  {"name":"unknown-variant","component_revision":"f4e0518cdd35fee0629e25367422bcbc17cbc122","frame_generation":null,"expected":"unclear"},
+  {"name":"external-variant","component_revision":"f4e0518cdd35fee0629e25367422bcbc17cbc122","frame_generation":"external","expected":"unclear"}
+]

@@ -1,0 +1,55 @@
+GameSetupAdvisor — synthetic-game (profile default)
+Status: partial | analysis: stored facts | path: $GAME
+
+Basis: manually supplied facts; game, launcher and system files were not inspected.
+Included, configured and historical use are separate; runtime use is unknown.
+
+Runner: unknown | version: "unknown" | revision: unknown (manual)
+VKD3D component: unknown | version: "unknown" | revision: unknown (unavailable)
+Declared GPU vendor: unknown (not detected)
+Configured API: unknown | configured frame generation: unknown
+Included low-latency component: unknown | game integration: unknown
+
+proton.use_wined3d [draft]
+  Request the WineD3D renderer for supported Direct3D APIs.
+  Values: 0 (disabled), 1 (enabled)
+  Configured: 0 (launch_options)
+  Default: unknown / unspecified | availability: unknown
+  Assessment: unclear
+  Prerequisites: pinned_runner, graphics_api
+  Reason: Draft rule: human source/applicability review is pending.
+  Recommendation: Insufficient basis for a change.
+  Sources: S001 | rule version: 1
+
+proton.vkd3d_low_latency [draft]
+  Request the low-latency VKD3D component in the pinned CachyOS runner.
+  Values: 0 (disabled), 1 (enabled)
+  Configured: unknown / unspecified (unavailable)
+  Default: unknown / unspecified | availability: unknown
+  Assessment: unclear
+  Prerequisites: pinned_runner, pinned_component, graphics_api, component_presence, game_integration, frame_generation_variant, gpu_vendor
+  Reason: Draft rule: human source/applicability review is pending.
+  Recommendation: Insufficient basis for a change.
+  Sources: S002, S003 | rule version: 1
+
+vkd3d.low_latency_offset [draft]
+  Adjust the low-latency fork's frame-pacing offset in microseconds.
+  Values: 0..500 microseconds
+  Configured: unknown / unspecified (unavailable)
+  Default: unknown / unspecified | availability: unknown
+  Assessment: unclear
+  Prerequisites: pinned_runner, pinned_component, graphics_api, component_presence, game_integration, frame_generation_variant, gpu_vendor
+  Reason: Draft rule: human source/applicability review is pending.
+  Recommendation: Insufficient basis for a change.
+  Sources: S002, S003 | rule version: 1
+
+Sources (human review status is shown per rule):
+  S001 [a]: https://github.com/ValveSoftware/Proton/blob/bc896217ffcd67f892f952b010f898fe7bd0f0a1/README.md
+    Runtime Config Options; lines 293-321; checked 2026-10-31
+  S002 [a]: https://github.com/CachyOS/proton-cachyos/blob/26827b131c93a1ef9e29f27e0260f1051fccbff5/proton
+    lines 1214-1218 and 2036; checked 2026-10-31
+  S003 [a]: https://github.com/netborg-afps/vkd3d-low-latency/blob/f4e0518cdd35fee0629e25367422bcbc17cbc122/README.md
+    Options; Reflex API Requirements; Status & Limitations; checked 2026-10-31
+
+Knowledge: 0.1.0 | sha256: f24ab0872934d25a35fbcc53237b6a76952e02be19efc8e6a9893e836edc1b6a
+Schema: v1 | tool: 0.1.0-dev
