@@ -60,6 +60,11 @@ The tool selects relevant binaries automatically. Included components, configure
 declarations and actual use remain separate. A partial report (exit **3**) is
 expected with unknown facts or draft rules; blocked/aborted exits are **4/5**.
 
+Automatic assessments also identify exact DXVK-NVAPI 0.9.2/0.9.3 release artifacts
+offline and show 0.9.3 OMM/Reflex prerequisites with source-labelled NVAPI settings.
+Custom builds and effective runtime use can remain unknown. Automatic JSON uses
+[schema v2](schemas/automatic-v2.json); see the [release-reference contract](docs/catalog.md#offline-dxvk-nvapi-release-reference).
+
 An **integration instance** is one launcher installation type, such as native Steam
 or Flatpak Steam. Its policy is `auto` (discover if present), `enabled` (also report
 if missing), or `disabled` (skip that instance). Policies live privately in

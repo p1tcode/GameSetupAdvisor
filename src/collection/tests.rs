@@ -442,11 +442,49 @@ fn blocked_automatic_report_has_no_collected_evidence() {
     assert_eq!(report.status, AnalysisStatus::Blocked);
     assert!(report.observations.is_empty());
     assert!(report.binaries.is_empty());
+    assert!(report.nvapi.copies.is_empty());
+    assert!(report.nvapi.declarations.is_empty());
     assert!(report.facts.environment.is_empty());
-    jsonschema::validator_for(&serde_json::to_value(schema()).unwrap())
-        .unwrap()
-        .validate(&serde_json::to_value(report).unwrap())
-        .unwrap();
+    let validator = jsonschema::validator_for(&serde_json::to_value(schema()).unwrap()).unwrap();
+    let mut json = serde_json::to_value(report).unwrap();
+    validator.validate(&json).unwrap();
+    json["schema_version"] = "v1".into();
+    assert!(validator.validate(&json).is_err());
+    assert!(serde_json::from_value::<AutomaticReport>(json).is_err());
+}
+
+#[test]
+fn inaccessible_component_layouts_are_not_reported_as_missing() {
+    struct UnreadableDirectories;
+    impl Host for UnreadableDirectories {
+        fn read(&self, _: &Path, _: u64) -> Result<Data, CollectionIssue> {
+            Err(CollectionIssue::Unreadable)
+        }
+        fn list(&self, _: &Path) -> Result<Vec<Entry>, CollectionIssue> {
+            Err(CollectionIssue::Unreadable)
+        }
+        fn resolve_root(&self, path: &Path) -> Result<PathBuf, CollectionIssue> {
+            Ok(path.to_owned())
+        }
+    }
+    let mut memory = Memory::default();
+    steam(&mut memory);
+    let game = selected(&memory, "steam-native");
+    let config = adapters::Configuration {
+        prefix: Some("/fixture/prefix".into()),
+        runner: Some("/fixture/runner".into()),
+        ..Default::default()
+    };
+    let guard = crate::guard::test_guard(None);
+    let mut c = Collector::new(&UnreadableDirectories);
+    assert!(super::selection::collect(&mut c, &game, &config, &guard).is_empty());
+    let gaps: Vec<_> = c
+        .gaps
+        .iter()
+        .filter(|g| g.source == "component_directory")
+        .collect();
+    assert_eq!(gaps.len(), 2);
+    assert!(gaps.iter().all(|g| g.issue == CollectionIssue::Unreadable));
 }
 
 #[test]
@@ -902,6 +940,40 @@ fn goverlay_tweaks_gate_exports_but_not_mangohud_path_and_inner_env_wins() {
             expected.map(SettingValue::Boolean)
         );
         assert!(config.tool_paths.contains_key("MANGOHUD_CONFIGFILE"));
+    }
+}
+
+#[test]
+fn nvapi_goverlay_exports_are_gated_and_inner_assignments_win() {
+    for (gate, inner, expected, source) in [
+        ("0", "", NvapiValue::Integer(0), "steam.launch_options"),
+        ("1", "", NvapiValue::Integer(1), "goverlay.selected_config"),
+        (
+            "1",
+            "env DXVK_NVAPI_VKREFLEX=0 ",
+            NvapiValue::Integer(0),
+            "steam.launch_options",
+        ),
+    ] {
+        let mut host = Memory::default();
+        host.put("/fixture/game/bgmod.conf", format!("[Config]\nGOVERLAY_TWEAKS={gate}\n[Env]\nDXVK_NVAPI_VKREFLEX=1\nDXVK_NVAPI_LOG_PATH=/private/SECRET\n"));
+        let mut config = adapters::Configuration::default();
+        super::chain::collect(
+            &mut Collector::new(&host),
+            &mut config,
+            &format!("DXVK_NVAPI_VKREFLEX=0 ./bgmod {inner}%command% DXVK_NVAPI_VKREFLEX=1"),
+            Path::new("/fixture/game"),
+            "steam.launch_options",
+        );
+        let declaration = &config.nvapi_declarations["DXVK_NVAPI_VKREFLEX"];
+        assert_eq!(declaration.value, expected);
+        assert_eq!(declaration.source, source);
+        assert_eq!(config.nvapi_declarations.len(), 1);
+        assert!(
+            !serde_json::to_string(&config.nvapi_declarations)
+                .unwrap()
+                .contains("SECRET")
+        );
     }
 }
 

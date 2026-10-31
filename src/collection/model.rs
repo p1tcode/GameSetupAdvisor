@@ -65,6 +65,7 @@ vocabulary!(DiscoveryEnvelope { Discovery });
 vocabulary!(AutomaticEnvelope {
     AutomaticAssessment
 });
+vocabulary!(AutomaticSchemaVersion { V2 });
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -169,9 +170,9 @@ pub struct Binary {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(extend("$id" = "https://p1tcode.github.io/GameSetupAdvisor/schemas/automatic-v1.json"))]
+#[schemars(extend("$id" = "https://p1tcode.github.io/GameSetupAdvisor/schemas/automatic-v2.json"))]
 pub struct AutomaticReport {
-    pub schema_version: SchemaVersion,
+    pub schema_version: AutomaticSchemaVersion,
     pub envelope: AutomaticEnvelope,
     pub tool: Tool,
     pub tool_version: String,
@@ -189,6 +190,7 @@ pub struct AutomaticReport {
     pub game_declarations: BTreeMap<String, SettingValue>,
     pub observations: Vec<Observation>,
     pub binaries: Vec<Binary>,
+    pub nvapi: super::NvapiReport,
     pub coverage: Vec<Gap>,
     pub settings: Vec<SettingReport>,
     pub sources: Vec<Source>,

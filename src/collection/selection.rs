@@ -29,6 +29,23 @@ fn role(name: &str) -> Option<&'static str> {
     })
 }
 
+type Candidate = (Area, PathBuf, PathBuf, String);
+
+fn prioritize(candidates: &mut [Candidate], executable: Option<&Path>) {
+    candidates.sort_by_key(|(_, _, path, role)| {
+        (
+            Some(path.as_path()) != executable,
+            match role.as_str() {
+                "nvapi_component" => 0,
+                "executable" => 1,
+                "d3d12_component" => 2,
+                _ => 3,
+            },
+            path.clone(),
+        )
+    });
+}
+
 pub(crate) fn collect<H: Host>(
     c: &mut Collector<'_, H>,
     game: &Game,
@@ -36,7 +53,7 @@ pub(crate) fn collect<H: Host>(
     guard: &Guard,
 ) -> Vec<Binary> {
     let started = Instant::now();
-    let mut candidates = Vec::<(Area, PathBuf, PathBuf, String)>::new();
+    let mut candidates = Vec::<Candidate>::new();
     let mut seen = BTreeSet::new();
     let mut pending = VecDeque::from([(game.installation.clone(), 0)]);
     let mut entries_seen = 0;
@@ -87,14 +104,8 @@ pub(crate) fn collect<H: Host>(
             }
         }
     }
-    // Launcher-selected executable first, then executables and allowlisted components.
-    candidates.sort_by_key(|(_, _, path, role)| {
-        (
-            Some(path) != game.executable.as_ref(),
-            role != "executable",
-            path.clone(),
-        )
-    });
+    // Selected executable first, then NVAPI, other executables and components.
+    prioritize(&mut candidates, game.executable.as_deref());
     if candidates.len() > 20 {
         gap(
             &mut c.gaps,
@@ -114,6 +125,14 @@ pub(crate) fn collect<H: Host>(
             Area::Runner,
             config.runner.as_ref(),
             &[
+                "files/lib/wine/nvapi/i386-windows",
+                "files/lib/wine/nvapi/x86_64-windows",
+                "files/lib/wine/dxvk/i386-windows",
+                "files/lib/wine/dxvk/x86_64-windows",
+                "files/lib/wine/vkd3d-proton/i386-windows",
+                "files/lib/wine/vkd3d-proton/x86_64-windows",
+                "files/lib64/wine/nvapi",
+                "files/lib/wine/nvapi",
                 "files/lib64/wine/dxvk",
                 "files/lib64/wine/vkd3d-proton",
                 "files/lib/wine/dxvk",
@@ -137,11 +156,19 @@ pub(crate) fn collect<H: Host>(
                 continue;
             }
         };
-        let mut count = 0;
+        let mut components = Vec::new();
+        let mut missing_directories = 0;
         for subdir in subdirs {
+            if guard.reason().is_some() {
+                break;
+            }
             let directory = root.join(subdir);
             let entries = match c.host.list(&directory) {
                 Ok(v) => v,
+                Err(CollectionIssue::Missing) => {
+                    missing_directories += 1;
+                    continue;
+                }
                 Err(issue) => {
                     gap(&mut c.gaps, area, "component_directory", issue);
                     continue;
@@ -157,20 +184,31 @@ pub(crate) fn collect<H: Host>(
                     && role != "executable"
                     && seen.insert(path.clone())
                 {
-                    if count >= 6 {
-                        gap(
-                            &mut c.gaps,
-                            area,
-                            "binary_candidates",
-                            CollectionIssue::SelectionLimit,
-                        );
-                        break;
-                    }
-                    candidates.push((area, root.clone(), path, role.into()));
-                    count += 1;
+                    components.push((area, root.clone(), path, role.into()));
                 }
             }
         }
+        if missing_directories == subdirs.len() {
+            gap(
+                &mut c.gaps,
+                area,
+                "component_directory",
+                CollectionIssue::Missing,
+            );
+        }
+        // Gather both architectures before capping: alphabetical system32 DLLs
+        // must not consume the budget before NVAPI or syswow64 is considered.
+        prioritize(&mut components, None);
+        if components.len() > 6 {
+            gap(
+                &mut c.gaps,
+                area,
+                "binary_candidates",
+                CollectionIssue::SelectionLimit,
+            );
+            components.truncate(6);
+        }
+        candidates.extend(components);
     }
     let mut result = Vec::new();
     for (area, root, path, role) in candidates {
@@ -219,4 +257,59 @@ pub(crate) fn collect<H: Host>(
     c.gaps
         .dedup_by(|a, b| a.area == b.area && a.source == b.source && a.issue == b.issue);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn limits_preserve_selected_executable_and_nvapi_across_architectures() {
+        let mut game: Vec<Candidate> = (0..30)
+            .map(|i| {
+                (
+                    Area::Game,
+                    "/game".into(),
+                    format!("/game/{i}.exe").into(),
+                    "executable".into(),
+                )
+            })
+            .collect();
+        game.push((
+            Area::Game,
+            "/game".into(),
+            "/game/nvapi64.dll".into(),
+            "nvapi_component".into(),
+        ));
+        prioritize(&mut game, Some(Path::new("/game/29.exe")));
+        game.truncate(20);
+        assert_eq!(game[0].2, Path::new("/game/29.exe"));
+        assert_eq!(game[1].3, "nvapi_component");
+        let mut prefix = Vec::new();
+        for directory in ["system32", "syswow64"] {
+            for name in [
+                "d3d9.dll",
+                "d3d10core.dll",
+                "d3d11.dll",
+                "d3d12.dll",
+                "d3d12core.dll",
+                "dxgi.dll",
+                "nvapi.dll",
+                "nvapi64.dll",
+            ] {
+                prefix.push((
+                    Area::Prefix,
+                    "/prefix".into(),
+                    format!("/prefix/{directory}/{name}").into(),
+                    role(name).unwrap().into(),
+                ));
+            }
+        }
+        prioritize(&mut prefix, None);
+        prefix.truncate(6);
+        assert_eq!(
+            prefix.iter().filter(|c| c.3 == "nvapi_component").count(),
+            4
+        );
+        assert!(prefix.iter().any(|c| c.2.starts_with("/prefix/syswow64")));
+    }
 }

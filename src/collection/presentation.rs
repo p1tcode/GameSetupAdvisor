@@ -227,6 +227,69 @@ pub fn text(report: &AutomaticReport) -> String {
         .iter()
         .filter(|b| b.result.evidence.is_some() && b.result.issue.is_none())
         .count();
+    let nvapi = &report.nvapi;
+    let _ = writeln!(
+        out,
+        "\nDXVK-NVAPI (offline reference {}; catalog {}):",
+        nvapi.reference_release, nvapi.catalog_version
+    );
+    if nvapi.copies.is_empty() {
+        out.push_str("  No NVAPI candidates inspected; installation and version remain unknown.\n");
+    }
+    for copy in &nvapi.copies {
+        let _ = write!(out, "  {}/<file-{}>: ", words(&copy.area), copy.slot);
+        if let Some(matched) = &copy.exact_release_artifact {
+            let _ = writeln!(
+                out,
+                "DXVK-NVAPI {} | exact release-artifact hash, size and architecture | source: {}",
+                matched.version, matched.source
+            );
+        } else {
+            out.push_str(
+                "component identity/version unknown; no usable exact release-artifact match\n",
+            );
+        }
+    }
+    out.push_str(
+        "  Effective copy and runtime use: unknown; recommendation: insufficient basis.\n",
+    );
+    out.push_str("  DXVK-NVAPI forwards feature calls; its presence does not establish DLSS, Reflex or OMM use.\n");
+    if nvapi.declarations.is_empty() {
+        out.push_str("  NVAPI environment declarations: unspecified\n");
+    }
+    for (key, declaration) in &nvapi.declarations {
+        let value = match declaration.value {
+            super::NvapiValue::Integer(value) => value.to_string(),
+            super::NvapiValue::Empty => "empty".into(),
+            super::NvapiValue::Nonempty => "nonempty (value omitted)".into(),
+            super::NvapiValue::Unknown => "unknown (value omitted)".into(),
+        };
+        let _ = writeln!(
+            out,
+            "  {key}: {value} | configured at {} | sources: {}",
+            declaration.source,
+            declaration.sources.join(", ")
+        );
+        if key == "DXVK_NVAPI_DRIVER_VERSION" {
+            out.push_str("    Reported-driver override only; not installed-driver evidence.\n");
+        } else if key == "DISABLE_DXVK_NVAPI_VKREFLEX" {
+            out.push_str(
+                "    In the referenced layer, any nonempty value (including 0) disables it.\n",
+            );
+        }
+    }
+    out.push_str("  Release context (informational; prerequisite satisfaction unknown):\n");
+    for feature in &nvapi.features {
+        let _ = writeln!(
+            out,
+            "    {} | sources: {}",
+            feature.description,
+            feature.sources.join(", ")
+        );
+        for requirement in &feature.requirements {
+            let _ = writeln!(out, "      - {requirement}");
+        }
+    }
     let _ = writeln!(
         out,
         "\nStatic binaries: {usable} usable / {} attempted",

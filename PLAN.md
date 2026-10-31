@@ -425,6 +425,10 @@ local workflow issues, while real launcher startup-chain verification remains op
 Lutris discovery now uses a bounded in-memory library-index copy to exclude hidden
 and orphan configurations, matching visible installed entries instead of merging
 equal titles. Configuration-only fallback is explicit when the index is absent.
+Automatic v2 reports add an offline DXVK-NVAPI 0.9.2/0.9.3 artifact reference and
+version-scoped OMM/Reflex context, with guarded NVAPI candidate priority and modern
+Proton layouts. Effective component selection and prerequisite satisfaction remain
+unknown; this factual catalog does not promote unreviewed recommendation rules.
 
 - **Required normal workflow (user clarification):** select a discovered game and
   collect its supported configuration, runner/component identity, system details

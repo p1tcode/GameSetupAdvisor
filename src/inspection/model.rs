@@ -100,6 +100,9 @@ pub struct PeEvidence {
 #[schemars(with = "String", extend("pattern" = "^[0-9a-f]{64}$"))]
 pub struct Digest(String);
 impl Digest {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
     pub(super) fn finish(hash: sha2::Sha256) -> Self {
         use sha2::Digest as _;
         Self(format!("{:x}", hash.finalize()))

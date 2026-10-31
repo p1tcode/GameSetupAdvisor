@@ -23,6 +23,7 @@ pub(crate) struct Configuration {
     pub path_issues: BTreeMap<String, CollectionIssue>,
     pub tools: BTreeMap<String, SettingValue>,
     pub game_declarations: BTreeMap<String, SettingValue>,
+    pub nvapi_declarations: BTreeMap<String, super::NvapiDeclaration>,
     pub chain: LaunchChain,
     pub runner_selection: Option<RunnerSelection>,
 }
@@ -83,6 +84,10 @@ impl<'a, H: Host> Collector<'a, H> {
 
 pub(super) fn env(config: &mut Configuration, assignments: &[String], source: &str) {
     let parsed = launch::parse("", assignments);
+    if parsed.diagnostics.contains(&Diagnostic::InputTooLarge) {
+        config.profile.diagnostics.extend(parsed.diagnostics);
+        return;
+    }
     config.profile.diagnostics.extend(parsed.diagnostics);
     for (key, mut fact) in parsed.environment {
         fact.origin = Origin::LauncherConfig;
@@ -90,6 +95,9 @@ pub(super) fn env(config: &mut Configuration, assignments: &[String], source: &s
         config.sources.insert(key, source.into());
     }
     for item in assignments {
+        if let Some((key, value)) = item.split_once('=') {
+            super::nvapi::declaration(config, key, value, source);
+        }
         if let Some((key, value)) = item.split_once('=')
             && matches!(
                 key,
@@ -135,6 +143,8 @@ pub(super) fn options(config: &mut Configuration, options: &str, source: &str) {
                     || s.starts_with("DXVK_CONFIG_FILE=")
                     || s.starts_with("WINEPREFIX=")
                     || s.starts_with("PROTONPATH=")
+                    || s.split_once('=')
+                        .is_some_and(|(key, _)| super::nvapi::is_key(key))
             })
             .collect();
         env(config, &paths, source);

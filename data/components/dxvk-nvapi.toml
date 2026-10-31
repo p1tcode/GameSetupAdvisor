@@ -1,0 +1,104 @@
+# Factual release references, not reviewed recommendation rules. No DLLs bundled.
+version = "0.1.0"
+reference_release = "0.9.3"
+
+[[sources]]
+id = "N001"
+url = "https://github.com/jp7677/dxvk-nvapi/releases/tag/v0.9.3"
+revision = "9c0f214cb66b543ed6604ef04c29fde98832dc77"
+location = "0.9.3 release notes and published release-archive SHA-256; published 2026-10-30"
+checked = "2026-11-01"
+strength = "b"
+
+[[sources]]
+id = "N002"
+url = "https://github.com/jp7677/dxvk-nvapi/blob/9c0f214cb66b543ed6604ef04c29fde98832dc77/README.md"
+revision = "9c0f214cb66b543ed6604ef04c29fde98832dc77"
+location = "Requirements; Steam Play / Proton; Wine; Vulkan Reflex layer; Tweaks"
+checked = "2026-11-01"
+strength = "a"
+
+[[sources]]
+id = "N003"
+url = "https://github.com/jp7677/dxvk-nvapi/releases/tag/v0.9.2"
+revision = "f9fdf268e888d17ae9875a4f01908164ff05f740"
+location = "0.9.2 release archive and published SHA-256; published 2026-05-12"
+checked = "2026-11-01"
+strength = "b"
+
+[[sources]]
+id = "N004"
+url = "https://github.com/ValveSoftware/Proton/blob/bc896217ffcd67f892f952b010f898fe7bd0f0a1/proton"
+revision = "bc896217ffcd67f892f952b010f898fe7bd0f0a1"
+location = "arch_pe_dir; DXVK/VKD3D-Proton/NVAPI prefix copies; NVAPI environment rewrites"
+checked = "2026-11-01"
+strength = "a"
+
+[[releases]]
+version = "0.9.3"
+source = "N001"
+archive_url = "https://github.com/jp7677/dxvk-nvapi/releases/download/v0.9.3/dxvk-nvapi-v0.9.3.tar.gz"
+archive_sha256 = "284033c38e463ba31d40466d650d0c411df6f64bbf8ed3d19c9ca0cadf31dfd3"
+[[releases.artifacts]]
+member = "./arm64x/nvapi64.dll"
+architecture = "aarch64"
+size = 2850816
+sha256 = "86a13654c3d93a175c9fafb0579a2d24fbd00b53441370c270f9c61d8b2450ef"
+[[releases.artifacts]]
+member = "./x32/nvapi.dll"
+architecture = "x86"
+size = 2322446
+sha256 = "f0ef0a3dfe69bed7d1564820eaa805d838199c1bb8af4f36e7fde99a85e74ba8"
+[[releases.artifacts]]
+member = "./x64/nvapi64.dll"
+architecture = "x86_64"
+size = 2080782
+sha256 = "b22c6acdbae08a4ff97fe846e55afb40d9730a6eec7026bfbe54bcf96607c42d"
+
+[[releases]]
+version = "0.9.2"
+source = "N003"
+archive_url = "https://github.com/jp7677/dxvk-nvapi/releases/download/v0.9.2/dxvk-nvapi-v0.9.2.tar.gz"
+archive_sha256 = "60c284223530d643c446c263f1e1a96c6de7b5ff21796219646da734d97a70d6"
+[[releases.artifacts]]
+member = "./x32/nvapi.dll"
+architecture = "x86"
+size = 2326542
+sha256 = "afb3bfad55c4f23acc7f7a2f09946f88c3da61bcf61c5f04771b400264876d19"
+[[releases.artifacts]]
+member = "./x64/nvapi64.dll"
+architecture = "x86_64"
+size = 2093070
+sha256 = "1bcf9b68a53f35d94e9e7dfdb68244d74c6300f3979906009478c320a780e12e"
+
+[[features]]
+id = "dxvk_nvapi.omm"
+description = "0.9.3 adds Opacity Micromaps (OMM) for DirectX Raytracing through NVAPI."
+sources = ["N001", "N002"]
+requirements = [
+  "The effective DXVK-NVAPI copy must provide the 0.9.3 OMM implementation.",
+  "VKD3D-Proton 3.1 or newer must be the effective D3D12 implementation.",
+  "The selected Vulkan device must expose VK_KHR_opacity_micromap (upstream documents NVIDIA R615+). A driver branch alone is insufficient.",
+  "The game must use the relevant DXR/NVAPI OMM functionality."
+]
+
+[[features]]
+id = "dxvk_nvapi.vulkan_reflex_layer_free"
+description = "0.9.3 adds a layer-free Vulkan Reflex path."
+sources = ["N001", "N002"]
+requirements = [
+  "The effective DXVK-NVAPI copy must provide the 0.9.3 layer-free Reflex implementation.",
+  "The selected Vulkan device must expose revision 2 of VK_NV_low_latency (upstream documents NVIDIA R615+).",
+  "The effective winevulkan must be 1.4.357 or newer.",
+  "The application must enable VK_NV_low_latency itself; the tagged README notes Red Dead Redemption 2 does not do this out of the box."
+]
+
+[[features]]
+id = "dxvk_nvapi.vulkan_reflex_layer"
+description = "The alternative Vulkan Reflex layer path uses VK_NV_low_latency2. Driver version alone does not justify removing the layer."
+sources = ["N002"]
+requirements = [
+  "The selected Vulkan device must expose VK_NV_low_latency2.",
+  "The compatible DXVK-NVAPI Vulkan Reflex layer must be available and enabled in the game's environment.",
+  "The game must use Vulkan Reflex; fake successful initialization does not establish latency reduction."
+]

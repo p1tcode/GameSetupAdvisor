@@ -7,6 +7,10 @@ mod formats;
 mod io;
 mod lutris_library;
 mod model;
+mod nvapi;
+pub use nvapi::{
+    NvapiCopy, NvapiDeclaration, NvapiFeatureContext, NvapiMatch, NvapiReport, NvapiValue,
+};
 pub mod policy;
 mod presentation;
 mod selection;
@@ -202,8 +206,10 @@ fn analyze_guarded(
         profile: config.profile.clone(),
     })?;
     assessed.sources.extend(collection_sources());
+    let (nvapi, sources) = nvapi::assess(&binaries, config.nvapi_declarations)?;
+    assessed.sources.extend(sources);
     Ok(AutomaticReport {
-        schema_version: SchemaVersion::V1,
+        schema_version: AutomaticSchemaVersion::V2,
         envelope: AutomaticEnvelope::AutomaticAssessment,
         tool: Tool::Gamesetupadvisor,
         tool_version: crate::VERSION.into(),
@@ -221,6 +227,7 @@ fn analyze_guarded(
         game_declarations: config.game_declarations,
         observations: c.observations,
         binaries,
+        nvapi,
         coverage: c.gaps,
         settings: assessed.settings,
         sources: assessed.sources,

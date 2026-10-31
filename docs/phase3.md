@@ -178,11 +178,26 @@ package/version and runtime Vulkan device capabilities are outside coverage.
 Game search is deterministic and breadth-first: four directory levels, at most
 256 directories / approximately 8,192 entries, 20 game binaries. Executables
 and a fixed graphics/upscaler/wrapper DLL-name allowlist are candidates; imported
-libraries are not recursively followed. Prefix `system32`/`syswow64` and four
-known Proton DXVK/VKD3D component directories contribute at most six binaries
-each. The total is at most 32. Every result has an anonymous slot, area, candidate
+libraries are not recursively followed. The selected executable is first, then
+NVAPI candidates, other executables and D3D12/other allowlisted components.
+Prefix `system32`/`syswow64` and known Proton DXVK/VKD3D/NVAPI component directories
+contribute at most six binaries per area. Candidates from both architectures are
+gathered before truncation, prioritizing NVAPI then D3D12. Runner coverage includes
+legacy `files/lib{,64}/wine/{dxvk,vkd3d-proton,nvapi}` and modern
+`files/lib/wine/{dxvk,vkd3d-proton,nvapi}/{i386-windows,x86_64-windows}`.
+Missing alternative layouts do not imply a wholly missing component directory
+when another layout exists. Other errors and truncation remain explicit.
+The total is at most 32. Every result has an anonymous slot, area, candidate
 role, hash, numeric version and per-file issue. A filename role is not verified
 component identity. Limits/skips are explicit.
+
+Automatic reports now include offline DXVK-NVAPI identity and 0.9.3 release
+context; see [the catalog contract](catalog.md#offline-dxvk-nvapi-release-reference).
+This required section advances the automatic envelope to `schema_version: v2`
+and `schemas/automatic-v2.json`. The historical v1 schema is retained; current
+typed automatic-report readers reject v1 instead of guessing missing context.
+Discovery, stored-fact, registration and explicit-inspection formats stay at v1.
+`schema --automatic` emits the current v2 schema.
 
 The shared configuration boundary admits at most 8,192 operations, 2 MiB/file
 (16 MiB for Steam appinfo),
@@ -264,3 +279,27 @@ configuration and personal-registration files retained their bytes and mtime/cti
 Full validation passed with **85 Rust/schema tests**, lifecycle/write-boundary
 checks and both dependency/license checks; the fuzz target compiled with the new
 locked dependency. Synthetic automatic cancellation measured **111 ms**.
+
+### DXVK-NVAPI release-reference verification
+
+Full validation passed with **92 Rust/schema tests**, strict Clippy, formatting,
+rustdoc, 18 stored-setting CLI scenarios, inspection/automatic lifecycle checks
+and both dependency/license gates. Automatic cancellation measured **112 ms**,
+with no later file opened. Fixtures exercise modern runner layouts, both prefix
+architectures under selection pressure, gated/source-labelled NVAPI declarations,
+privacy, blocked collection and unreadable-versus-missing directories.
+
+An isolated temporary registration containing all five verified official NVAPI
+DLLs matched the expected 0.9.2/0.9.3 identities through the real guarded CLI and
+PE workers, including ARM64X. Files retained their hashes and mtime/ctime; no DLL
+or upstream probe was executed. Unit tests cover mixed copies, unknown/custom
+hashes, numeric-version false positives and cancelled/incomplete evidence.
+
+The guarded local Space Marine 2 assessment completed with **26 usable / 27
+attempted** binaries: 15 game, six prefix and six runner candidates. Four NVAPI
+copies (two prefix, two runner) were inspected but did not match the official
+reference artifacts, so their versions remain unknown. No NVAPI environment
+declarations were collected. The three checked personal registration files retained
+their bytes and mtime/ctime. This validates collection and reference matching;
+effective copies, runtime feature use and real launcher startup chains remain
+unverified.

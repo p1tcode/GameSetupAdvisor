@@ -273,7 +273,7 @@ fn goverlay<H: Host>(
                     | "DXVK_CONFIG_FILE"
                     | "WINEPREFIX"
                     | "PROTONPATH"
-            )
+            ) || super::nvapi::is_key(key)
         })
         .map(|((_, key), value)| format!("{key}={value}"))
         .collect();

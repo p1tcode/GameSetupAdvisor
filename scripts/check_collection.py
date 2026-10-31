@@ -74,7 +74,7 @@ def main():
         write(apps / 'appmanifest_900000001.acf', '"AppState" { "appid" "900000001" "name" "Synthetic Game" "installdir" "Synthetic Game" "buildid" "100" }')
         write(apps / 'libraryfolders.vdf', '"libraryfolders" {}')
         wrapper = sandbox / 'wrappers/Synthetic Game'
-        write(wrapper / 'bgmod.conf', '[Config]\nGOVERLAY_TWEAKS=1\n[Env]\nPROTON_VKD3D_LOWLATENCY=1\nTOKEN=SYNTHETIC_SECRET\n')
+        write(wrapper / 'bgmod.conf', '[Config]\nGOVERLAY_TWEAKS=1\n[Env]\nPROTON_VKD3D_LOWLATENCY=1\nDXVK_NVAPI_VKREFLEX=1\nDXVK_NVAPI_DRIVER_VERSION=61578\nDISABLE_DXVK_NVAPI_VKREFLEX=0\nDXVK_NVAPI_ALLOW_OTHER_DRIVERS=SYNTHETIC_SECRET\nTOKEN=SYNTHETIC_SECRET\n')
         options = f'env PROTON_VKD3D_LOWLATENCY=0 TOKEN=SYNTHETIC_SECRET gamemoderun "{wrapper / "bgmod"}" %command%'
         write(steam / 'userdata/123456/config/localconfig.vdf', '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { "900000001" { "LaunchOptions" ' + json.dumps(options) + ' } } } } } }')
         write(steam / 'config/config.vdf', '"InstallConfigStore" { "Software" { "Valve" { "Steam" { "CompatToolMapping" { "0" { "name" "synthetic" } } } } } }')
@@ -93,6 +93,12 @@ def main():
         binaries = [game / 'a.exe', game / 'client/retail.exe', game / 'libxess.dll',
                     apps / 'compatdata/900000001/pfx/drive_c/windows/system32/d3d12.dll',
                     runner / 'files/lib64/wine/vkd3d-proton/d3d12.dll']
+        prefix = apps / 'compatdata/900000001/pfx/drive_c/windows'
+        for directory, nvapi_name in [('system32', 'nvapi64.dll'), ('syswow64', 'nvapi.dll')]:
+            binaries.extend(prefix / directory / name for name in ['d3d9.dll', 'd3d10core.dll', 'd3d11.dll', 'd3d12.dll', 'dxgi.dll', nvapi_name])
+        for architecture, nvapi_name in [('i386-windows', 'nvapi.dll'), ('x86_64-windows', 'nvapi64.dll')]:
+            for component, names in [('nvapi', [nvapi_name]), ('dxvk', ['dxgi.dll', 'd3d11.dll']), ('vkd3d-proton', ['d3d12.dll'])]:
+                binaries.extend(runner / f'files/lib/wine/{component}/{architecture}' / name for name in names)
         for path in binaries:
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / 'tests/fixtures/pe/pe64.bin', path)
@@ -113,12 +119,24 @@ def main():
             print('PASS discovery/policy persistence and host-visibility fail-closed; live scenarios unavailable')
             return
         assert output.returncode == 3 and report['guard']['state'] == 'completed', report
+        assert report['schema_version'] == 'v2'
         assert report['facts']['environment']['PROTON_VKD3D_LOWLATENCY']['value']['value'] is True
         assert report['setting_sources']['PROTON_VKD3D_LOWLATENCY'] == 'goverlay.selected_config'
         assert report['launch_chain'] == {'status': 'supported', 'wrappers': ['env', 'gamemode', 'goverlay']}
         assert report['runner_selection']['source'] == 'steam.global_mapping'
         assert report['runner_selection']['installation_found'] is True
-        assert len(report['binaries']) == 5, report['coverage']
+        assert len(report['binaries']) == 15, report['coverage']
+        nvapi = report['nvapi']
+        assert len(nvapi['copies']) == 4 and all(c['exact_release_artifact'] is None for c in nvapi['copies'])
+        assert [c['area'] for c in nvapi['copies']] == ['prefix', 'prefix', 'runner', 'runner']
+        assert nvapi['reference_release'] == '0.9.3' and nvapi['runtime_use'] == 'unknown'
+        assert nvapi['effective_copy'] == 'unknown' and nvapi['recommendation'] == 'insufficient_basis'
+        assert nvapi['declarations']['DXVK_NVAPI_DRIVER_VERSION']['value'] == {'kind': 'integer', 'value': 61578}
+        assert nvapi['declarations']['DXVK_NVAPI_VKREFLEX']['source'] == 'goverlay.selected_config'
+        assert nvapi['declarations']['DISABLE_DXVK_NVAPI_VKREFLEX']['value'] == {'kind': 'nonempty'}
+        assert nvapi['declarations']['DXVK_NVAPI_ALLOW_OTHER_DRIVERS']['value'] == {'kind': 'unknown'}
+        assert all(f['applicability'] == 'unknown' for f in nvapi['features'])
+        assert any(g['area'] == 'prefix' and g['issue'] == 'selection_limit' for g in report['coverage'])
         assert {b['area'] for b in report['binaries']} == {'game', 'prefix', 'runner'}
         assert all(b['result']['issue'] is None for b in report['binaries'])
         assert report['game_declarations']['unreal.default.FrameRateLimit']['value'] == 60
@@ -127,10 +145,13 @@ def main():
         assert all(s['recommendation'] == 'insufficient_basis' for s in report['settings'])
         readable = run('analyze', key)
         assert readable.returncode == 3 and not readable.stderr
-        assert 'Runner selection:' in readable.stdout and 'Static binaries: 5 usable / 5 attempted' in readable.stdout
+        assert 'Runner selection:' in readable.stdout and 'Static binaries: 15 usable / 15 attempted' in readable.stdout
+        assert 'DXVK-NVAPI (offline reference 0.9.3;' in readable.stdout
+        assert 'Reported-driver override only; not installed-driver evidence.' in readable.stdout
+        assert 'VK_KHR_opacity_micromap' in readable.stdout and 'winevulkan must be 1.4.357' in readable.stdout
         assert all(token not in readable.stdout for token in ('Some(', 'None', 'Gpu {', 'Boolean(', 'SYNTHETIC_SECRET', str(sandbox)))
         assert fingerprint(sandbox) == before
-        print('PASS automatic game/prefix/runner selection, Lutris library membership, sourced facts, game declarations, redaction and write boundaries')
+        print('PASS automatic selection including NVAPI limits/modern layouts, Lutris membership, sourced declarations, redaction and write boundaries')
 
         target = game / 'running-game.exe'
         shutil.copyfile(shutil.which('sleep'), target)
@@ -142,6 +163,7 @@ def main():
             blocked = decode(run('analyze', key, '--json'), 4)
             assert blocked['guard']['reason'] == 'target_running'
             assert not blocked['binaries'] and not blocked['observations']
+            assert not blocked['nvapi']['copies'] and not blocked['nvapi']['declarations']
         finally:
             terminate(running)
         print('PASS identity discovery while running; selected-game configuration and binary reads blocked')
@@ -166,6 +188,7 @@ def main():
             aborted = json.loads(out)
             assert elapsed < 1 and aborted['guard']['reason'] == 'target_running'
             assert len(aborted['binaries']) == 1 and aborted['binaries'][0]['result']['issue'] == 'cancelled'
+            assert not aborted['nvapi']['copies']
             assert process(worker) is None or process(worker)[2] != start
             try:
                 events = os.read(watch, 4096)

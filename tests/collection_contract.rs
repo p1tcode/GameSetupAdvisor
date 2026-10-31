@@ -6,7 +6,7 @@ fn automatic_and_discovery_schemas_are_reviewed_contracts() {
     for (generated, checked) in [
         (
             collection::schema(),
-            include_str!("../schemas/automatic-v1.json"),
+            include_str!("../schemas/automatic-v2.json"),
         ),
         (
             collection::discovery_schema(),

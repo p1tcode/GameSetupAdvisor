@@ -80,3 +80,29 @@ The DXVK/MangoHud scalar readers only report file declarations; version-specific
 defaults, units, precedence and effects are not used for advice. Native/Flatpak
 paths and all documented subsets are fixture-tested; real launcher chains and
 installed launcher builds remain unverified. See [Phase 3](phase3.md).
+
+## DXVK-NVAPI release references (2026-11-01)
+
+These facts are embedded in `data/components/dxvk-nvapi.toml`, with an independent
+version/hash. They provide informational context and artifact identity, not human
+approval of recommendation rules. Only original factual metadata is retained.
+
+| ID | Version/pin | Scope |
+| --- | --- | --- |
+| N001 | [DXVK-NVAPI 0.9.3 release](https://github.com/jp7677/dxvk-nvapi/releases/tag/v0.9.3), source commit `9c0f214cb66b543ed6604ef04c29fde98832dc77` | Published 2026-10-30; OMM needs VKD3D-Proton 3.1+ and `VK_KHR_opacity_micromap`; layer-free Vulkan Reflex; driver context R615+; official archive fingerprint |
+| N002 | [0.9.3 README](https://github.com/jp7677/dxvk-nvapi/blob/9c0f214cb66b543ed6604ef04c29fde98832dc77/README.md) | Layer-free Reflex additionally needs winevulkan 1.4.357+, `VK_NV_low_latency` rev 2 and application enablement (RDR2 caveat); alternative layer uses `VK_NV_low_latency2`; modern NVAPI paths and environment semantics |
+| N003 | [DXVK-NVAPI 0.9.2 release](https://github.com/jp7677/dxvk-nvapi/releases/tag/v0.9.2), source commit `f9fdf268e888d17ae9875a4f01908164ff05f740` | Published 2026-05-12; official archive fingerprint for identifying older included copies |
+| N004 | [Valve Proton source](https://github.com/ValveSoftware/Proton/blob/bc896217ffcd67f892f952b010f898fe7bd0f0a1/proton) | `arch_pe_dir` layouts; component prefix copies; NVAPI environment rewrites show why launcher declarations do not establish effective values |
+
+The 0.9.3 annotated tag object is `158df97a071dc8b9cdba6a8feceb5c90bc27bd6f`;
+the pinned revision above is its resolved commit. Archive SHA-256 values checked
+against the GitHub release API's published digests:
+
+- 0.9.3: `284033c38e463ba31d40466d650d0c411df6f64bbf8ed3d19c9ca0cadf31dfd3`
+- 0.9.2: `60c284223530d643c446c263f1e1a96c6de7b5ff21796219646da734d97a70d6`
+
+Member hashes/sizes/architectures are recorded in the catalog. Research downloads
+were held outside the repository; neither the DLLs nor upstream probes were run.
+The CLI never downloads references. R610/R615 driver-setting additions, VRAM
+reporting, crash/race fixes and ARM64 builds are release changes, not evidence that
+a particular game benefits or that an automatic upgrade is appropriate.

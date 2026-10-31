@@ -57,6 +57,7 @@ Space Marine 2 root/retail executables and root-level `libxess.dll`. See
 | Faugus 2.5.4/2.5.5 native/Flatpak | Pinned paths, records, environment and runner sources | Non-empty games, both config versions, inheritance/overrides, guarded reread and identity mismatch | Implemented subset; dynamic paths, scripts, floating runner choices and arbitrary wrappers remain unknown |
 | Lutris 0.5.22 native/Flatpak | Pinned library membership, path selection and configuration precedence | Read-only library copies, orphan exclusion, same-title installations, legacy/Flatpak roots, guarded membership rereads and mapping-only YAML | Limited library identity + configuration reading; busy/WAL databases, YAML tags/anchors/sequences and runner-default evaluation remain unsupported |
 | Heroic 2.22.4 native/Flatpak | Pinned versioned game/global configs and Legendary paths | v0.1 configuration, array replacement, unknown versions, Flatpak paths | Limited Epic/Legendary reading; GOG/Nile/sideload and generated defaults not collected |
+| DXVK-NVAPI 0.9.2/0.9.3 | Official release archive hashes and 0.9.3 pinned README | Five exact matches, mixed versions, custom hashes, metadata mismatch, cancellation, NVAPI candidate priority, modern Proton layouts, declaration order/gating/redaction | Per-copy release identity and informational OMM/Reflex prerequisites; effective copy, winevulkan/VKD3D versions, device extensions and runtime applicability remain unknown |
 
 Version strings above identify researched formats, not detected local launcher
 versions. Unknown explicit format versions are rejected; formats without version
@@ -83,3 +84,10 @@ discovery now has **18 selectable entries**, including **World Of Warcraft** and
 retained their bytes/timestamps. All **85 Rust/schema tests** and full validation
 passed; [the library-copy contract](phase3.md#lutris-library-membership) documents
 unsupported journals/WAL and the explicit missing-index fallback.
+
+The DXVK-NVAPI follow-up passes **92 Rust/schema tests** and full validation.
+All five actual official reference DLLs matched through isolated guarded CLI
+inspection. Space Marine 2 now yields **26/27 usable binary results**, including
+six runner candidates; its four inspected NVAPI copies have unknown versions
+because they do not match the official reference artifacts. Registration
+bytes/timestamps were preserved. See [release-reference verification](phase3.md#dxvk-nvapi-release-reference-verification).

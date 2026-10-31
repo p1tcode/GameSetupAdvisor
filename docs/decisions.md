@@ -218,3 +218,27 @@ before the plan's real-recommendation milestone.
   contains 18 selectable entries overall. Eight checked source/registration files
   retained bytes and timestamps. All 85 Rust/schema tests, full validation and the
   updated fuzz-workspace compile passed; synthetic cancellation measured 111 ms.
+
+## 2026-11-01 — DXVK-NVAPI release-aware assessment
+
+- The user's 0.9.3 news request motivates a small built-in release-reference catalog.
+  Verify official 0.9.2/0.9.3 archive digests and identify each inspected NVAPI copy
+  by exact file hash, size and architecture. Custom/forked bytes and numeric PE
+  versions alone remain unidentified. Preserve game/prefix/runner provenance.
+- Add modern Proton NVAPI/DXVK/VKD3D directory layouts and prioritize NVAPI across
+  both architectures before existing six-file prefix/runner caps. Preserve the
+  continuous guard, parser limits, explicit truncation and 32-file total ceiling.
+- Collect a narrow environment allowlist in existing launcher/wrapper order.
+  Keep literals source-labelled and private values omitted. Driver spoofing is
+  not real-driver evidence; a nonempty layer-disable value includes `0`.
+- Report OMM and both Vulkan Reflex paths with version-scoped prerequisites.
+  Require winevulkan/application enablement for the layer-free path; driver branch
+  alone establishes neither device extensions nor a reason to remove a layer.
+  This is informational context; recommendations remain insufficient-basis and
+  production advice still requires human-reviewed rules.
+- Advance automatic reports to v2 for the required `nvapi` section, retaining the
+  historical v1 schema and rejecting older reports in the current typed reader.
+- Verification: all 92 Rust/schema tests and full validation passed; synthetic
+  automatic cancellation measured 112 ms. All five official DLL fingerprints
+  matched through real guarded inspection. The local assessment collected 26/27
+  usable binaries and four unmatched NVAPI candidates, preserving registrations.
