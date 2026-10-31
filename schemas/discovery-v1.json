@@ -28,6 +28,12 @@
     "schema_version": {
       "$ref": "#/$defs/SchemaVersion"
     },
+    "support_tools": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GameSummary"
+      }
+    },
     "tool": {
       "$ref": "#/$defs/Tool"
     },
@@ -43,6 +49,7 @@
     "tool_version",
     "instances",
     "games",
+    "support_tools",
     "coverage"
   ],
   "$defs": {

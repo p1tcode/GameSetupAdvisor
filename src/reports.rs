@@ -169,7 +169,7 @@ pub fn text(report: &Report) -> String {
     out
 }
 
-fn code(value: &impl serde::Serialize) -> String {
+pub(crate) fn code(value: &impl serde::Serialize) -> String {
     serde_json::to_value(value)
         .expect("enum serialization")
         .as_str()
@@ -177,7 +177,7 @@ fn code(value: &impl serde::Serialize) -> String {
         .to_owned()
 }
 
-fn value(value: &Option<SettingValue>) -> String {
+pub(crate) fn value(value: &Option<SettingValue>) -> String {
     match value {
         Some(SettingValue::Boolean(v)) => if *v { "1" } else { "0" }.to_owned(),
         Some(SettingValue::Integer(v)) => v.to_string(),
@@ -185,7 +185,7 @@ fn value(value: &Option<SettingValue>) -> String {
     }
 }
 
-fn reason_text(reason: Reason) -> &'static str {
+pub(crate) fn reason_text(reason: Reason) -> &'static str {
     match reason {
         Reason::RuleUnreviewed => "Draft rule: human source/applicability review is pending.",
         Reason::VersionUnknown => {

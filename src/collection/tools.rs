@@ -6,7 +6,7 @@ use super::{
 use crate::model::SettingValue;
 use std::collections::BTreeMap;
 
-fn ini(bytes: &[u8]) -> Result<BTreeMap<(String, String), String>, CollectionIssue> {
+pub(super) fn ini(bytes: &[u8]) -> Result<BTreeMap<(String, String), String>, CollectionIssue> {
     let text = std::str::from_utf8(bytes).map_err(|_| CollectionIssue::UnsupportedFormat)?;
     let mut section = String::new();
     let mut result = BTreeMap::new();
@@ -55,8 +55,19 @@ pub(crate) fn collect<H: Host>(c: &mut Collector<'_, H>, game: &Game, config: &m
                 .cloned()
                 .unwrap_or_else(|| game.installation.join("dxvk.conf")),
         ),
-        ("goverlay", game.installation.join("bgmod.conf")),
+        (
+            "goverlay",
+            config
+                .tool_paths
+                .get("GSA_BGMOD_CONFIG")
+                .cloned()
+                .unwrap_or_else(|| game.installation.join("bgmod.conf")),
+        ),
     ] {
+        // A selected wrapper's configuration was already projected, in launch order.
+        if name == "goverlay" && config.tool_paths.contains_key("GSA_BGMOD_CONFIG") {
+            continue;
+        }
         if let Ok(bytes) = c.bytes(&path, Area::Tools, name) {
             match ini(&bytes) {
                 Ok(values) => {

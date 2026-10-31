@@ -177,4 +177,24 @@ before the plan's real-recommendation milestone.
   checks, existing large-PE checks and fuzz-target compile-check passed. The local
   Space Marine 2 automatic run produced 14 usable binary results from 15 attempts;
   one candidate was malformed. Real launcher startup-chain coverage and human
-  recommendation-rule review remain outstanding. See `phase3.md`.
+   recommendation-rule review remain outstanding. See `phase3.md`.
+
+## 2026-10-31 — Phase 3 collection and presentation follow-up
+
+- Resolve Steam compatibility choices from a bounded local appinfo projection,
+  preserving higher-priority uncertainty, native-app behavior and ambiguous
+  installations. Record a declared choice separately from installation discovery.
+- Interpret only literal bounded wrapper chains. Resolve GOverlay configuration
+  relative to the configured wrapper, apply researched export gates in chain order
+  and retain independently collected launcher runner/prefix declarations even when
+  a wrapper is opaque. Never execute wrappers or inspect their process memory.
+- Separate Steam support tools from game selection. Label Lutris filename-derived
+  titles explicitly. Preserve registration records and normal automatic selection.
+- Replace Rust debug formatting in automatic/discovery text with readable values,
+  provenance, unknown/unspecified explanations and per-file parser-limit wording.
+  Keep machine-readable evidence and production human-review gates.
+- Verification: full validation passed with 77 Rust/schema tests and 113 ms
+  synthetic automatic cancellation. The guarded local assessment resolved the
+  configured wrapper/runner and produced 20 usable binary results from 21 attempts;
+  registration bytes and timestamps were preserved. Real launcher startup-chain
+  validation remains open.

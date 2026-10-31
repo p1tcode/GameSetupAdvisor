@@ -53,18 +53,25 @@ Space Marine 2 root/retail executables and root-level `libxess.dll`. See
 
 | Adapter | Research basis | Synthetic fixtures | Implementation status |
 | --- | --- | --- | --- |
-| Steam native/Flatpak | KeyValues subset; Protontricks 1.13.0 source pin; client build unknown | Manifest/library/index, account consensus, missing sources, native aliases and Flatpak paths | Implemented shape-scoped discovery, launch assignments and explicit per-game compatibility mapping; automatic app/Deck defaults unknown |
+| Steam native/Flatpak | KeyValues/appinfo v28/v29; Protontricks 1.13.0 source pin; client build unknown | Cache versions/limits, mapping precedence, native apps, aliases, ambiguous installs, account consensus and all instance paths | Shape-scoped discovery, support-tool separation, literal wrapper chains and guarded compatibility resolution |
 | Faugus 2.5.4/2.5.5 native/Flatpak | Pinned paths, records, environment and runner sources | Non-empty games, both config versions, inheritance/overrides, guarded reread and identity mismatch | Implemented subset; dynamic paths, scripts, floating runner choices and arbitrary wrappers remain unknown |
-| Lutris 0.5.22 native/Flatpak | Pinned configuration precedence | Mapping-only YAML, system/runner/game environment merging, Flatpak paths | Limited reading; no database, YAML tags/anchors/sequences or runner-default evaluation |
+| Lutris 0.5.22 native/Flatpak | Pinned configuration precedence | Mapping-only YAML, system/runner/game environment merging, Flatpak paths, labelled filename title fallbacks | Limited reading; no database, YAML tags/anchors/sequences or runner-default evaluation |
 | Heroic 2.22.4 native/Flatpak | Pinned versioned game/global configs and Legendary paths | v0.1 configuration, array replacement, unknown versions, Flatpak paths | Limited Epic/Legendary reading; GOG/Nile/sideload and generated defaults not collected |
 
 Version strings above identify researched formats, not detected local launcher
 versions. Unknown explicit format versions are rejected; formats without version
 markers retain an `unknown_version` gap. No real launcher startup chain is verified.
 
-The guarded local Phase 3 check discovered 26 entries and selected the registered
+The initial guarded local Phase 3 check discovered 26 entries and selected the registered
 Space Marine 2 installation without file arguments: 14 of 15 binary attempts
 succeeded, including root/retail executables and XeSS; one executable was malformed
 for this parser. Both AMD and NVIDIA PCI devices were detected. The launch chain
 and automatic Steam compatibility choice stayed unknown. Personal registrations
 were unchanged. This is collection validation, not a performance or runtime test.
+
+The Phase 3 follow-up resolves the local quoted GOverlay chain and global
+Proton-CachyOS SLR installation from guarded metadata, with **20/21 usable binary
+results**. Discovery now separates **7 support tools** from **19 selectable
+entries** and labels all **3 Lutris filename fallbacks**. Personal registration
+bytes/timestamps were unchanged. Wrapper build/runtime rewrites, effective copies
+and real startup-chain detection remain unknown; see [follow-up verification](phase3.md#phase-3-follow-up).

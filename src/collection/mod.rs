@@ -1,11 +1,15 @@
 //! Automatic identity discovery and bounded collection under one selected-game guard.
 mod adapters;
+mod appinfo;
+mod chain;
 mod discovery;
 mod formats;
 mod io;
 mod model;
 pub mod policy;
+mod presentation;
 mod selection;
+mod steam;
 mod system;
 mod tools;
 pub use discovery::{INSTANCE_IDS, Policies};
@@ -20,7 +24,8 @@ use crate::{
 use adapters::Collector;
 use discovery::Paths;
 use io::{Host, ReadOnly};
-use std::{fmt::Write, path::PathBuf};
+pub use presentation::{discovery_text, text};
+use std::path::PathBuf;
 
 pub fn discover() -> Result<(Vec<Game>, DiscoveryReport), &'static str> {
     let paths = Paths::environment()?;
@@ -73,6 +78,7 @@ pub fn discover() -> Result<(Vec<Game>, DiscoveryReport), &'static str> {
                     local_id,
                     executable: None,
                     build: None,
+                    support_tool: false,
                 });
             }
             Err(_) => gap(
@@ -205,6 +211,8 @@ fn analyze_guarded(
         level1_while_running: RunningPolicy::Block,
         guard: summary,
         facts: config.profile,
+        launch_chain: config.chain,
+        runner_selection: config.runner_selection,
         setting_sources: config.sources,
         system,
         configured_tools: config.tools,
@@ -228,6 +236,7 @@ fn collection_sources() -> Vec<Source> {
         ("C005","https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher","59fd6cc39418415dec5c99339d63fd4d62f1d584","src/backend/{game_config,config,constants/paths}.ts (2.22.4); Legendary only"),
         ("C006","https://github.com/benjamimgois/goverlay","1e7284a695bc3e6097b37f4d10edc52515f72d27","bgmod.lpr (1.9.4); declarations only"),
         ("C007","https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/Engine/UGameUserSettings?application_version=5.6","5.6","GameUserSettings config; VSync and integral frame-limit declarations only"),
+        ("C008","https://github.com/ValvePython/vdf/blob/v3.4/vdf/__init__.py","3.4","Binary KeyValues tag constants; bounded appinfo v28/v29 subset"),
     ].into_iter().map(|(id,url,revision,location)|Source {id:id.into(),url:url.into(),revision:revision.into(),location:location.into(),checked:"2026-10-31".into(),strength:EvidenceStrength::B}).collect()
 }
 
@@ -237,100 +246,7 @@ pub fn schema() -> schemars::Schema {
 pub fn discovery_schema() -> schemars::Schema {
     schemars::schema_for!(DiscoveryReport)
 }
-pub fn discovery_text(report: &DiscoveryReport) -> String {
-    let mut out = String::from("Discovered games (identity/index reads only):\n");
-    for game in &report.games {
-        let _ = writeln!(out, "  {}  {} [{}]", game.key, game.title, game.instance);
-    }
-    if report.games.is_empty() {
-        out.push_str(
-            "  No games discovered. Manual registration is available with register --help.\n",
-        );
-    }
-    out.push_str("\nIntegrations:\n");
-    for instance in &report.instances {
-        let _ = writeln!(
-            out,
-            "  {}: {:?}; detected={} | {}",
-            instance.id, instance.policy, instance.detected, instance.format
-        );
-    }
-    for gap in &report.coverage {
-        let _ = writeln!(out, "  Coverage: {} — {:?}", gap.source, gap.issue);
-    }
-    out.push_str("\nUse gsadvisor analyze GAME with a key above. No file selection is required.\n");
-    out
-}
-pub fn text(report: &AutomaticReport) -> String {
-    let mut out = format!(
-        "GameSetupAdvisor — {}\nGame: {}\nStatus: {:?} | guard: {:?} {:?}\nBasis: guarded automatic collection; private paths hidden.\nIncluded files and configured declarations do not establish runtime use.\n\n",
-        report.game.title, report.game.key, report.status, report.guard.state, report.guard.reason
-    );
-    let _ = writeln!(
-        out,
-        "System: kernel {:?}; session {:?}; GPUs {:?}\nVulkan manifest API declarations: {:?}\nRunner metadata: {:?} {:?}\n",
-        report.system.kernel,
-        report.system.session,
-        report.system.gpus,
-        report.system.vulkan_manifest_api_versions,
-        report.facts.runner.family,
-        report.facts.runner.version
-    );
-    for setting in &report.settings {
-        let _ = writeln!(
-            out,
-            "{:?}: {:?} | origin: {:?}\n  Assessment: {:?}; recommendation: {:?}; rule: {} v{} ({:?})\n  Reasons: {:?}\n  Sources: {:?}",
-            setting.setting,
-            setting.configured.value,
-            setting.configured.origin,
-            setting.assessment,
-            setting.recommendation,
-            setting.rule_id,
-            setting.rule_version,
-            setting.review_status,
-            setting.reasons,
-            setting.sources
-        );
-    }
-    let _ = writeln!(
-        out,
-        "\nSetting provenance: {:?}\nTool declarations (effectiveness unknown): {:?}\nGame config declarations (active profile unknown): {:?}\n\nStatic binaries: {} attempted",
-        report.setting_sources,
-        report.configured_tools,
-        report.game_declarations,
-        report.binaries.len()
-    );
-    for binary in &report.binaries {
-        let _ = write!(
-            out,
-            "  {:?}/<file-{}> ({}): ",
-            binary.area, binary.result.slot, binary.role
-        );
-        if let Some(e) = &binary.result.evidence {
-            let _ = writeln!(
-                out,
-                "{:?}; {:?}; version {:?}; imports {} / exports {}; references {:?}",
-                e.format,
-                e.architecture,
-                e.fixed_version,
-                e.import_count,
-                e.export_count,
-                e.imported_libraries
-            );
-        } else {
-            let _ = writeln!(out, "{:?}", binary.result.issue);
-        }
-    }
-    out.push_str("\nCoverage:\n");
-    for gap in &report.coverage {
-        let _ = writeln!(out, "  {:?}: {} — {:?}", gap.area, gap.source, gap.issue);
-    }
-    out.push_str("\nSources:\n");
-    for source in &report.sources {
-        let _ = writeln!(out, "  {}: {} @ {}", source.id, source.url, source.revision);
-    }
-    out
-}
-
+#[cfg(test)]
+mod appinfo_tests;
 #[cfg(test)]
 mod tests;

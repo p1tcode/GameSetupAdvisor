@@ -106,6 +106,7 @@ pub struct Game {
     pub(crate) local_id: String,
     pub(crate) executable: Option<PathBuf>,
     pub(crate) build: Option<String>,
+    pub(crate) support_tool: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -137,6 +138,7 @@ pub struct DiscoveryReport {
     pub tool_version: String,
     pub instances: Vec<Instance>,
     pub games: Vec<GameSummary>,
+    pub support_tools: Vec<GameSummary>,
     pub coverage: Vec<Gap>,
 }
 
@@ -178,6 +180,8 @@ pub struct AutomaticReport {
     pub level1_while_running: RunningPolicy,
     pub guard: GuardSummary,
     pub facts: LaunchProfile,
+    pub launch_chain: LaunchChain,
+    pub runner_selection: Option<RunnerSelection>,
     pub setting_sources: BTreeMap<EnvironmentKey, String>,
     pub system: System,
     pub configured_tools: BTreeMap<String, SettingValue>,
@@ -189,6 +193,37 @@ pub struct AutomaticReport {
     pub sources: Vec<Source>,
     pub knowledge_version: String,
     pub knowledge_sha256: String,
+}
+
+vocabulary!(Wrapper {
+    Env,
+    Gamemode,
+    Mangohud,
+    Gamescope,
+    Goverlay
+});
+#[derive(
+    Clone, Copy, Default, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ChainStatus {
+    #[default]
+    NotCollected,
+    Supported,
+    Unsupported,
+}
+#[derive(Clone, Default, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchChain {
+    pub status: ChainStatus,
+    pub wrappers: Vec<Wrapper>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerSelection {
+    pub name: String,
+    pub source: String,
+    pub installation_found: bool,
 }
 
 pub(crate) fn gap(gaps: &mut Vec<Gap>, area: Area, source: &str, issue: CollectionIssue) {

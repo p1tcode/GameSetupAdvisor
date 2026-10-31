@@ -417,6 +417,12 @@ source/provenance-bearing combined reports, system fixtures and read-only/lifecy
 checks. Lutris/Heroic use the cut line below. Full format/runtime coverage is not
 claimed; unsupported sources and identities remain explicit unknowns.
 
+Phase 3 follow-up: Steam appinfo v28/v29 compatibility precedence and literal
+GOverlay/wrapper chains are collected offline under the guard. Discovery separates
+support tools and labels Lutris filename fallbacks; automatic text reports expose
+readable values, provenance and gaps. These improvements address the observed
+local workflow issues, while real launcher startup-chain verification remains open.
+
 - **Required normal workflow (user clarification):** select a discovered game and
   collect its supported configuration, runner/component identity, system details
   and relevant static evidence automatically. Manually entering those values or

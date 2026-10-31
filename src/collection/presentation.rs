@@ -1,0 +1,277 @@
+//! Human-readable automatic reports; the JSON vocabulary remains stable.
+use super::model::*;
+use crate::{
+    model::*,
+    reports::{code, reason_text},
+};
+use std::{collections::BTreeMap, fmt::Write};
+
+fn words(value: &impl serde::Serialize) -> String {
+    code(value).replace('_', " ")
+}
+fn list(values: impl IntoIterator<Item = String>, empty: &str) -> String {
+    let result = values.into_iter().collect::<Vec<_>>().join(", ");
+    if result.is_empty() {
+        empty.into()
+    } else {
+        result
+    }
+}
+fn value(value: &Option<SettingValue>) -> String {
+    match value {
+        None => "unspecified".into(),
+        Some(SettingValue::Unknown) => "unknown (unsupported value)".into(),
+        Some(SettingValue::CompatFlags(flags)) => {
+            list(flags.iter().map(code), "no recognized flags")
+        }
+        _ => crate::reports::value(value),
+    }
+}
+fn issue(issue: CollectionIssue) -> &'static str {
+    match issue {
+        CollectionIssue::Missing => "source not present",
+        CollectionIssue::Unreadable => "source could not be read",
+        CollectionIssue::UnsafePath => "path did not meet read-only boundary requirements",
+        CollectionIssue::Changed => "source changed during collection",
+        CollectionIssue::TooLarge => "source exceeds the size limit",
+        CollectionIssue::Limit | CollectionIssue::SelectionLimit => "collection limit reached",
+        CollectionIssue::UnsupportedFormat => "format is outside the supported parser subset",
+        CollectionIssue::Cancelled => "collection cancelled by the process guard",
+        CollectionIssue::Ambiguous => "conflicting or ambiguous sources",
+        CollectionIssue::UnknownVersion => "version could not be established",
+        CollectionIssue::UnsupportedChain => "launch chain could not be fully interpreted",
+        CollectionIssue::NotCollected => "not collected in the current scope",
+        CollectionIssue::RuntimeUnknown => "actual runtime use is unknown",
+        CollectionIssue::ComponentIdentityUnknown => "exact component family/revision is unknown",
+        CollectionIssue::LauncherChainsUnverified => {
+            "real launcher startup detection still needs validation"
+        }
+    }
+}
+fn coverage(out: &mut String, gaps: &[Gap]) {
+    if gaps.is_empty() {
+        return;
+    }
+    out.push_str("\nCoverage limits:\n");
+    for gap in gaps {
+        let _ = writeln!(
+            out,
+            "  {}: {} — {}",
+            words(&gap.area),
+            gap.source,
+            issue(gap.issue)
+        );
+    }
+}
+pub fn discovery_text(report: &DiscoveryReport) -> String {
+    let mut out = format!(
+        "Discovered games: {} (identity/index reads only)\n",
+        report.games.len()
+    );
+    for game in &report.games {
+        let _ = writeln!(out, "  {}  {} [{}]", game.key, game.title, game.instance);
+    }
+    if report.games.is_empty() {
+        out.push_str(
+            "  No games discovered. Manual registration is available with register --help.\n",
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\nSteam support tools excluded from game selection: {}",
+        report.support_tools.len()
+    );
+    for tool in &report.support_tools {
+        let _ = writeln!(out, "  {} [{}]", tool.title, tool.instance);
+    }
+    out.push_str("\nIntegrations:\n");
+    for instance in &report.instances {
+        let detection = if instance.policy == IntegrationPolicy::Disabled {
+            "not checked"
+        } else if instance.detected {
+            "detected"
+        } else {
+            "not detected"
+        };
+        let _ = writeln!(
+            out,
+            "  {}: {}; {} | {}",
+            instance.id,
+            words(&instance.policy),
+            detection,
+            instance.format
+        );
+    }
+    coverage(&mut out, &report.coverage);
+    out.push_str("\nUse gsadvisor analyze GAME with a key above. No file selection is required.\n");
+    out
+}
+fn declarations(out: &mut String, title: &str, values: &BTreeMap<String, SettingValue>) {
+    let _ = writeln!(out, "\n{title}:");
+    if values.is_empty() {
+        out.push_str("  No declarations collected.\n");
+    }
+    for (key, val) in values {
+        let _ = writeln!(out, "  {key}: {}", value(&Some(val.clone())));
+    }
+}
+pub fn text(report: &AutomaticReport) -> String {
+    let mut out = format!(
+        "GameSetupAdvisor — {}\nGame: {}\nStatus: {} | guard: {}",
+        report.game.title,
+        report.game.key,
+        words(&report.status),
+        words(&report.guard.state)
+    );
+    if let Some(reason) = report.guard.reason {
+        let _ = write!(out, " ({})", words(&reason));
+    }
+    out.push_str("\nBasis: guarded automatic collection; private paths hidden.\nIncluded files and configured declarations do not establish runtime use.\nUnspecified = no value collected; unknown = a value or fact could not be established. Neither implies a default.\n");
+    let _ = writeln!(
+        out,
+        "\nLaunch-chain syntax: {}\nWrappers (outer to inner): {}",
+        words(&report.launch_chain.status),
+        list(
+            report.launch_chain.wrappers.iter().map(words),
+            "none identified"
+        )
+    );
+    if let Some(selection) = &report.runner_selection {
+        let _ = writeln!(
+            out,
+            "Runner selection: {} | source: {} | installation: {}",
+            selection.name,
+            selection.source,
+            if selection.name == "Native (no compatibility tool)" {
+                "not applicable"
+            } else if selection.installation_found {
+                "found"
+            } else {
+                "unresolved"
+            }
+        );
+    } else {
+        out.push_str("Runner selection: unknown\n");
+    }
+    let _ = writeln!(
+        out,
+        "Runner metadata: family {}; version {}",
+        words(&report.facts.runner.family),
+        String::from(report.facts.runner.version.clone())
+    );
+    let _ = writeln!(
+        out,
+        "\nSystem: kernel {}; session {}",
+        report.system.kernel.as_deref().unwrap_or("unknown"),
+        report.system.session.as_deref().unwrap_or("unknown")
+    );
+    for gpu in &report.system.gpus {
+        let _ = writeln!(
+            out,
+            "  GPU: {} PCI {} | driver {} | version {}",
+            words(&gpu.vendor),
+            gpu.pci_device,
+            gpu.driver.as_deref().unwrap_or("unknown"),
+            gpu.driver_version.as_deref().unwrap_or("unknown")
+        );
+    }
+    if report.system.gpus.is_empty() {
+        out.push_str("  GPUs: unknown\n");
+    }
+    let _ = writeln!(
+        out,
+        "Vulkan manifest API declarations: {}",
+        list(
+            report.system.vulkan_manifest_api_versions.iter().cloned(),
+            "unknown"
+        )
+    );
+    out.push_str("\nSettings:\n");
+    for setting in &report.settings {
+        let _ = writeln!(
+            out,
+            "  {}: {} | origin: {}\n    Assessment: {}; recommendation: {}\n    Rule: {} v{} ({}) | sources: {}",
+            words(&setting.setting),
+            value(&setting.configured.value),
+            words(&setting.configured.origin),
+            words(&setting.assessment),
+            words(&setting.recommendation),
+            setting.rule_id,
+            setting.rule_version,
+            words(&setting.review_status),
+            setting.sources.join(", ")
+        );
+        for reason in &setting.reasons {
+            let _ = writeln!(out, "    - {}", reason_text(*reason));
+        }
+    }
+    out.push_str("\nSetting provenance:\n");
+    for (key, source) in &report.setting_sources {
+        let _ = writeln!(out, "  {}: {source}", code(key));
+    }
+    if report.setting_sources.is_empty() {
+        out.push_str("  No setting sources collected.\n");
+    }
+    declarations(
+        &mut out,
+        "Tool declarations (effectiveness unknown)",
+        &report.configured_tools,
+    );
+    declarations(
+        &mut out,
+        "Game config declarations (active profile unknown)",
+        &report.game_declarations,
+    );
+    let usable = report
+        .binaries
+        .iter()
+        .filter(|b| b.result.evidence.is_some() && b.result.issue.is_none())
+        .count();
+    let _ = writeln!(
+        out,
+        "\nStatic binaries: {usable} usable / {} attempted",
+        report.binaries.len()
+    );
+    for binary in &report.binaries {
+        let _ = write!(
+            out,
+            "  {}/<file-{}> ({}): ",
+            code(&binary.area),
+            binary.result.slot,
+            binary.role
+        );
+        if let Some(e) = &binary.result.evidence {
+            let version = e
+                .fixed_version
+                .as_ref()
+                .map(|v| {
+                    v.file
+                        .iter()
+                        .map(u16::to_string)
+                        .collect::<Vec<_>>()
+                        .join(".")
+                })
+                .unwrap_or_else(|| "unknown".into());
+            let _ = writeln!(
+                out,
+                "{}, {}; file version {}; imports {} / exports {}; references: {}",
+                code(&e.format),
+                code(&e.architecture),
+                version,
+                e.import_count,
+                e.export_count,
+                list(e.imported_libraries.iter().map(code), "none recognized")
+            );
+        } else if let Some(issue) = binary.result.issue {
+            let _ = writeln!(out, "{}", crate::inspection::file_issue_text(issue));
+        } else {
+            out.push_str("No usable static result.\n");
+        }
+    }
+    coverage(&mut out, &report.coverage);
+    out.push_str("\nSources:\n");
+    for source in &report.sources {
+        let _ = writeln!(out, "  {}: {} @ {}", source.id, source.url, source.revision);
+    }
+    out
+}

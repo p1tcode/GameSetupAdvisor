@@ -17,6 +17,7 @@ pub(crate) struct Paths {
     pub sys: PathBuf,
     pub proc: PathBuf,
     pub share: PathBuf,
+    pub etc: PathBuf,
 }
 impl Paths {
     pub fn environment() -> Result<Self, &'static str> {
@@ -39,6 +40,7 @@ impl Paths {
             sys: "/sys".into(),
             proc: "/proc".into(),
             share: "/usr/share".into(),
+            etc: "/etc".into(),
         })
     }
 }
@@ -192,6 +194,12 @@ pub(crate) fn discover(
             CollectionIssue::Limit,
         );
     }
+    let support_tools = games
+        .iter()
+        .filter(|g| g.support_tool)
+        .map(GameSummary::from)
+        .collect();
+    games.retain(|g| !g.support_tool);
     let report = DiscoveryReport {
         schema_version: crate::model::SchemaVersion::V1,
         envelope: DiscoveryEnvelope::Discovery,
@@ -199,6 +207,7 @@ pub(crate) fn discover(
         tool_version: crate::VERSION.into(),
         instances,
         games: games.iter().map(GameSummary::from).collect(),
+        support_tools,
         coverage: gaps,
     };
     (games, report)
@@ -263,6 +272,7 @@ fn add(
         local_id: id.into(),
         executable,
         build,
+        support_tool: false,
     });
     Ok(())
 }
@@ -370,6 +380,33 @@ fn steam(
             }
         }
     }
+    let ids = games
+        .iter()
+        .filter(|g| g.launcher_root == root && g.instance.id == instance.id)
+        .filter_map(|g| g.local_id.parse().ok())
+        .collect();
+    let cache = match super::appinfo::read(host, &root.join("appcache/appinfo.vdf"), &ids) {
+        Ok((cache, _)) => cache,
+        Err(issue) => {
+            gap(gaps, Area::Discovery, "steam.application_types", issue);
+            BTreeMap::new()
+        }
+    };
+    for game in games
+        .iter_mut()
+        .filter(|g| g.launcher_root == root && g.instance.id == instance.id)
+    {
+        let id = game.local_id.parse::<u32>().unwrap_or(0);
+        // Exact known support IDs are a fallback when the local type index is absent.
+        game.support_tool = cache
+            .get(&id)
+            .and_then(|v| formats::string(v, &["appinfo", "common", "type"]))
+            .map(|kind| kind.eq_ignore_ascii_case("tool"))
+            .unwrap_or(matches!(
+                id,
+                1070560 | 1391110 | 1628350 | 4183110 | 1493710 | 2180100 | 228980
+            ));
+    }
     Ok(())
 }
 fn faugus(
@@ -443,7 +480,7 @@ fn lutris(
                 &index,
                 Candidate {
                     id: filename,
-                    name: formats::string(&value, &["name"]).unwrap_or("Lutris game"),
+                    name: formats::string(&value, &["name"]).unwrap_or(&lutris_title(filename)),
                     installation: dir,
                     executable: Some(exe),
                     build: None,
@@ -455,6 +492,30 @@ fn lutris(
         }
     }
     Ok(())
+}
+
+fn lutris_title(filename: &str) -> String {
+    let stem = filename.strip_suffix(".yml").unwrap_or("");
+    let Some((slug, time)) = stem.rsplit_once('-') else {
+        return "Lutris game (title unavailable)".into();
+    };
+    if time.len() != 10
+        || !time.bytes().all(|b| b.is_ascii_digit())
+        || slug.is_empty()
+        || slug.len() > 100
+        || !slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
+    {
+        return "Lutris game (title unavailable)".into();
+    }
+    let words = slug
+        .split(['-', '_'])
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("{}{}", s[..1].to_ascii_uppercase(), &s[1..]))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("{words} (Lutris entry)")
 }
 fn heroic(
     host: &impl Host,

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import struct
 import subprocess
 import tempfile
 import time
@@ -16,6 +17,23 @@ from check_inspection import BINARY, ROOT, fingerprint, terminate, wait_worker, 
 def write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
+
+
+def appinfo(records):
+    """Small independent v28 encoder for synthetic identity/default records."""
+    def object_bytes(value):
+        result = bytearray()
+        for key, item in value.items():
+            tag = 0 if isinstance(item, dict) else 2 if isinstance(item, int) else 1
+            result += bytes([tag]) + key.encode() + b'\0'
+            result += (object_bytes(item) if tag == 0 else struct.pack('<i', item)
+                       if tag == 2 else item.encode() + b'\0')
+        return result + b'\x08'
+    result = bytearray(struct.pack('<II', 0x07564428, 1))
+    for app_id, value in records.items():
+        record = bytes(60) + object_bytes({'appinfo': {'appid': app_id, **value}})
+        result += struct.pack('<II', app_id, len(record)) + record
+    return result + bytes(4)
 
 
 def main():
@@ -44,8 +62,18 @@ def main():
         game = apps / 'common/Synthetic Game'
         write(apps / 'appmanifest_900000001.acf', '"AppState" { "appid" "900000001" "name" "Synthetic Game" "installdir" "Synthetic Game" "buildid" "100" }')
         write(apps / 'libraryfolders.vdf', '"libraryfolders" {}')
-        write(steam / 'userdata/123456/config/localconfig.vdf', '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { "900000001" { "LaunchOptions" "PROTON_VKD3D_LOWLATENCY=1 TOKEN=SYNTHETIC_SECRET %command%" } } } } } }')
-        write(steam / 'config/config.vdf', '"InstallConfigStore" { "Software" { "Valve" { "Steam" { "CompatToolMapping" { "900000001" { "name" "synthetic" } } } } } }')
+        wrapper = sandbox / 'wrappers/Synthetic Game'
+        write(wrapper / 'bgmod.conf', '[Config]\nGOVERLAY_TWEAKS=1\n[Env]\nPROTON_VKD3D_LOWLATENCY=1\nTOKEN=SYNTHETIC_SECRET\n')
+        options = f'env PROTON_VKD3D_LOWLATENCY=0 TOKEN=SYNTHETIC_SECRET gamemoderun "{wrapper / "bgmod"}" %command%'
+        write(steam / 'userdata/123456/config/localconfig.vdf', '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { "900000001" { "LaunchOptions" ' + json.dumps(options) + ' } } } } } }')
+        write(steam / 'config/config.vdf', '"InstallConfigStore" { "Software" { "Valve" { "Steam" { "CompatToolMapping" { "0" { "name" "synthetic" } } } } } }')
+        write(apps / 'appmanifest_228980.acf', '"AppState" { "appid" "228980" "name" "Synthetic Support Tool" "installdir" "Support Tool" }')
+        (steam / 'appcache').mkdir()
+        (steam / 'appcache/appinfo.vdf').write_bytes(appinfo({
+            900000001: {'common': {'oslist': 'windows', 'type': 'Game'}},
+            891390: {'extended': {'app_mappings': {}, 'compat_tools': {}}},
+            228980: {'common': {'type': 'Tool'}},
+        }))
         runner = steam / 'compatibilitytools.d/synthetic'
         write(runner / 'compatibilitytool.vdf', '"compatibilitytools" { "compat_tools" { "synthetic" { "install_path" "." } } }')
         write(runner / 'version', 'proton-10.0')
@@ -64,6 +92,7 @@ def main():
         discovered = decode(run('discover', '--json'))
         key = next(g['key'] for g in discovered['games'] if g['instance'] == 'steam-native')
         assert len(discovered['games']) == 2
+        assert len(discovered['support_tools']) == 1
         output = run('analyze', key, '--json')
         report = decode(output, output.returncode)
         if report['status'] == 'blocked' and report['guard']['reason'] == 'host_visibility':
@@ -72,7 +101,10 @@ def main():
             return
         assert output.returncode == 3 and report['guard']['state'] == 'completed', report
         assert report['facts']['environment']['PROTON_VKD3D_LOWLATENCY']['value']['value'] is True
-        assert report['setting_sources']['PROTON_VKD3D_LOWLATENCY'] == 'steam.launch_options'
+        assert report['setting_sources']['PROTON_VKD3D_LOWLATENCY'] == 'goverlay.selected_config'
+        assert report['launch_chain'] == {'status': 'supported', 'wrappers': ['env', 'gamemode', 'goverlay']}
+        assert report['runner_selection']['source'] == 'steam.global_mapping'
+        assert report['runner_selection']['installation_found'] is True
         assert len(report['binaries']) == 5, report['coverage']
         assert {b['area'] for b in report['binaries']} == {'game', 'prefix', 'runner'}
         assert all(b['result']['issue'] is None for b in report['binaries'])
@@ -80,6 +112,10 @@ def main():
         assert report['facts']['features']['graphics_api']['value'] is None
         assert report['facts']['features']['observed_low_latency']['value'] is None
         assert all(s['recommendation'] == 'insufficient_basis' for s in report['settings'])
+        readable = run('analyze', key)
+        assert readable.returncode == 3 and not readable.stderr
+        assert 'Runner selection:' in readable.stdout and 'Static binaries: 5 usable / 5 attempted' in readable.stdout
+        assert all(token not in readable.stdout for token in ('Some(', 'None', 'Gpu {', 'Boolean(', 'SYNTHETIC_SECRET', str(sandbox)))
         assert fingerprint(sandbox) == before
         print('PASS automatic game/prefix/runner selection, sourced facts, game declarations, redaction and write boundaries')
 

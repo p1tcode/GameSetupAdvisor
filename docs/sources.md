@@ -66,13 +66,14 @@ Sources were consulted as format references; no upstream implementation was copi
 
 | ID | Version/pin | Scope |
 | --- | --- | --- |
-| C001 | [Protontricks 1.13.0](https://github.com/Matoking/protontricks/blob/aa8f1b1337e9c2c1bbd79f1d1d1537d22374036e/src/protontricks/steam.py) | Steam paths, compatibility mapping priority and tool descriptors; per-game mapping is usable, global mapping alone is insufficient |
+| C001 | [Protontricks 1.13.0](https://github.com/Matoking/protontricks/blob/aa8f1b1337e9c2c1bbd79f1d1d1537d22374036e/src/protontricks/steam.py), same-pin `util.py` | Steam paths, v28/v29 appinfo container, app/Deck/global/legacy/stable mapping priority, custom descriptors and built-in aliases; global mapping alone is insufficient |
 | C002 | [Faugus 2.5.4 runner](https://github.com/Faugus/faugus-launcher/blob/bc87d336bb76804c1d747e95a33274e67058be23/faugus/runner.py), same-pin `path_manager.py`, `config_manager.py`, `utils.py`, `launcher.py` | Game records, environment array, per-game launch assignments, global runner inheritance, explicit prefix and system SLR path |
 | C003 | [Faugus 2.5.5 runner](https://github.com/Faugus/faugus-launcher/blob/e69dd6b0835ec3dcfc719db52925f9bca4c5fdbb/faugus/runner.py) | Compared relevant fields with 2.5.4; same limited fixture contracts |
 | C004 | [Lutris 0.5.22](https://github.com/lutris/lutris/blob/159d7a21e5f171b815328e7e85aa40cfc3125ac8/lutris/config.py) | System → runner → game precedence; per-key `system.env` merge; implementation intentionally supports mapping-only YAML and avoids SQLite |
 | C005 | [Heroic 2.22.4](https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/blob/59fd6cc39418415dec5c99339d63fd4d62f1d584/src/backend/game_config.ts), same-pin `config.ts`, `constants/paths.ts`, Legendary constants/library and common types | Versioned app-key configuration, global `defaultSettings`, shallow overrides, Legendary index paths; only Epic subset implemented |
-| C006 | [GOverlay 1.9.4](https://github.com/benjamimgois/goverlay/blob/1e7284a695bc3e6097b37f4d10edc52515f72d27/bgmod.lpr) | `bgmod.conf` and `[Env]` gating/exception behavior; declarations do not prove wrapper participation |
+| C006 | [GOverlay 1.9.4](https://github.com/benjamimgois/goverlay/blob/1e7284a695bc3e6097b37f4d10edc52515f72d27/bgmod.lpr) | Wrapper-relative/global config paths, `[Env]` gating/exception behavior; recognized configured chains do not prove runtime participation or installed build |
 | C007 | [Unreal Engine UGameUserSettings, 5.6 API](https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/Engine/UGameUserSettings?application_version=5.6) | VSync/frame-rate-limit config declarations; no effective hierarchy or custom game-class inference |
+| C008 | [ValvePython VDF 3.4](https://github.com/ValvePython/vdf/blob/v3.4/vdf/__init__.py) | Binary KeyValues tag constants and terminators; independently implemented bounded decoder, no dependency or copied implementation |
 
 The DXVK/MangoHud scalar readers only report file declarations; version-specific
 defaults, units, precedence and effects are not used for advice. Native/Flatpak

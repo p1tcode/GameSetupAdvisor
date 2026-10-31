@@ -49,6 +49,9 @@
     "knowledge_version": {
       "type": "string"
     },
+    "launch_chain": {
+      "$ref": "#/$defs/LaunchChain"
+    },
     "level1_while_running": {
       "$ref": "#/$defs/RunningPolicy"
     },
@@ -57,6 +60,16 @@
       "items": {
         "$ref": "#/$defs/Observation"
       }
+    },
+    "runner_selection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RunnerSelection"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "schema_version": {
       "$ref": "#/$defs/SchemaVersion"
@@ -116,6 +129,7 @@
     "level1_while_running",
     "guard",
     "facts",
+    "launch_chain",
     "setting_sources",
     "system",
     "configured_tools",
@@ -202,6 +216,14 @@
         "area",
         "role",
         "result"
+      ]
+    },
+    "ChainStatus": {
+      "type": "string",
+      "enum": [
+        "not_collected",
+        "supported",
+        "unsupported"
       ]
     },
     "CollectionIssue": {
@@ -836,6 +858,25 @@
         "disabled"
       ]
     },
+    "LaunchChain": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/ChainStatus"
+        },
+        "wrappers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Wrapper"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "wrappers"
+      ]
+    },
     "LaunchProfile": {
       "type": "object",
       "properties": {
@@ -1128,6 +1169,26 @@
     "Revision": {
       "type": "string",
       "pattern": "^[0-9a-f]{40}$"
+    },
+    "RunnerSelection": {
+      "type": "object",
+      "properties": {
+        "installation_found": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "source",
+        "installation_found"
+      ]
     },
     "RunningPolicy": {
       "type": "string",
@@ -1476,6 +1537,16 @@
     "VersionLabel": {
       "type": "string",
       "maxLength": 128
+    },
+    "Wrapper": {
+      "type": "string",
+      "enum": [
+        "env",
+        "gamemode",
+        "mangohud",
+        "gamescope",
+        "goverlay"
+      ]
     }
   }
 }

@@ -19,8 +19,12 @@ pub(crate) struct Configuration {
     pub prefix: Option<PathBuf>,
     pub runner: Option<PathBuf>,
     pub tool_paths: BTreeMap<String, PathBuf>,
+    pub tool_sources: BTreeMap<String, String>,
+    pub path_issues: BTreeMap<String, CollectionIssue>,
     pub tools: BTreeMap<String, SettingValue>,
     pub game_declarations: BTreeMap<String, SettingValue>,
+    pub chain: LaunchChain,
+    pub runner_selection: Option<RunnerSelection>,
 }
 pub(crate) struct Collector<'a, H> {
     pub host: &'a H,
@@ -77,7 +81,7 @@ impl<'a, H: Host> Collector<'a, H> {
     }
 }
 
-fn env(config: &mut Configuration, assignments: &[String], source: &str) {
+pub(super) fn env(config: &mut Configuration, assignments: &[String], source: &str) {
     let parsed = launch::parse("", assignments);
     config.profile.diagnostics.extend(parsed.diagnostics);
     for (key, mut fact) in parsed.environment {
@@ -93,15 +97,24 @@ fn env(config: &mut Configuration, assignments: &[String], source: &str) {
             )
         {
             config.tool_paths.remove(key);
+            config.path_issues.remove(key);
+            config.tool_sources.insert(key.into(), source.into());
             if let Some(path) = path(Some(value)) {
                 config.tool_paths.insert(key.into(), path);
             } else {
-                unclear(config);
+                config.path_issues.insert(
+                    key.into(),
+                    if value.is_empty() {
+                        CollectionIssue::Missing
+                    } else {
+                        CollectionIssue::UnsafePath
+                    },
+                );
             }
         }
     }
 }
-fn options(config: &mut Configuration, options: &str, source: &str) {
+pub(super) fn options(config: &mut Configuration, options: &str, source: &str) {
     let parsed = launch::parse(options, &[]);
     let supported = !parsed
         .diagnostics
@@ -127,7 +140,7 @@ fn options(config: &mut Configuration, options: &str, source: &str) {
         env(config, &paths, source);
     }
 }
-fn path(value: Option<&str>) -> Option<PathBuf> {
+pub(super) fn path(value: Option<&str>) -> Option<PathBuf> {
     value
         .filter(|v| crate::guard::physical_syntax(Path::new(v)) && v.len() <= 4096 && *v != "/")
         .map(PathBuf::from)
@@ -186,6 +199,39 @@ pub(crate) fn collect<H: Host>(
     }
     if let Some(runner) = config.tool_paths.get("PROTONPATH") {
         config.runner = Some(runner.clone());
+        config.runner_selection = Some(RunnerSelection {
+            name: "Explicit PROTONPATH".into(),
+            source: config
+                .tool_sources
+                .get("PROTONPATH")
+                .cloned()
+                .unwrap_or_default(),
+            installation_found: false,
+        });
+    }
+    for (key, issue) in &config.path_issues {
+        let source = config
+            .tool_sources
+            .get(key)
+            .map(String::as_str)
+            .unwrap_or("launch");
+        gap(
+            &mut c.gaps,
+            Area::Launcher,
+            &format!("{source}.{key}"),
+            *issue,
+        );
+        if key == "WINEPREFIX" {
+            config.prefix = None;
+        }
+        if key == "PROTONPATH" {
+            config.runner = None;
+            config.runner_selection = Some(RunnerSelection {
+                name: "Explicit PROTONPATH".into(),
+                source: source.into(),
+                installation_found: false,
+            });
+        }
     }
     gap(
         &mut c.gaps,
@@ -210,13 +256,17 @@ pub(crate) fn collect<H: Host>(
             "launch_chain",
             CollectionIssue::UnsupportedChain,
         );
-        config.runner = None;
-        config.prefix = None;
+        // The launcher-selected runner and prefix are independently collected
+        // declarations. An opaque wrapper does not erase that evidence.
         config.tool_paths.clear();
     }
     if let Some(root) = config.runner.clone() {
         runner_metadata(c, &root, &mut config);
-    } else {
+    } else if !config
+        .runner_selection
+        .as_ref()
+        .is_some_and(|s| s.name == "Native (no compatibility tool)")
+    {
         gap(
             &mut c.gaps,
             Area::Runner,
@@ -322,7 +372,13 @@ fn steam<H: Host>(
             CollectionIssue::Ambiguous,
         );
     } else {
-        options(config, &choices[0], "steam.launch_options");
+        super::chain::collect(
+            c,
+            config,
+            &choices[0],
+            &game.installation,
+            "steam.launch_options",
+        );
     }
     let Ok(value) = c.doc(
         &game.launcher_root.join("config/config.vdf"),
@@ -332,64 +388,41 @@ fn steam<H: Host>(
     ) else {
         return Ok(());
     };
-    let tool = formats::string(
-        &value,
-        &[
-            "installconfigstore",
-            "software",
-            "valve",
-            "steam",
-            "compattoolmapping",
-            &game.local_id,
-            "name",
-        ],
-    );
-    // Global mappings have lower priority than app/Deck defaults in appinfo.vdf.
-    // Without those inputs, only an explicit per-game mapping identifies a choice.
-    if let Some(tool) = tool.filter(|s| !s.is_empty()) {
-        config.runner = find_runner(c, paths, &game.launcher_root, tool);
-    } else {
-        gap(
-            &mut c.gaps,
-            Area::Runner,
-            "steam.automatic_compatibility_choice",
-            CollectionIssue::NotCollected,
-        );
-    }
+    super::steam::resolve(c, paths, game, config, &value);
     Ok(())
 }
 
-fn find_runner<H: Host>(
+pub(super) fn find_runner<H: Host>(
     c: &mut Collector<'_, H>,
     paths: &Paths,
     steam_root: &Path,
     name: &str,
-) -> Option<PathBuf> {
+) -> Result<Option<PathBuf>, CollectionIssue> {
     let mut matches = Vec::new();
     for directory in [
         steam_root.join("compatibilitytools.d"),
         paths.share.join("steam/compatibilitytools.d"),
-        steam_root.join("steamapps/common"),
     ] {
-        let Ok(directory) = c.host.resolve_root(&directory) else {
-            continue;
+        let directory = match c.host.resolve_root(&directory) {
+            Ok(directory) => directory,
+            Err(CollectionIssue::Missing) => continue,
+            Err(issue) => return Err(issue),
         };
-        let Ok(entries) = c.host.list(&directory) else {
-            continue;
-        };
-        for entry in entries.into_iter().take(128) {
+        let entries = c.host.list(&directory)?;
+        if entries.len() > 128 {
+            return Err(CollectionIssue::Limit);
+        }
+        for entry in entries {
             if !matches!(entry.kind, Kind::Directory | Kind::Symlink) {
                 continue;
             }
-            let Ok(root) = c.host.resolve_root(&directory.join(entry.name)) else {
-                continue;
+            let root = c.host.resolve_root(&directory.join(entry.name))?;
+            let data = match c.host.read(&root.join("compatibilitytool.vdf"), MAX_CONFIG) {
+                Ok(data) => data,
+                Err(CollectionIssue::Missing) => continue,
+                Err(issue) => return Err(issue),
             };
-            let Ok(data) = c.host.read(&root.join("compatibilitytool.vdf"), MAX_CONFIG) else {
-                continue;
-            };
-            let Ok(value) = formats::vdf(&data.bytes) else {
-                continue;
-            };
+            let value = formats::vdf(&data.bytes)?;
             let Some(tool) = formats::at(
                 &value,
                 &[
@@ -400,17 +433,10 @@ fn find_runner<H: Host>(
             ) else {
                 continue;
             };
-            let Some(install) = formats::string(tool, &["install_path"]) else {
-                continue;
-            };
+            let install = formats::string(tool, &["install_path"])
+                .ok_or(CollectionIssue::UnsupportedFormat)?;
             if install != "." {
-                gap(
-                    &mut c.gaps,
-                    Area::Runner,
-                    "runner.install_path",
-                    CollectionIssue::UnsupportedFormat,
-                );
-                continue;
+                return Err(CollectionIssue::UnsupportedFormat);
             }
             if !matches.contains(&root) {
                 matches.push(root);
@@ -423,21 +449,10 @@ fn find_runner<H: Host>(
             }
         }
     }
-    if matches.len() == 1 {
-        matches.pop()
-    } else {
-        gap(
-            &mut c.gaps,
-            Area::Runner,
-            "runner.mapping",
-            if matches.is_empty() {
-                CollectionIssue::Missing
-            } else {
-                CollectionIssue::Ambiguous
-            },
-        );
-        None
+    if matches.len() > 1 {
+        return Err(CollectionIssue::Ambiguous);
     }
+    Ok(matches.pop())
 }
 
 fn faugus<H: Host>(
@@ -741,16 +756,21 @@ fn heroic<H: Host>(
 }
 
 fn runner_metadata<H: Host>(c: &mut Collector<'_, H>, root: &Path, config: &mut Configuration) {
-    let Ok(root) = c.host.resolve_root(root) else {
-        gap(
-            &mut c.gaps,
-            Area::Runner,
-            "runner.root",
-            CollectionIssue::UnsafePath,
-        );
-        return;
+    let root = match c.host.resolve_root(root) {
+        Ok(root) => root,
+        Err(issue) => {
+            config.runner = None;
+            if let Some(selection) = &mut config.runner_selection {
+                selection.installation_found = false;
+            }
+            gap(&mut c.gaps, Area::Runner, "runner.root", issue);
+            return;
+        }
     };
     config.runner = Some(root.clone());
+    if let Some(selection) = &mut config.runner_selection {
+        selection.installation_found = true;
+    }
     if let Ok(bytes) = c.bytes(&root.join("version"), Area::Runner, "runner.version") {
         let text = std::str::from_utf8(&bytes).unwrap_or("").trim();
         let token = text.split_whitespace().last().unwrap_or("");
