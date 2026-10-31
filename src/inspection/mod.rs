@@ -118,21 +118,83 @@ pub fn text(report: &InspectionReport) -> String {
     if let Some(reason) = report.guard.reason {
         text.push_str(&format!(" ({reason:?})"));
     }
+    if report.guard.state == GuardState::Completed {
+        text.push_str(" (monitoring finished; file success is reported separately)");
+    }
     text.push('\n');
+    let successful = report
+        .files
+        .iter()
+        .filter(|file| file.evidence.is_some() && file.issue.is_none())
+        .count();
+    text.push_str(&format!(
+        "Files with usable static results: {successful} of {} attempted.\n",
+        report.files.len()
+    ));
+    if successful == 0 {
+        text.push_str("No usable binary evidence was collected.\n");
+    }
     text.push_str("Profile input used: saved game directory ($GAME). Saved launch settings and other declarations are not assessed here.\nCollection scope: selected file contents/metadata and process metadata for the startup guard.\nFile labels: <file-N> is the Nth --file argument; private paths are hidden.\n\n");
     for file in &report.files {
         text.push_str(&format!("$GAME/<file-{}>: ", file.slot));
         if let Some(evidence) = &file.evidence {
             text.push_str(&format!("{:?}, {:?}; imports {}, exports {}\n  Included libraries: {:?}\n  Fixed version: {:?}\n", evidence.format, evidence.architecture, evidence.import_count, evidence.export_count, evidence.imported_libraries, evidence.fixed_version));
+        } else if let Some(issue) = file.issue {
+            text.push_str(&file_issue_text(issue));
+            text.push('\n');
         } else {
-            text.push_str(&format!("{:?}\n", file.issue));
+            text.push_str("No usable static result.\n");
         }
     }
     text.push_str("Imports/exports describe references and symbols declared in a file, not features verified in use.\nIncluded references do not establish configured or runtime use. Component identity is unknown.\n");
     text.push_str(&format!(
-        "To assess saved settings separately: gsadvisor check {} --profile {}\nCoverage gaps: ",
+        "To assess saved settings separately: gsadvisor check {} --profile {}\nCoverage limits:\n",
         report.game_id, report.profile_id
     ));
-    text.push_str(&format!("{:?}\n", report.coverage));
+    for gap in &report.coverage {
+        text.push_str(&format!("  - {}\n", coverage_text(*gap)));
+    }
     text
+}
+
+fn file_issue_text(issue: FileIssue) -> String {
+    match issue {
+        FileIssue::TooLarge => return format!("Skipped: file exceeds the current {} MiB inspection limit; no binary contents were parsed.", pe::MAX_FILE_BYTES / (1024 * 1024)),
+        FileIssue::UnreadableOrUnsafePath => "Could not open the selection. Check the relative path, permissions and symlinks.",
+        FileIssue::NotRegular => "Skipped: the selection is not a regular file.",
+        FileIssue::Changed => "The file changed or was replaced during inspection; its results were discarded.",
+        FileIssue::UnsupportedFormat => "The file format was not recognized as a supported Windows DLL/EXE image.",
+        FileIssue::MalformedPe => "Malformed PE data prevented inspection.",
+        FileIssue::ParserLimit => "The file structure exceeded the parser's inspection limits.",
+        FileIssue::WorkerFailed => "The inspection worker failed or exceeded a resource limit.",
+        FileIssue::WorkerTimeout => "The inspection worker exceeded its time limit.",
+        FileIssue::WorkerOutputLimit => "The inspection worker exceeded its response-size limit.",
+        FileIssue::WorkerProtocol => "The inspection worker returned an invalid response.",
+        FileIssue::Cancelled => "File inspection was cancelled by the process guard.",
+    }.to_owned()
+}
+
+fn coverage_text(gap: CoverageGap) -> &'static str {
+    match gap {
+        CoverageGap::ExplicitSelectionsOnly => {
+            "Collection is limited to explicitly selected files."
+        }
+        CoverageGap::LauncherChainsUnverified => {
+            "Real Steam/Faugus/Lutris/Heroic launch-chain detection is not yet verified."
+        }
+        CoverageGap::DelayImportsNotInspected => {
+            "Delayed imports and dynamically loaded libraries are not inspected."
+        }
+        CoverageGap::RuntimeUseUnknown => "Actual in-game feature use is unknown.",
+        CoverageGap::ComponentIdentityUnknown => {
+            "Component fork and revision identity are unknown."
+        }
+        CoverageGap::PartialProcessInsight => {
+            "Some process metadata was only partially readable; classification used the available fields."
+        }
+        CoverageGap::FileIncomplete => {
+            "At least one selected file was skipped or could not be fully inspected."
+        }
+        CoverageGap::GuardStopped => "The process guard blocked or stopped collection.",
+    }
 }

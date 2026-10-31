@@ -84,6 +84,25 @@ The shared `scripts/validate.py` gate includes:
 
 ## Limits and next phase
 
+### User-reported real-installation result
+
+The user ran `check` on a Space Marine 2 profile and `inspect` on its retail
+executable. The assessment correctly displayed the manually saved low-latency
+selector as `1`, with the remaining undeclared prerequisites unknown. Draft rules
+still withheld recommendations independently of those missing inputs.
+
+The executable was refused with `TooLarge`: it exceeds the current 64 MiB limit.
+The exact size was not recorded, and no binary contents were parsed. `Guard:
+Completed` meant monitoring finished, not that file inspection succeeded. The
+text renderer now distinguishes the successful-file count and explains size and
+process-visibility limitations in plain language. This user report does not
+establish real launcher-chain coverage or a working full-game assessment.
+
+Bounded large-PE handling is required follow-up before claiming coverage for this
+installation. The planned normal workflow automatically collects launcher/system
+configuration and relevant static evidence into one assessment; manual profiles
+and explicit per-file inspection are development/fallback entry points.
+
 Polling is a bounded observation mechanism, not a zero-overlap guarantee. The
 current target is 100 ms between scans, a 250 ms stale-heartbeat threshold and
 10 ms worker supervision checks. Slow kernel I/O or scheduler starvation can

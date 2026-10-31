@@ -405,6 +405,23 @@ Deliverable: Real inspection is blocked while the game runs and is aborted when 
 
 ### Phase 3 – Configuration and adapters
 
+- **Required normal workflow (user clarification):** select a discovered game and
+  collect its supported configuration, runner/component identity, system details
+  and relevant static evidence automatically. Manually entering those values or
+  selecting every DLL/EXE is not the intended user workflow. The Phase 1/2 commands
+  are development/fallback interfaces, not a completed automatic assessment.
+- Feed automatically collected facts into one assessment, retaining their source,
+  collection status and included/configured/historical meaning. Keep level-0
+  stored-fact assessment available. Manual input remains optional and explicitly
+  labelled; users are not required to fill every unknown field.
+- Determine fields from supported sources only. An unsupported format or a fact
+  that cannot reliably be inferred remains unknown with an explanation, rather
+  than requiring the user to research component revisions or runtime integration.
+- Address the real-installation blocker found in the user's Space Marine 2 test:
+  the retail executable exceeds the Phase 2 64 MiB ceiling and yields no parsed
+  evidence. Implement and validate bounded large-PE handling before claiming
+  end-to-end coverage for this installation; do not make choosing a smaller DLL
+  by hand the normal workaround. Preserve guard, identity and worker limits.
 - Implement the launcher registry, instance discovery and integration policy.
 - Deliver Steam, Faugus, Lutris and Heroic step by step with fixture-verified format coverage.
 - Identify launch profiles, runner, prefix and component versions.
@@ -415,7 +432,9 @@ Deliverable: Real inspection is blocked while the game runs and is aborted when 
 - `[NEW]` System profile (GPU, driver, Vulkan/Mesa) as a separate collection with synthetic fixtures for NVIDIA, AMD and Intel. The core is tested against all of them even though only NVIDIA exists locally.
 - `[NEW]` Cut line: if scope is under pressure, Lutris and Heroic are delivered with discovery, limited reading and explicit coverage rather than full format coverage. Completion criterion 2 is then met within documented coverage per adapter.
 
-Deliverable: Games from different launchers go through the same analysis and report model.
+Deliverable: The user selects a discovered game; supported launcher configuration,
+system data and static evidence are collected automatically and feed the same
+analysis/report model, without manual transcription of settings or component data.
 
 ### Phase 4 – Recommendations and history
 
@@ -469,7 +488,7 @@ Tests shall cover real failure modes and contracts:
 The MVP is considered complete when it:
 
 1. Shows available and applicable settings with prerequisites for an identified game/setup.
-2. Reads actual configuration through manual registration and the first four adapters within documented format coverage.
+2. Discovers games and automatically reads their actual configuration through the first four adapters within documented format coverage. An assessment must not depend on the user manually transcribing settings, hardware or component versions, or selecting individual binaries. Optional manual registration remains a fallback, with uncertainty preserved for unsupported sources.
 3. Explains at least one source-verified combination limitation and handles a corresponding unclear case correctly. `[CLARIFIED]` A "corresponding unclear case" is the same rule with a missing prerequisite (for example an unknown component revision or frame-generation variant), which gives "unclear" with an explanation, neither "ok" nor "conflict".
 4. Shows defaults, overrides and identifiable automatic adaptations with their origin.
 5. Gives manual recommendations with sources and uncertainty, also when the recommendation is to keep the default.

@@ -1,6 +1,8 @@
 GameSetupAdvisor static inspection: synthetic (profile default)
 Status: Blocked
 Guard: Blocked (InvalidTarget)
+Files with usable static results: 0 of 0 attempted.
+No usable binary evidence was collected.
 Profile input used: saved game directory ($GAME). Saved launch settings and other declarations are not assessed here.
 Collection scope: selected file contents/metadata and process metadata for the startup guard.
 File labels: <file-N> is the Nth --file argument; private paths are hidden.
@@ -8,4 +10,10 @@ File labels: <file-N> is the Nth --file argument; private paths are hidden.
 Imports/exports describe references and symbols declared in a file, not features verified in use.
 Included references do not establish configured or runtime use. Component identity is unknown.
 To assess saved settings separately: gsadvisor check synthetic --profile default
-Coverage gaps: {ExplicitSelectionsOnly, LauncherChainsUnverified, DelayImportsNotInspected, RuntimeUseUnknown, ComponentIdentityUnknown, GuardStopped}
+Coverage limits:
+  - Collection is limited to explicitly selected files.
+  - Real Steam/Faugus/Lutris/Heroic launch-chain detection is not yet verified.
+  - Delayed imports and dynamically loaded libraries are not inspected.
+  - Actual in-game feature use is unknown.
+  - Component fork and revision identity are unknown.
+  - The process guard blocked or stopped collection.

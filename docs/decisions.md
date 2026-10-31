@@ -124,3 +124,16 @@ before the plan's real-recommendation milestone.
   licensed runtime only. Allow the permissive MIT-0 variant used by the schema
   validator's development-only dependency; the application remains MIT and does
   not link the fuzzer.
+
+## User clarification — automatic collection is the normal workflow
+
+- The manual inputs in Phases 1/2 are development scaffolding and optional fallback
+  interfaces. The user should select a discovered game and get automatic read-only
+  collection and assessment, rather than manually entering settings, runner/GPU
+  details or component versions. Phase 3 and the MVP completion criteria explicitly
+  require that workflow and the integration of collected evidence.
+- Facts that cannot reliably be inferred remain unknown with a source/coverage
+  explanation; completing a manual form is not required to use the tool.
+- The user's Space Marine 2 executable inspection hit the current 64 MiB limit.
+  Record this as an unresolved large-PE coverage blocker, not a successful game
+  inspection. Guard completion and usable file results are reported separately.

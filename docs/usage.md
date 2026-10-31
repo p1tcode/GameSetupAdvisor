@@ -4,6 +4,25 @@ This guide describes the current manual-input and static-inspection commands.
 Launcher integration is still pending, so a profile contains information you
 explicitly supplied to GameSetupAdvisor, not settings discovered in Steam.
 
+## Intended workflow versus current development commands
+
+The intended normal workflow is **select a discovered game → automatic read-only
+collection → one assessment**. Users should not have to research or enter runner
+versions, GPU/driver details, launch settings or component identities, or choose
+each executable/DLL manually. Automatic collection is required Phase 3 work;
+manual profiles are currently used to develop the assessment and inspection parts.
+
+Supported launcher/configuration sources will supply configured settings, system
+collectors will supply hardware/driver details, and static inspection will supply
+included-file evidence. These sources must feed the assessment with clear origins.
+Game-side integration and actual runtime use cannot always be established offline;
+unsupported or inconclusive evidence stays unknown instead of becoming a required
+manual entry. Optional manual input remains available for unusual setups/testing.
+
+The command descriptions below describe what works **now**, not the finished
+automatic workflow. Saving a manual profile is not a substitute for launcher
+integration or automatic collection.
+
 ## The names in a command
 
 | Name | Meaning | Example |
@@ -129,6 +148,13 @@ spaces; absolute selections, `.`/`..`, symlinks and files over 64 MiB are refuse
 - **Runtime use: unknown** means the tool has not established actual game use.
 - **Partial / exit 3** means a report was produced with incomplete evidence or
   draft rules. It does not by itself mean the command failed.
+- **Guard: Completed** only describes process monitoring. Check the successful-file
+  count and each file result to see whether any binary evidence was collected.
+- **TooLarge** (in JSON, `too_large`) means the file exceeded the current 64 MiB
+  limit and no binary contents were parsed. Large-executable support is an open
+  implementation requirement, not something to correct in the saved profile.
+- **Partial process insight** means some allowed process metadata could not be
+  read; the guard used the available fields. It is separate from a file-size error.
 - **Blocked / exit 4** means the guard refused collection before file inspection.
   **Aborted / exit 5** means it stopped an inspection after monitoring detected
   startup, lost visibility or became stale.

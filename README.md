@@ -9,6 +9,12 @@ The initial catalog remains **draft** pending human source/applicability review,
 so reports explain the available evidence but do not recommend changes yet.
 Launcher adapters are the next phase in [PLAN.md](PLAN.md).
 
+**Intended workflow:** select a discovered game and receive an automatically
+collected assessment. The manual-input commands below are early development and
+fallback interfaces. Automatic launcher/settings, system and component collection,
+and combining those sources into one assessment, are required next-phase work.
+Unknown facts will be reported as limitations, not made mandatory form fields.
+
 ## Build and run
 
 The project pins Rust 1.99.1 through `rust-toolchain.toml`. With rustup installed:
