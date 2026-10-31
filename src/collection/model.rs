@@ -1,0 +1,222 @@
+use crate::{guard::GuardSummary, inspection::FileReport, model::*};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::PathBuf};
+
+macro_rules! vocabulary {
+    ($name:ident { $($variant:ident),+ $(,)? }) => {
+        #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name { $($variant),+ }
+    };
+}
+vocabulary!(Launcher {
+    Steam,
+    Faugus,
+    Lutris,
+    Heroic,
+    Manual
+});
+vocabulary!(InstallationKind {
+    Native,
+    Flatpak,
+    Manual
+});
+vocabulary!(IntegrationPolicy {
+    Auto,
+    Enabled,
+    Disabled
+});
+vocabulary!(CollectionIssue {
+    Missing,
+    Unreadable,
+    UnsafePath,
+    Changed,
+    TooLarge,
+    Limit,
+    UnsupportedFormat,
+    Cancelled,
+    Ambiguous,
+    UnknownVersion,
+    UnsupportedChain,
+    NotCollected,
+    SelectionLimit,
+    RuntimeUnknown,
+    ComponentIdentityUnknown,
+    LauncherChainsUnverified
+});
+vocabulary!(Area {
+    Discovery,
+    Launcher,
+    Runner,
+    Prefix,
+    Game,
+    System,
+    Tools
+});
+vocabulary!(Method {
+    Index,
+    Configuration,
+    Sysfs,
+    Environment,
+    StaticPe
+});
+vocabulary!(DiscoveryEnvelope { Discovery });
+vocabulary!(AutomaticEnvelope {
+    AutomaticAssessment
+});
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Gap {
+    pub area: Area,
+    pub source: String,
+    pub issue: CollectionIssue,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Observation {
+    pub source: String,
+    pub method: Method,
+    pub kind: FactKind,
+    pub sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Instance {
+    pub id: String,
+    pub launcher: Launcher,
+    pub installation: InstallationKind,
+    pub policy: IntegrationPolicy,
+    pub detected: bool,
+    pub format: String,
+}
+
+// Paths and launcher-local identifiers stay in memory, never in reports or Debug.
+#[derive(Clone)]
+pub struct Game {
+    pub key: String,
+    pub title: String,
+    pub instance: Instance,
+    pub(crate) installation: PathBuf,
+    pub(crate) launcher_root: PathBuf,
+    pub(crate) config_root: PathBuf,
+    pub(crate) index: PathBuf,
+    pub(crate) local_id: String,
+    pub(crate) executable: Option<PathBuf>,
+    pub(crate) build: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GameSummary {
+    pub key: String,
+    pub title: String,
+    pub instance: String,
+    pub build: Option<String>,
+}
+impl From<&Game> for GameSummary {
+    fn from(game: &Game) -> Self {
+        Self {
+            key: game.key.clone(),
+            title: game.title.clone(),
+            instance: game.instance.id.clone(),
+            build: game.build.clone(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("$id" = "https://p1tcode.github.io/GameSetupAdvisor/schemas/discovery-v1.json"))]
+pub struct DiscoveryReport {
+    pub schema_version: SchemaVersion,
+    pub envelope: DiscoveryEnvelope,
+    pub tool: Tool,
+    pub tool_version: String,
+    pub instances: Vec<Instance>,
+    pub games: Vec<GameSummary>,
+    pub coverage: Vec<Gap>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Gpu {
+    pub vendor: GpuVendor,
+    pub pci_device: String,
+    pub driver: Option<String>,
+    pub driver_version: Option<String>,
+}
+#[derive(Default, Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct System {
+    pub gpus: Vec<Gpu>,
+    pub kernel: Option<String>,
+    pub session: Option<String>,
+    pub vulkan_manifest_api_versions: Vec<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Binary {
+    pub area: Area,
+    pub role: String,
+    pub result: FileReport,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("$id" = "https://p1tcode.github.io/GameSetupAdvisor/schemas/automatic-v1.json"))]
+pub struct AutomaticReport {
+    pub schema_version: SchemaVersion,
+    pub envelope: AutomaticEnvelope,
+    pub tool: Tool,
+    pub tool_version: String,
+    pub status: AnalysisStatus,
+    pub game: GameSummary,
+    pub integration: Instance,
+    pub level1_while_running: RunningPolicy,
+    pub guard: GuardSummary,
+    pub facts: LaunchProfile,
+    pub setting_sources: BTreeMap<EnvironmentKey, String>,
+    pub system: System,
+    pub configured_tools: BTreeMap<String, SettingValue>,
+    pub game_declarations: BTreeMap<String, SettingValue>,
+    pub observations: Vec<Observation>,
+    pub binaries: Vec<Binary>,
+    pub coverage: Vec<Gap>,
+    pub settings: Vec<SettingReport>,
+    pub sources: Vec<Source>,
+    pub knowledge_version: String,
+    pub knowledge_sha256: String,
+}
+
+pub(crate) fn gap(gaps: &mut Vec<Gap>, area: Area, source: &str, issue: CollectionIssue) {
+    gaps.push(Gap {
+        area,
+        source: source.into(),
+        issue,
+    });
+}
+
+pub(crate) fn identifier(value: &str) -> Option<String> {
+    (!value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+    .then(|| value.to_owned())
+}
+
+pub(crate) fn title(value: &str) -> String {
+    if value.is_empty()
+        || value.len() > 160
+        || value
+            .chars()
+            .any(|c| c.is_control() || "/\\@$=".contains(c))
+    {
+        "Unnamed game".into()
+    } else {
+        value.to_owned()
+    }
+}

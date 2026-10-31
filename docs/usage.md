@@ -1,29 +1,36 @@
 # Games, profiles and information sources
 
-This guide describes the current manual-input and static-inspection commands.
-Launcher integration is still pending, so a profile contains information you
-explicitly supplied to GameSetupAdvisor, not settings discovered in Steam.
+Normal use is automatic. Saved manual profiles remain separate fallback inputs;
+they contain your declarations, not synchronized launcher settings.
 
-## Intended workflow versus current development commands
+## Automatic workflow
 
-The intended normal workflow is **select a discovered game → automatic read-only
-collection → one assessment**. Users should not have to research or enter runner
-versions, GPU/driver details, launch settings or component identities, or choose
-each executable/DLL manually. Automatic collection is required Phase 3 work;
-manual profiles are currently used to develop the assessment and inspection parts.
+Run from the repository directory after building. `GAME` below is the exact key
+shown by `discover`; replace the placeholder with that key. It is not a path or
+bare Steam App ID. `--json` selects structured output.
 
-Supported launcher/configuration sources will supply configured settings, system
-collectors will supply hardware/driver details, and static inspection will supply
-included-file evidence. These sources must feed the assessment with clear origins.
+```sh
+./target/debug/gsadvisor discover
+./target/debug/gsadvisor analyze GAME
+./target/debug/gsadvisor analyze GAME --json
+```
+
+Discovery reads identity/index metadata, including while games run. Stop the
+selected game before `analyze`; the guard blocks collection or aborts on detected
+startup. Supported launcher/configuration sources supply configured declarations,
+system collection supplies static hardware/driver details, and automatic binary
+selection supplies included-file evidence in the same report, with source labels.
 Game-side integration and actual runtime use cannot always be established offline;
 unsupported or inconclusive evidence stays unknown instead of becoming a required
 manual entry. Optional manual input remains available for unusual setups/testing.
 
-The command descriptions below describe what works **now**, not the finished
-automatic workflow. Saving a manual profile is not a substitute for launcher
-integration or automatic collection.
+Use `integrations` to view policies. For example, `integrations heroic-flatpak
+disabled` skips that launcher instance. `auto` discovers when present; `enabled`
+also reports a missing instance. See [Phase 3 coverage](phase3.md) for exact
+formats and limitations. Manual registrations appear in discovery too; automatic
+analysis uses their paths only. Use `check` to assess their saved manual facts.
 
-## The names in a command
+## The names in manual commands
 
 | Name | Meaning | Example |
 | --- | --- | --- |

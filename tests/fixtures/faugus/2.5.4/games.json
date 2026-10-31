@@ -1,1 +1,3 @@
-[]
+[
+  {"gameid":"synthetic-id","title":"Synthetic Game","path":"/fixtures/game/game.exe","prefix":"/fixtures/prefix","runner":"Default","launch_arguments":"PROTON_VKD3D_LOWLATENCY=0","game_arguments":"","pre_launch":"","post_launch":"","addapp":""}
+]

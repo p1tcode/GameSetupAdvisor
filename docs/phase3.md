@@ -1,0 +1,168 @@
+# Phase 3: automatic collection contract
+
+Implemented 2026-10-31 within the scope below. Normal workflow: `discover` → `analyze GAME` → one
+assessment. Manual registration remains an optional fallback; missing facts are
+coverage gaps, never required form fields.
+
+## Discovery exception approved by the user
+
+On 2026-10-31 the user approved reading launcher **identity/index metadata** before
+a target is selected, including while games run. Discovery projects game IDs,
+display names and installation/executable paths only. Mixed index/config files
+are necessarily read as bytes but their settings are discarded during discovery.
+No account credential files are read. Discovery does not inspect game binaries.
+
+After selection, a single target guard covers configuration reads, system
+collection, automatic binary selection and worker inspection. Settings are read
+again under that guard. Discovery is not proof that the game is stopped. Unknown
+process visibility blocks collection; detected startup aborts further work.
+
+## Boundaries
+
+- Integration policies are per native/Flatpak instance: `auto`, `enabled`,
+  `disabled`. Disabled instances are not opened. Policies are stored only in the
+  application's own private XDG configuration area.
+- Read-only host access is bounded and shared by discovery, adapters and system
+  collection. Known installation-root aliases may be resolved explicitly;
+  descendant symlinks are refused. Account names, private paths, raw launch
+  commands, arbitrary environment and unknown fields are not exported.
+- Concurrently changed or replaced configuration is discarded. No SQLite
+  connection, journal or launcher/helper process is needed by this phase.
+- Installed, configured and running are distinct. PE references never establish
+  the configured graphics API or actual feature use. Driver/module information
+  and Vulkan manifest declarations are static observations, not runtime probes.
+- The new automatic-assessment envelope contains the collected facts, provenance,
+  static evidence and rule results together. Existing saved manual profiles are
+  not overwritten and production advice remains human-review gated.
+
+## Commands and policy persistence
+
+After building, run from the repository directory. `GAME` is an exact public key
+from discovery, not a path or bare store ID. Copy that key into the second command:
+
+```sh
+./target/debug/gsadvisor discover
+./target/debug/gsadvisor analyze GAME
+```
+
+Add `--json` for structured output. The schemas are `schema --discovery` and
+`schema --automatic`. `register`/`list`/`check`/`inspect` retain their manual
+semantics. Discovery includes saved registrations; automatic analysis uses their
+paths, not their saved declarations. Personal profiles remain independent.
+
+`integrations` lists all eight launcher/type combinations. For example,
+`integrations steam-flatpak disabled` disables that instance. `enabled` reports a
+missing root; `auto` quietly skips one. Policies are a strict map stored in
+`$XDG_CONFIG_HOME/gamesetupadvisor/integrations.json` (default `~/.config`). A
+private mode-0600 temporary file, exclusive update lock, sync and atomic rename
+avoid partial updates. Application-owned directory symlinks are refused; the
+directory must be mode 0700. A crash can leave a lock; no stale lock is silently
+removed. Policy changes never rewrite registrations or launcher configuration.
+
+## Supported configuration scope
+
+Version numbers below identify researched formats, **not detected launcher builds**.
+Installed launcher build remains unknown. Unsupported explicit versions and
+ambiguous sources are gaps, never guessed upgrades to coverage.
+
+| Adapter | Discovery | Guarded configuration |
+| --- | --- | --- |
+| Steam, native/Flatpak | KeyValues1 `libraryfolders.vdf`, `appmanifest_*.acf`; numeric ID/build, title and install directory | Per-game literal launch assignments from `userdata/*/config/localconfig.vdf`, only when readable account choices agree; explicit per-game `CompatToolMapping` in `config/config.vdf` |
+| Faugus 2.5.4/2.5.5, native/Flatpak | `games.json` IDs, titles and absolute executable paths | Global `envar.json` assignment array, overridden by literal game `launch_arguments`; game runner `Default` refers to global selection; explicit absolute runner or the pinned system CachyOS SLR location; prefix and MangoHud/GameMode declarations |
+| Lutris 0.5.22, native/Flatpak | Individual `games/*.yml` records with executable and optional working directory | Mapping-only YAML; `system.env` per-key merge system → runner → game for Wine/Linux records; explicit prefix/custom Wine path |
+| Heroic 2.22.4, native/Flatpak | Legendary/Epic `legendaryConfig/legendary/installed.json` | `config.json/defaultSettings`, then `GamesConfig/<app>.json`; absent/v0 or v0.1 game config; shallow game overrides replace `enviromentOptions` arrays; explicit prefix/runner and MangoHud/GameMode declarations |
+
+Recognized rule settings: `PROTON_USE_WINED3D`, `PROTON_VKD3D_LOWLATENCY`,
+`VKD3D_LOW_LATENCY_OFFSET`, `STEAM_COMPAT_CONFIG`. Values retain source labels and
+configuration-file hashes. Explicit absolute `WINEPREFIX`, `PROTONPATH`,
+`DXVK_CONFIG_FILE` and `MANGOHUD_CONFIGFILE` paths are private inputs when the
+literal grammar is supported. Arbitrary environment is discarded. The analyzer's
+shell environment is not substituted for the launcher's inherited environment.
+
+Not collected: Steam appinfo/Deck defaults and automatic compatibility resolution,
+account credentials or arbitrary account choice, Faugus named/floating runner
+resolution and path interpolation, Lutris databases/defaults/full YAML, Heroic
+GOG/Nile/sideload and generated defaults, scripts and arbitrary wrapper semantics.
+An unsupported launch chain makes effective settings/runner selection unclear.
+Selected index identities are revalidated under the guard before configuration is
+used; identity changes discard configuration and stop dependent collection.
+
+Runner `version` labels and numeric PE versions are declarations, not authenticated
+fork/commit identities. Runner/package labels never prove which prefix copy is
+active. Component revisions and game-side low-latency integration remain unknown.
+
+### Tools and game configuration
+
+These are separately labelled declarations; they are not merged into effective
+launch settings:
+
+- Game-root `dxvk.conf` or explicit absolute selection: unsectioned
+  `dxgi.maxFrameLatency`, `d3d9.maxFrameLatency`, `dxgi.syncInterval`,
+  `dxgi.maxFrameRate` scalars.
+- Game-root GOverlay 1.9.4 `bgmod.conf`: selected `[Env]` settings and `[Config]`
+  `GOVERLAY_TWEAKS`. Wrapper participation, precedence and actual use are unknown.
+- Explicit MangoHud configuration: `fps_limit`, `vsync`, `gl_vsync` scalar
+  declarations; automatic global/per-executable search is not implemented.
+- Small Unreal GameUserSettings subset: `Config/DefaultGameUserSettings.ini` and
+  `Saved/Config/{Windows,WindowsNoEditor,Linux}/GameUserSettings.ini`, relative to
+  the installation root. Only `[/Script/Engine.GameUserSettings]` `bUseVSync` and
+  integral `FrameRateLimit` (0–1000) are retained. The exact source is labelled;
+  default/saved declarations are not asserted to be the active profile. Custom
+  classes, configuration hierarchy, packed files and prefix AppData are unknown.
+
+Graphics API, frame generation, Gamescope parameters and actual tool effectiveness
+are not reliably established by this scope and stay unknown.
+
+### System and automatic binary selection
+
+System collection reads PCI/sysfs display-device vendor/device/driver, a module
+version file where present, numeric kernel release, `XDG_SESSION_TYPE`, and
+`/usr/share/vulkan/icd.d` API-version declarations. No helper/library is executed.
+With multiple GPUs, the selected GPU remains unknown. Marketing names, Mesa
+package/version and runtime Vulkan device capabilities are outside coverage.
+
+Game search is deterministic and breadth-first: four directory levels, at most
+256 directories / approximately 8,192 entries, 20 game binaries. Executables
+and a fixed graphics/upscaler/wrapper DLL-name allowlist are candidates; imported
+libraries are not recursively followed. Prefix `system32`/`syswow64` and four
+known Proton DXVK/VKD3D component directories contribute at most six binaries
+each. The total is at most 32. Every result has an anonymous slot, area, candidate
+role, hash, numeric version and per-file issue. A filename role is not verified
+component identity. Limits/skips are explicit.
+
+The shared configuration boundary admits at most 8,192 operations, 2 MiB/file,
+64 MiB aggregate read bytes (including rereads), and 4,096 entries/directory.
+It checks a 60-second admission deadline. Bytes are read twice and file identity
+is rechecked; changes discard the document. Directory identity is rechecked too.
+JSON duplicate keys, excessive structure and unsupported YAML/VDF constructs
+are rejected. Directory/file descendants cannot be symlinks. Known root aliases
+are explicitly resolved, then reads are descriptor-relative and read-only.
+
+Binary collection checks a separate 60-second admission deadline. Existing PE
+workers retain their 1 GiB file ceiling, 64 MiB demand cache, five-second wall,
+two-second CPU, 512 MiB address-space and bounded-output limits. Local filesystem
+admission deadlines do not interrupt a blocked kernel filesystem operation.
+
+## Verification
+
+- Fixtures cover all eight launcher/type locations, both Faugus revisions,
+  inheritance, unknown formats, duplicate keys, ambiguous Steam accounts, identity
+  revalidation, disabled-instance non-access and NVIDIA/AMD/Intel system data.
+- `scripts/check_collection.py` exercises discovery → analysis without file
+  arguments, game/prefix/runner evidence, game configuration declarations,
+  provenance/redaction, byte/metadata write boundaries, policy persistence and
+  corrupt/symlink-policy refusal. Synthetic startup cancellation measured **111 ms**;
+  an inotify check confirms no later automatic binary selection opens.
+- Full validation passed: formatting, strict Clippy, 64 Rust/schema tests, rustdoc,
+  18 manual CLI scenarios, existing inspection lifecycle tests, unprivileged checks
+  both dependency/license checks and fuzz-target compilation. New schemas are regenerated by
+  `scripts/generate_schemas.py` after a fresh binary build.
+- A guarded local automatic run discovered **26 entries**, selected Space Marine 2,
+  and collected **14 usable results from 15 attempts**, including the root/retail
+  executables and XeSS. One executable was reported malformed. It detected AMD and
+  NVIDIA GPUs; the unsupported launch chain and automatic runner choice remained
+  unknown. Both personal registrations were preserved.
+
+Real Steam/Faugus/Lutris/Heroic startup-chain coverage is still unverified. Runtime
+use is not measured. Human source/applicability review remains required before
+production recommendations; Phase 4 covers recommendations/history.

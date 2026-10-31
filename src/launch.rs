@@ -105,7 +105,7 @@ fn assignment_value(text: &str, origin: Origin, profile: &mut LaunchProfile) -> 
     true
 }
 
-fn tokens(text: &str) -> Option<Vec<(String, bool)>> {
+pub(crate) fn tokens(text: &str) -> Option<Vec<(String, bool)>> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut quote = None;

@@ -27,6 +27,9 @@ vocabulary!(Origin {
     Environment,
     LaunchOptions,
     CompatConfig,
+    LauncherConfig,
+    SystemDetection,
+    RunnerMetadata,
     Unavailable
 });
 vocabulary!(FactKind {

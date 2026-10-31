@@ -57,6 +57,7 @@ def main():
             run([sys.executable, str(ROOT / "scripts/generate_pe_fixtures.py"), "--check"])
             run([sys.executable, str(ROOT / "scripts/check_settings.py")])
             run([sys.executable, str(ROOT / "scripts/check_inspection.py")])
+            run([sys.executable, str(ROOT / "scripts/check_collection.py")])
 
         if arguments.group in ("all", "dependencies"):
             run(["cargo", "deny", "--locked", "check"])

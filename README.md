@@ -3,17 +3,17 @@
 Read-only, per-game setup advice for Linux®: compare a game's launcher, runner,
 components and settings with sourced rules, then recommend manual changes.
 
-**Development status:** Phase 2 guarded static inspection. Register games and named
-launch profiles, evaluate supplied settings, and inspect explicitly selected PE files.
+**Development status:** Phase 3 automatic discovery and guarded collection.
+Select a discovered game to collect supported launcher settings, system details
+and static game/prefix/runner evidence in one assessment.
 The initial catalog remains **draft** pending human source/applicability review,
 so reports explain the available evidence but do not recommend changes yet.
-Launcher adapters are the next phase in [PLAN.md](PLAN.md).
+See the [implemented scope and limits](docs/phase3.md) and [PLAN.md](PLAN.md).
 
-**Intended workflow:** select a discovered game and receive an automatically
-collected assessment. The manual-input commands below are early development and
-fallback interfaces. Automatic launcher/settings, system and component collection,
-and combining those sources into one assessment, are required next-phase work.
-Unknown facts will be reported as limitations, not made mandatory form fields.
+**Normal workflow:** `discover` → `analyze GAME`. Steam and Faugus have supported
+format subsets; Lutris and Heroic have explicitly limited reading. Manual inputs
+remain optional fallback/development interfaces. Unknown facts are coverage gaps,
+not mandatory form fields.
 
 ## Build and run
 
@@ -42,7 +42,38 @@ cargo run --locked --bin gsadvisor -- --help
 Neither command requires root. Dependency downloads happen during development;
 the application is offline by default.
 
-## Understand games, profiles and input sources
+## Automatic assessment
+
+Run these commands from the project directory after building. `GAME` means the
+exact key printed by `discover`, not a directory or a bare Steam App ID. Replace
+`GAME` below with that key. `--json` selects structured output.
+
+```sh
+./target/debug/gsadvisor discover
+./target/debug/gsadvisor analyze GAME
+./target/debug/gsadvisor analyze GAME --json
+```
+
+Discovery reads identity/index metadata and can run while a game runs. Stop the
+selected game before analysis; one process guard covers settings and binary reads.
+The tool selects relevant binaries automatically. Included components, configured
+declarations and actual use remain separate. A partial report (exit **3**) is
+expected with unknown facts or draft rules; blocked/aborted exits are **4/5**.
+
+An **integration instance** is one launcher installation type, such as native Steam
+or Flatpak Steam. Its policy is `auto` (discover if present), `enabled` (also report
+if missing), or `disabled` (skip that instance). Policies live privately in
+`$XDG_CONFIG_HOME/gamesetupadvisor/integrations.json`, normally under `~/.config`.
+
+```sh
+./target/debug/gsadvisor integrations
+./target/debug/gsadvisor integrations steam-flatpak disabled
+./target/debug/gsadvisor schema --automatic
+```
+
+See [Phase 3](docs/phase3.md) for format coverage, limits, provenance and validation.
+
+## Manual games, profiles and input sources
 
 - **Game ID**: the label you chose when registering, such as `space-marine-2`.
   `list` shows saved labels. This is not a Steam App ID or a directory path.
@@ -56,19 +87,22 @@ the application is offline by default.
 
 | Command | Inputs used | What it does |
 | --- | --- | --- |
+| `discover` | Enabled launcher indexes and local registrations | Lists game keys without collecting settings or binary contents |
+| `analyze` | One discovered game key | Guarded automatic collection and one sourced assessment |
+| `integrations` | Optional instance and policy | Lists policies or atomically saves one policy in this tool's private area |
 | `register` | The directory and optional settings/declarations you supply | Saves a new local game/profile record; does not apply settings to the game |
 | `list` | This tool's saved game/profile names | Lists records you can select |
 | `check` | The selected record's saved manual settings and built-in rules | Assesses those inputs; does not collect current launcher/game/system settings |
 | `inspect` | The selected record's saved directory, your `--file` selections and process metadata for the guard | Reads selected files as data; does not assess the profile's launch settings |
 
-**Launcher settings are not imported yet.** Saving inputs does not synchronize
+Saving manual inputs does not synchronize
 them with Steam, and selecting a profile does not apply it. `inspect` results are
 not merged into saved profiles or later `check` reports.
 
 See the [usage and input-source guide](docs/usage.md) for exactly what is saved,
 what remains unknown, and a worked Space Marine 2 example.
 
-## Try a local assessment
+## Try a manual assessment
 
 Registration records the path as supplied; `check` only evaluates stored facts:
 
@@ -139,7 +173,8 @@ python3 scripts/validate.py
 ```
 
 The gate checks formatting, compilation, Clippy (warnings are errors), tests,
-documentation, 18 CLI settings scenarios, synthetic guard/worker lifecycle checks,
+documentation, 18 CLI settings scenarios, automatic discovery/analysis contracts,
+synthetic guard/worker lifecycle checks,
 unprivileged CLI behavior and dependency licenses/advisories.
 CI runs the same script. For code-only checks use `--group code`; for individual
 steps use `cargo fmt-check`, `cargo check-all`, `cargo lint`, or `cargo test-all`.
@@ -184,6 +219,7 @@ There is no anti-cheat guarantee or promised performance increase.
 - [Development tooling](docs/development.md)
 - [Phase 1 contracts and usage](docs/phase1.md)
 - [Phase 2 contracts and verification](docs/phase2.md)
+- [Phase 3 automatic collection and coverage](docs/phase3.md)
 - [Usage: games, profiles and information sources](docs/usage.md)
 
 ## License and affiliation

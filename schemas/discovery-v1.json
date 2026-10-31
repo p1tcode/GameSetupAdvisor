@@ -1,0 +1,205 @@
+{
+  "$id": "https://p1tcode.github.io/GameSetupAdvisor/schemas/discovery-v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DiscoveryReport",
+  "type": "object",
+  "properties": {
+    "coverage": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Gap"
+      }
+    },
+    "envelope": {
+      "$ref": "#/$defs/DiscoveryEnvelope"
+    },
+    "games": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GameSummary"
+      }
+    },
+    "instances": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Instance"
+      }
+    },
+    "schema_version": {
+      "$ref": "#/$defs/SchemaVersion"
+    },
+    "tool": {
+      "$ref": "#/$defs/Tool"
+    },
+    "tool_version": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "envelope",
+    "tool",
+    "tool_version",
+    "instances",
+    "games",
+    "coverage"
+  ],
+  "$defs": {
+    "Area": {
+      "type": "string",
+      "enum": [
+        "discovery",
+        "launcher",
+        "runner",
+        "prefix",
+        "game",
+        "system",
+        "tools"
+      ]
+    },
+    "CollectionIssue": {
+      "type": "string",
+      "enum": [
+        "missing",
+        "unreadable",
+        "unsafe_path",
+        "changed",
+        "too_large",
+        "limit",
+        "unsupported_format",
+        "cancelled",
+        "ambiguous",
+        "unknown_version",
+        "unsupported_chain",
+        "not_collected",
+        "selection_limit",
+        "runtime_unknown",
+        "component_identity_unknown",
+        "launcher_chains_unverified"
+      ]
+    },
+    "DiscoveryEnvelope": {
+      "type": "string",
+      "enum": [
+        "discovery"
+      ]
+    },
+    "GameSummary": {
+      "type": "object",
+      "properties": {
+        "build": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instance": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "title",
+        "instance"
+      ]
+    },
+    "Gap": {
+      "type": "object",
+      "properties": {
+        "area": {
+          "$ref": "#/$defs/Area"
+        },
+        "issue": {
+          "$ref": "#/$defs/CollectionIssue"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "area",
+        "source",
+        "issue"
+      ]
+    },
+    "InstallationKind": {
+      "type": "string",
+      "enum": [
+        "native",
+        "flatpak",
+        "manual"
+      ]
+    },
+    "Instance": {
+      "type": "object",
+      "properties": {
+        "detected": {
+          "type": "boolean"
+        },
+        "format": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "installation": {
+          "$ref": "#/$defs/InstallationKind"
+        },
+        "launcher": {
+          "$ref": "#/$defs/Launcher"
+        },
+        "policy": {
+          "$ref": "#/$defs/IntegrationPolicy"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "launcher",
+        "installation",
+        "policy",
+        "detected",
+        "format"
+      ]
+    },
+    "IntegrationPolicy": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "enabled",
+        "disabled"
+      ]
+    },
+    "Launcher": {
+      "type": "string",
+      "enum": [
+        "steam",
+        "faugus",
+        "lutris",
+        "heroic",
+        "manual"
+      ]
+    },
+    "SchemaVersion": {
+      "type": "string",
+      "enum": [
+        "v1"
+      ]
+    },
+    "Tool": {
+      "type": "string",
+      "enum": [
+        "gamesetupadvisor"
+      ]
+    }
+  }
+}

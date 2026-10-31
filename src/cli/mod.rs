@@ -1,7 +1,7 @@
 use clap::{Arg, ArgAction, ArgMatches, Command, error::ErrorKind};
 use gamesetupadvisor::{DISPLAY_NAME, TOOL_ID, VERSION};
 use gamesetupadvisor::{
-    launch,
+    collection, launch,
     model::*,
     privacy::PrivatePath,
     reports, rules,
@@ -91,7 +91,7 @@ fn command() -> Command {
         .after_help(concat!(
             "A profile is a saved set of manual inputs, not a launcher preset.\n",
             "register saves inputs; check assesses them; inspect reads explicitly selected DLL/EXE files.\n",
-            "Launcher settings are not imported yet. Profile selection does not apply settings to a game.\n",
+            "Normal workflow: discover, then analyze GAME for guarded automatic collection and assessment.\n",
             "Use list to find GAME and PROFILE names; use <command> --help for inputs and examples.\n",
             "Draft rules produce no recommendations. The short command alias is gsadvisor.\n\n",
             "Linux® is the registered trademark of Linus Torvalds ",
@@ -99,6 +99,18 @@ fn command() -> Command {
         ))
         .arg_required_else_help(true)
         .subcommand_required(true)
+        .subcommand(Command::new("discover").about("Discover games from enabled launcher indexes and manual registrations")
+            .after_help("Reads identity/index metadata only, including while games run. Settings and binary contents require analyze and a stopped game. Private paths and account IDs are omitted. Native and Flatpak installations are separate integrations.")
+            .arg(json()))
+        .subcommand(Command::new("analyze").about("Automatically collect and assess one discovered game")
+            .arg(Arg::new("id").required(true).value_name("GAME").help("Exact game key printed by discover; not a path or Steam App ID"))
+            .arg(json())
+            .after_help("Run discover first and copy a GAME key. No DLL/EXE selection or manual facts are required.\nConfiguration, system details, runner/prefix evidence and bounded automatic binary selection share one process guard. Stop the game first; detected startup aborts collection.\nIncluded libraries, configured declarations and runtime use remain distinct. Missing facts stay unknown; draft rules produce no recommendations.\nManual registrations supply paths only; use check for saved manual facts.\nExit 3: partial coverage; 4: blocked; 5: aborted."))
+        .subcommand(Command::new("integrations").about("Show or set per-instance collection policies")
+            .arg(Arg::new("instance").value_parser(collection::INSTANCE_IDS))
+            .arg(Arg::new("policy").value_parser(["auto","enabled","disabled"]).requires("instance"))
+            .arg(json())
+            .after_help("Without arguments, show saved policies (default: auto). To change one:\n  gsadvisor integrations steam-flatpak disabled\nDisabled instances are never opened. Enabled reports missing instances; auto quietly skips absent instances. Policies are stored privately under $XDG_CONFIG_HOME/gamesetupadvisor (default ~/.config/gamesetupadvisor)."))
         .subcommand(Command::new("register").about("Save a new manual game/profile record")
             .after_help(concat!(
                 "GAME is a label you choose, e.g. space-marine-2. GAME and PROFILE accept 1..64 lowercase\n",
@@ -165,7 +177,9 @@ fn command() -> Command {
             .arg(id()).arg(profile()).arg(json())
             .arg(option("file", "DLL/EXE path inside the selected profile's saved --path; see the example below").value_name("RELATIVE_FILE").required(true).action(ArgAction::Append)))
         .subcommand(Command::new("schema").about("Print a report JSON Schema")
-            .arg(Arg::new("inspection").long("inspection").action(ArgAction::SetTrue)))
+            .arg(Arg::new("inspection").long("inspection").action(ArgAction::SetTrue).conflicts_with_all(["automatic","discovery"]))
+            .arg(Arg::new("automatic").long("automatic").action(ArgAction::SetTrue).conflicts_with("discovery"))
+            .arg(Arg::new("discovery").long("discovery").action(ArgAction::SetTrue)))
 }
 
 fn execute(matches: &ArgMatches) -> Result<i32, (i32, &'static str)> {
@@ -173,6 +187,10 @@ fn execute(matches: &ArgMatches) -> Result<i32, (i32, &'static str)> {
     if name == "schema" {
         let schema = if args.get_flag("inspection") {
             gamesetupadvisor::inspection::schema()
+        } else if args.get_flag("automatic") {
+            collection::schema()
+        } else if args.get_flag("discovery") {
+            collection::discovery_schema()
         } else {
             reports::schema()
         };
@@ -183,6 +201,74 @@ fn execute(matches: &ArgMatches) -> Result<i32, (i32, &'static str)> {
     }
     let registry = Registry::from_environment().map_err(usage)?;
     match name {
+        "discover" => {
+            let (_, report) = collection::discover().map_err(usage)?;
+            emit(&if args.get_flag("json") {
+                serde_json::to_string_pretty(&report)
+                    .map_err(|_| (1, "Cannot render discovery."))?
+                    + "\n"
+            } else {
+                collection::discovery_text(&report)
+            })?;
+            Ok(0)
+        }
+        "analyze" => {
+            let (games, _) = collection::discover().map_err(usage)?;
+            let game = games
+                .iter()
+                .find(|game| game.key == get(args, "id"))
+                .ok_or((
+                    2,
+                    "Game key not found. Run discover and copy an exact GAME key.",
+                ))?;
+            let report = collection::analyze(game).map_err(usage)?;
+            emit(&if args.get_flag("json") {
+                serde_json::to_string_pretty(&report)
+                    .map_err(|_| (1, "Cannot render automatic assessment."))?
+                    + "\n"
+            } else {
+                collection::text(&report)
+            })?;
+            Ok(match report.status {
+                AnalysisStatus::Completed => 0,
+                AnalysisStatus::Partial => 3,
+                AnalysisStatus::Blocked => 4,
+                AnalysisStatus::Aborted => 5,
+                AnalysisStatus::Failed => 1,
+            })
+        }
+        "integrations" => {
+            if let Some(instance) = args.get_one::<String>("instance") {
+                let policy = match get(args, "policy") {
+                    "auto" => collection::IntegrationPolicy::Auto,
+                    "enabled" => collection::IntegrationPolicy::Enabled,
+                    "disabled" => collection::IntegrationPolicy::Disabled,
+                    _ => {
+                        return Err(usage(
+                            "Supply auto, enabled or disabled after the instance.",
+                        ));
+                    }
+                };
+                collection::policy::set(instance, policy).map_err(usage)?;
+            }
+            let mut policies = collection::policy::load().map_err(usage)?;
+            for id in collection::INSTANCE_IDS {
+                policies
+                    .entry(id.into())
+                    .or_insert(collection::IntegrationPolicy::Auto);
+            }
+            emit(&if args.get_flag("json") {
+                serde_json::to_string_pretty(&policies)
+                    .map_err(|_| (1, "Cannot render policies."))?
+                    + "\n"
+            } else {
+                policies
+                    .iter()
+                    .map(|(id, policy)| format!("{id}: {policy:?}\n"))
+                    .collect()
+            })?;
+            Ok(0)
+        }
         "register" => {
             let registration = registration(args).map_err(usage)?;
             registry.register(&registration).map_err(usage)?;

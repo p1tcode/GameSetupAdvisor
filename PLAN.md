@@ -2,7 +2,7 @@
 
 Date: 2026-10-31
 
-Status: Phases 0–2 implemented on 2026-10-31: Rust foundation, manual-input assessments and guarded, explicitly selected PE inspection. Bounded large-file handling is implemented as the first Phase 3 prerequisite; automatic collection/adapters remain pending. Quality checks pass locally. Production rules remain draft pending human review, and real launcher-chain coverage remains unverified. See [the decision log](docs/decisions.md), [Phase 2 verification](docs/phase2.md) and [current coverage](docs/coverage.md). `[CHANGED]` Revised 2026-10-31 after a critical review (see "Improvements and changes"). `[CHANGED r2]` Revised again on 2026-10-31 to record Per's decisions (level-1 blocking, privileges, language, license and project name). `[CLARIFIED r2]` The project, formerly called "Linux Game Support" (working title and folder name), is now named GameSetupAdvisor (§13). Earlier inventory statements below describe the review-time state; `docs/coverage.md` records the latest verified state.
+Status: Phases 0–3 implemented within documented coverage on 2026-10-31: Rust foundation, manual assessments, guarded PE inspection and automatic discovery/collection. Phase 3 uses the limited-reading cut line for Lutris/Heroic and reports unsupported launcher chains, unknown component identity and missing facts explicitly. Quality checks pass locally. Production rules remain draft pending human review, and real launcher-chain coverage remains unverified. See [the decision log](docs/decisions.md), [Phase 3 verification](docs/phase3.md) and [current coverage](docs/coverage.md). `[CHANGED]` Revised 2026-10-31 after a critical review (see "Improvements and changes"). `[CHANGED r2]` Revised again on 2026-10-31 to record Per's decisions (level-1 blocking, privileges, language, license and project name). `[CLARIFIED r2]` The project, formerly called "Linux Game Support" (working title and folder name), is now named GameSetupAdvisor (§13). Earlier inventory statements below describe the review-time state; `docs/coverage.md` records the latest verified state.
 
 Phase 1 update (2026-10-31): the manual-input vertical core is implemented:
 named game/profile registration, limited launch parsing, typed facts and unknowns,
@@ -237,6 +237,12 @@ Steam can set game-specific options via `STEAM_COMPAT_CONFIG`, and environment v
 
 Integrations shall discover installed instances and support the policies `auto`, `enabled` and `disabled`. A discovered launcher, a supported format and a successful configuration read are different statuses. Native and Flatpak are registered as separate instances.
 
+**User-approved discovery boundary (2026-10-31):** initial identity/index reads
+may occur while games run, so the tool can learn installation paths before a
+target guard exists. Only identity fields are used from mixed index/config files.
+After selection, configuration is re-read under the target guard; settings,
+prefixes and binary contents retain the level-1/2 blocking policy.
+
 The first adapter series is **Steam, Faugus, Lutris and Heroic**, in addition to manual registration. Each adapter must describe which versions, installation types and configuration fields it actually covers.
 
 Broader coverage is planned through the same interface: Bottles, PortProton, CrossOver, itch, Minigalaxy, Rare/Legendary, the Epic client and Windows-based store clients in Wine prefixes. Library front ends, special launchers and older installations can be added on documented need. The selection of launchers shall not depend on which programs the developer personally uses.
@@ -404,6 +410,12 @@ and `docs/phase2.md` for the bounded contract, measured checks and limitations.
 Deliverable: Real inspection is blocked while the game runs and is aborted when a game start is detected.
 
 ### Phase 3 – Configuration and adapters
+
+Implemented within the [Phase 3 contract](docs/phase3.md): automatic discovery,
+per-instance policies, guarded selected-game collection, automatic binary selection,
+source/provenance-bearing combined reports, system fixtures and read-only/lifecycle
+checks. Lutris/Heroic use the cut line below. Full format/runtime coverage is not
+claimed; unsupported sources and identities remain explicit unknowns.
 
 - **Required normal workflow (user clarification):** select a discovered game and
   collect its supported configuration, runner/component identity, system details

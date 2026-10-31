@@ -456,6 +456,9 @@
         "environment",
         "launch_options",
         "compat_config",
+        "launcher_config",
+        "system_detection",
+        "runner_metadata",
         "unavailable"
       ]
     },

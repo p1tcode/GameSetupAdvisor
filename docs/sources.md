@@ -11,7 +11,7 @@ references; do not import third-party prose or implementation code into the cata
 | S003 | [Low-latency fork README](https://github.com/netborg-afps/vkd3d-low-latency/blob/f4e0518cdd35fee0629e25367422bcbc17cbc122/README.md#L5-L70), commit `f4e0518cdd35fee0629e25367422bcbc17cbc122` | Reflex/waitable-swapchain alternatives, separate offset tuning and frame-generation limitation; variant-specific scope still needs review; do not infer inactivity from a missing log line |
 | S004 | [Faugus 2.5.4 paths](https://github.com/Faugus/faugus-launcher/blob/bc87d336bb76804c1d747e95a33274e67058be23/faugus/path_manager.py), commit `bc87d336bb76804c1d747e95a33274e67058be23` | XDG config/data/state paths and migration side effects at module import; inspect as text only |
 | S005 | [Faugus 2.5.5 paths](https://github.com/Faugus/faugus-launcher/blob/e69dd6b0835ec3dcfc719db52925f9bca4c5fdbb/faugus/path_manager.py), commit `e69dd6b0835ec3dcfc719db52925f9bca4c5fdbb` | Same relevant config, environment, game and running-state paths as 2.5.4 |
-| S006 | [Faugus game loading](https://github.com/Faugus/faugus-launcher/blob/bc87d336bb76804c1d747e95a33274e67058be23/faugus/launcher.py#L3947-L3953) | Empty list is the no-game baseline; full game-record and inheritance schema pending |
+| S006 | [Faugus game loading](https://github.com/Faugus/faugus-launcher/blob/bc87d336bb76804c1d747e95a33274e67058be23/faugus/launcher.py#L3947-L3953) | Empty-list baseline plus selected game-record fields; Phase 3 also researches runner/config semantics below |
 | S007 | [object 0.40.0](https://docs.rs/object/0.40.0/object/read/pe/index.html) and downloaded crate source | MIT OR Apache-2.0; tested headers/sections/exports/resources; `ReadCache` retains exact-range allocations and needs external bounds; its high-level import iterator assumes names share a section, so normal imports now use independently bounded per-RVA reads through its typed records; no high-level version-info decoder found in inspected source |
 | S008 | [pelite 0.10.0](https://docs.rs/pelite/0.10.0/pelite/resources/version_info/index.html) and downloaded crate source | MIT; tested version strings/fixed info and imports; export lookup rejected the generated fixtures with `Misaligned` |
 | S009 | [proc_pid_status(5)](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html), man-pages 6.19 | `Uid:` ordering and capabilities; supports checking real UID and empty `CapEff` |
@@ -50,10 +50,31 @@ name/table, IAT fallback and ordinal imports; arbitrary names remain private.
   update behavior beyond the locally observed key names.
 - Verify real launch-chain identification from allowlisted metadata for all four
   launchers. Synthetic processes are not proof of real launcher coverage.
-- Verify GOverlay, MangoHud, Lutris, Heroic and protonfixes sources before their
-  adapters/rules are enabled. PLAN.md links are leads, not implicit approval.
+- Expand MangoHud/Gamescope/protonfixes coverage and verify actual wrapper
+  participation before treating declarations as effective settings.
 - Review PCGamingWiki/ProtonDB source terms before incorporating their facts;
   no content from them is bundled now.
 
 Human review records will identify the reviewer, date, source IDs and exact rule
 scope. Updating a source revision requires rechecking the associated rules.
+
+## Phase 3 collection references
+
+These IDs accompany automatic reports independently of the recommendation-rule
+catalog. They document researched formats, not human approval or detected builds.
+Sources were consulted as format references; no upstream implementation was copied.
+
+| ID | Version/pin | Scope |
+| --- | --- | --- |
+| C001 | [Protontricks 1.13.0](https://github.com/Matoking/protontricks/blob/aa8f1b1337e9c2c1bbd79f1d1d1537d22374036e/src/protontricks/steam.py) | Steam paths, compatibility mapping priority and tool descriptors; per-game mapping is usable, global mapping alone is insufficient |
+| C002 | [Faugus 2.5.4 runner](https://github.com/Faugus/faugus-launcher/blob/bc87d336bb76804c1d747e95a33274e67058be23/faugus/runner.py), same-pin `path_manager.py`, `config_manager.py`, `utils.py`, `launcher.py` | Game records, environment array, per-game launch assignments, global runner inheritance, explicit prefix and system SLR path |
+| C003 | [Faugus 2.5.5 runner](https://github.com/Faugus/faugus-launcher/blob/e69dd6b0835ec3dcfc719db52925f9bca4c5fdbb/faugus/runner.py) | Compared relevant fields with 2.5.4; same limited fixture contracts |
+| C004 | [Lutris 0.5.22](https://github.com/lutris/lutris/blob/159d7a21e5f171b815328e7e85aa40cfc3125ac8/lutris/config.py) | System → runner → game precedence; per-key `system.env` merge; implementation intentionally supports mapping-only YAML and avoids SQLite |
+| C005 | [Heroic 2.22.4](https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/blob/59fd6cc39418415dec5c99339d63fd4d62f1d584/src/backend/game_config.ts), same-pin `config.ts`, `constants/paths.ts`, Legendary constants/library and common types | Versioned app-key configuration, global `defaultSettings`, shallow overrides, Legendary index paths; only Epic subset implemented |
+| C006 | [GOverlay 1.9.4](https://github.com/benjamimgois/goverlay/blob/1e7284a695bc3e6097b37f4d10edc52515f72d27/bgmod.lpr) | `bgmod.conf` and `[Env]` gating/exception behavior; declarations do not prove wrapper participation |
+| C007 | [Unreal Engine UGameUserSettings, 5.6 API](https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/Engine/UGameUserSettings?application_version=5.6) | VSync/frame-rate-limit config declarations; no effective hierarchy or custom game-class inference |
+
+The DXVK/MangoHud scalar readers only report file declarations; version-specific
+defaults, units, precedence and effects are not used for advice. Native/Flatpak
+paths and all documented subsets are fixture-tested; real launcher chains and
+installed launcher builds remain unverified. See [Phase 3](phase3.md).

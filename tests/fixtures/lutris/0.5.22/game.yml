@@ -1,0 +1,8 @@
+name: Synthetic Game
+runner: wine
+game:
+  exe: /fixture/game/game.exe
+  prefix: /fixture/prefix
+system:
+  env:
+    PROTON_VKD3D_LOWLATENCY: '0'

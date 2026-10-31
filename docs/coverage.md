@@ -8,19 +8,21 @@ names, account IDs or command lines are reproduced here.
 
 | Area | Current state |
 | --- | --- |
-| CLI | Register named manual profiles, list, check and inspect text/JSON, both schemas, help/version; both binary names |
+| CLI | Discover, analyze, integration policies, manual register/list/check/inspect, four schemas, text/JSON; both binary names |
 | Core | Typed facts, conservative version comparison, bounded launch parsing, deterministic rule evaluation and redaction |
 | Quality | Formatting, Clippy, rule/parser/CLI tests, JSON Schema validation, text/JSON goldens, unprivileged smoke check, cargo-deny and CI |
-| Launcher adapters | None implemented |
+| Launcher adapters | Native/Flatpak identity discovery; Steam and Faugus supported configuration subsets; limited Lutris YAML and Heroic Legendary reading; per-instance policies |
 | Rule engine / game analysis | Three source-pinned draft settings; hypothetical reviewed rules tested; real recommendations pending human review |
 | PE parser / process guard | Explicit level-2 PE32/PE32+ inspection through a bounded demand-read cache, streaming hashes, 1 GiB file ceiling, normal imports/exports, fixed numeric versions; `/proc` guard and bounded worker; synthetic native/Wine-style targets verified |
-| Reports / snapshots | Versioned text/JSON report chain implemented; snapshot/history storage remains Phase 4 |
+| Reports / snapshots | Integrated automatic assessment plus separate manual/inspection envelopes; snapshot/history storage remains Phase 4 |
+| Automatic system collection | PCI GPU vendor/device/driver, module-version file when present, numeric kernel release, session type and declared Vulkan manifest API versions; runtime capabilities unknown |
 
 Manual assertions are recorded as such; they are not detected facts. The registration
 path is not inspected by `register` or `check`. See [Phase 1 contracts](phase1.md) for exact supported fields,
 grammar, limits, schema and exit codes. The core currently models only the component
-families and feature facts needed by the initial catalog; system-profile collection,
-launcher identity/build detection and additional version grammars remain later work.
+families and feature facts needed by the initial catalog. Installed launcher build
+identification, runtime GPU selection/Mesa details and additional version grammars
+remain unknown. See [Phase 3](phase3.md) for automatic collection bounds.
 
 `inspect` uses a separate [versioned envelope](../schemas/inspection-v1.json).
 Coverage is limited to explicit selections, normal imports and recognized symbols.
@@ -43,7 +45,7 @@ Space Marine 2 root/retail executables and root-level `libxess.dll`. See
 | Faugus | `2.5.4-1` | Config and environment filenames present; no `games.json`; synthetic data needed |
 | Lutris | `0.5.22-3` | XDG data directory present; legacy config directory absent |
 | Heroic | `2.22.4-1` | Native configuration and Flatpak data directory absent |
-| GOverlay | `1.9.4-1.1` | Format integration pending |
+| GOverlay | `1.9.4-1.1` | Limited bgmod declarations; effective wrapper participation unknown |
 | MangoHud | `0.8.4-1.1` | Release/commit relationship still needs checking |
 | Proton-CachyOS SLR | `1:11.0.20261015-1` | Package label does not alone identify the effective prefix DLL |
 
@@ -51,13 +53,18 @@ Space Marine 2 root/retail executables and root-level `libxess.dll`. See
 
 | Adapter | Research basis | Synthetic fixtures | Implementation status |
 | --- | --- | --- | --- |
-| Steam native | Local key-only observations; client build not pinned | Minimal VDF/ACF shapes with invented values | Pending; no version coverage promised |
-| Steam Flatpak | Data directory only | None | Pending |
-| Faugus 2.5.4 | Pinned path source and local key presence | Global config and empty game list | Pending; non-empty game schema unverified |
-| Faugus 2.5.5 | Pinned path source, compared with 2.5.4 | Shared synthetic path/key shape | Pending; not installed locally |
-| Lutris 0.5.22 | Prior research in PLAN.md, needs adapter-specific source register entries | None | Pending |
-| Heroic 2.22.4 | Prior research in PLAN.md, needs adapter-specific source register entries | None | Pending |
+| Steam native/Flatpak | KeyValues subset; Protontricks 1.13.0 source pin; client build unknown | Manifest/library/index, account consensus, missing sources, native aliases and Flatpak paths | Implemented shape-scoped discovery, launch assignments and explicit per-game compatibility mapping; automatic app/Deck defaults unknown |
+| Faugus 2.5.4/2.5.5 native/Flatpak | Pinned paths, records, environment and runner sources | Non-empty games, both config versions, inheritance/overrides, guarded reread and identity mismatch | Implemented subset; dynamic paths, scripts, floating runner choices and arbitrary wrappers remain unknown |
+| Lutris 0.5.22 native/Flatpak | Pinned configuration precedence | Mapping-only YAML, system/runner/game environment merging, Flatpak paths | Limited reading; no database, YAML tags/anchors/sequences or runner-default evaluation |
+| Heroic 2.22.4 native/Flatpak | Pinned versioned game/global configs and Legendary paths | v0.1 configuration, array replacement, unknown versions, Flatpak paths | Limited Epic/Legendary reading; GOG/Nile/sideload and generated defaults not collected |
 
-Future coverage declarations must enumerate format revision, installation type,
-fields, precedence rules, fixtures, and unsupported behavior. Unknown versions
-must not silently inherit coverage from a nearby version.
+Version strings above identify researched formats, not detected local launcher
+versions. Unknown explicit format versions are rejected; formats without version
+markers retain an `unknown_version` gap. No real launcher startup chain is verified.
+
+The guarded local Phase 3 check discovered 26 entries and selected the registered
+Space Marine 2 installation without file arguments: 14 of 15 binary attempts
+succeeded, including root/retail executables and XeSS; one executable was malformed
+for this parser. Both AMD and NVIDIA PCI devices were detected. The launch chain
+and automatic Steam compatibility choice stayed unknown. Personal registrations
+were unchanged. This is collection validation, not a performance or runtime test.

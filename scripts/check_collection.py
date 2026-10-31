@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Exercise discover -> analyze, policies, read-only boundaries and startup cancellation."""
+import ctypes
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+
+from check_inspection import BINARY, ROOT, fingerprint, terminate, wait_worker, process
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def main():
+    assert os.getuid() != 0
+    with tempfile.TemporaryDirectory(prefix='collection-', dir=ROOT / 'target') as directory:
+        sandbox = Path(directory)
+        env = {'HOME': str(sandbox / 'home'), 'XDG_CONFIG_HOME': str(sandbox / 'config'),
+               'XDG_DATA_HOME': str(sandbox / 'data'), 'PATH': ''}
+
+        def run(*args):
+            return subprocess.run([str(BINARY), *args], env=env, cwd=sandbox,
+                                  capture_output=True, text=True, timeout=30)
+
+        def decode(result, code=0):
+            assert result.returncode == code and not result.stderr, (result.returncode, result.stdout, result.stderr)
+            assert str(sandbox) not in result.stdout and 'SYNTHETIC_SECRET' not in result.stdout
+            return json.loads(result.stdout)
+
+        policies = decode(run('integrations', '--json'))
+        for instance in policies:
+            assert run('integrations', instance, 'disabled').returncode == 0
+        assert decode(run('discover', '--json'))['games'] == []
+        assert run('integrations', 'steam-native', 'enabled').returncode == 0
+        steam = sandbox / 'data/Steam'
+        apps = steam / 'steamapps'
+        game = apps / 'common/Synthetic Game'
+        write(apps / 'appmanifest_900000001.acf', '"AppState" { "appid" "900000001" "name" "Synthetic Game" "installdir" "Synthetic Game" "buildid" "100" }')
+        write(apps / 'libraryfolders.vdf', '"libraryfolders" {}')
+        write(steam / 'userdata/123456/config/localconfig.vdf', '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { "900000001" { "LaunchOptions" "PROTON_VKD3D_LOWLATENCY=1 TOKEN=SYNTHETIC_SECRET %command%" } } } } } }')
+        write(steam / 'config/config.vdf', '"InstallConfigStore" { "Software" { "Valve" { "Steam" { "CompatToolMapping" { "900000001" { "name" "synthetic" } } } } } }')
+        runner = steam / 'compatibilitytools.d/synthetic'
+        write(runner / 'compatibilitytool.vdf', '"compatibilitytools" { "compat_tools" { "synthetic" { "install_path" "." } } }')
+        write(runner / 'version', 'proton-10.0')
+        write(game / 'dxvk.conf', 'dxgi.maxFrameLatency = 2\n')
+        write(game / 'Config/DefaultGameUserSettings.ini', '[/Script/Engine.GameUserSettings]\nbUseVSync=True\nFrameRateLimit=60.000000\nAccount=SYNTHETIC_SECRET\n')
+        binaries = [game / 'a.exe', game / 'client/retail.exe', game / 'libxess.dll',
+                    apps / 'compatdata/900000001/pfx/drive_c/windows/system32/d3d12.dll',
+                    runner / 'files/lib64/wine/vkd3d-proton/d3d12.dll']
+        for path in binaries:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / 'tests/fixtures/pe/pe64.bin', path)
+        assert run('register', 'manual', '--path', str(game), '--env', 'PROTON_USE_WINED3D=1').returncode == 0
+        policy_file = sandbox / 'config/gamesetupadvisor/integrations.json'
+        assert policy_file.stat().st_mode & 0o777 == 0o600
+        before = fingerprint(sandbox)
+        discovered = decode(run('discover', '--json'))
+        key = next(g['key'] for g in discovered['games'] if g['instance'] == 'steam-native')
+        assert len(discovered['games']) == 2
+        output = run('analyze', key, '--json')
+        report = decode(output, output.returncode)
+        if report['status'] == 'blocked' and report['guard']['reason'] == 'host_visibility':
+            assert output.returncode == 4 and not report['binaries'] and fingerprint(sandbox) == before
+            print('PASS discovery/policy persistence and host-visibility fail-closed; live scenarios unavailable')
+            return
+        assert output.returncode == 3 and report['guard']['state'] == 'completed', report
+        assert report['facts']['environment']['PROTON_VKD3D_LOWLATENCY']['value']['value'] is True
+        assert report['setting_sources']['PROTON_VKD3D_LOWLATENCY'] == 'steam.launch_options'
+        assert len(report['binaries']) == 5, report['coverage']
+        assert {b['area'] for b in report['binaries']} == {'game', 'prefix', 'runner'}
+        assert all(b['result']['issue'] is None for b in report['binaries'])
+        assert report['game_declarations']['unreal.default.FrameRateLimit']['value'] == 60
+        assert report['facts']['features']['graphics_api']['value'] is None
+        assert report['facts']['features']['observed_low_latency']['value'] is None
+        assert all(s['recommendation'] == 'insufficient_basis' for s in report['settings'])
+        assert fingerprint(sandbox) == before
+        print('PASS automatic game/prefix/runner selection, sourced facts, game declarations, redaction and write boundaries')
+
+        target = game / 'running-game.exe'
+        shutil.copyfile(shutil.which('sleep'), target)
+        target.chmod(0o700)
+        running = subprocess.Popen([str(target), '30'])
+        try:
+            # Index reads remain permitted while the target runs.
+            assert next(g for g in decode(run('discover', '--json'))['games'] if g['key'] == key)
+            blocked = decode(run('analyze', key, '--json'), 4)
+            assert blocked['guard']['reason'] == 'target_running'
+            assert not blocked['binaries'] and not blocked['observations']
+        finally:
+            terminate(running)
+        print('PASS identity discovery while running; selected-game configuration and binary reads blocked')
+
+        with binaries[0].open('ab') as file:
+            file.truncate(96 * 1024 * 1024)
+        libc = ctypes.CDLL(None, use_errno=True)
+        watch = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        assert watch >= 0
+        assert libc.inotify_add_watch(watch, os.fsencode(game / 'libxess.dll'), 0x20) >= 0
+        child = subprocess.Popen([str(BINARY), 'analyze', key, '--json'], env=env, cwd=sandbox,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        running = None
+        try:
+            worker, start = wait_worker(child)
+            os.kill(worker, signal.SIGSTOP)
+            observed = time.monotonic()
+            running = subprocess.Popen([str(target), '30'])
+            out, errors = child.communicate(timeout=10)
+            elapsed = time.monotonic() - observed
+            assert child.returncode == 5 and not errors, (out, errors)
+            aborted = json.loads(out)
+            assert elapsed < 1 and aborted['guard']['reason'] == 'target_running'
+            assert len(aborted['binaries']) == 1 and aborted['binaries'][0]['result']['issue'] == 'cancelled'
+            assert process(worker) is None or process(worker)[2] != start
+            try:
+                events = os.read(watch, 4096)
+            except BlockingIOError:
+                events = b''
+            assert not events, 'a later automatic selection was opened after startup'
+            print(f'PASS automatic startup cancellation and no later file opens ({elapsed * 1000:.0f} ms)')
+        finally:
+            os.close(watch)
+            terminate(child)
+            if running:
+                terminate(running)
+
+        original = policy_file.read_bytes()
+        policy_file.write_text('{"steam-native":"disabled","steam-native":"enabled"}')
+        assert run('discover', '--json').returncode == 2
+        policy_file.write_bytes(original)
+        outside = sandbox / 'outside-policy'
+        outside.write_bytes(original)
+        policy_file.unlink()
+        policy_file.symlink_to(outside)
+        assert run('integrations', 'steam-native', 'disabled').returncode == 2
+        assert outside.read_bytes() == original
+        print('PASS corrupt/duplicate and symlink policy files rejected without overwriting targets')
+
+
+if __name__ == '__main__':
+    main()

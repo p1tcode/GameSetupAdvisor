@@ -34,36 +34,7 @@ pub fn inspect(
         if guard.reason().is_some() {
             break;
         }
-        let result = (|| {
-            let file = files::open_selected(&guard, root, path)?;
-            let identity = files::identity(
-                &file
-                    .metadata()
-                    .map_err(|_| FileIssue::UnreadableOrUnsafePath)?,
-            )?;
-            let packet = worker::run(file, &guard, &identity)?;
-            let current = files::open_selected(&guard, root, path)?;
-            if files::identity(&current.metadata().map_err(|_| FileIssue::Changed)?)? != identity {
-                return Err(FileIssue::Changed);
-            }
-            Ok(packet)
-        })();
-        reports.push(match result {
-            Ok(packet) => FileReport {
-                slot: index as u32 + 1,
-                identity: packet.identity,
-                sha256: packet.sha256,
-                evidence: packet.evidence,
-                issue: None,
-            },
-            Err(issue) => FileReport {
-                slot: index as u32 + 1,
-                identity: None,
-                sha256: None,
-                evidence: None,
-                issue: Some(issue),
-            },
-        });
+        reports.push(collect_file(root, path, &guard, index as u32 + 1));
     }
     let summary = guard.finish(false);
     let mut coverage = [
@@ -105,6 +76,44 @@ pub fn inspect(
         files: reports,
         coverage,
     })
+}
+
+pub(crate) fn collect_file(
+    root: &std::path::Path,
+    path: &std::path::Path,
+    guard: &Guard,
+    slot: u32,
+) -> FileReport {
+    let result = (|| {
+        let file = files::open_selected(guard, root, path)?;
+        let identity = files::identity(
+            &file
+                .metadata()
+                .map_err(|_| FileIssue::UnreadableOrUnsafePath)?,
+        )?;
+        let packet = worker::run(file, guard, &identity)?;
+        let current = files::open_selected(guard, root, path)?;
+        if files::identity(&current.metadata().map_err(|_| FileIssue::Changed)?)? != identity {
+            return Err(FileIssue::Changed);
+        }
+        Ok(packet)
+    })();
+    match result {
+        Ok(packet) => FileReport {
+            slot,
+            identity: packet.identity,
+            sha256: packet.sha256,
+            evidence: packet.evidence,
+            issue: None,
+        },
+        Err(issue) => FileReport {
+            slot,
+            identity: None,
+            sha256: None,
+            evidence: None,
+            issue: Some(issue),
+        },
+    }
 }
 
 pub fn schema() -> schemars::Schema {

@@ -153,3 +153,28 @@ before the plan's real-recommendation milestone.
   CPU limit on a 96 MiB fixture; the optimized dependency passes through 1 GiB.
 - Continue to require an automatic, sourced assessment in Phase 3. Large-file
   inspection does not turn included references into configured/runtime facts.
+
+## 2026-10-31 — Phase 3 automatic collection
+
+- The user explicitly approved identity/index reads while games run. Mixed
+  launcher indexes are projected to IDs/titles/installation paths; settings are
+  reread only after selecting a game and starting its continuous target guard.
+- Add `discover`, `analyze GAME` and `integrations`, with separate native/Flatpak
+  policies, private atomic policy persistence and one automatic-assessment envelope.
+  Manual registrations remain create-only; automatic fallback uses their paths.
+- Use bounded read-only configuration access, duplicate-key rejection, restricted
+  YAML/VDF grammars, file-content/identity rereads and explicit source/coverage gaps.
+  No launcher, script, inspected library or probe command is executed.
+- Use the planned limited-reading cut line for Lutris and Heroic. Steam account
+  disagreement, automatic compatibility defaults, named/floating Faugus runners,
+  arbitrary wrappers and unknown versions remain unresolved rather than guessed.
+- Automatically select bounded game/prefix/runner candidates and share the
+  existing PE worker/guard path. Numeric versions, roles and included references
+  never establish runtime use or exact component revision.
+- Keep tool and narrow Unreal configuration declarations separate from effective
+  rule facts. Multiple detected GPUs do not establish the GPU selected by a game.
+- Verification: 64 Rust tests, full code/dependency gates, automatic CLI lifecycle
+  checks, existing large-PE checks and fuzz-target compile-check passed. The local
+  Space Marine 2 automatic run produced 14 usable binary results from 15 attempts;
+  one candidate was malformed. Real launcher startup-chain coverage and human
+  recommendation-rule review remain outstanding. See `phase3.md`.
