@@ -1,0 +1,492 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "InspectionReport",
+  "type": "object",
+  "properties": {
+    "coverage": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CoverageGap"
+      },
+      "uniqueItems": true
+    },
+    "envelope": {
+      "$ref": "#/$defs/Envelope"
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FileReport"
+      }
+    },
+    "game_id": {
+      "$ref": "#/$defs/GameId"
+    },
+    "guard": {
+      "$ref": "#/$defs/GuardSummary"
+    },
+    "level1_while_running": {
+      "$ref": "#/$defs/Level1Policy"
+    },
+    "profile_id": {
+      "$ref": "#/$defs/GameId"
+    },
+    "schema_version": {
+      "$ref": "#/$defs/SchemaVersion"
+    },
+    "status": {
+      "$ref": "#/$defs/AnalysisStatus"
+    },
+    "tool": {
+      "$ref": "#/$defs/Tool"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "envelope",
+    "tool",
+    "game_id",
+    "profile_id",
+    "status",
+    "level1_while_running",
+    "guard",
+    "files",
+    "coverage"
+  ],
+  "$defs": {
+    "AnalysisStatus": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "partial",
+        "blocked",
+        "aborted",
+        "failed"
+      ]
+    },
+    "Architecture": {
+      "type": "string",
+      "enum": [
+        "x86",
+        "x86_64",
+        "arm",
+        "aarch64",
+        "unknown"
+      ]
+    },
+    "CoverageGap": {
+      "type": "string",
+      "enum": [
+        "explicit_selections_only",
+        "launcher_chains_unverified",
+        "delay_imports_not_inspected",
+        "runtime_use_unknown",
+        "component_identity_unknown",
+        "partial_process_insight",
+        "file_incomplete",
+        "guard_stopped"
+      ]
+    },
+    "Digest": {
+      "description": "Content hash validation also applies to untrusted worker responses.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "Envelope": {
+      "type": "string",
+      "enum": [
+        "static_inspection"
+      ]
+    },
+    "EvidenceKind": {
+      "type": "string",
+      "enum": [
+        "included"
+      ]
+    },
+    "FileIdentity": {
+      "type": "object",
+      "properties": {
+        "changed_nanoseconds": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "changed_seconds": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "device": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "inode": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "modified_nanoseconds": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "modified_seconds": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "size": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "device",
+        "inode",
+        "size",
+        "modified_seconds",
+        "modified_nanoseconds",
+        "changed_seconds",
+        "changed_nanoseconds"
+      ]
+    },
+    "FileIssue": {
+      "type": "string",
+      "enum": [
+        "unreadable_or_unsafe_path",
+        "too_large",
+        "not_regular",
+        "changed",
+        "unsupported_format",
+        "malformed_pe",
+        "parser_limit",
+        "worker_failed",
+        "worker_timeout",
+        "worker_output_limit",
+        "worker_protocol",
+        "cancelled"
+      ]
+    },
+    "FileReport": {
+      "type": "object",
+      "properties": {
+        "evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PeEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "identity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "slot": {
+          "description": "One-based position in the explicit selection list; rendered as `$GAME/<file-N>`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "slot"
+      ]
+    },
+    "FixedVersion": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "product": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          },
+          "maxItems": 4,
+          "minItems": 4
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "product"
+      ]
+    },
+    "GameId": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "GuardReason": {
+      "type": "string",
+      "enum": [
+        "target_running",
+        "missing_insight",
+        "host_visibility",
+        "monitor_stale",
+        "invalid_target"
+      ]
+    },
+    "GuardState": {
+      "type": "string",
+      "enum": [
+        "ready",
+        "preflight",
+        "monitoring",
+        "inspecting",
+        "completed",
+        "aborted",
+        "blocked",
+        "failed"
+      ]
+    },
+    "GuardSummary": {
+      "type": "object",
+      "properties": {
+        "maximum_scan_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "partial_insight_processes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "poll_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GuardReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stale_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "state": {
+          "$ref": "#/$defs/GuardState"
+        },
+        "transitions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Transition"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "transitions",
+        "partial_insight_processes",
+        "poll_ms",
+        "stale_ms",
+        "maximum_scan_ms"
+      ]
+    },
+    "Level1Policy": {
+      "type": "string",
+      "enum": [
+        "block"
+      ]
+    },
+    "Library": {
+      "type": "string",
+      "enum": [
+        "d3d11",
+        "d3d12",
+        "dxgi",
+        "vulkan",
+        "nvapi",
+        "nvngx",
+        "streamline"
+      ]
+    },
+    "PeEvidence": {
+      "type": "object",
+      "properties": {
+        "architecture": {
+          "$ref": "#/$defs/Architecture"
+        },
+        "component_identity": {
+          "$ref": "#/$defs/Unknown"
+        },
+        "configured_use": {
+          "$ref": "#/$defs/Unknown"
+        },
+        "export_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "exported_symbols": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Symbol"
+          },
+          "uniqueItems": true
+        },
+        "fixed_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FixedVersion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "format": {
+          "$ref": "#/$defs/PeFormat"
+        },
+        "import_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "imported_libraries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Library"
+          },
+          "uniqueItems": true
+        },
+        "imported_symbols": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Symbol"
+          },
+          "uniqueItems": true
+        },
+        "kind": {
+          "$ref": "#/$defs/EvidenceKind"
+        },
+        "runtime_use": {
+          "$ref": "#/$defs/Unknown"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "architecture",
+        "kind",
+        "import_count",
+        "export_count",
+        "imported_libraries",
+        "imported_symbols",
+        "exported_symbols",
+        "configured_use",
+        "runtime_use",
+        "component_identity"
+      ]
+    },
+    "PeFormat": {
+      "type": "string",
+      "enum": [
+        "pe32",
+        "pe32_plus"
+      ]
+    },
+    "SchemaVersion": {
+      "type": "string",
+      "enum": [
+        "v1"
+      ]
+    },
+    "Symbol": {
+      "type": "string",
+      "enum": [
+        "d3d11_create_device",
+        "d3d12_create_device",
+        "create_dxgi_factory",
+        "vk_get_instance_proc_addr",
+        "nv_api_query_interface",
+        "nvngx_d3d12_init",
+        "sl_init"
+      ]
+    },
+    "Tool": {
+      "type": "string",
+      "enum": [
+        "gamesetupadvisor"
+      ]
+    },
+    "Transition": {
+      "type": "object",
+      "properties": {
+        "elapsed_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "state": {
+          "$ref": "#/$defs/GuardState"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "elapsed_ms"
+      ]
+    },
+    "Unknown": {
+      "type": "string",
+      "enum": [
+        "unknown"
+      ]
+    }
+  }
+}

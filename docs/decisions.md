@@ -91,4 +91,36 @@ The Phase 0 setup step did not push or publish the project.
   strict Clippy, schema/golden checks, documentation, unprivileged CLI smoke checks
   and dependency checks with no warnings. `scripts/dev.sh` passed from outside the
   repository and launched the new CLI help. Human source review remains outstanding
-  before the plan's real-recommendation milestone.
+before the plan's real-recommendation milestone.
+
+## 2026-10-31 — Phase 2 guarded collection
+
+- Use object 0.40.0 for PE headers, normal imports/exports and resource location,
+  with a bounded fixed numeric version decoder. The earlier pelite export-alignment
+  failure is not worked around with unsafe features.
+- Add `inspect` and a separate `static_inspection` v1 envelope. Existing registrations,
+  assessments and production draft-rule gating retain their Phase 1 contract.
+- Bootstrap from the manually registered physical root. Reject symlinks rather
+  than canonicalizing game paths before preflight. Admit each descriptor-relative
+  open through the same mutex that publishes guard aborts; pass the opened file
+  to a re-executed worker through stdin.
+- Keep process inputs private, same-real-UID and allowlisted. Procfs polling,
+  host-visibility heuristics, PID/start-time identity and partial symlink insight
+  have unit and live synthetic coverage. Real launcher chain verification remains
+  pending and appears in every inspection report.
+- Workers have cleared environments, no-new-privileges, resource limits, bounded
+  stdout, timeouts, a separate process group and parent-death termination. Hold
+  the unreaped leader until group cleanup to avoid signaling a reused PGID.
+- Export only enumerated library/symbol vocabulary, numeric metadata and hashes.
+  Preserve unknown runtime use and fork identity. Files changed/replaced during
+  inspection contribute no accepted evidence.
+- Test settings via the real CLI, deterministic PE mutation/truncation inputs,
+  worker faults and lifecycle checks. See `phase2.md` for measured results and
+  the scope of the synthetic tests; no real game binary was inspected.
+- Defer optional syscall sandboxing and privileged detection accelerators. The
+  MVP baseline stays unprivileged; kernel-stall and polling limitations are explicit.
+- Include test dependencies and the separate fuzz workspace in the dependency
+  gate. A version-scoped NCSA permission covers libfuzzer-sys 0.4.13's permissively
+  licensed runtime only. Allow the permissive MIT-0 variant used by the schema
+  validator's development-only dependency; the application remains MIT and does
+  not link the fuzzer.

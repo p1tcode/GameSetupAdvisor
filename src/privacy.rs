@@ -20,8 +20,12 @@ impl PrivatePath {
         Ok(Self(path))
     }
 
-    // Raw paths are available only to this crate's own-registration storage boundary.
+    // Raw paths are private to storage and guarded collection within this crate.
     pub(crate) fn for_local_storage(&self) -> &Path {
+        &self.0
+    }
+
+    pub(crate) fn for_guard(&self) -> &Path {
         &self.0
     }
 }

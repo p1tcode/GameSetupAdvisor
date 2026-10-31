@@ -1,0 +1,5 @@
+GameSetupAdvisor static inspection: synthetic (profile default)
+Status: Blocked
+Guard: Blocked (InvalidTarget)
+Included references do not establish configured or runtime use. Component identity is unknown.
+Coverage gaps: {ExplicitSelectionsOnly, LauncherChainsUnverified, DelayImportsNotInspected, RuntimeUseUnknown, ComponentIdentityUnknown, GuardStopped}

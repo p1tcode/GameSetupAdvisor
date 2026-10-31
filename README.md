@@ -3,12 +3,11 @@
 Read-only, per-game setup advice for Linux®: compare a game's launcher, runner,
 components and settings with sourced rules, then recommend manual changes.
 
-**Development status:** Phase 1 manual-input core. Register games and named launch
-profiles, evaluate supplied settings, and export text or versioned JSON reports.
+**Development status:** Phase 2 guarded static inspection. Register games and named
+launch profiles, evaluate supplied settings, and inspect explicitly selected PE files.
 The initial catalog remains **draft** pending human source/applicability review,
 so reports explain the available evidence but do not recommend changes yet.
-Game-file inspection, process guarding and launcher adapters are later phases
-in [PLAN.md](PLAN.md).
+Launcher adapters are the next phase in [PLAN.md](PLAN.md).
 
 ## Build and run
 
@@ -39,7 +38,7 @@ the application is offline by default.
 
 ## Try a local assessment
 
-The path is recorded as supplied; Phase 1 does not open or inspect it:
+Registration records the path as supplied; `check` only evaluates stored facts:
 
 ```sh
 ./scripts/dev.sh register demo --path /path/to/game \
@@ -63,6 +62,25 @@ Raw launch commands and unrecognized environment fields are discarded.
 See [Phase 1 contracts and usage](docs/phase1.md) and the
 [report schema](schemas/report-v1.json).
 
+## Inspect selected DLL/EXE files
+
+With the game stopped, select paths relative to the registered physical game root:
+
+```sh
+./target/debug/gsadvisor inspect demo --file bin/game.exe --file bin/d3d12.dll
+./target/debug/gsadvisor inspect demo --file bin/game.exe --json
+./target/debug/gsadvisor schema --inspection
+```
+
+The guard blocks collection when the target is detected or process visibility is
+insufficient, and aborts workers on detected startup. Files are read as data in a
+bounded worker. Symlinks, recursive discovery and files over 64 MiB are unsupported.
+Results show included references and numeric versions; configured/runtime use and
+component fork identity remain unknown. Successful collection currently produces
+a **partial report (exit 3)** because coverage is limited. Blocked/aborted exits
+are **4/5**. See [Phase 2 usage and verification](docs/phase2.md), the
+[guard contract](docs/process-guard.md) and [inspection schema](schemas/inspection-v1.json).
+
 ## Development checks
 
 Install the pinned dependency checker once, then run the shared validation gate:
@@ -73,7 +91,8 @@ python3 scripts/validate.py
 ```
 
 The gate checks formatting, compilation, Clippy (warnings are errors), tests,
-documentation, unprivileged CLI behavior and dependency licenses/advisories.
+documentation, 18 CLI settings scenarios, synthetic guard/worker lifecycle checks,
+unprivileged CLI behavior and dependency licenses/advisories.
 CI runs the same script. For code-only checks use `--group code`; for individual
 steps use `cargo fmt-check`, `cargo check-all`, `cargo lint`, or `cargo test-all`.
 
@@ -116,6 +135,7 @@ There is no anti-cheat guarantee or promised performance increase.
 - [Contribution conventions](CONTRIBUTING.md)
 - [Development tooling](docs/development.md)
 - [Phase 1 contracts and usage](docs/phase1.md)
+- [Phase 2 contracts and verification](docs/phase2.md)
 
 ## License and affiliation
 

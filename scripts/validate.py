@@ -12,9 +12,9 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def run(arguments, *, environment=None):
+def run(arguments, *, environment=None, directory=ROOT):
     print("+ " + shlex.join(arguments), flush=True)
-    subprocess.run(arguments, cwd=ROOT, env=environment, check=True)
+    subprocess.run(arguments, cwd=directory, env=environment, check=True)
 
 
 def main():
@@ -54,9 +54,13 @@ def main():
             run(["cargo", "doc-check"], environment=environment)
             run(["cargo", "build", "--locked", "--workspace", "--all-features", "--bins"])
             run([sys.executable, str(ROOT / "scripts/check_unprivileged.py")])
+            run([sys.executable, str(ROOT / "scripts/generate_pe_fixtures.py"), "--check"])
+            run([sys.executable, str(ROOT / "scripts/check_settings.py")])
+            run([sys.executable, str(ROOT / "scripts/check_inspection.py")])
 
         if arguments.group in ("all", "dependencies"):
             run(["cargo", "deny", "--locked", "check"])
+            run(["cargo", "deny", "--locked", "--config", "../deny.toml", "check"], directory=ROOT / "fuzz")
     except FileNotFoundError as error:
         print(f"Required development tool is unavailable: {error.filename}", file=sys.stderr)
         return 1

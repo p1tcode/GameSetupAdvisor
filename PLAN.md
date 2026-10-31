@@ -2,7 +2,7 @@
 
 Date: 2026-10-31
 
-Status: Phase 0 foundation implemented on 2026-10-31: Git tracks the existing remote history, the MIT license is preserved, the Rust library and both CLI entry points build, quality checks pass locally, CI is configured, and decision/source/coverage documents and technical probe notes exist in `docs/`. The CLI currently provides help/version only; game analysis is not implemented. Human rule review and the explicitly recorded probe follow-ups remain outstanding. See [the decision log](docs/decisions.md), [probe findings](docs/probes.md) and [current coverage](docs/coverage.md). `[CHANGED]` Revised 2026-10-31 after a critical review (see "Improvements and changes"). `[CHANGED r2]` Revised again on 2026-10-31 to record Per's decisions (level-1 blocking, privileges, language, license and project name). `[CLARIFIED r2]` The project, formerly called "Linux Game Support" (working title and folder name), is now named GameSetupAdvisor (§13). Earlier inventory statements below describe the review-time state; `docs/coverage.md` records the latest verified state.
+Status: Phases 0–2 implemented on 2026-10-31: Rust foundation, manual-input assessments and guarded, explicitly selected PE inspection. Quality checks pass locally. Production rules remain draft pending human review, and real launcher-chain coverage remains unverified. See [the decision log](docs/decisions.md), [Phase 2 verification](docs/phase2.md) and [current coverage](docs/coverage.md). `[CHANGED]` Revised 2026-10-31 after a critical review (see "Improvements and changes"). `[CHANGED r2]` Revised again on 2026-10-31 to record Per's decisions (level-1 blocking, privileges, language, license and project name). `[CLARIFIED r2]` The project, formerly called "Linux Game Support" (working title and folder name), is now named GameSetupAdvisor (§13). Earlier inventory statements below describe the review-time state; `docs/coverage.md` records the latest verified state.
 
 Phase 1 update (2026-10-31): the manual-input vertical core is implemented:
 named game/profile registration, limited launch parsing, typed facts and unknowns,
@@ -371,7 +371,7 @@ Deliverable: The repository builds and runs the quality gate; the §13 choices t
 
 Engineering status: implemented (2026-10-31). Source/applicability approval is
 pending; hypothetical reviewed rules are tested without enabling recommendations
-in the production catalog. Phase 2 collection remains disconnected.
+in the production catalog. `check` remains level 0; Phase 2 adds separate collection.
 
 - Create the Cargo project, typed models and a versioned report format. `[CHANGED]` Project setup moves to Phase 0; what remains here are the models and the format.
 - Build the settings catalog and a pure rule engine with a small set of verified rules.
@@ -385,6 +385,11 @@ in the production catalog. Phase 2 collection remains disconnected.
 Deliverable: An assessment can be explained from the report back to facts, rule and source, without reading files in game or launcher areas.
 
 ### Phase 2 – Process guard and PE probe
+
+Engineering status: implemented (2026-10-31), with explicit manual file selections
+and synthetic target verification. Real Steam/Faugus/Lutris/Heroic launch-chain
+coverage remains unverified and is reported as a gap. See `docs/process-guard.md`
+and `docs/phase2.md` for the bounded contract, measured checks and limitations.
 
 - Implement the supervisor, run status, abort and worker process.
 - Compare relevant PE parsers on imports, exports, version resources and malformed files.

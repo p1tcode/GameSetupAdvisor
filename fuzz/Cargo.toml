@@ -1,0 +1,22 @@
+[package]
+name = "gamesetupadvisor-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+gamesetupadvisor = { path = "..", version = "=0.1.0-dev" }
+
+[[bin]]
+name = "pe"
+path = "fuzz_targets/pe.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

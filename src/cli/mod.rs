@@ -24,6 +24,20 @@ const LONG_VERSION: &str = concat!(
 );
 
 pub fn run() {
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    if arguments
+        .first()
+        .is_some_and(|arg| arg == gamesetupadvisor::inspection::worker::WORKER_FLAG)
+    {
+        let Some(arguments) = arguments[1..]
+            .iter()
+            .map(|arg| arg.to_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+        else {
+            std::process::exit(1);
+        };
+        std::process::exit(gamesetupadvisor::inspection::worker::entry(&arguments));
+    }
     let matches = match command().try_get_matches() {
         Ok(matches) => matches,
         Err(error)
@@ -73,7 +87,7 @@ fn command() -> Command {
         .long_version(LONG_VERSION)
         .about("Read-only, per-game setup advice for Linux®")
         .after_help(concat!(
-            "Phase 1: evaluate manually supplied, stored facts. Draft rules produce no recommendations.\n",
+            "Evaluate stored facts or explicitly inspect selected PE files. Draft rules produce no recommendations.\n",
             "The short command alias is gsadvisor.\n\n",
             "Linux® is the registered trademark of Linus Torvalds ",
             "in the U.S. and other countries."
@@ -82,7 +96,7 @@ fn command() -> Command {
         .subcommand_required(true)
         .subcommand(Command::new("register").about("Store manual inputs in this tool's private XDG configuration")
             .arg(id()).arg(profile())
-            .arg(option("path", "Absolute game path; stored locally but never inspected in Phase 1").required(true))
+            .arg(option("path", "Absolute game path; registration stores it without inspection").required(true))
             .arg(option("launch-options", "Literal VAR=value prefixes followed by %command%; never executed"))
             .arg(option("env", "Inherited KEY=VALUE; repeatable; launch-option assignments take precedence").action(ArgAction::Append))
             .arg(option("runner-family", "valve_proton, cachyos_proton or unknown"))
@@ -96,13 +110,22 @@ fn command() -> Command {
             .arg(option("low-latency-integration", "present, absent or unknown; requires the fork's game-side API/marker contract")))
         .subcommand(Command::new("list").about("List manually registered game IDs").arg(json()))
         .subcommand(Command::new("check").about("Assess a registration using only its stored inputs").arg(id()).arg(profile()).arg(json()))
-        .subcommand(Command::new("schema").about("Print the bundled report JSON Schema"))
+        .subcommand(Command::new("inspect").about("Statically inspect explicit PE files while the game is stopped")
+            .arg(id()).arg(profile()).arg(json())
+            .arg(option("file", "Relative DLL/EXE selection; repeatable, maximum 32; no symlinks").required(true).action(ArgAction::Append)))
+        .subcommand(Command::new("schema").about("Print a report JSON Schema")
+            .arg(Arg::new("inspection").long("inspection").action(ArgAction::SetTrue)))
 }
 
 fn execute(matches: &ArgMatches) -> Result<i32, (i32, &'static str)> {
     let (name, args) = matches.subcommand().expect("subcommand required");
     if name == "schema" {
-        let text = serde_json::to_string_pretty(&reports::schema())
+        let schema = if args.get_flag("inspection") {
+            gamesetupadvisor::inspection::schema()
+        } else {
+            reports::schema()
+        };
+        let text = serde_json::to_string_pretty(&schema)
             .map_err(|_| (1, "Cannot render report schema."))?;
         emit(&(text + "\n"))?;
         return Ok(0);
@@ -132,6 +155,33 @@ fn execute(matches: &ArgMatches) -> Result<i32, (i32, &'static str)> {
             };
             emit(&text)?;
             Ok(0)
+        }
+        "inspect" => {
+            let id = GameId::try_from(get(args, "id").to_owned()).map_err(usage)?;
+            let profile = GameId::try_from(get(args, "profile").to_owned()).map_err(usage)?;
+            let registration = registry.load(&id, &profile).map_err(usage)?;
+            let paths = args
+                .get_many::<String>("file")
+                .expect("required")
+                .map(PathBuf::from)
+                .collect::<Vec<_>>();
+            let report =
+                gamesetupadvisor::inspection::inspect(&registration, &paths).map_err(usage)?;
+            let text = if args.get_flag("json") {
+                serde_json::to_string_pretty(&report)
+                    .map_err(|_| (1, "Cannot render inspection."))?
+                    + "\n"
+            } else {
+                gamesetupadvisor::inspection::text(&report)
+            };
+            emit(&text)?;
+            Ok(match report.status {
+                AnalysisStatus::Completed => 0,
+                AnalysisStatus::Partial => 3,
+                AnalysisStatus::Blocked => 4,
+                AnalysisStatus::Aborted => 5,
+                AnalysisStatus::Failed => 1,
+            })
         }
         "check" => {
             let id = GameId::try_from(get(args, "id").to_owned()).map_err(usage)?;

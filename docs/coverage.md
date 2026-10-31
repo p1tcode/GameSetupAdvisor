@@ -8,19 +8,26 @@ names, account IDs or command lines are reproduced here.
 
 | Area | Current state |
 | --- | --- |
-| CLI | Register named manual profiles, list, check text/JSON, schema, help/version; both binary names |
+| CLI | Register named manual profiles, list, check and inspect text/JSON, both schemas, help/version; both binary names |
 | Core | Typed facts, conservative version comparison, bounded launch parsing, deterministic rule evaluation and redaction |
 | Quality | Formatting, Clippy, rule/parser/CLI tests, JSON Schema validation, text/JSON goldens, unprivileged smoke check, cargo-deny and CI |
 | Launcher adapters | None implemented |
 | Rule engine / game analysis | Three source-pinned draft settings; hypothetical reviewed rules tested; real recommendations pending human review |
-| PE parser / process guard | Temporary technical probes only; no production integration |
+| PE parser / process guard | Explicit level-2 PE32/PE32+ inspection, normal imports/exports, fixed numeric versions; `/proc` guard and bounded worker; synthetic native/Wine-style targets verified |
 | Reports / snapshots | Versioned text/JSON report chain implemented; snapshot/history storage remains Phase 4 |
 
 Manual assertions are recorded as such; they are not detected facts. The registration
-path is not inspected. See [Phase 1 contracts](phase1.md) for exact supported fields,
+path is not inspected by `register` or `check`. See [Phase 1 contracts](phase1.md) for exact supported fields,
 grammar, limits, schema and exit codes. The core currently models only the component
 families and feature facts needed by the initial catalog; system-profile collection,
 launcher identity/build detection and additional version grammars remain later work.
+
+`inspect` uses a separate [versioned envelope](../schemas/inspection-v1.json).
+Coverage is limited to explicit selections, normal imports and recognized symbols.
+Delay imports, dynamically selected DLLs, Authenticode, actual API use and fork
+identity are not established. Real launcher early-start chains remain unverified;
+the report always includes that gap. [Phase 2 verification](phase2.md) distinguishes
+synthetic results from launcher coverage. No real game binary was used in these checks.
 
 ## Observed environment
 
