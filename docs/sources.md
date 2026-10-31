@@ -1,0 +1,42 @@
+# Source register
+
+Checked: 2026-10-31. This register records research, not completed human rule
+review. **No rule is currently approved for recommendations.** Store facts and
+references; do not import third-party prose or implementation code into the catalog.
+
+| ID | Pinned source / location | Finding and remaining work |
+| --- | --- | --- |
+| S001 | [Valve Proton README](https://github.com/ValveSoftware/Proton/blob/bc896217ffcd67f892f952b010f898fe7bd0f0a1/README.md#L293-L321), commit `bc896217ffcd67f892f952b010f898fe7bd0f0a1` | `STEAM_COMPAT_CONFIG`, explicit environment overrides, unspecified values and `PROTON_USE_WINED3D`; human rule review pending |
+| S002 | [Proton-CachyOS runner](https://github.com/CachyOS/proton-cachyos/blob/26827b131c93a1ef9e29f27e0260f1051fccbff5/proton#L1214-L1218), commit `26827b131c93a1ef9e29f27e0260f1051fccbff5`; environment mapping near line 2036 | Tag `cachyos-11.0-20261015-slr` resolved through its annotated tag; selector requires the compatibility flag and component directory; human rule review pending |
+| S003 | [Low-latency fork README](https://github.com/netborg-afps/vkd3d-low-latency/blob/f4e0518cdd35fee0629e25367422bcbc17cbc122/README.md#L5-L70), commit `f4e0518cdd35fee0629e25367422bcbc17cbc122` | Reflex/waitable-swapchain alternatives, separate offset tuning and frame-generation limitation; variant-specific scope still needs review; do not infer inactivity from a missing log line |
+| S004 | [Faugus 2.5.4 paths](https://github.com/Faugus/faugus-launcher/blob/bc87d336bb76804c1d747e95a33274e67058be23/faugus/path_manager.py), commit `bc87d336bb76804c1d747e95a33274e67058be23` | XDG config/data/state paths and migration side effects at module import; inspect as text only |
+| S005 | [Faugus 2.5.5 paths](https://github.com/Faugus/faugus-launcher/blob/e69dd6b0835ec3dcfc719db52925f9bca4c5fdbb/faugus/path_manager.py), commit `e69dd6b0835ec3dcfc719db52925f9bca4c5fdbb` | Same relevant config, environment, game and running-state paths as 2.5.4 |
+| S006 | [Faugus game loading](https://github.com/Faugus/faugus-launcher/blob/bc87d336bb76804c1d747e95a33274e67058be23/faugus/launcher.py#L3947-L3953) | Empty list is the no-game baseline; full game-record and inheritance schema pending |
+| S007 | [object 0.40.0](https://docs.rs/object/0.40.0/object/read/pe/index.html) and downloaded crate source | MIT OR Apache-2.0; tested named imports/exports and resource directory on synthetic PE32/PE32+; no high-level version-info decoder found in inspected source |
+| S008 | [pelite 0.10.0](https://docs.rs/pelite/0.10.0/pelite/resources/version_info/index.html) and downloaded crate source | MIT; tested version strings/fixed info and imports; export lookup rejected the generated fixtures with `Misaligned` |
+| S009 | [proc_pid_status(5)](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html), man-pages 6.19 | `Uid:` ordering and capabilities; supports checking real UID and empty `CapEff` |
+| S010 | [inotify(7)](https://man7.org/linux/man-pages/man7/inotify.7.html), man-pages 6.19 | No originating PID, self-generated events, queue overflow and pseudo-filesystem limitations; unsuitable as sole start detector |
+| S011 | [clap 4.6.7](https://docs.rs/clap/4.6.7/clap/) | MIT OR Apache-2.0; production CLI dependency locked in Cargo.lock; help/version behavior tested |
+
+Faugus and runner sources are read to understand behavior and formats, not copied
+or translated into this MIT project. Synthetic fixtures contain invented values.
+Parser crate versions were obtained from crates.io and tested as separate temporary
+probe dependencies; they are not production dependencies yet.
+
+## Verification backlog
+
+- Pin the Steam client/build and corroborate VDF/ACF semantics, precedence and
+  update behavior beyond the locally observed key names.
+- Add the PE/COFF specification and version-resource format documentation before
+  implementing the worker parser.
+- Pin kernel/manual source for process identity, non-dumpability, namespace
+  visibility and parent-death behavior before implementing the guard.
+- Verify real launch-chain identification from allowlisted metadata for all four
+  launchers. Synthetic processes are not proof of real launcher coverage.
+- Verify GOverlay, MangoHud, Lutris, Heroic and protonfixes sources before their
+  adapters/rules are enabled. PLAN.md links are leads, not implicit approval.
+- Review PCGamingWiki/ProtonDB source terms before incorporating their facts;
+  no content from them is bundled now.
+
+Human review records will identify the reviewer, date, source IDs and exact rule
+scope. Updating a source revision requires rechecking the associated rules.

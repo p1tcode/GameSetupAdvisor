@@ -1,0 +1,11 @@
+"libraryfolders"
+{
+  "0"
+  {
+    "path" "/fixtures/SteamLibrary"
+    "apps"
+    {
+      "900000001" "4096"
+    }
+  }
+}

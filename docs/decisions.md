@@ -1,0 +1,62 @@
+# Decision log
+
+## 2026-10-31 — Phase 0 foundation
+
+The product decisions in PLAN.md revision 2 remain authoritative. The entries
+below record implementation choices made within that scope.
+
+| ID | Decision | Rationale / status |
+| --- | --- | --- |
+| D001 | One Cargo package with a core library and two thin binaries | Both `gamesetupadvisor` and `gsadvisor` call the same CLI module. `cargo install --path . --locked` can install both without a packaging-specific symlink. |
+| D002 | Rust 1.99.1, edition 2024, MIT | Toolchain verified locally. Preserve the remote's MIT license, copyright 2026 Per Ivar Thorrud. |
+| D003 | Keep the existing upstream Git history | `main` tracks `origin/main`; `origin` uses the supplied SSH URL. Initial history was fetched over HTTPS because SSH host-key verification failed. |
+| D004 | Pure Rust rule functions plus TOML metadata | Avoid a general-purpose rule language in the MVP. Typed predicates handle unknowns, component families and conflicts; data describes settings, sources and revision bounds. |
+| D005 | Built-in knowledge for the first vertical slice | Compile the versioned catalog into the binary. No competing external-directory precedence and no network lookup. Record schema, knowledge version and content hash in later reports. |
+| D006 | Small initial catalog | The selected Phase 1 scope and deliberately deferred entries are in `catalog.md`. Every real recommendation needs a source-verified rule; human review is not yet recorded. |
+| D007 | Family-specific, conservative version comparison | Preserve raw labels. Compare only recognized versions within the same component family and channel; unknown, floating and cross-fork comparisons remain unknown. Details in `catalog.md`. |
+| D008 | Prefer `object` for PE structure; probe `pelite` for version resources | Synthetic x86/x64 fixtures exposed an export-alignment limitation in `pelite` 0.10.0. `object` 0.40.0 read those imports/exports. No parser is added to the production dependencies before Phase 2 robustness work. |
+| D009 | Unprivileged `/proc` polling is the guard baseline | Basic metadata remained readable for the synthetic non-dumpable child. No evidence justifies widening the allowlist to `environ`. Real launcher-chain and cancellation guarantees still need Phase 2 verification. |
+| D010 | No runtime inspection capability in the scaffold | Current commands are help/version only. The core/CLI boundary is established before adding observations or reading host configuration. |
+| D011 | Pin CI actions and developer-tool versions | CI uses the same toolchain and quality gate; cargo-deny 0.20.2 checks licenses, advisories, sources and dependency bans. |
+| D012 | Declare coverage from evidence, not directory presence | A Flatpak Steam data directory is present, but the Flatpak executable is unavailable. Report data presence without claiming an installed/runnable Flatpak application. |
+
+### Still to settle in the relevant phase
+
+- Phase 1: typed observation/report schemas, redaction types, limited launch-option
+  grammar and the proposed read-only I/O interface. Allowlisted external commands
+  need a side-effect review; merely omitting a write method from a trait does not
+  prove subprocesses cannot write.
+- Before real recommendations: human review of the pinned source register and
+  exact rule applicability. Source inspection by the coding agent is not that review.
+- Phase 2: worker entry point, protocol, resource limits, parser integration,
+  cancellation bounds, and process identity across the four launcher chains.
+- Before adapter collection: bootstrap target identity without reading level-1
+  configuration before the guard permits it. Explicit manual identity or an
+  existing registration can supply it; the discovery contract needs to be written.
+- Phase 3: verified Steam client/build coverage, Faugus non-empty game records,
+  SQLite snapshot consistency, and system-profile collection methods.
+- Before publication: repeat the name collision check and resolve SSH access.
+
+The project has not been pushed or published by this setup step.
+
+## 2026-10-31 — Rust development tooling
+
+- Include `rust-analyzer` and `rust-src` in the existing Rust 1.99.1 toolchain pin.
+  The server is editor-independent. The chosen editor is Neovim; at the user's
+  request Rust support is added to the existing personal native-LSP configuration,
+  reusing its completion, keymaps and format-on-save. VS Code-specific files were
+  removed. The portable setup is documented in `development.md`.
+- Use `.cargo/config.toml` aliases for consistent target/feature coverage.
+- Use `scripts/validate.py` as the shared local and CI entry point. Code checks
+  include the server executable, formatting, compilation, Clippy, tests, strict
+  documentation validation and the existing unprivileged smoke check. Dependency
+  validation uses the pinned cargo-deny version and existing allowlist.
+- Keep dependency installation explicit. Missing tools or failed checks produce
+  nonzero exits; no check is silently skipped by the default validation command.
+- Verified Neovim attachment, Cargo workspace discovery, completion capabilities,
+  Clippy settings, semantic hover and rustfmt edits with the installed server.
+  The headless probe waits for rust-analyzer to finish workspace loading before
+  requesting formatting. See `development.md` for setup.
+- Added `scripts/dev.sh` to run full validation and then launch the CLI, defaulting
+  to help and forwarding supplied arguments. Invocation from outside the project
+  passed all validation checks and displayed CLI help successfully.

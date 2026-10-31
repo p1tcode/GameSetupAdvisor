@@ -1,0 +1,46 @@
+# Coverage and development-machine inventory
+
+Checked: 2026-10-31. Package versions, directory presence and explicitly selected
+configuration key names were inspected. No personal configuration values, game
+names, account IDs or command lines are reproduced here.
+
+## Implemented coverage
+
+| Area | Current state |
+| --- | --- |
+| CLI | Help and version, both binary names; usage-error behavior |
+| Core | Stable project identity and interface-independent library boundary |
+| Quality | Formatting, Clippy, CLI integration tests, unprivileged smoke check, cargo-deny configuration and CI |
+| Launcher adapters | None implemented |
+| Rule engine / game analysis | None implemented |
+| PE parser / process guard | Temporary technical probes only; no production integration |
+| Reports / snapshots | Not implemented |
+
+## Observed environment
+
+| Component | Observed version / state | Fixture implication |
+| --- | --- | --- |
+| Rust | 1.99.1; rustfmt, Clippy, rust-analyzer and rust-src available | Toolchain pin and LSP initialization verified |
+| Steam native | Distribution package `1.0.0.87-3`; data present | Package version is not the Steam client's format/build version |
+| Steam Flatpak | Data directory present; `flatpak` unavailable on PATH | Installation and runtime availability unverified |
+| Faugus | `2.5.4-1` | Config and environment filenames present; no `games.json`; synthetic data needed |
+| Lutris | `0.5.22-3` | XDG data directory present; legacy config directory absent |
+| Heroic | `2.22.4-1` | Native configuration and Flatpak data directory absent |
+| GOverlay | `1.9.4-1.1` | Format integration pending |
+| MangoHud | `0.8.4-1.1` | Release/commit relationship still needs checking |
+| Proton-CachyOS SLR | `1:11.0.20261015-1` | Package label does not alone identify the effective prefix DLL |
+
+## Adapter coverage matrix
+
+| Adapter | Research basis | Synthetic fixtures | Implementation status |
+| --- | --- | --- | --- |
+| Steam native | Local key-only observations; client build not pinned | Minimal VDF/ACF shapes with invented values | Pending; no version coverage promised |
+| Steam Flatpak | Data directory only | None | Pending |
+| Faugus 2.5.4 | Pinned path source and local key presence | Global config and empty game list | Pending; non-empty game schema unverified |
+| Faugus 2.5.5 | Pinned path source, compared with 2.5.4 | Shared synthetic path/key shape | Pending; not installed locally |
+| Lutris 0.5.22 | Prior research in PLAN.md, needs adapter-specific source register entries | None | Pending |
+| Heroic 2.22.4 | Prior research in PLAN.md, needs adapter-specific source register entries | None | Pending |
+
+Future coverage declarations must enumerate format revision, installation type,
+fields, precedence rules, fixtures, and unsupported behavior. Unknown versions
+must not silently inherit coverage from a nearby version.

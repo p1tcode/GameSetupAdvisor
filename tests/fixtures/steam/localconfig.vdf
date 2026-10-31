@@ -1,0 +1,19 @@
+"UserLocalConfigStore"
+{
+  "Software"
+  {
+    "Valve"
+    {
+      "Steam"
+      {
+        "apps"
+        {
+          "900000001"
+          {
+            "LaunchOptions" "PROTON_VKD3D_LOWLATENCY=1 %command%"
+          }
+        }
+      }
+    }
+  }
+}

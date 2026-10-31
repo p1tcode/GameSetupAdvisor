@@ -1,0 +1,7 @@
+{
+  "default-runner": "Synthetic-Proton",
+  "default-prefix": "/fixtures/prefixes",
+  "mangohud": false,
+  "gamemode": true,
+  "steamgriddb-api-key": "SYNTHETIC_SECRET_DO_NOT_EXPORT"
+}
