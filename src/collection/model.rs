@@ -107,6 +107,7 @@ pub struct Game {
     pub(crate) executable: Option<PathBuf>,
     pub(crate) build: Option<String>,
     pub(crate) support_tool: bool,
+    pub(crate) library_index: Option<super::lutris_library::Index>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

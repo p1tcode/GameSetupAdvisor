@@ -422,6 +422,9 @@ GOverlay/wrapper chains are collected offline under the guard. Discovery separat
 support tools and labels Lutris filename fallbacks; automatic text reports expose
 readable values, provenance and gaps. These improvements address the observed
 local workflow issues, while real launcher startup-chain verification remains open.
+Lutris discovery now uses a bounded in-memory library-index copy to exclude hidden
+and orphan configurations, matching visible installed entries instead of merging
+equal titles. Configuration-only fallback is explicit when the index is absent.
 
 - **Required normal workflow (user clarification):** select a discovered game and
   collect its supported configuration, runner/component identity, system details

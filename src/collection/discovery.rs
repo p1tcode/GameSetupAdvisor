@@ -106,7 +106,7 @@ pub(crate) fn discover(
                 format: match launcher {
                     Launcher::Steam => "steam-keyvalues1-subset",
                     Launcher::Faugus => "faugus-2.5.4-2.5.5-subset",
-                    Launcher::Lutris => "lutris-0.5.22-yaml-mapping-subset",
+                    Launcher::Lutris => "lutris-0.5.22-library-and-yaml-subset",
                     _ => "heroic-2.22.4-legendary-subset",
                 }
                 .into(),
@@ -139,7 +139,8 @@ pub(crate) fn discover(
                     }
                 }
                 Launcher::Faugus => vec![data.join("faugus-launcher")],
-                Launcher::Lutris => vec![data.join("lutris"), config.join("lutris")],
+                // Lutris uses the legacy config root if it exists, otherwise data.
+                Launcher::Lutris => vec![config.join("lutris"), data.join("lutris")],
                 _ => vec![config.join("heroic")],
             };
             let mut seen = BTreeSet::new();
@@ -149,6 +150,9 @@ pub(crate) fn discover(
                     Err(CollectionIssue::Missing) => continue,
                     Err(issue) => {
                         gap(&mut gaps, Area::Discovery, &instance.id, issue);
+                        if launcher == Launcher::Lutris {
+                            break;
+                        }
                         continue;
                     }
                 };
@@ -165,11 +169,21 @@ pub(crate) fn discover(
                 let result = match launcher {
                     Launcher::Steam => steam(host, &instance, &root, &mut games, &mut gaps),
                     Launcher::Faugus => faugus(host, &instance, &root, &config_root, &mut games),
-                    Launcher::Lutris => lutris(host, &instance, &root, &mut games, &mut gaps),
+                    Launcher::Lutris => lutris(
+                        host,
+                        &instance,
+                        &root,
+                        &data.join("lutris"),
+                        &mut games,
+                        &mut gaps,
+                    ),
                     _ => heroic(host, &instance, &root, &mut games),
                 };
                 if let Err(issue) = result {
                     gap(&mut gaps, Area::Discovery, &instance.id, issue);
+                }
+                if launcher == Launcher::Lutris {
+                    break;
                 }
             }
             if !instance.detected && policy == IntegrationPolicy::Enabled {
@@ -273,6 +287,7 @@ fn add(
         executable,
         build,
         support_tool: false,
+        library_index: None,
     });
     Ok(())
 }
@@ -445,9 +460,32 @@ fn lutris(
     host: &impl Host,
     instance: &Instance,
     root: &Path,
+    data: &Path,
     games: &mut Vec<Game>,
     gaps: &mut Vec<Gap>,
 ) -> Result<(), CollectionIssue> {
+    let library_path = super::lutris_library::location(host, root, data);
+    let library = match library_path.as_ref() {
+        Ok(path) => super::lutris_library::read(host, path),
+        Err(issue) => Err(*issue),
+    };
+    let library = match library {
+        Ok(library) => Some(library),
+        Err(CollectionIssue::Missing) => {
+            gap(
+                gaps,
+                Area::Discovery,
+                "lutris.library_index_unavailable_config_fallback",
+                CollectionIssue::Missing,
+            );
+            None
+        }
+        Err(issue) => {
+            gap(gaps, Area::Discovery, "lutris.library_index", issue);
+            return Ok(());
+        }
+    };
+    let mut linked = BTreeSet::new();
     for entry in host.list(&root.join("games"))? {
         let Some(filename) = entry.name.to_str() else {
             continue;
@@ -455,6 +493,13 @@ fn lutris(
         if entry.kind != Kind::File || !filename.ends_with(".yml") {
             continue;
         }
+        let library_name = library
+            .as_ref()
+            .and_then(|library| library.games.get(filename));
+        if library.is_some() && library_name.is_none() {
+            continue;
+        }
+        linked.insert(filename.to_owned());
         let index = root.join("games").join(filename);
         let result = (|| {
             let value = document(host, &index, "yaml")?;
@@ -480,16 +525,41 @@ fn lutris(
                 &index,
                 Candidate {
                     id: filename,
-                    name: formats::string(&value, &["name"]).unwrap_or(&lutris_title(filename)),
+                    name: library_name
+                        .map(String::as_str)
+                        .or_else(|| formats::string(&value, &["name"]))
+                        .unwrap_or(&lutris_title(filename)),
                     installation: dir,
                     executable: Some(exe),
                     build: None,
                 },
-            )
+            )?;
+            if library.is_some() {
+                games.last_mut().unwrap().library_index =
+                    library_path
+                        .as_ref()
+                        .ok()
+                        .map(|path| super::lutris_library::Index {
+                            path: path.clone(),
+                            data_root: data.to_owned(),
+                        });
+            }
+            Ok(())
         })();
         if let Err(issue) = result {
             gap(gaps, Area::Discovery, "lutris.game", issue);
         }
+    }
+    if library
+        .as_ref()
+        .is_some_and(|library| library.games.keys().any(|name| !linked.contains(name)))
+    {
+        gap(
+            gaps,
+            Area::Discovery,
+            "lutris.library_game_configuration",
+            CollectionIssue::Missing,
+        );
     }
     Ok(())
 }

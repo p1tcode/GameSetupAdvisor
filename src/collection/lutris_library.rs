@@ -1,0 +1,210 @@
+//! Lutris library identity from a bounded, read-only in-memory SQLite copy.
+//! SQLite never receives a launcher path or opens a launcher database itself.
+use super::{
+    io::{Host, MAX_CONFIG},
+    model::CollectionIssue as Issue,
+};
+use rusqlite::{Connection, MAIN_DB, config::DbConfig, limits::Limit};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+const MAX_DATABASE: u64 = 16 * 1024 * 1024;
+#[derive(Clone)]
+pub struct Index {
+    pub path: PathBuf,
+    pub data_root: PathBuf,
+}
+pub struct Library {
+    pub games: BTreeMap<String, String>,
+    pub sha256: String,
+}
+
+/// Only the identity-index path is projected from this mixed launcher file.
+pub fn location(host: &impl Host, config: &Path, data: &Path) -> Result<PathBuf, Issue> {
+    let bytes = match host.read(&config.join("lutris.conf"), MAX_CONFIG) {
+        Ok(data) => Some(data.bytes),
+        Err(Issue::Missing) => None,
+        Err(issue) => return Err(issue),
+    };
+    let mut custom = None;
+    if let Some(bytes) = bytes {
+        // ConfigParser treats quote characters literally; the shared scalar INI
+        // reader strips double quotes, so reject that unsupported path spelling.
+        let text = std::str::from_utf8(&bytes).map_err(|_| Issue::UnsupportedFormat)?;
+        if text
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .any(|(key, value)| key.trim().eq_ignore_ascii_case("pga_path") && value.contains('"'))
+        {
+            return Err(Issue::UnsupportedFormat);
+        }
+        for ((section, key), value) in super::tools::ini(&bytes)? {
+            if key.eq_ignore_ascii_case("pga_path") {
+                if section == "DEFAULT" {
+                    return Err(Issue::UnsupportedFormat);
+                }
+                if section == "lutris" && custom.replace(value).is_some() {
+                    return Err(Issue::Ambiguous);
+                }
+            }
+        }
+    }
+    let path = match custom.filter(|s| !s.is_empty()) {
+        Some(path) if !path.contains('%') && crate::guard::physical_syntax(Path::new(&path)) => {
+            PathBuf::from(path)
+        }
+        Some(_) => return Err(Issue::UnsafePath),
+        None => data.join("pga.db"),
+    };
+    // Known index-directory aliases may be resolved; the database itself may not.
+    let parent = host.resolve_root(path.parent().ok_or(Issue::UnsafePath)?)?;
+    Ok(parent.join(path.file_name().ok_or(Issue::UnsafePath)?))
+}
+
+fn no_journal(host: &impl Host, path: &Path) -> Result<(), Issue> {
+    let name = path.file_name().ok_or(Issue::UnsafePath)?;
+    for entry in host.list(path.parent().ok_or(Issue::UnsafePath)?)? {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = name.to_os_string();
+            sidecar.push(suffix);
+            if entry.name == sidecar {
+                return Err(Issue::Ambiguous);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn read(host: &impl Host, path: &Path) -> Result<Library, Issue> {
+    no_journal(host, path)?;
+    let data = host.read(path, MAX_DATABASE)?;
+    no_journal(host, path)?;
+    let games = decode(&data.bytes)?;
+    // The host already checks bytes and file identity twice per read. Recheck
+    // around projection too; visible journals/WAL are deliberately unsupported.
+    if host.read(path, MAX_DATABASE)?.hash != data.hash {
+        return Err(Issue::Changed);
+    }
+    no_journal(host, path)?;
+    Ok(Library {
+        games,
+        sha256: data.hash,
+    })
+}
+
+fn sql_error(error: rusqlite::Error) -> Issue {
+    match error.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::OperationInterrupted | rusqlite::ErrorCode::TooBig) => {
+            Issue::Limit
+        }
+        _ => Issue::UnsupportedFormat,
+    }
+}
+pub fn decode(bytes: &[u8]) -> Result<BTreeMap<String, String>, Issue> {
+    if bytes.len() as u64 > MAX_DATABASE {
+        return Err(Issue::TooLarge);
+    }
+    if bytes.get(..16) != Some(b"SQLite format 3\0") {
+        return Err(Issue::UnsupportedFormat);
+    }
+    let size = bytes.get(16..18).ok_or(Issue::UnsupportedFormat)?;
+    let size = usize::from(u16::from_be_bytes(size.try_into().unwrap()));
+    let page = if size == 1 { 65536 } else { size };
+    if !(512..=65536).contains(&page)
+        || !page.is_power_of_two()
+        || !bytes.len().is_multiple_of(page)
+    {
+        return Err(Issue::UnsupportedFormat);
+    }
+    // Deserialization must not try to find a WAL; only rollback-format copies.
+    if bytes.get(18..20) != Some(&[1, 1]) {
+        return Err(Issue::UnsupportedFormat);
+    }
+    let mut db = Connection::open_in_memory().map_err(sql_error)?;
+    for (limit, value) in [
+        (Limit::SQLITE_LIMIT_LENGTH, 1024 * 1024),
+        (Limit::SQLITE_LIMIT_SQL_LENGTH, 65536),
+        (Limit::SQLITE_LIMIT_COLUMN, 128),
+        (Limit::SQLITE_LIMIT_EXPR_DEPTH, 32),
+        (Limit::SQLITE_LIMIT_ATTACHED, 0),
+        (Limit::SQLITE_LIMIT_VDBE_OP, 65536),
+    ] {
+        db.set_limit(limit, value).map_err(sql_error)?;
+    }
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .map_err(sql_error)?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
+        .map_err(sql_error)?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)
+        .map_err(sql_error)?;
+    db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA query_only=ON;")
+        .map_err(sql_error)?;
+    let started = Instant::now();
+    let mut ticks = 0;
+    db.progress_handler(
+        1000,
+        Some(move || {
+            ticks += 1;
+            ticks > 1000 || started.elapsed() > Duration::from_secs(1)
+        }),
+    )
+    .map_err(sql_error)?;
+    db.deserialize_read_exact(MAIN_DB, bytes, bytes.len(), true)
+        .map_err(sql_error)?;
+    for (table, pragma) in [
+        ("games", "PRAGMA main.table_xinfo('games')"),
+        ("categories", "PRAGMA main.table_xinfo('categories')"),
+        (
+            "games_categories",
+            "PRAGMA main.table_xinfo('games_categories')",
+        ),
+    ] {
+        let (kind, definition): (String, String) = db
+            .query_row(
+                "SELECT type, sql FROM main.sqlite_schema WHERE name=?1",
+                [table],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(sql_error)?;
+        if kind != "table" || !definition.to_ascii_lowercase().starts_with("create table ") {
+            return Err(Issue::UnsupportedFormat);
+        }
+        // Reject generated/hidden columns; the projection must only read stored data.
+        let mut info = db.prepare(pragma).map_err(sql_error)?;
+        let mut columns = info.query([]).map_err(sql_error)?;
+        while let Some(row) = columns.next().map_err(sql_error)? {
+            if row.get::<_, i64>(6).map_err(sql_error)? != 0 {
+                return Err(Issue::UnsupportedFormat);
+            }
+        }
+    }
+    let mut statement = db
+        .prepare("SELECT g.name, g.configpath FROM main.games AS g WHERE g.installed=1 AND NOT EXISTS (SELECT 1 FROM main.games_categories AS gc JOIN main.categories AS c ON c.id=gc.category_id WHERE gc.game_id=g.id AND c.name='.hidden') LIMIT 4097")
+        .map_err(sql_error)?;
+    let mut rows = statement.query([]).map_err(sql_error)?;
+    let mut games = BTreeMap::new();
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        if games.len() >= 4096 {
+            return Err(Issue::Limit);
+        }
+        let name: String = row.get(0).map_err(sql_error)?;
+        let config: String = row.get(1).map_err(sql_error)?;
+        if config.is_empty()
+            || config.len() > 200
+            || config == "."
+            || config == ".."
+            || !config
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        {
+            return Err(Issue::UnsafePath);
+        }
+        if games.insert(format!("{config}.yml"), name).is_some() {
+            return Err(Issue::Ambiguous);
+        }
+    }
+    Ok(games)
+}

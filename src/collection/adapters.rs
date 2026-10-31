@@ -583,6 +583,29 @@ fn lutris<H: Host>(
     config: &mut Configuration,
 ) -> Result<(), CollectionIssue> {
     config.identity_changed = true;
+    if let Some(index) = &game.library_index {
+        let path = super::lutris_library::location(c.host, &game.config_root, &index.data_root)?;
+        if path != index.path {
+            return Err(CollectionIssue::Changed);
+        }
+        let library = super::lutris_library::read(c.host, &path)?;
+        if !library.games.contains_key(&game.local_id) {
+            return Err(CollectionIssue::Changed);
+        }
+        c.observations.push(Observation {
+            source: "lutris.library_index".into(),
+            method: Method::Index,
+            kind: FactKind::Included,
+            sha256: Some(library.sha256),
+        });
+    } else {
+        gap(
+            &mut c.gaps,
+            Area::Launcher,
+            "lutris.library_membership",
+            CollectionIssue::NotCollected,
+        );
+    }
     let selected = c.doc(&game.index, Area::Launcher, "lutris.game", "yaml")?;
     let runner =
         formats::string(&selected, &["runner"]).ok_or(CollectionIssue::UnsupportedFormat)?;
@@ -646,7 +669,7 @@ fn lutris<H: Host>(
     gap(
         &mut c.gaps,
         Area::Launcher,
-        "lutris.database_and_runner_defaults",
+        "lutris.runner_defaults",
         CollectionIssue::NotCollected,
     );
     Ok(())

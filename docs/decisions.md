@@ -198,3 +198,23 @@ before the plan's real-recommendation milestone.
   configured wrapper/runner and produced 20 usable binary results from 21 attempts;
   registration bytes and timestamps were preserved. Real launcher startup-chain
   validation remains open.
+
+## 2026-10-31 — Lutris duplicate-entry correction
+
+- The user's Lutris UI showed two entries while YAML-only discovery showed three.
+  One WoW entry was installed but belonged to Lutris's `.hidden` category. Same-title
+  configurations pointed to different executables, so title or filename timestamp
+  deduplication could select the wrong installation.
+- Treat installed Lutris library rows as the authority for configuration membership
+  and display names, honoring the normal UI's hidden-category exclusion. Preserve
+  distinct visible installed entries with equal titles, ignore orphan files and
+  revalidate membership/visibility before selected-game settings reads.
+- Add pinned rusqlite 0.40.2 with bundled SQLite for bounded read-only in-memory
+  copies. Original files are opened only through the existing host boundary; no
+  SQLite filesystem connection, recovery, sidecar creation or extension loading.
+  Reject visible journals/WAL and unsupported/changing databases. Keep config-only
+  fallback explicit and limited to a genuinely absent index.
+- Verification: the local list now matches the two visible Lutris entries and
+  contains 18 selectable entries overall. Eight checked source/registration files
+  retained bytes and timestamps. All 85 Rust/schema tests, full validation and the
+  updated fuzz-workspace compile passed; synthetic cancellation measured 111 ms.

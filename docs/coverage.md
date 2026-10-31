@@ -55,7 +55,7 @@ Space Marine 2 root/retail executables and root-level `libxess.dll`. See
 | --- | --- | --- | --- |
 | Steam native/Flatpak | KeyValues/appinfo v28/v29; Protontricks 1.13.0 source pin; client build unknown | Cache versions/limits, mapping precedence, native apps, aliases, ambiguous installs, account consensus and all instance paths | Shape-scoped discovery, support-tool separation, literal wrapper chains and guarded compatibility resolution |
 | Faugus 2.5.4/2.5.5 native/Flatpak | Pinned paths, records, environment and runner sources | Non-empty games, both config versions, inheritance/overrides, guarded reread and identity mismatch | Implemented subset; dynamic paths, scripts, floating runner choices and arbitrary wrappers remain unknown |
-| Lutris 0.5.22 native/Flatpak | Pinned configuration precedence | Mapping-only YAML, system/runner/game environment merging, Flatpak paths, labelled filename title fallbacks | Limited reading; no database, YAML tags/anchors/sequences or runner-default evaluation |
+| Lutris 0.5.22 native/Flatpak | Pinned library membership, path selection and configuration precedence | Read-only library copies, orphan exclusion, same-title installations, legacy/Flatpak roots, guarded membership rereads and mapping-only YAML | Limited library identity + configuration reading; busy/WAL databases, YAML tags/anchors/sequences and runner-default evaluation remain unsupported |
 | Heroic 2.22.4 native/Flatpak | Pinned versioned game/global configs and Legendary paths | v0.1 configuration, array replacement, unknown versions, Flatpak paths | Limited Epic/Legendary reading; GOG/Nile/sideload and generated defaults not collected |
 
 Version strings above identify researched formats, not detected local launcher
@@ -75,3 +75,11 @@ results**. Discovery now separates **7 support tools** from **19 selectable
 entries** and labels all **3 Lutris filename fallbacks**. Personal registration
 bytes/timestamps were unchanged. Wrapper build/runtime rewrites, effective copies
 and real startup-chain detection remain unknown; see [follow-up verification](phase3.md#phase-3-follow-up).
+
+The later Lutris visibility correction replaces YAML-only membership with installed,
+non-hidden database entries. The extra local WoW record was hidden in Lutris. Local
+discovery now has **18 selectable entries**, including **World Of Warcraft** and
+**Battle.net** once each, with authoritative titles. Source files and registrations
+retained their bytes/timestamps. All **85 Rust/schema tests** and full validation
+passed; [the library-copy contract](phase3.md#lutris-library-membership) documents
+unsupported journals/WAL and the explicit missing-index fallback.

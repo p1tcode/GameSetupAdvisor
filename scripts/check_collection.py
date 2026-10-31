@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import sqlite3
 import struct
 import subprocess
 import tempfile
@@ -57,6 +58,16 @@ def main():
             assert run('integrations', instance, 'disabled').returncode == 0
         assert decode(run('discover', '--json'))['games'] == []
         assert run('integrations', 'steam-native', 'enabled').returncode == 0
+        assert run('integrations', 'lutris-native', 'enabled').returncode == 0
+        lutris = sandbox / 'data/lutris'
+        for config in ['wow-current', 'wow-orphan', 'wow-hidden', 'battlenet']:
+            write(lutris / f'games/{config}.yml', f'runner: wine\ngame:\n  exe: {sandbox}/lutris-games/{config}/Game.exe\n')
+        library = sqlite3.connect(lutris / 'pga.db')  # Synthetic fixture creation only.
+        library.executescript("CREATE TABLE games(id INTEGER PRIMARY KEY, name TEXT, configpath TEXT, installed INTEGER); CREATE TABLE categories(id INTEGER PRIMARY KEY, name TEXT); CREATE TABLE games_categories(game_id INTEGER, category_id INTEGER); INSERT INTO categories VALUES(1,'.hidden');")
+        library.executemany('INSERT INTO games(name,configpath,installed) VALUES(?,?,?)', [('World of Warcraft', 'wow-current', 1), ('Battle.net', 'battlenet', 1), ('World of Warcraft', 'wow-hidden', 1)])
+        library.execute("INSERT INTO games_categories SELECT id,1 FROM games WHERE configpath='wow-hidden'")
+        library.commit()
+        library.close()
         steam = sandbox / 'data/Steam'
         apps = steam / 'steamapps'
         game = apps / 'common/Synthetic Game'
@@ -91,7 +102,9 @@ def main():
         before = fingerprint(sandbox)
         discovered = decode(run('discover', '--json'))
         key = next(g['key'] for g in discovered['games'] if g['instance'] == 'steam-native')
-        assert len(discovered['games']) == 2
+        assert len(discovered['games']) == 4
+        assert sorted(g['title'] for g in discovered['games'] if g['instance'] == 'lutris-native') == ['Battle.net', 'World of Warcraft']
+        assert not list(lutris.glob('pga.db-*')), 'discovery created a SQLite sidecar'
         assert len(discovered['support_tools']) == 1
         output = run('analyze', key, '--json')
         report = decode(output, output.returncode)
@@ -117,7 +130,7 @@ def main():
         assert 'Runner selection:' in readable.stdout and 'Static binaries: 5 usable / 5 attempted' in readable.stdout
         assert all(token not in readable.stdout for token in ('Some(', 'None', 'Gpu {', 'Boolean(', 'SYNTHETIC_SECRET', str(sandbox)))
         assert fingerprint(sandbox) == before
-        print('PASS automatic game/prefix/runner selection, sourced facts, game declarations, redaction and write boundaries')
+        print('PASS automatic game/prefix/runner selection, Lutris library membership, sourced facts, game declarations, redaction and write boundaries')
 
         target = game / 'running-game.exe'
         shutil.copyfile(shutil.which('sleep'), target)

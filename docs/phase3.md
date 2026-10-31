@@ -30,8 +30,10 @@ process visibility blocks collection; detected startup aborts further work.
   collection. Known installation-root aliases may be resolved explicitly;
   descendant symlinks are refused. Account names, private paths, raw launch
   commands, arbitrary environment and unknown fields are not exported.
-- Concurrently changed or replaced configuration is discarded. No SQLite
-  connection, journal or launcher/helper process is needed by this phase.
+- Concurrently changed or replaced configuration is discarded. Lutris's database
+  is read through the same bounded file boundary, then queried only as a read-only
+  in-memory copy. SQLite never receives launcher paths or opens their databases;
+  no journal, recovery or launcher/helper process is used.
 - Installed, configured and running are distinct. PE references never establish
   the configured graphics API or actual feature use. Driver/module information
   and Vulkan manifest declarations are static observations, not runtime probes.
@@ -73,7 +75,7 @@ ambiguous sources are gaps, never guessed upgrades to coverage.
 | --- | --- | --- |
 | Steam, native/Flatpak | KeyValues1 `libraryfolders.vdf`, `appmanifest_*.acf`; numeric ID/build, title and install directory; appinfo v28/v29 type metadata | Account-consensus launch options, bounded literal wrapper chains, per-game/Deck/app/global/legacy/stable compatibility choice, custom descriptors and built-in aliases across libraries |
 | Faugus 2.5.4/2.5.5, native/Flatpak | `games.json` IDs, titles and absolute executable paths | Global `envar.json` assignment array, overridden by literal game `launch_arguments`; game runner `Default` refers to global selection; explicit absolute runner or the pinned system CachyOS SLR location; prefix and MangoHud/GameMode declarations |
-| Lutris 0.5.22, native/Flatpak | Individual `games/*.yml` records with executable and optional working directory | Mapping-only YAML; `system.env` per-key merge system → runner → game for Wine/Linux records; explicit prefix/custom Wine path |
+| Lutris 0.5.22, native/Flatpak | Installed `pga.db` library rows link names/config IDs to `games/*.yml`; YAML supplies executable/working directory | Revalidated library membership, then mapping-only YAML; `system.env` per-key merge system → runner → game for Wine/Linux records; explicit prefix/custom Wine path |
 | Heroic 2.22.4, native/Flatpak | Legendary/Epic `legendaryConfig/legendary/installed.json` | `config.json/defaultSettings`, then `GamesConfig/<app>.json`; absent/v0 or v0.1 game config; shallow game overrides replace `enviromentOptions` arrays; explicit prefix/runner and MangoHud/GameMode declarations |
 
 Recognized rule settings: `PROTON_USE_WINED3D`, `PROTON_VKD3D_LOWLATENCY`,
@@ -97,7 +99,7 @@ PATH search or wrapper execution is involved. The report records syntax coverage
 and wrapper order, not authenticated wrapper identity or runtime behavior.
 
 Not collected: account credentials or arbitrary account choice, Faugus named/floating runner
-resolution and path interpolation, Lutris databases/defaults/full YAML, Heroic
+resolution and path interpolation, Lutris runner defaults/full YAML, Heroic
 GOG/Nile/sideload and generated defaults, scripts and arbitrary wrapper semantics.
 An unsupported launch chain makes effective settings unclear, while independently
 collected launcher runner/prefix declarations remain available and source-labelled.
@@ -107,6 +109,35 @@ used; identity changes discard configuration and stop dependent collection.
 Runner `version` labels and numeric PE versions are declarations, not authenticated
 fork/commit identities. Runner/package labels never prove which prefix copy is
 active. Component revisions and game-side low-latency integration remain unknown.
+
+### Lutris library membership
+
+Configuration files can outlive their library entries or belong to hidden games.
+Discovery follows installed, non-hidden rows in the `games` table (`installed=1`,
+`name`, `configpath`), excluding membership in Lutris's `.hidden` category through
+`games_categories`/`categories`, instead of treating
+every YAML file as a current game. Titles come from the library; equal titles are
+not merged when they identify distinct installed configurations. Orphan YAML files
+are neither opened nor removed. Missing linked configurations are reported.
+
+Lutris selects the legacy XDG config directory when present, otherwise its XDG data
+directory. The default index is `data/lutris/pga.db`; literal absolute `pga_path`
+in `[lutris]` of `lutris.conf` is supported as an identity-only path projection.
+ConfigParser interpolation, quoted paths and DEFAULT inheritance are unsupported.
+Native and Flatpak roots follow the same rules.
+
+Database copies are at most 16 MiB. Byte/file identity is checked by the host's
+double-read boundary, with a further hash reread after projection. Visible
+`-journal`, `-wal` or `-shm` sidecars, WAL-mode headers, concurrent changes,
+unsupported schemas, generated columns and views prevent library use. SQLite is
+read-only, defensive and in-memory, with extensions disabled, zero attachments,
+1 MiB values, 64 KiB SQL and 65,536 VM-opcode limits, 128 columns, depth 32, a one-million-step
+progress budget and a one-second progress deadline. At most 4,096 installed rows
+are retained. This is a checked file copy, not live database transaction/recovery
+support. Busy or unsupported indexes produce a coverage gap rather than promoting
+orphan files. Only an absent index permits the labelled config-only fallback.
+Membership and index-path selection are checked again under the selected-game
+guard before reading game settings.
 
 ### Tools and game configuration
 
@@ -220,3 +251,16 @@ Follow-up validation passed: **77 Rust/schema tests**, formatting, strict Clippy
 rustdoc, 18 stored-setting CLI scenarios, automatic and inspection lifecycle/write
 boundary checks, unprivileged checks and both dependency/license gates. Synthetic
 automatic startup cancellation measured **113 ms**, with no later binary opened.
+
+### Lutris visibility correction
+
+The user's normal Lutris view showed Battle.net and one World Of Warcraft entry.
+The database contained a second installed WoW entry in the `.hidden` category;
+YAML-only discovery exposed it because it ignored library visibility. Discovery
+now uses visible installed library membership and authoritative display names.
+Local verification returned **18 selectable entries**, including exactly those
+**2 Lutris entries**, with no Lutris coverage gaps. All eight checked library,
+configuration and personal-registration files retained their bytes and mtime/ctime.
+Full validation passed with **85 Rust/schema tests**, lifecycle/write-boundary
+checks and both dependency/license checks; the fuzz target compiled with the new
+locked dependency. Synthetic automatic cancellation measured **111 ms**.

@@ -5,6 +5,7 @@ mod chain;
 mod discovery;
 mod formats;
 mod io;
+mod lutris_library;
 mod model;
 pub mod policy;
 mod presentation;
@@ -79,6 +80,7 @@ pub fn discover() -> Result<(Vec<Game>, DiscoveryReport), &'static str> {
                     executable: None,
                     build: None,
                     support_tool: false,
+                    library_index: None,
                 });
             }
             Err(_) => gap(
@@ -232,7 +234,7 @@ fn collection_sources() -> Vec<Source> {
         ("C001","https://github.com/Matoking/protontricks","aa8f1b1337e9c2c1bbd79f1d1d1537d22374036e","src/protontricks/steam.py (1.13.0); Steam build unknown"),
         ("C002","https://github.com/Faugus/faugus-launcher","bc87d336bb76804c1d747e95a33274e67058be23","faugus/{path_manager,runner,config_manager}.py (2.5.4)"),
         ("C003","https://github.com/Faugus/faugus-launcher","e69dd6b0835ec3dcfc719db52925f9bca4c5fdbb","faugus/runner.py (2.5.5)"),
-        ("C004","https://github.com/lutris/lutris","159d7a21e5f171b815328e7e85aa40cfc3125ac8","lutris/config.py (0.5.22); mapping-only YAML subset"),
+        ("C004","https://github.com/lutris/lutris","159d7a21e5f171b815328e7e85aa40cfc3125ac8","lutris/{config,settings,database/{games,schema,categories},gui/lutriswindow}.py (0.5.22); library visibility and mapping-only YAML"),
         ("C005","https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher","59fd6cc39418415dec5c99339d63fd4d62f1d584","src/backend/{game_config,config,constants/paths}.ts (2.22.4); Legendary only"),
         ("C006","https://github.com/benjamimgois/goverlay","1e7284a695bc3e6097b37f4d10edc52515f72d27","bgmod.lpr (1.9.4); declarations only"),
         ("C007","https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/Engine/UGameUserSettings?application_version=5.6","5.6","GameUserSettings config; VSync and integral frame-limit declarations only"),
