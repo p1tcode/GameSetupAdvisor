@@ -1,5 +1,11 @@
 GameSetupAdvisor static inspection: synthetic (profile default)
 Status: Blocked
 Guard: Blocked (InvalidTarget)
+Profile input used: saved game directory ($GAME). Saved launch settings and other declarations are not assessed here.
+Collection scope: selected file contents/metadata and process metadata for the startup guard.
+File labels: <file-N> is the Nth --file argument; private paths are hidden.
+
+Imports/exports describe references and symbols declared in a file, not features verified in use.
 Included references do not establish configured or runtime use. Component identity is unknown.
+To assess saved settings separately: gsadvisor check synthetic --profile default
 Coverage gaps: {ExplicitSelectionsOnly, LauncherChainsUnverified, DelayImportsNotInspected, RuntimeUseUnknown, ComponentIdentityUnknown, GuardStopped}

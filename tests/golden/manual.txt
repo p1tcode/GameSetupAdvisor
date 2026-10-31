@@ -1,19 +1,21 @@
 GameSetupAdvisor — synthetic-game (profile default)
 Status: partial | analysis: stored facts | path: $GAME
 
-Basis: manually supplied facts; game, launcher and system files were not inspected.
-Included, configured and historical use are separate; runtime use is unknown.
+Basis: this profile's saved manual inputs; current launcher, game and system settings were not read.
+Setting origins: launch_options = saved --launch-options; environment = saved --env.
+Configured values describe saved inputs, not verified current settings. Missing details stay unknown.
+File inspection results are not merged into this profile. Runtime use is unknown.
 
-Runner: unknown | version: "unknown" | revision: unknown (manual)
-VKD3D component: unknown | version: "unknown" | revision: unknown (unavailable)
+Declared runner: unknown | version: "unknown" | revision: unknown (manual)
+Declared VKD3D component: unknown | version: "unknown" | revision: unknown (unavailable)
 Declared GPU vendor: unknown (not detected)
-Configured API: unknown | configured frame generation: unknown
-Included low-latency component: unknown | game integration: unknown
+Declared graphics API: unknown | declared frame generation: unknown
+Declared low-latency component presence: unknown | declared game integration: unknown
 
 proton.use_wined3d [draft]
   Request the WineD3D renderer for supported Direct3D APIs.
   Values: 0 (disabled), 1 (enabled)
-  Configured: 0 (launch_options)
+  Saved configured value: 0 (launch_options)
   Default: unknown / unspecified | availability: unknown
   Assessment: unclear
   Prerequisites: pinned_runner, graphics_api
@@ -24,7 +26,7 @@ proton.use_wined3d [draft]
 proton.vkd3d_low_latency [draft]
   Request the low-latency VKD3D component in the pinned CachyOS runner.
   Values: 0 (disabled), 1 (enabled)
-  Configured: unknown / unspecified (unavailable)
+  Saved configured value: unknown / unspecified (unavailable)
   Default: unknown / unspecified | availability: unknown
   Assessment: unclear
   Prerequisites: pinned_runner, pinned_component, graphics_api, component_presence, game_integration, frame_generation_variant, gpu_vendor
@@ -35,7 +37,7 @@ proton.vkd3d_low_latency [draft]
 vkd3d.low_latency_offset [draft]
   Adjust the low-latency fork's frame-pacing offset in microseconds.
   Values: 0..500 microseconds
-  Configured: unknown / unspecified (unavailable)
+  Saved configured value: unknown / unspecified (unavailable)
   Default: unknown / unspecified | availability: unknown
   Assessment: unclear
   Prerequisites: pinned_runner, pinned_component, graphics_api, component_presence, game_integration, frame_generation_variant, gpu_vendor

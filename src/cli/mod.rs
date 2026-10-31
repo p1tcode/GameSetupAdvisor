@@ -71,14 +71,16 @@ fn command() -> Command {
     };
     let id = || {
         Arg::new("id")
+            .value_name("GAME")
             .required(true)
-            .help("Non-sensitive ID: lowercase letters, digits, '-' and '_'")
+            .help("Your saved game label, as shown by list (not a Steam App ID or a path)")
     };
     let profile = || {
         Arg::new("profile")
             .long("profile")
+            .value_name("PROFILE")
             .default_value("default")
-            .help("Named launch profile (same ID syntax)")
+            .help("Saved GameSetupAdvisor input set; profiles are independent and default is used if omitted")
     };
     let option = |name: &'static str, help: &'static str| Arg::new(name).long(name).help(help);
     Command::new(TOOL_ID)
@@ -87,18 +89,35 @@ fn command() -> Command {
         .long_version(LONG_VERSION)
         .about("Read-only, per-game setup advice for Linux®")
         .after_help(concat!(
-            "Evaluate stored facts or explicitly inspect selected PE files. Draft rules produce no recommendations.\n",
-            "The short command alias is gsadvisor.\n\n",
+            "A profile is a saved set of manual inputs, not a launcher preset.\n",
+            "register saves inputs; check assesses them; inspect reads explicitly selected DLL/EXE files.\n",
+            "Launcher settings are not imported yet. Profile selection does not apply settings to a game.\n",
+            "Use list to find GAME and PROFILE names; use <command> --help for inputs and examples.\n",
+            "Draft rules produce no recommendations. The short command alias is gsadvisor.\n\n",
             "Linux® is the registered trademark of Linus Torvalds ",
             "in the U.S. and other countries."
         ))
         .arg_required_else_help(true)
         .subcommand_required(true)
-        .subcommand(Command::new("register").about("Store manual inputs in this tool's private XDG configuration")
+        .subcommand(Command::new("register").about("Save a new manual game/profile record")
+            .after_help(concat!(
+                "GAME is a label you choose, e.g. space-marine-2. GAME and PROFILE accept 1..64 lowercase\n",
+                "letters, digits, '-' or '_', starting with a letter or digit. The profile defaults to default.\n\n",
+                "--path is the full game directory, not its executable. --launch-options and --env are\n",
+                "values you supply manually; neither Steam nor your shell's gaming environment is read.\n",
+                "Recognized launch-option assignments override matching --env values.\n",
+                "Runner, GPU, API and feature options are your declarations, not detected information.\n",
+                "Omitted details stay unknown. Profiles do not inherit inputs from another profile.\n",
+                "Existing game/profile records are never replaced; use a new --profile name for new inputs.\n\n",
+                "Example (saves inputs only; does not apply them to the game):\n",
+                "  gsadvisor register example --path /games/example --profile baseline \\\n",
+                "    --launch-options 'PROTON_USE_WINED3D=0 %command%'\n",
+                "  gsadvisor check example --profile baseline"
+            ))
             .arg(id()).arg(profile())
-            .arg(option("path", "Absolute game path; registration stores it without inspection").required(true))
-            .arg(option("launch-options", "Literal VAR=value prefixes followed by %command%; never executed"))
-            .arg(option("env", "Inherited KEY=VALUE; repeatable; launch-option assignments take precedence").action(ArgAction::Append))
+            .arg(option("path", "Full game directory to save; inspect resolves --file paths inside it").value_name("GAME_DIRECTORY").required(true))
+            .arg(option("launch-options", "Manually supplied VAR=value prefixes followed by %command%; parsed, never executed"))
+            .arg(option("env", "Manually supply inherited KEY=VALUE; repeatable; launch-option assignments take precedence").action(ArgAction::Append))
             .arg(option("runner-family", "valve_proton, cachyos_proton or unknown"))
             .arg(option("runner-version", "Version label; unknown formats remain unknown"))
             .arg(option("runner-revision", "Exact 40-character lowercase Git commit, if known"))
@@ -108,11 +127,42 @@ fn command() -> Command {
             .arg(option("frame-generation", "disabled, dlss, fsr, external or unknown"))
             .arg(option("low-latency-component", "present, absent or unknown; declares included files, not use"))
             .arg(option("low-latency-integration", "present, absent or unknown; requires the fork's game-side API/marker contract")))
-        .subcommand(Command::new("list").about("List manually registered game IDs").arg(json()))
-        .subcommand(Command::new("check").about("Assess a registration using only its stored inputs").arg(id()).arg(profile()).arg(json()))
+        .subcommand(Command::new("list").about("List saved game labels and profile names").arg(json()))
+        .subcommand(Command::new("check").about("Assess the selected profile's saved manual settings")
+            .after_help(concat!(
+                "Reads this tool's saved registration and built-in rules only. It does not read current\n",
+                "launcher settings, game files, hardware or process state. The game may be running.\n",
+                "A configured value means it was saved from your input, not verified in the launcher.\n",
+                "Missing inputs remain unknown. Earlier inspect results are not merged into this profile.\n\n",
+                "Examples:\n",
+                "  gsadvisor check example                    # uses the default profile\n",
+                "  gsadvisor check example --profile baseline # selects a separate saved input set\n\n",
+                "Exit 3 means a partial report (expected with unknown inputs or draft rules)."
+            ))
+            .arg(id()).arg(profile()).arg(json()))
         .subcommand(Command::new("inspect").about("Statically inspect explicit PE files while the game is stopped")
+            .after_help(concat!(
+                "PE means the Windows DLL/EXE file format. The selected profile supplies the saved\n",
+                "game directory; its launch settings, runner/GPU declarations and feature choices\n",
+                "are not assessed by inspect. Use check to assess those saved inputs.\n\n",
+                "--file is relative to the game directory saved with register --path, NOT your current\n",
+                "terminal directory. Remove the saved game-directory prefix from the full file path.\n",
+                "Example:\n",
+                "  Saved --path: /games/example\n",
+                "  Full file:    /games/example/bin/Game Retail.exe\n",
+                "  Command:      gsadvisor inspect example --file 'bin/Game Retail.exe'\n",
+                "  Other profile: add --profile baseline (otherwise default is selected).\n\n",
+                "Quote paths containing spaces. Repeat --file for each selection (maximum 32).\n",
+                "Absolute paths, '.', '..', symlinks and files over 64 MiB are unsupported.\n",
+                "Only selected files are inspected; imported DLLs are not followed automatically.\n\n",
+                "Collection reads selected file contents/metadata and same-user process metadata\n",
+                "for startup detection. It reports file references, numeric versions and hashes.\n",
+                "It does not establish actual in-game use, read launcher settings or update profiles.\n",
+                "File labels such as $GAME/<file-1> hide paths; the number is the --file argument order.\n",
+                "Exit 3: partial coverage; 4: guard blocked collection; 5: guard aborted collection."
+            ))
             .arg(id()).arg(profile()).arg(json())
-            .arg(option("file", "Relative DLL/EXE selection; repeatable, maximum 32; no symlinks").required(true).action(ArgAction::Append)))
+            .arg(option("file", "DLL/EXE path inside the selected profile's saved --path; see the example below").value_name("RELATIVE_FILE").required(true).action(ArgAction::Append)))
         .subcommand(Command::new("schema").about("Print a report JSON Schema")
             .arg(Arg::new("inspection").long("inspection").action(ArgAction::SetTrue)))
 }
@@ -136,8 +186,8 @@ fn execute(matches: &ArgMatches) -> Result<i32, (i32, &'static str)> {
             let registration = registration(args).map_err(usage)?;
             registry.register(&registration).map_err(usage)?;
             emit(&format!(
-                "Registered {} (profile {}).\n",
-                registration.id, registration.profile_id
+                "Registered {} (profile {}).\nSaved manual inputs only; launcher and game settings were not changed.\nReview them with: gsadvisor check {} --profile {}\n",
+                registration.id, registration.profile_id, registration.id, registration.profile_id
             ))?;
             Ok(0)
         }

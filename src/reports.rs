@@ -14,10 +14,10 @@ pub fn text(report: &Report) -> String {
         report.profile_id,
         code(&report.status)
     );
-    out.push_str("Basis: manually supplied facts; game, launcher and system files were not inspected.\nIncluded, configured and historical use are separate; runtime use is unknown.\n\n");
+    out.push_str("Basis: this profile's saved manual inputs; current launcher, game and system settings were not read.\nSetting origins: launch_options = saved --launch-options; environment = saved --env.\nConfigured values describe saved inputs, not verified current settings. Missing details stay unknown.\nFile inspection results are not merged into this profile. Runtime use is unknown.\n\n");
     for (name, component) in [
-        ("Runner", &report.facts.runner),
-        ("VKD3D component", &report.facts.vkd3d),
+        ("Declared runner", &report.facts.runner),
+        ("Declared VKD3D component", &report.facts.vkd3d),
     ] {
         let _ = writeln!(
             out,
@@ -47,7 +47,7 @@ pub fn text(report: &Report) -> String {
     let features = &report.facts.features;
     let _ = writeln!(
         out,
-        "Configured API: {} | configured frame generation: {}",
+        "Declared graphics API: {} | declared frame generation: {}",
         features
             .graphics_api
             .value
@@ -63,7 +63,7 @@ pub fn text(report: &Report) -> String {
     );
     let _ = writeln!(
         out,
-        "Included low-latency component: {} | game integration: {}\n",
+        "Declared low-latency component presence: {} | declared game integration: {}\n",
         features
             .low_latency_component
             .value
@@ -100,7 +100,7 @@ pub fn text(report: &Report) -> String {
         );
         let _ = writeln!(
             out,
-            "  Configured: {} ({})",
+            "  Saved configured value: {} ({})",
             value(&setting.configured.value),
             code(&setting.configured.origin)
         );

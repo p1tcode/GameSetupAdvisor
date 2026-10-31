@@ -1,4 +1,4 @@
-//! The only current runtime I/O: private registrations in the application's XDG area.
+//! Private registration storage in the application's XDG area.
 
 use crate::{model::*, privacy::PrivatePath};
 use rustix::{
@@ -75,7 +75,7 @@ impl Registry {
         )
         .map_err(|e| {
             if e == Errno::EXIST {
-                "registration already exists; choose another ID"
+                "registration already exists for this game/profile; use --profile NEW_NAME to save a different input set"
             } else {
                 "cannot create registration"
             }

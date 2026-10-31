@@ -1,5 +1,8 @@
 # Phase 1: manual-input core
 
+For the current CLI terminology, profile contents and per-command input sources,
+start with [the usage guide](usage.md).
+
 Phase 1 implements analysis level 0: pure assessment of explicitly supplied facts
 stored in application-owned configuration. No game path is statted, canonicalized,
 opened or executed. No launcher configuration, process list, logs, hardware data,

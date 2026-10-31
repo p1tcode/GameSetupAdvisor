@@ -6,6 +6,11 @@ unchanged; `check` continues to evaluate only stored facts.
 
 ## Usage and result contract
 
+Start with [games, profiles and information sources](usage.md) for terminology and
+a worked example. The selected profile supplies the saved game directory to
+`inspect`; its manual launch settings and feature declarations are assessed by
+`check` separately. Inspection does not update either profile or assessment.
+
 ```sh
 gsadvisor inspect GAME --profile default --file bin/game.exe --file bin/d3d12.dll
 gsadvisor inspect GAME --file bin/game.exe --json

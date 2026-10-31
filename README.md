@@ -36,9 +36,39 @@ cargo run --locked --bin gsadvisor -- --help
 Neither command requires root. Dependency downloads happen during development;
 the application is offline by default.
 
+## Understand games, profiles and input sources
+
+- **Game ID**: the label you chose when registering, such as `space-marine-2`.
+  `list` shows saved labels. This is not a Steam App ID or a directory path.
+- **Profile**: an independent set of manual inputs saved by GameSetupAdvisor.
+  `--profile low-latency` selects the record with that name; the name itself does
+  not enable low latency or select a launcher preset. Omitting `--profile` selects
+  `default`. New profiles do not inherit another profile's values.
+- **Game directory (`register --path`)**: the full directory saved in that profile.
+- **File selection (`inspect --file`)**: a path inside that saved directory. It is
+  relative to the game directory, not to your terminal's current directory.
+
+| Command | Inputs used | What it does |
+| --- | --- | --- |
+| `register` | The directory and optional settings/declarations you supply | Saves a new local game/profile record; does not apply settings to the game |
+| `list` | This tool's saved game/profile names | Lists records you can select |
+| `check` | The selected record's saved manual settings and built-in rules | Assesses those inputs; does not collect current launcher/game/system settings |
+| `inspect` | The selected record's saved directory, your `--file` selections and process metadata for the guard | Reads selected files as data; does not assess the profile's launch settings |
+
+**Launcher settings are not imported yet.** Saving inputs does not synchronize
+them with Steam, and selecting a profile does not apply it. `inspect` results are
+not merged into saved profiles or later `check` reports.
+
+See the [usage and input-source guide](docs/usage.md) for exactly what is saved,
+what remains unknown, and a worked Space Marine 2 example.
+
 ## Try a local assessment
 
 Registration records the path as supplied; `check` only evaluates stored facts:
+
+In this example, `demo` is a new label and `/path/to/game` must be replaced with
+your full game directory. Registration and both `check` commands use `default`;
+`list` shows all saved game/profile names.
 
 ```sh
 ./scripts/dev.sh register demo --path /path/to/game \
@@ -64,13 +94,22 @@ See [Phase 1 contracts and usage](docs/phase1.md) and the
 
 ## Inspect selected DLL/EXE files
 
-With the game stopped, select paths relative to the registered physical game root:
+With the game stopped, select paths relative to the directory saved by `register
+--path`. For example, if that directory is `/games/example` and the full filename
+is `/games/example/bin/game.exe`, supply **`--file bin/game.exe`**. Keep quotes
+around paths containing spaces. The examples below assume the saved `demo`
+profile has these files inside its game directory:
 
 ```sh
 ./target/debug/gsadvisor inspect demo --file bin/game.exe --file bin/d3d12.dll
 ./target/debug/gsadvisor inspect demo --file bin/game.exe --json
 ./target/debug/gsadvisor schema --inspection
 ```
+
+To select a different saved directory/profile, add `--profile PROFILE_NAME` to
+`inspect`. The command uses that record's directory; its saved environment values,
+launch options and feature declarations are not used to interpret the files. Repeat
+`--file` to inspect multiple files; imported DLLs are not followed automatically.
 
 The guard blocks collection when the target is detected or process visibility is
 insufficient, and aborts workers on detected startup. Files are read as data in a
@@ -136,6 +175,7 @@ There is no anti-cheat guarantee or promised performance increase.
 - [Development tooling](docs/development.md)
 - [Phase 1 contracts and usage](docs/phase1.md)
 - [Phase 2 contracts and verification](docs/phase2.md)
+- [Usage: games, profiles and information sources](docs/usage.md)
 
 ## License and affiliation
 
