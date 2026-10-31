@@ -134,6 +134,22 @@ before the plan's real-recommendation milestone.
   require that workflow and the integration of collected evidence.
 - Facts that cannot reliably be inferred remain unknown with a source/coverage
   explanation; completing a manual form is not required to use the tool.
-- The user's Space Marine 2 executable inspection hit the current 64 MiB limit.
-  Record this as an unresolved large-PE coverage blocker, not a successful game
-  inspection. Guard completion and usable file results are reported separately.
+- The user's Space Marine 2 executable inspection initially hit the 64 MiB limit.
+  That run collected no binary evidence. Guard completion and usable file results
+  are reported separately. The bounded large-file follow-up below resolves that
+  executable's size blocker.
+
+## Bounded large-file follow-up
+
+- Retain `object 0.40.0`, but route file and fuzz parsing through a bounded
+  demand-read cache. Reject oversized reads before allocation, count overlapping
+  ranges separately, and keep budget/I/O failures sticky when the upstream parser
+  tolerates optional-table errors. No new dependency or executable mapping.
+- Admit files through 1 GiB, with 64 MiB total cached payload, 4,096 parser reads,
+  and two complete SHA-256 passes in 64 KiB chunks. The ceiling bounds total work;
+  unusual PE layouts and slow storage can still reach parser/time limits.
+- Keep the guard and all worker resource limits. Optimize the `sha2` dependency
+  in local debug builds: the unoptimized compression loop exhausted the existing
+  CPU limit on a 96 MiB fixture; the optimized dependency passes through 1 GiB.
+- Continue to require an automatic, sourced assessment in Phase 3. Large-file
+  inspection does not turn included references into configured/runtime facts.

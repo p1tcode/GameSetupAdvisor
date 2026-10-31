@@ -37,3 +37,9 @@ unsafe_code = "forbid"
 
 [lints.clippy]
 all = "warn"
+
+# Full-file hashes run under the same CPU limit in local debug and release CLIs.
+# Keep the cryptographic compression loop optimized, without hiding application
+# code from the debugger or increasing worker resource limits.
+[profile.dev.package.sha2]
+opt-level = 3

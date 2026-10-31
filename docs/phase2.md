@@ -19,7 +19,9 @@ gsadvisor schema --inspection
 
 Choose 1..32 relative files. The registered absolute root and every selected path
 component must be physical (no symlinks). Parent traversal, dot components, special
-files and files over 64 MiB are refused. There is no directory search. Each public
+files and files over 1 GiB are refused. Parsing uses a bounded 64 MiB cache and
+hashing uses a 64 KiB buffer; see [large-file handling](large-pe.md). There is no
+directory search. Each public
 file slot is the one-based selection order (`$GAME/<file-N>` in text); filenames
 and private paths are absent from JSON. Collection does not save snapshots.
 
@@ -44,7 +46,7 @@ in an aborted report with their own identity and evidence.
 
 ## Verification
 
-The local Rust suite passed all 41 tests, strict Clippy, formatting and rustdoc.
+The original Phase 2 Rust suite passed all 41 tests, strict Clippy, formatting and rustdoc.
 The development runner also passed from outside the repository and launched help.
 
 The shared `scripts/validate.py` gate includes:
@@ -68,7 +70,8 @@ The shared `scripts/validate.py` gate includes:
 - Real CLI and `/proc` integration with isolated synthetic processes: unrelated
   `sleep` allowed; copied native `sleep`, Wine Z-drive arguments, relative EXE
   arguments and non-dumpable same-user targets blocked. These are not launcher tests.
-- Startup while a 16 MiB synthetic file is being inspected: abort, worker reap,
+- Startup while a synthetic file is being inspected (originally 16 MiB, now
+  96 MiB for large-file regression): abort, worker reap,
   and an inotify assertion that the next selected file was never opened. The
   first local run completed cancellation about **115 ms after target spawn**,
   below the 1 s test bound. This includes detection and cleanup, not just kill time.
@@ -91,15 +94,36 @@ executable. The assessment correctly displayed the manually saved low-latency
 selector as `1`, with the remaining undeclared prerequisites unknown. Draft rules
 still withheld recommendations independently of those missing inputs.
 
-The executable was refused with `TooLarge`: it exceeds the current 64 MiB limit.
-The exact size was not recorded, and no binary contents were parsed. `Guard:
+The retail executable was initially refused with `TooLarge` under the former
+64 MiB limit. A guarded metadata check subsequently measured **85,129,768 bytes
+(81.2 MiB)**. At that stage no binary contents were parsed. `Guard:
 Completed` meant monitoring finished, not that file inspection succeeded. The
 text renderer now distinguishes the successful-file count and explains size and
 process-visibility limitations in plain language. This user report does not
 establish real launcher-chain coverage or a working full-game assessment.
 
-Bounded large-PE handling is required follow-up before claiming coverage for this
-installation. The planned normal workflow automatically collects launcher/system
+The user's separate root-level executable (2.9 MiB) was successfully parsed as
+PE32/x86, with 242 imports, zero exports and fixed file/product version 15.2.0.1.
+No recognized graphics-library names were found. These results do not establish
+the executable's role or the game's patch version.
+
+The guarded large-file follow-up successfully parsed these local files:
+
+| File (relative to the selected game root) | Size | Format | Normal imports / exports | Embedded fixed version |
+| --- | ---: | --- | ---: | --- |
+| `Warhammer 40000 Space Marine 2.exe` | 3,018,720 bytes (2.9 MiB) | PE32, x86 | 242 / 0 | 15.2.0.1 |
+| `client_pc/root/bin/pc/Warhammer 40000 Space Marine 2 - Retail.exe` | 85,129,768 bytes (81.2 MiB) | PE32+, x86-64 | 992 / 730 | 15.2.0.1 |
+| `libxess.dll` | 77,788,528 bytes (74.2 MiB) | PE32+, x86-64 | 299 / 72 | 2.0.2.53 |
+
+The retail executable and DLL declare recognized DXGI imports. Included references and numeric version
+resources establish neither runtime use nor verified component identity. The
+retail/DLL two-file local run completed in 178 ms; that is an observation, not a timing
+guarantee. The new normal-import count excludes delayed imports which the old
+convenience iterator had silently included; see [the decoder correction](large-pe.md).
+
+[Bounded large-PE handling](large-pe.md) now replaces the whole-file buffer and
+allows files up to 1 GiB within the documented parser/time budgets. The planned
+normal workflow automatically collects launcher/system
 configuration and relevant static evidence into one assessment; manual profiles
 and explicit per-file inspection are development/fallback entry points.
 

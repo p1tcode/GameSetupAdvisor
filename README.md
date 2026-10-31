@@ -119,7 +119,10 @@ launch options and feature declarations are not used to interpret the files. Rep
 
 The guard blocks collection when the target is detected or process visibility is
 insufficient, and aborts workers on detected startup. Files are read as data in a
-bounded worker. Symlinks, recursive discovery and files over 64 MiB are unsupported.
+bounded worker. Files up to 1 GiB use streaming hashes and a bounded 64 MiB
+PE-data cache rather than whole-file buffers. Symlinks and recursive discovery
+are unsupported. Complex layouts can reach parser limits; slow reads can reach
+worker time limits. See [large-file inspection](docs/large-pe.md).
 Results show included references and numeric versions; configured/runtime use and
 component fork identity remain unknown. Successful collection currently produces
 a **partial report (exit 3)** because coverage is limited. Blocked/aborted exits

@@ -13,7 +13,7 @@ names, account IDs or command lines are reproduced here.
 | Quality | Formatting, Clippy, rule/parser/CLI tests, JSON Schema validation, text/JSON goldens, unprivileged smoke check, cargo-deny and CI |
 | Launcher adapters | None implemented |
 | Rule engine / game analysis | Three source-pinned draft settings; hypothetical reviewed rules tested; real recommendations pending human review |
-| PE parser / process guard | Explicit level-2 PE32/PE32+ inspection, normal imports/exports, fixed numeric versions; `/proc` guard and bounded worker; synthetic native/Wine-style targets verified |
+| PE parser / process guard | Explicit level-2 PE32/PE32+ inspection through a bounded demand-read cache, streaming hashes, 1 GiB file ceiling, normal imports/exports, fixed numeric versions; `/proc` guard and bounded worker; synthetic native/Wine-style targets verified |
 | Reports / snapshots | Versioned text/JSON report chain implemented; snapshot/history storage remains Phase 4 |
 
 Manual assertions are recorded as such; they are not detected facts. The registration
@@ -27,7 +27,11 @@ Coverage is limited to explicit selections, normal imports and recognized symbol
 Delay imports, dynamically selected DLLs, Authenticode, actual API use and fork
 identity are not established. Real launcher early-start chains remain unverified;
 the report always includes that gap. [Phase 2 verification](phase2.md) distinguishes
-synthetic results from launcher coverage. No real game binary was used in these checks.
+synthetic results from launcher coverage. Generated fixtures cover the former
+64 MiB boundary and the new 1 GiB ceiling; no real game binary is part of the
+automated suite. Separate guarded local checks successfully parse the user's
+Space Marine 2 root/retail executables and root-level `libxess.dll`. See
+[large-file bounds](large-pe.md).
 
 ## Observed environment
 

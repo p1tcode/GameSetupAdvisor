@@ -10,6 +10,7 @@ use rustix::{
         Pid, Resource, Rlimit, Signal, WaitId, WaitIdOptions, kill_process_group, setrlimit, waitid,
     },
 };
+use sha2::{Digest as _, Sha256};
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
@@ -104,26 +105,44 @@ pub(super) fn process_start(pid: u32) -> Result<u64, ()> {
         .map(|stat| stat.start)
         .map_err(|_| ())
 }
-fn read_file(file: &mut File) -> Result<Vec<u8>, FileIssue> {
-    file.seek(SeekFrom::Start(0))
-        .map_err(|_| FileIssue::Changed)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| FileIssue::Changed)?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
+fn hash_file(file: &mut File, size: u64) -> Result<Digest, FileIssue> {
+    if size > MAX_FILE_BYTES {
         return Err(FileIssue::TooLarge);
     }
-    Ok(bytes)
+    file.seek(SeekFrom::Start(0))
+        .map_err(|_| FileIssue::Changed)?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 65_536];
+    let mut remaining = size;
+    while remaining != 0 {
+        let count = remaining.min(buffer.len() as u64) as usize;
+        file.read_exact(&mut buffer[..count])
+            .map_err(|_| FileIssue::Changed)?;
+        hash.update(&buffer[..count]);
+        remaining -= count as u64;
+    }
+    if file
+        .read(&mut buffer[..1])
+        .map_err(|_| FileIssue::Changed)?
+        != 0
+    {
+        return Err(FileIssue::Changed);
+    }
+    Ok(Digest::finish(hash))
 }
 fn collect(file: &mut File) -> Result<Packet, FileIssue> {
     let before = identity(&file.metadata().map_err(|_| FileIssue::Changed)?)?;
-    let bytes = read_file(file)?;
-    let digest = Digest::new(&bytes);
-    let evidence = pe::parse(&bytes)?;
-    let second = read_file(file)?;
+    let digest = hash_file(file, before.size)?;
+    let evidence = pe::parse_reader(&mut *file);
+    // Check metadata even when parsing failed, so a concurrent truncation is
+    // reported as a changed file rather than a malformed original.
+    if identity(&file.metadata().map_err(|_| FileIssue::Changed)?)? != before {
+        return Err(FileIssue::Changed);
+    }
+    let evidence = evidence?;
+    let second = hash_file(file, before.size)?;
     let after = identity(&file.metadata().map_err(|_| FileIssue::Changed)?)?;
-    if before != after || before.size != bytes.len() as u64 || digest != Digest::new(&second) {
+    if before != after || digest != second {
         return Err(FileIssue::Changed);
     }
     Ok(Packet {

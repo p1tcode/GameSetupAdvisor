@@ -2,6 +2,7 @@
 mod files;
 mod model;
 pub mod pe;
+mod reader;
 pub mod worker;
 pub use model::*;
 
@@ -159,13 +160,13 @@ pub fn text(report: &InspectionReport) -> String {
 
 fn file_issue_text(issue: FileIssue) -> String {
     match issue {
-        FileIssue::TooLarge => return format!("Skipped: file exceeds the current {} MiB inspection limit; no binary contents were parsed.", pe::MAX_FILE_BYTES / (1024 * 1024)),
+        FileIssue::TooLarge => return format!("Skipped: file exceeds the current {} GiB inspection limit; no binary contents were parsed.", pe::MAX_FILE_BYTES / (1024 * 1024 * 1024)),
         FileIssue::UnreadableOrUnsafePath => "Could not open the selection. Check the relative path, permissions and symlinks.",
         FileIssue::NotRegular => "Skipped: the selection is not a regular file.",
         FileIssue::Changed => "The file changed or was replaced during inspection; its results were discarded.",
         FileIssue::UnsupportedFormat => "The file format was not recognized as a supported Windows DLL/EXE image.",
         FileIssue::MalformedPe => "Malformed PE data prevented inspection.",
-        FileIssue::ParserLimit => "The file structure exceeded the parser's inspection limits.",
+        FileIssue::ParserLimit => "Inspection exceeded the bounded PE-data cache, read-count or structure limits; no usable evidence was retained.",
         FileIssue::WorkerFailed => "The inspection worker failed or exceeded a resource limit.",
         FileIssue::WorkerTimeout => "The inspection worker exceeded its time limit.",
         FileIssue::WorkerOutputLimit => "The inspection worker exceeded its response-size limit.",

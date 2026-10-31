@@ -12,7 +12,7 @@ references; do not import third-party prose or implementation code into the cata
 | S004 | [Faugus 2.5.4 paths](https://github.com/Faugus/faugus-launcher/blob/bc87d336bb76804c1d747e95a33274e67058be23/faugus/path_manager.py), commit `bc87d336bb76804c1d747e95a33274e67058be23` | XDG config/data/state paths and migration side effects at module import; inspect as text only |
 | S005 | [Faugus 2.5.5 paths](https://github.com/Faugus/faugus-launcher/blob/e69dd6b0835ec3dcfc719db52925f9bca4c5fdbb/faugus/path_manager.py), commit `e69dd6b0835ec3dcfc719db52925f9bca4c5fdbb` | Same relevant config, environment, game and running-state paths as 2.5.4 |
 | S006 | [Faugus game loading](https://github.com/Faugus/faugus-launcher/blob/bc87d336bb76804c1d747e95a33274e67058be23/faugus/launcher.py#L3947-L3953) | Empty list is the no-game baseline; full game-record and inheritance schema pending |
-| S007 | [object 0.40.0](https://docs.rs/object/0.40.0/object/read/pe/index.html) and downloaded crate source | MIT OR Apache-2.0; tested named imports/exports and resource directory on synthetic PE32/PE32+; no high-level version-info decoder found in inspected source |
+| S007 | [object 0.40.0](https://docs.rs/object/0.40.0/object/read/pe/index.html) and downloaded crate source | MIT OR Apache-2.0; tested headers/sections/exports/resources; `ReadCache` retains exact-range allocations and needs external bounds; its high-level import iterator assumes names share a section, so normal imports now use independently bounded per-RVA reads through its typed records; no high-level version-info decoder found in inspected source |
 | S008 | [pelite 0.10.0](https://docs.rs/pelite/0.10.0/pelite/resources/version_info/index.html) and downloaded crate source | MIT; tested version strings/fixed info and imports; export lookup rejected the generated fixtures with `Misaligned` |
 | S009 | [proc_pid_status(5)](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html), man-pages 6.19 | `Uid:` ordering and capabilities; supports checking real UID and empty `CapEff` |
 | S010 | [inotify(7)](https://man7.org/linux/man-pages/man7/inotify.7.html), man-pages 6.19 | No originating PID, self-generated events, queue overflow and pseudo-filesystem limitations; unsuitable as sole start detector |
@@ -37,6 +37,12 @@ Parser crate versions were obtained from crates.io and tested as separate tempor
 probe dependencies. Phase 2 selects object 0.40.0 with only PE/core/std reading
 features; pelite remains probe-only. The fixed numeric version decoder is bounded
 and independently implemented from the format documentation, without string copying.
+The large-file follow-up rechecked the pinned crate's `ReadRef`, `ReadCache` and
+import-section limitations. Its convenience import iterator also traverses delay
+imports, contrary to our documented normal-import-only scope; the new path
+explicitly traverses only the normal directory. Normal import descriptor/thunk traversal uses S015's
+format facts and object record types, with independent RVA resolution for each
+name/table, IAT fallback and ordinal imports; arbitrary names remain private.
 
 ## Verification backlog
 

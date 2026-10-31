@@ -136,7 +136,11 @@ The relative part is the same if the saved game directory is elsewhere:
 Here `space-marine-2` selects the saved game label, `--profile default` explicitly
 selects its directory record, and `--file` chooses one file within that directory.
 The current terminal directory is not the base for `--file`. Quote paths with
-spaces; absolute selections, `.`/`..`, symlinks and files over 64 MiB are refused.
+spaces; absolute selections, `.`/`..`, symlinks and files over 1 GiB are refused.
+Files are hashed in 64 KiB chunks; parsing reads selected PE regions into a
+64 MiB cache. A large executable no longer needs to fit entirely in that cache.
+Complex layouts and slow storage can still reach parser/worker limits; see
+[large-file inspection](large-pe.md).
 
 ## Reading the result
 
@@ -150,9 +154,12 @@ spaces; absolute selections, `.`/`..`, symlinks and files over 64 MiB are refuse
   draft rules. It does not by itself mean the command failed.
 - **Guard: Completed** only describes process monitoring. Check the successful-file
   count and each file result to see whether any binary evidence was collected.
-- **TooLarge** (in JSON, `too_large`) means the file exceeded the current 64 MiB
-  limit and no binary contents were parsed. Large-executable support is an open
-  implementation requirement, not something to correct in the saved profile.
+- **TooLarge** (in JSON, `too_large`) means the file exceeded the current 1 GiB
+  ceiling and no binary contents were parsed. This is a work bound, not something
+  to correct in the saved profile.
+- **ParserLimit** (`parser_limit`) means the bounded PE-data cache, read-count or
+  structure budget was exhausted. File size below 1 GiB alone does not guarantee
+  that its layout can be decoded. No incomplete evidence is reported as success.
 - **Partial process insight** means some allowed process metadata could not be
   read; the guard used the available fields. It is separate from a file-size error.
 - **Blocked / exit 4** means the guard refused collection before file inspection.

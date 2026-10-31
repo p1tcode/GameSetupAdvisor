@@ -1,31 +1,47 @@
 //! Bounded PE data decoding. Never loads or executes the inspected image.
+mod imports;
+
 use super::model::*;
 use object::{
     LittleEndian as LE, Object,
     read::{
-        NameOrOrdinal,
+        NameOrOrdinal, ReadRef,
         pe::{
             ImageNtHeaders, PeFile, ResourceDirectory, ResourceDirectoryEntryData, ResourceNameOrId,
         },
     },
 };
-use std::collections::BTreeSet;
+use std::{
+    cell::Cell,
+    collections::BTreeSet,
+    io::{Cursor, Read, Seek},
+};
 
 const MAX_ENTRIES: usize = 16_384;
-pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Public for the standalone fuzz target. Production calls this only in a worker.
 pub fn parse(bytes: &[u8]) -> Result<PeEvidence, FileIssue> {
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(FileIssue::TooLarge);
-    }
+    parse_reader(Cursor::new(bytes))
+}
+
+pub(super) fn parse_reader<R: Read + Seek>(source: R) -> Result<PeEvidence, FileIssue> {
+    let issue = Cell::new(None);
+    let reader = super::reader::Reader::new(source, &issue)?;
+    let result = parse_read(&reader);
+    // Optional COFF and name-table errors can be ignored by object. An exhausted
+    // budget or failed I/O must still invalidate the entire result.
+    issue.get().map_or(result, Err)
+}
+
+fn parse_read<'a, R: ReadRef<'a>>(bytes: R) -> Result<PeEvidence, FileIssue> {
     match object::FileKind::parse(bytes).map_err(|_| FileIssue::UnsupportedFormat)? {
         object::FileKind::Pe32 => inspect(
-            PeFile::<object::pe::ImageNtHeaders32>::parse(bytes).map_err(malformed)?,
+            PeFile::<object::pe::ImageNtHeaders32, R>::parse(bytes).map_err(malformed)?,
             PeFormat::Pe32,
         ),
         object::FileKind::Pe64 => inspect(
-            PeFile::<object::pe::ImageNtHeaders64>::parse(bytes).map_err(malformed)?,
+            PeFile::<object::pe::ImageNtHeaders64, R>::parse(bytes).map_err(malformed)?,
             PeFormat::Pe32Plus,
         ),
         _ => Err(FileIssue::UnsupportedFormat),
@@ -35,8 +51,8 @@ fn malformed(_: object::Error) -> FileIssue {
     FileIssue::MalformedPe
 }
 
-fn inspect<'a, Pe: ImageNtHeaders>(
-    pe: PeFile<'a, Pe>,
+fn inspect<'a, Pe: ImageNtHeaders, R: ReadRef<'a>>(
+    pe: PeFile<'a, Pe, R>,
     format: PeFormat,
 ) -> Result<PeEvidence, FileIssue> {
     let mut result = PeEvidence {
@@ -59,21 +75,7 @@ fn inspect<'a, Pe: ImageNtHeaders>(
         runtime_use: Unknown::Unknown,
         component_identity: Unknown::Unknown,
     };
-    for (index, import) in pe.imports().map_err(malformed)?.enumerate() {
-        if index >= MAX_ENTRIES {
-            return Err(FileIssue::ParserLimit);
-        }
-        let import = import.map_err(malformed)?;
-        result.import_count += 1;
-        if let Some(library) = library(import.library()) {
-            result.imported_libraries.insert(library);
-        }
-        if let NameOrOrdinal::Name(name) = import.name()
-            && let Some(symbol) = symbol(name)
-        {
-            result.imported_symbols.insert(symbol);
-        }
-    }
+    imports::inspect(&pe, &mut result)?;
     for (index, export) in pe.exports().map_err(malformed)?.enumerate() {
         if index >= MAX_ENTRIES {
             return Err(FileIssue::ParserLimit);
@@ -113,8 +115,8 @@ fn spend(budget: &mut usize) -> Result<(), FileIssue> {
     *budget = budget.checked_sub(1).ok_or(FileIssue::ParserLimit)?;
     Ok(())
 }
-fn versions<'a, Pe: ImageNtHeaders>(
-    pe: &PeFile<'a, Pe>,
+fn versions<'a, Pe: ImageNtHeaders, R: ReadRef<'a>>(
+    pe: &PeFile<'a, Pe, R>,
     directory: ResourceDirectory<'a>,
     entry: &object::pe::ImageResourceDirectoryEntry,
     depth: u8,

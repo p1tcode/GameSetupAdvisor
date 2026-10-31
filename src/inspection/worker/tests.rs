@@ -59,6 +59,26 @@ fn worker_checks_regular_files_limits_and_hashes() {
 }
 
 #[test]
+fn streaming_hash_includes_tail_and_rejects_length_changes() {
+    let mut bytes = vec![0u8; 3 * 65_536 + 17];
+    *bytes.last_mut().unwrap() = 91;
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(&bytes).unwrap();
+    assert_eq!(
+        hash_file(&mut file, bytes.len() as u64).unwrap(),
+        Digest::finish(Sha256::new_with_prefix(&bytes))
+    );
+    assert_eq!(
+        hash_file(&mut file, bytes.len() as u64 - 1),
+        Err(FileIssue::Changed)
+    );
+    assert_eq!(
+        hash_file(&mut file, bytes.len() as u64 + 1),
+        Err(FileIssue::Changed)
+    );
+}
+
+#[test]
 fn untrusted_worker_packets_reject_unknown_protocol_strings_and_inconsistent_evidence() {
     let mut file = tempfile::tempfile().unwrap();
     file.write_all(include_bytes!("../../../tests/fixtures/pe/pe64.bin"))

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -54,9 +55,14 @@ def fingerprint(root):
     result = {}
     for path in sorted(root.rglob('*')):
         stat = path.lstat()
-        digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() and not path.is_symlink() else None
+        digest = file_digest(path) if path.is_file() and not path.is_symlink() else None
         result[str(path.relative_to(root))] = (stat.st_mode, stat.st_mtime_ns, stat.st_size, digest)
     return result
+
+
+def file_digest(path):
+    with path.open('rb') as file:
+        return hashlib.file_digest(file, 'sha256').hexdigest()
 
 
 def main():
@@ -105,12 +111,58 @@ def main():
         assert 'PRIVATE' not in output and fingerprint(sandbox) == before
         print('PASS real read-only PE32/PE32+ workers, hashes, redaction and write boundaries')
 
+        # Real descriptor workers: metadata beyond 64 MiB, a large overlay, and
+        # the exact file-size boundary. Fixtures are sparse, generated locally.
+        for bits, size in [(32, 96 * 1024 * 1024), (64, 1024 * 1024 * 1024)]:
+            original = (ROOT / f'tests/fixtures/pe/pe{bits}.bin').read_bytes()
+            header = bytearray(original[:0x200])
+            section = 0x178 if bits == 32 else 0x188
+            offset = 80 * 1024 * 1024
+            struct.pack_into('<I', header, section + 20, offset)
+            large = game / f'big-{bits}.dll'
+            with large.open('wb') as file:
+                file.write(header)
+                file.seek(offset)
+                file.write(original[0x200:])
+                file.truncate(size)
+                file.seek(size - 1)
+                file.write(b'!')
+            before = large.stat()
+            expected_hash = file_digest(large)
+            child = spawn(large.name)
+            peak_kib = 0
+            try:
+                worker_pid, _ = wait_worker(child)
+                deadline = time.monotonic() + 8
+                while child.poll() is None:
+                    assert time.monotonic() < deadline, 'large worker exceeded its wall bound'
+                    try:
+                        fields = Path(f'/proc/{worker_pid}/status').read_text().splitlines()
+                        for field in fields:
+                            if field.startswith('VmHWM:'):
+                                peak_kib = max(peak_kib, int(field.split()[1]))
+                    except (FileNotFoundError, ProcessLookupError):
+                        pass
+                    time.sleep(0.005)
+                item = decode(child, 3)['files'][0]
+                assert item['issue'] is None, item
+                assert item['identity']['size'] == size
+                assert item['sha256'] == expected_hash == file_digest(large)
+                assert item['evidence']['imported_libraries'] == ['d3d12']
+                assert item['evidence']['fixed_version']['file'] == [1, 2, 3, 4]
+                assert 0 < peak_kib < 96 * 1024, peak_kib
+                after = large.stat()
+                assert (before.st_mode, before.st_mtime_ns, before.st_size) == (after.st_mode, after.st_mtime_ns, after.st_size)
+                print(f'PASS PE{bits} {size // (1024 * 1024)} MiB: relocated metadata, full hash, unchanged file, worker peak {peak_kib} KiB')
+            finally:
+                terminate(child)
+
         # Bad paths and files stay partial; nothing is followed or executed.
         (game / 'link.dll').symlink_to('PRIVATE-32.dll')
         os.mkfifo(game / 'pipe.dll')
         (game / 'bad.dll').write_bytes(b'MZ truncated')
         with (game / 'large.dll').open('wb') as file:
-            file.truncate(64 * 1024 * 1024 + 1)
+            file.truncate(1024 * 1024 * 1024 + 1)
         child = spawn('link.dll', 'pipe.dll', 'bad.dll', 'large.dll')
         report = decode(child, 3)
         assert [item['issue'] for item in report['files']] == [
@@ -154,7 +206,7 @@ def main():
         slow = game / 'slow.dll'
         shutil.copyfile(game / 'PRIVATE-64.dll', slow)
         with slow.open('ab') as file:
-            file.truncate(16 * 1024 * 1024)
+            file.truncate(96 * 1024 * 1024)
         # Watch only the second selected file, to verify it is never opened after abort.
         libc = ctypes.CDLL(None, use_errno=True)
         watch = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
@@ -164,6 +216,10 @@ def main():
         running = None
         try:
             worker_pid, worker_start = wait_worker(child)
+            # Keep an admitted job in flight independently of hashing speed.
+            # Cancellation must kill/reap even a suspended worker, and no later
+            # file may open after the guard detects startup.
+            os.kill(worker_pid, signal.SIGSTOP)
             observed = time.monotonic()
             running = subprocess.Popen([str(target), '30'])
             report = decode(child, 5)
@@ -177,7 +233,7 @@ def main():
             except BlockingIOError:
                 events = b''
             assert not events, 'a later selection was opened after startup'
-            print(f'PASS detected startup aborts active worker and prevents later opens ({latency * 1000:.0f} ms from spawn)')
+            print(f'PASS detected startup aborts suspended large worker and prevents later opens ({latency * 1000:.0f} ms from spawn)')
         finally:
             os.close(watch)
             terminate(child)

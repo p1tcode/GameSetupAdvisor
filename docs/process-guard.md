@@ -67,13 +67,19 @@ Paths are explicit relative selections (maximum 32), with no `..`, absolute path
 symlink traversal or recursive discovery. The registered root must be a physical
 absolute path; it is traversed descriptor-relatively without following symlinks,
 only after preflight. This avoids needing unguarded canonicalization to bootstrap
-identity. Non-regular files and files larger than 64 MiB are refused. Intermediate
+identity. Non-regular files and files larger than 1 GiB are refused. Intermediate
 and root symlinks require the user to supply the physical path instead.
 
-File identity is device/inode/size/mtime plus SHA-256. The worker checks metadata
-and content before/after parsing; the supervisor confirms the selected directory
+File identity is device/inode/size/mtime/ctime plus SHA-256. Two full streaming
+hashes use a fixed 64 KiB buffer. Parsing between them uses a demand-read cache,
+capped before allocation at 64 MiB of payload and 4,096 read requests (including
+repeats). Overlapping cache entries are counted separately. A single oversized
+PE section can exceed this budget even if the whole file is below 1 GiB.
+The worker checks metadata and content before/after parsing; the supervisor confirms the selected directory
 entry still identifies the same file. Changed results are discarded. Successful
 earlier files may remain in an aborted report with their own completed provenance.
+This detects observed changes; it is not an atomic filesystem snapshot. See
+[large-file inspection](large-pe.md) for the bounded I/O and verification details.
 
 ## Evidence and privacy
 
