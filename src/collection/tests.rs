@@ -612,6 +612,56 @@ fn tool_and_game_declarations_do_not_become_effective_feature_facts() {
     );
 }
 
+#[test]
+fn optional_game_configs_distinguish_absence_from_unusable_configuration() {
+    for platform in [LaunchPlatform::NativeLinux, LaunchPlatform::Windows] {
+        let mut host = Memory::default();
+        steam(&mut host);
+        let game = selected(&host, "steam-native");
+        let mut config = adapters::Configuration::default();
+        config.execution.platform = platform;
+        let mut c = Collector::new(&host);
+        tools::collect(&mut c, &game, &mut config);
+        assert!(config.game_declarations.is_empty());
+        assert!(!c.gaps.iter().any(|g| g.source.starts_with("unreal.")));
+        assert!(
+            c.gaps
+                .iter()
+                .any(|g| g.source == "goverlay" && g.issue == CollectionIssue::Missing)
+        );
+        assert!(
+            c.gaps
+                .iter()
+                .any(|g| g.source == "game_specific_renderer_and_frame_generation_settings")
+        );
+
+        for (bytes, issue) in [
+            (
+                b"malformed config".to_vec(),
+                CollectionIssue::UnsupportedFormat,
+            ),
+            (
+                vec![b'x'; io::MAX_CONFIG as usize + 1],
+                CollectionIssue::TooLarge,
+            ),
+        ] {
+            host.put(
+                game.installation.join("Config/DefaultGameUserSettings.ini"),
+                bytes,
+            );
+            let mut c = Collector::new(&host);
+            tools::collect(&mut c, &game, &mut config);
+            assert!(config.game_declarations.is_empty());
+            assert!(
+                c.gaps
+                    .iter()
+                    .any(|g| g.source == "unreal.default" && g.issue == issue)
+            );
+            assert!(!c.gaps.iter().any(|g| g.source.starts_with("unreal.") && g.issue == CollectionIssue::Missing));
+        }
+    }
+}
+
 fn cache(host: &mut Memory, app: serde_json::Value, manifest: serde_json::Value) {
     host.put(
         "/fixture/data/Steam/appcache/appinfo.vdf",

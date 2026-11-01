@@ -52,6 +52,19 @@ impl<'a, H: Host> Collector<'a, H> {
         area: Area,
         source: &str,
     ) -> Result<Vec<u8>, CollectionIssue> {
+        self.optional_bytes(path, area, source)?.ok_or_else(|| {
+            gap(&mut self.gaps, area, source, CollectionIssue::Missing);
+            CollectionIssue::Missing
+        })
+    }
+    /// Probe an optional configuration location without treating its absence as
+    /// evidence of missing applicable configuration. All other failures stay visible.
+    pub fn optional_bytes(
+        &mut self,
+        path: &Path,
+        area: Area,
+        source: &str,
+    ) -> Result<Option<Vec<u8>>, CollectionIssue> {
         match self.host.read(path, MAX_CONFIG) {
             Ok(data) => {
                 self.observations.push(Observation {
@@ -60,8 +73,9 @@ impl<'a, H: Host> Collector<'a, H> {
                     kind: FactKind::Configured,
                     sha256: Some(data.hash),
                 });
-                Ok(data.bytes)
+                Ok(Some(data.bytes))
             }
+            Err(CollectionIssue::Missing) => Ok(None),
             Err(issue) => {
                 gap(&mut self.gaps, area, source, issue);
                 Err(issue)

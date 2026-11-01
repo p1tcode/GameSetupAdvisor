@@ -149,6 +149,8 @@ def main():
         assert {b['area'] for b in report['binaries']} == {'game', 'prefix', 'runner'}
         assert all(b['result']['issue'] is None for b in report['binaries'])
         assert report['game_declarations']['unreal.default.FrameRateLimit']['value'] == 60
+        assert not any(g['source'].startswith('unreal.') and g['issue'] == 'missing' for g in report['coverage'])
+        assert any(g['source'] == 'delayed_imports_and_dynamic_loading' for g in report['coverage'])
         assert report['facts']['features']['graphics_api']['value'] is None
         assert report['facts']['features']['observed_low_latency']['value'] is None
         assert all(s['recommendation'] == 'insufficient_basis' for s in report['settings'])
@@ -279,6 +281,9 @@ def main():
             assert not native['facts']['environment']
             assert not native['binaries'] and not native['settings'] and not native['nvapi']['features']
             assert any(g['source'] == 'native_elf_and_script_inspection' for g in native['coverage'])
+            assert not any(g['source'] == 'delayed_imports_and_dynamic_loading' for g in native['coverage'])
+            assert not any(g['source'].startswith('unreal.') and g['issue'] == 'missing' for g in native['coverage'])
+            assert native['game_declarations']['unreal.default.FrameRateLimit']['value'] == 60
             assert not any(g['area'] in ('prefix', 'runner') for g in native['coverage'])
             try:
                 events = os.read(watch, 4096)
@@ -290,9 +295,11 @@ def main():
         assert fingerprint(sandbox) == before_native
         readable = run('analyze', key)
         assert readable.returncode == 3 and not readable.stderr
-        assert 'Steam Linux Runtime 3.0 (sniper)' in readable.stdout
+        assert readable.stdout.count('Steam Linux Runtime 3.0 (sniper)') == 1
+        assert 'Runner selection:' not in readable.stdout
+        assert 'C007:' in readable.stdout  # Collected Unreal declarations retain their source.
         assert 'ELF executables and launch scripts are not inspected' in readable.stdout
-        assert all(word not in readable.stdout for word in ('Runner metadata:', 'winevulkan', 'VK_KHR_opacity_micromap'))
+        assert all(word not in readable.stdout for word in ('Runner metadata:', 'winevulkan', 'VK_KHR_opacity_micromap', 'delayed_imports_and_dynamic_loading'))
         protected_before = outside_history()
         native_snapshot = decode(run('snapshot', 'save', key, '--json'), 3)
         derived = decode(run('snapshot', 'reassess', native_snapshot['id'], '--json'), 3)

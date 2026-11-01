@@ -122,6 +122,8 @@ pub(crate) fn collect<H: Host>(c: &mut Collector<'_, H>, game: &Game, config: &m
     }
     // A narrow Unreal config subset. These are declarations, never a claim about
     // which profile or hierarchy the game loads; custom classes stay unknown.
+    // These locations are optional probes, not an established engine identity or
+    // required configuration. Only absence is quiet; read/parse failures stay gaps.
     for (label, relative) in [
         ("unreal.default", "Config/DefaultGameUserSettings.ini"),
         (
@@ -140,7 +142,9 @@ pub(crate) fn collect<H: Host>(c: &mut Collector<'_, H>, game: &Game, config: &m
         if config.native_scope() && label.starts_with("unreal.saved_windows") {
             continue;
         }
-        if let Ok(bytes) = c.bytes(&game.installation.join(relative), Area::Game, label) {
+        if let Ok(Some(bytes)) =
+            c.optional_bytes(&game.installation.join(relative), Area::Game, label)
+        {
             match ini(&bytes) {
                 Ok(values) => {
                     for ((section, key), value) in values {

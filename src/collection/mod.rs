@@ -172,12 +172,15 @@ fn analyze_guarded(
         "runtime_use",
         CollectionIssue::RuntimeUnknown,
     );
-    gap(
-        &mut c.gaps,
-        Area::Game,
-        "delayed_imports_and_dynamic_loading",
-        CollectionIssue::NotCollected,
-    );
+    let native = config.native_scope();
+    if !native {
+        gap(
+            &mut c.gaps,
+            Area::Game,
+            "delayed_imports_and_dynamic_loading",
+            CollectionIssue::NotCollected,
+        );
+    }
     gap(
         &mut c.gaps,
         Area::Launcher,
@@ -200,7 +203,6 @@ fn analyze_guarded(
             CollectionIssue::NotCollected,
         );
     }
-    let native = config.native_scope();
     let mut assessed = crate::rules::assess(&Registration {
         id: GameId::try_from(game.key.clone())?,
         profile_id: GameId::try_from("automatic".to_owned())?,

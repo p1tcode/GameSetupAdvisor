@@ -148,7 +148,7 @@ pub fn text(report: &AutomaticReport) -> String {
         if let Some(runtime) = &execution.steam_runtime {
             let _ = writeln!(
                 out,
-                "Steam Linux Runtime: {} | {} | source: {} | installation: {}",
+                "Runtime: {} | {} | source: {} | installation: {}",
                 runtime.runtime.name(),
                 if execution.compatibility == CompatibilityKind::SteamLinuxRuntime {
                     "selected tool"
@@ -170,19 +170,29 @@ pub fn text(report: &AutomaticReport) -> String {
         out.push_str("Launcher-selected platform: not recorded in this capture\n");
     }
     if let Some(selection) = &report.runner_selection {
-        let _ = writeln!(
-            out,
-            "Runner selection: {} | source: {} | installation: {}",
-            selection.name,
-            selection.source,
-            if selection.name == "Native (no compatibility tool)" {
-                "not applicable"
-            } else if selection.installation_found {
-                "found"
-            } else {
-                "unresolved"
-            }
-        );
+        let already_shown = report.execution.as_ref().is_some_and(|execution| {
+            execution.compatibility == CompatibilityKind::SteamLinuxRuntime
+                && execution.steam_runtime.as_ref().is_some_and(|runtime| {
+                    selection.name == runtime.runtime.name()
+                        && selection.source == runtime.source
+                        && selection.installation_found == runtime.installation_found
+                })
+        });
+        if !already_shown {
+            let _ = writeln!(
+                out,
+                "Runner selection: {} | source: {} | installation: {}",
+                selection.name,
+                selection.source,
+                if selection.name == "Native (no compatibility tool)" {
+                    "not applicable"
+                } else if selection.installation_found {
+                    "found"
+                } else {
+                    "unresolved"
+                }
+            );
+        }
     } else {
         out.push_str("Runner selection: unknown\n");
     }
@@ -379,12 +389,21 @@ pub fn text(report: &AutomaticReport) -> String {
     }
     coverage(&mut out, &report.coverage);
     out.push_str("\nSources:\n");
+    let unreal_probed = report
+        .observations
+        .iter()
+        .any(|o| o.source.starts_with("unreal."))
+        || report
+            .coverage
+            .iter()
+            .any(|g| g.source.starts_with("unreal."));
     for source in report.sources.iter().filter(|s| {
-        !native
-            || matches!(
-                s.id.as_str(),
-                "C001" | "C006" | "C007" | "C008" | "C009" | "C010" | "C011"
-            )
+        (s.id != "C007" || unreal_probed)
+            && (!native
+                || matches!(
+                    s.id.as_str(),
+                    "C001" | "C006" | "C007" | "C008" | "C009" | "C010" | "C011"
+                ))
     }) {
         let _ = writeln!(out, "  {}: {} @ {}", source.id, source.url, source.revision);
     }

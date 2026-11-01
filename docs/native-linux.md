@@ -69,6 +69,15 @@ the PE/NVAPI workflow, even if it declares the same Linux runtime as a native ga
 Full catalog references remain in JSON for knowledge provenance; native text
 shows the relevant collection references rather than the Windows advice catalog.
 
+Text shows a directly selected Steam runtime once, without repeating an identical
+runner-selection entry; a Windows runner and its runtime dependency remain separate.
+New native captures omit the PE-specific delayed-import coverage entry; the broader
+native ELF/script inspection and runtime-use gaps still apply. Optional Unreal
+configuration probes do not imply engine identity, so absent locations are quiet.
+Actual read/parse failures remain visible. The Unreal source is shown in text only
+when an observation or coverage gap references that format; JSON retains the full
+source catalog. Existing snapshots retain their original captured coverage.
+
 ## Steam launch options
 
 Literal options without `%command%` are appended game arguments. Even strings
@@ -119,3 +128,8 @@ Research references: C001, C009–C011 in [the source register](sources.md).
 - Both pre-extension snapshots load and reassess without adding invented platform
   metadata. Their bytes/modes/timestamps and all three personal registration files
   are preserved. Real launcher startup-chain verification remains outstanding.
+- A subsequent report-cleanup pass passed the code-validation gate with **112
+  Rust/schema tests**, including optional-config error retention and native/Windows
+  coverage checks. Both local reports were rerun with completed guards and exit 3:
+  CS2 shows Sniper once without irrelevant Unreal/PE entries; Space Marine 2 keeps
+  its separate runner/runtime dependency and **26/27** usable binary results.

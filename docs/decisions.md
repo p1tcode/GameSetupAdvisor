@@ -295,3 +295,17 @@ before the plan's real-recommendation milestone.
   and records Steam Runtime 4 as its Windows runner's dependency. Two earlier
   snapshots and three registrations retain bytes/modes/timestamps. See
   [native verification](native-linux.md#verification-2026-11-01).
+
+## 2026-11-01 — Report scope cleanup after local review
+
+- Treat Unreal configuration locations as optional probes, without inferring
+  engine identity or required files. Quiet absence does not hide actual read or
+  parse failures; overall game-settings applicability remains unknown.
+- Show a directly selected Steam runtime once, retaining separate runner and
+  runtime-dependency declarations for Windows compatibility. New native captures
+  omit the PE delayed-import gap. Text includes the Unreal source only when
+  referenced by collected observations or gaps; stored source catalogs remain intact.
+- The code-validation gate passed with **112 Rust/schema tests**, strict Clippy,
+  formatting, rustdoc and guarded CLI/lifecycle checks. Rebuilt local CS2 and Space
+  Marine 2 reports passed the output checks with completed guards and partial
+  coverage (exit 3); Space Marine 2 retains 26 usable binaries from 27 attempts.

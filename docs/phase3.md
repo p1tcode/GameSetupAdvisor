@@ -163,6 +163,10 @@ chain projects its allowlisted exports into configured launch facts:
   integral `FrameRateLimit` (0–1000) are retained. The exact source is labelled;
   default/saved declarations are not asserted to be the active profile. Custom
   classes, configuration hierarchy, packed files and prefix AppData are unknown.
+  These are optional discovery locations, not engine identification: absent files
+  do not create individual coverage gaps. Unreadable, unsafe, oversized, changed,
+  cancelled or malformed reads still produce gaps. General game-settings coverage
+  stays unknown even when no applicable configuration is found.
 
 Graphics API, frame generation, Gamescope parameters and actual tool effectiveness
 are not reliably established by this scope and stay unknown.
