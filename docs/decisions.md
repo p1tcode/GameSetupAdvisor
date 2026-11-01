@@ -309,3 +309,19 @@ before the plan's real-recommendation milestone.
   formatting, rustdoc and guarded CLI/lifecycle checks. Rebuilt local CS2 and Space
   Marine 2 reports passed the output checks with completed guards and partial
   coverage (exit 3); Space Marine 2 retains 26 usable binaries from 27 attempts.
+
+## 2026-11-01 — Phase 4 same-setting rule resolution
+
+- Multiple rules may address a setting while retaining unique IDs and complete
+  source/review provenance. Their strongest-to-weakest presentation order uses
+  the weakest required source, with equal-strength ties and stable rule-ID ordering.
+- Compare concrete proposed values rather than recommendation labels. Reviewed
+  disagreement or unresolved applicable evidence withholds final advice; strength
+  does not pick a winner. Draft and known-inapplicable rules do not provide advice
+  or veto an applicable reviewed rule. Production rules remain draft.
+- Keep original rule assessments/reasons, plus explicit withheld candidates and
+  related rule IDs. Optional policy-versioned resolution metadata preserves older
+  snapshots' canonical IDs; reassessment uses captured facts and current policy.
+- Full validation passed with **120 Rust/schema tests**. Local CS2/Space Marine 2
+  assessments completed under their guards; legacy snapshot reassessment and
+  personal-registration preservation passed. See [policy and verification](rule-resolution.md).

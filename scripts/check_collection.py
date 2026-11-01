@@ -154,6 +154,7 @@ def main():
         assert report['facts']['features']['graphics_api']['value'] is None
         assert report['facts']['features']['observed_low_latency']['value'] is None
         assert all(s['recommendation'] == 'insufficient_basis' for s in report['settings'])
+        assert all(s['resolution']['outcome'] == 'not_actionable' and s['resolution']['evidence_rank'] is None for s in report['settings'])
         readable = run('analyze', key)
         assert readable.returncode == 3 and not readable.stderr
         assert 'Runner selection:' in readable.stdout and 'Static binaries: 15 usable / 15 attempted' in readable.stdout

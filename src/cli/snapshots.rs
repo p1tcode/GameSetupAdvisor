@@ -186,6 +186,7 @@ pub(super) fn execute(args: &ArgMatches) -> Result<i32, (i32, &'static str)> {
                         word(&setting.review_status),
                         setting.sources.join(", ")
                     );
+                    gamesetupadvisor::reports::resolution_text(&mut text, setting, "    ");
                 }
                 if report
                     .execution

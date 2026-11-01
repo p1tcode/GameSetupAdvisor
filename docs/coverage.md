@@ -13,7 +13,7 @@ names, account IDs or command lines are reproduced here.
 | Core | Typed facts, conservative version comparison, bounded launch parsing, deterministic rule evaluation and redaction |
 | Quality | Formatting, Clippy, rule/parser/CLI tests, JSON Schema validation, text/JSON goldens, unprivileged smoke check, cargo-deny and CI |
 | Launcher adapters | Native/Flatpak identity discovery; Steam and Faugus supported configuration subsets; limited Lutris YAML and Heroic Legendary reading; per-instance policies |
-| Rule engine / game analysis | Three source-pinned draft settings; hypothetical reviewed rules tested; real recommendations pending human review |
+| Rule engine / game analysis | Three source-pinned draft settings; deterministic same-setting evidence ranking and conflict/uncertainty withholding; hypothetical reviewed rules tested; real recommendations pending human review; see [resolution policy](rule-resolution.md) |
 | PE parser / process guard | Explicit level-2 PE32/PE32+ inspection through a bounded demand-read cache, streaming hashes, 1 GiB file ceiling, normal imports/exports, fixed numeric versions; `/proc` guard and bounded worker; synthetic native/Wine-style targets verified |
 | Reports / snapshots | Immutable automatic v2 captures, separate user-experience marks, same-instance/game/profile comparison, offline reassessment and explicit old-schema rejection; see [history](history.md) |
 | Automatic system collection | PCI GPU vendor/device/driver, module-version file when present, numeric kernel release, session type and declared Vulkan manifest API versions; runtime capabilities unknown |
@@ -105,3 +105,9 @@ Local CS2 resolves its native-Linux/Sniper declaration; its opaque wrapper and
 unimplemented ELF/script inspection remain explicit. Space Marine 2 retains
 **26/27** binary results with a separate Steam Runtime 4 dependency. Existing
 history and registrations are preserved; see [native verification](native-linux.md#verification-2026-11-01).
+
+Same-setting rule resolution passes **120 Rust/schema tests** and full validation.
+Hypothetical reviewed conflicts withhold advice irrespective of evidence rank;
+production drafts remain non-actionable. Local native/Windows reports and both
+pre-extension snapshots were checked, preserving all three registrations. See
+[rule-resolution verification](rule-resolution.md#verification-2026-11-01).

@@ -290,12 +290,46 @@ fn earlier_v2_captures_without_platform_metadata_keep_their_hash_and_unknown_sco
     let legacy = snapshot(report());
     let bytes = canonical(&legacy).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("\"execution\""));
+    assert!(!String::from_utf8_lossy(&bytes).contains("\"resolution\""));
     let loaded: Snapshot = serde_json::from_slice(&bytes).unwrap();
     loaded.validate().unwrap();
     assert_eq!(canonical(&loaded).unwrap(), bytes);
     assert!(loaded.capture.report.execution.is_none());
     assert_eq!(reassess(&loaded).unwrap().settings.len(), 3);
     assert!(!reassess(&loaded).unwrap().nvapi.features.is_empty());
+}
+
+#[test]
+fn rule_resolution_reassesses_legacy_evidence_without_rewriting_or_changing_setup() {
+    let legacy = snapshot(report());
+    let bytes = canonical(&legacy).unwrap();
+    let derived = reassess(&legacy).unwrap();
+    assert!(derived.settings.iter().all(|s| {
+        s.resolution.as_ref().is_some_and(|r| {
+            r.outcome == ResolutionOutcome::NotActionable && r.policy_version == SchemaVersion::V1
+        })
+    }));
+    let mut current = legacy.capture.report.clone();
+    current.settings = derived.settings;
+    let current = snapshot(current);
+    let comparison = compare(&legacy, &current).unwrap();
+    assert!(
+        !comparison.setup_changed && !comparison.knowledge_changed && !comparison.coverage_changed
+    );
+    assert!(!comparison.changes.is_empty());
+    assert!(
+        comparison
+            .changes
+            .iter()
+            .all(|change| change.area == ChangeArea::Assessment)
+    );
+    assert_eq!(canonical(&legacy).unwrap(), bytes);
+    let roundtrip: Snapshot = serde_json::from_slice(&canonical(&current).unwrap()).unwrap();
+    assert_eq!(canonical(&roundtrip).unwrap(), canonical(&current).unwrap());
+    jsonschema::validator_for(&serde_json::to_value(schema()).unwrap())
+        .unwrap()
+        .validate(&serde_json::to_value(&current).unwrap())
+        .unwrap();
 }
 
 #[test]

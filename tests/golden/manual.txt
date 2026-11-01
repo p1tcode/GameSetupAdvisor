@@ -21,6 +21,8 @@ proton.use_wined3d [draft]
   Prerequisites: pinned_runner, graphics_api
   Reason: Draft rule: human source/applicability review is pending.
   Recommendation: Insufficient basis for a change.
+  Resolution: not actionable | source strength: a | evidence rank: unranked
+    Draft or out-of-scope rules do not supply advice; source strength is not rule approval.
   Sources: S001 | rule version: 1
 
 proton.vkd3d_low_latency [draft]
@@ -32,6 +34,8 @@ proton.vkd3d_low_latency [draft]
   Prerequisites: pinned_runner, pinned_component, graphics_api, component_presence, game_integration, frame_generation_variant, gpu_vendor
   Reason: Draft rule: human source/applicability review is pending.
   Recommendation: Insufficient basis for a change.
+  Resolution: not actionable | source strength: a | evidence rank: unranked
+    Draft or out-of-scope rules do not supply advice; source strength is not rule approval.
   Sources: S002, S003 | rule version: 1
 
 vkd3d.low_latency_offset [draft]
@@ -43,6 +47,8 @@ vkd3d.low_latency_offset [draft]
   Prerequisites: pinned_runner, pinned_component, graphics_api, component_presence, game_integration, frame_generation_variant, gpu_vendor
   Reason: Draft rule: human source/applicability review is pending.
   Recommendation: Insufficient basis for a change.
+  Resolution: not actionable | source strength: a | evidence rank: unranked
+    Draft or out-of-scope rules do not supply advice; source strength is not rule approval.
   Sources: S002, S003 | rule version: 1
 
 Sources (human review status is shown per rule):

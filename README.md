@@ -3,7 +3,7 @@
 Read-only, per-game setup advice for Linux®: compare a game's launcher, runner,
 components and settings with sourced rules, then recommend manual changes.
 
-**Development status:** Automatic discovery/guarded collection, Phase 4 history,
+**Development status:** Automatic discovery/guarded collection, Phase 4 history and rule resolution,
 and Steam native-Linux/runtime-aware reporting.
 Select a discovered game to collect supported launcher settings, system details
 and static game/prefix/runner evidence in one assessment.
@@ -98,6 +98,11 @@ as literal game arguments. Environment assignments and recognized wrappers are
 interpreted only in a `%command%` template; shell evaluation is never performed.
 
 ## Save and compare assessments
+
+Settings include a [recommendation-resolution result](docs/rule-resolution.md):
+source strength and evidence rank are explicit, and conflicting or unresolved
+reviewed rules withhold advice. A stronger source never silently overrides a
+contradictory recommendation. The current production rules remain draft.
 
 From the project directory, use `GAME` from `discover`. Replace `BEFORE` and
 `AFTER` with full snapshot IDs from `snapshot list`. `save` collects under the

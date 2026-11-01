@@ -67,12 +67,11 @@ pub fn reassess(snapshot: &Snapshot) -> Result<Reassessment, &'static str> {
     let report = &snapshot.capture.report;
     let catalog = Catalog::builtin()?;
     let native = report.native_scope();
-    let settings = catalog
-        .rules
-        .iter()
-        .filter(|_| !native)
-        .map(|rule| crate::rules::assess_rule(&report.facts, &catalog, rule))
-        .collect();
+    let settings = if native {
+        Vec::new()
+    } else {
+        crate::rules::assess_settings(&report.facts, &catalog)
+    };
     let (nvapi, nvapi_sources) = collection::nvapi::assess_scoped(
         &report.binaries,
         report.nvapi.declarations.clone(),

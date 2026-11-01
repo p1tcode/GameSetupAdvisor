@@ -114,6 +114,12 @@ vocabulary!(Recommendation {
     KeepDefault,
     ReviewManualDisable
 });
+vocabulary!(ResolutionOutcome {
+    NotActionable,
+    Supported,
+    Conflict,
+    Unresolved
+});
 vocabulary!(RunningPolicy { Block });
 vocabulary!(AnalysisLevel { StoredFacts });
 vocabulary!(CoverageState {
@@ -358,6 +364,23 @@ pub struct SettingReport {
     pub reasons: Vec<Reason>,
     pub recommendation: Recommendation,
     pub sources: Vec<String>,
+    /// Absent in earlier reports; ranking never authorizes choosing a conflicting rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<RuleResolution>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RuleResolution {
+    pub policy_version: SchemaVersion,
+    /// The rule's proposal before same-setting conflict resolution, not final advice.
+    pub candidate: Recommendation,
+    pub outcome: ResolutionOutcome,
+    /// Weakest referenced source; a source rating does not constitute human rule review.
+    pub evidence_strength: Option<EvidenceStrength>,
+    /// Dense rank among actionable candidates for this setting; equal strength ties.
+    pub evidence_rank: Option<u32>,
+    pub related_rules: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]

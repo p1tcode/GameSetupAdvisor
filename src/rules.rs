@@ -5,6 +5,8 @@ use crate::{
     model::*,
 };
 
+mod resolution;
+
 pub fn assess(registration: &Registration) -> Result<Report, &'static str> {
     let catalog = Catalog::builtin()?;
     Ok(evaluate(registration, &catalog))
@@ -12,13 +14,17 @@ pub fn assess(registration: &Registration) -> Result<Report, &'static str> {
 
 fn evaluate(registration: &Registration, catalog: &Catalog) -> Report {
     let profile = &registration.profile;
-    let settings: Vec<_> = catalog
-        .rules
-        .iter()
-        .map(|rule| assess_rule(profile, catalog, rule))
-        .collect();
+    let settings = assess_settings(profile, catalog);
     let partial = !profile.diagnostics.is_empty()
-        || settings.iter().any(|s| s.assessment == Assessment::Unclear);
+        || settings.iter().any(|s| {
+            s.assessment == Assessment::Unclear
+                || s.resolution.as_ref().is_some_and(|r| {
+                    matches!(
+                        r.outcome,
+                        ResolutionOutcome::Conflict | ResolutionOutcome::Unresolved
+                    )
+                })
+        });
     Report {
         schema_version: SchemaVersion::V1,
         tool: Tool::Gamesetupadvisor,
@@ -59,6 +65,16 @@ fn evaluate(registration: &Registration, catalog: &Catalog) -> Report {
         settings,
         sources: catalog.sources.clone(),
     }
+}
+
+pub(crate) fn assess_settings(profile: &LaunchProfile, catalog: &Catalog) -> Vec<SettingReport> {
+    let mut settings: Vec<_> = catalog
+        .rules
+        .iter()
+        .map(|rule| assess_rule(profile, catalog, rule))
+        .collect();
+    resolution::resolve(&mut settings, &catalog.sources);
+    settings
 }
 
 fn configured(profile: &LaunchProfile, setting: SettingId, reviewed: bool) -> Fact<SettingValue> {
@@ -132,6 +148,7 @@ pub(crate) fn assess_rule(
         reasons: Vec::new(),
         recommendation: Recommendation::InsufficientBasis,
         sources: rule.sources.clone(),
+        resolution: None,
     };
     let reason = if !reviewed {
         Some(Reason::RuleUnreviewed)

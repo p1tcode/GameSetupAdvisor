@@ -135,7 +135,15 @@
       "recommendation": "insufficient_basis",
       "sources": [
         "S001"
-      ]
+      ],
+      "resolution": {
+        "policy_version": "v1",
+        "candidate": "insufficient_basis",
+        "outcome": "not_actionable",
+        "evidence_strength": "a",
+        "evidence_rank": null,
+        "related_rules": []
+      }
     },
     {
       "setting": "proton_vkd3d_low_latency",
@@ -170,7 +178,15 @@
       "sources": [
         "S002",
         "S003"
-      ]
+      ],
+      "resolution": {
+        "policy_version": "v1",
+        "candidate": "insufficient_basis",
+        "outcome": "not_actionable",
+        "evidence_strength": "a",
+        "evidence_rank": null,
+        "related_rules": []
+      }
     },
     {
       "setting": "vkd3d_low_latency_offset",
@@ -208,7 +224,15 @@
       "sources": [
         "S002",
         "S003"
-      ]
+      ],
+      "resolution": {
+        "policy_version": "v1",
+        "candidate": "insufficient_basis",
+        "outcome": "not_actionable",
+        "evidence_strength": "a",
+        "evidence_rank": null,
+        "related_rules": []
+      }
     }
   ],
   "sources": [

@@ -544,6 +544,15 @@
         "gpu_vendor"
       ]
     },
+    "ResolutionOutcome": {
+      "type": "string",
+      "enum": [
+        "not_actionable",
+        "supported",
+        "conflict",
+        "unresolved"
+      ]
+    },
     "Review": {
       "type": "object",
       "properties": {
@@ -584,6 +593,54 @@
     "Revision": {
       "type": "string",
       "pattern": "^[0-9a-f]{40}$"
+    },
+    "RuleResolution": {
+      "type": "object",
+      "properties": {
+        "candidate": {
+          "description": "The rule's proposal before same-setting conflict resolution, not final advice.",
+          "$ref": "#/$defs/Recommendation"
+        },
+        "evidence_rank": {
+          "description": "Dense rank among actionable candidates for this setting; equal strength ties.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "evidence_strength": {
+          "description": "Weakest referenced source; a source rating does not constitute human rule review.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceStrength"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/ResolutionOutcome"
+        },
+        "policy_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "related_rules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_version",
+        "candidate",
+        "outcome",
+        "related_rules"
+      ]
     },
     "RuntimeSelection": {
       "type": "object",
@@ -656,6 +713,17 @@
         },
         "recommendation": {
           "$ref": "#/$defs/Recommendation"
+        },
+        "resolution": {
+          "description": "Absent in earlier reports; ranking never authorizes choosing a conflicting rule.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuleResolution"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "review": {
           "anyOf": [

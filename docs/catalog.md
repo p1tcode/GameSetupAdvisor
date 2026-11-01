@@ -5,6 +5,10 @@ remain **draft** until their evidence and applicability receive the human review
 required by PLAN.md §6. Metadata is in `data/settings/catalog.toml`; production
 reports withhold recommendations and reviewed defaults. See `phase1.md` for coverage.
 
+The Phase 4 [resolution policy](rule-resolution.md) ranks same-setting candidates
+by source strength, preserves disagreements and withholds conflicting or unresolved
+advice. The production human-review gate remains in force.
+
 ## Phase 1 starting scope
 
 | Stable setting ID | Input / component | Intended assessment | Required evidence |

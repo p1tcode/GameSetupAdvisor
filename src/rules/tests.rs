@@ -1,6 +1,9 @@
 use super::*;
 use crate::{launch, versions::Revision};
 
+#[path = "resolution_tests.rs"]
+mod resolution;
+
 // Hypothetical review records exist only in tests. They do not approve actual source claims.
 fn hypothetical_catalog() -> Catalog {
     let mut catalog = Catalog::builtin().unwrap();
@@ -97,6 +100,13 @@ fn production_drafts_never_recommend_even_with_complete_inputs() {
         assert_eq!(result.documented_default, None);
     }
     assert_eq!(profile.features.observed_low_latency.value, None);
+    for result in assess_settings(&profile, &catalog) {
+        assert_eq!(result.recommendation, Recommendation::InsufficientBasis);
+        let resolution = result.resolution.unwrap();
+        assert_eq!(resolution.outcome, ResolutionOutcome::NotActionable);
+        assert_eq!(resolution.candidate, Recommendation::InsufficientBasis);
+        assert_eq!(resolution.evidence_rank, None);
+    }
 }
 
 #[test]

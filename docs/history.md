@@ -70,6 +70,11 @@ no platform is inferred for them retrospectively. New native captures retain the
 declaration-based assessment scope during offline reassessment. See
 [native platform and runtime coverage](native-linux.md).
 
+Optional per-setting `resolution` metadata records current same-setting evidence
+ranking and conflict handling. Older captures omit it and retain their content IDs.
+Offline reassessment derives it from captured facts; comparison classifies it as
+an assessment change. See [rule resolution](rule-resolution.md).
+
 ## Meaningful comparison
 
 Comparison groups differences in configuration/provenance, component inventory,

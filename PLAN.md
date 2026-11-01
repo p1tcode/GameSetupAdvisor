@@ -2,7 +2,7 @@
 
 Date: 2026-11-01
 
-Status: Phases 0–3 and the Phase 4 history slice are implemented within documented coverage as of 2026-11-01: Rust foundation, manual assessments, guarded PE inspection, automatic discovery/collection, release-aware DXVK-NVAPI evidence, immutable snapshots, comparisons, user marks and offline reassessment. Phase 3 uses the limited-reading cut line for Lutris/Heroic and reports unsupported launcher chains, unknown component identity and missing facts explicitly. Production rules remain draft pending human review; adaptation identification, multi-rule conflict ranking and real launcher-chain verification remain open. See [the decision log](docs/decisions.md), [Phase 3 verification](docs/phase3.md), [history contracts and verification](docs/history.md) and [current coverage](docs/coverage.md). `[CHANGED]` Revised 2026-10-31 after a critical review (see "Improvements and changes"). `[CHANGED r2]` Revised again on 2026-10-31 to record Per's decisions (level-1 blocking, privileges, language, license and project name). `[CLARIFIED r2]` The project, formerly called "Linux Game Support" (working title and folder name), is now named GameSetupAdvisor (§13). Earlier inventory statements below describe the review-time state; `docs/coverage.md` records the latest verified state.
+Status: Phases 0–3 and the Phase 4 history/conflict-resolution slices are implemented within documented coverage as of 2026-11-01: Rust foundation, manual assessments, guarded PE inspection, automatic discovery/collection, release-aware DXVK-NVAPI evidence, immutable snapshots, comparisons, user marks, offline reassessment and same-setting evidence ranking with conflict withholding. Phase 3 uses the limited-reading cut line for Lutris/Heroic and reports unsupported launcher chains, unknown component identity and missing facts explicitly. Production rules remain draft pending human review; adaptation identification and real launcher-chain verification remain open. See [the decision log](docs/decisions.md), [Phase 3 verification](docs/phase3.md), [history contracts and verification](docs/history.md), [rule resolution](docs/rule-resolution.md) and [current coverage](docs/coverage.md). `[CHANGED]` Revised 2026-10-31 after a critical review (see "Improvements and changes"). `[CHANGED r2]` Revised again on 2026-10-31 to record Per's decisions (level-1 blocking, privileges, language, license and project name). `[CLARIFIED r2]` The project, formerly called "Linux Game Support" (working title and folder name), is now named GameSetupAdvisor (§13). Earlier inventory statements below describe the review-time state; `docs/coverage.md` records the latest verified state.
 
 Latest follow-up (2026-11-01): Steam native-Linux/runtime-aware reporting distinguishes
 selected platform, compatibility tool and runtime dependency; fixes case-normalized
@@ -473,8 +473,10 @@ History slice implemented: explicit guarded snapshot capture, immutable redacted
 content-addressed storage, separate user experience marks, provenance-aware
 comparison and offline reassessment with current catalogs. Snapshot v1 embeds
 automatic v2; unsupported earlier formats are rejected clearly. See
-[history contracts](docs/history.md). Production recommendation review,
-adaptation identification and conflict ranking remain open.
+[history contracts](docs/history.md). Production recommendation review
+and adaptation identification remain open. Same-setting conflict resolution and
+evidence ranking are implemented with explicit withheld candidates, deterministic
+ordering and backward-compatible snapshot metadata; see [rule resolution](docs/rule-resolution.md).
 
 - Connect feature profile, catalog, system requirements and configuration to combination rules.
 - Include identifiable automatic game adaptations. `[CHANGED]` Limited as described in §6: identify, do not interpret scripts.

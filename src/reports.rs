@@ -83,7 +83,7 @@ pub fn text(report: &Report) -> String {
             setting.rule_id,
             code(&setting.review_status)
         );
-        if let Some(rule) = catalog.rules.iter().find(|r| r.setting == setting.setting) {
+        if let Some(rule) = catalog.rules.iter().find(|r| r.id == setting.rule_id) {
             let _ = writeln!(out, "  {}", rule.description);
         }
         let _ = writeln!(
@@ -135,6 +135,7 @@ pub fn text(report: &Report) -> String {
             }
         };
         let _ = writeln!(out, "  Recommendation: {recommendation}");
+        resolution_text(&mut out, setting, "  ");
         let _ = writeln!(
             out,
             "  Sources: {} | rule version: {}\n",
@@ -182,6 +183,62 @@ pub(crate) fn value(value: &Option<SettingValue>) -> String {
         Some(SettingValue::Boolean(v)) => if *v { "1" } else { "0" }.to_owned(),
         Some(SettingValue::Integer(v)) => v.to_string(),
         _ => "unknown / unspecified".to_owned(),
+    }
+}
+
+/// Append captured resolution details without re-evaluating or collecting evidence.
+pub fn resolution_text(out: &mut String, setting: &SettingReport, indent: &str) {
+    let Some(resolution) = &setting.resolution else {
+        return;
+    };
+    let _ = writeln!(
+        out,
+        "{indent}Resolution: {} | source strength: {} | evidence rank: {}",
+        code(&resolution.outcome).replace('_', " "),
+        resolution
+            .evidence_strength
+            .as_ref()
+            .map(code)
+            .unwrap_or_else(|| "unknown".into()),
+        resolution
+            .evidence_rank
+            .map(|rank| rank.to_string())
+            .unwrap_or_else(|| "unranked".into())
+    );
+    match resolution.outcome {
+        ResolutionOutcome::Conflict | ResolutionOutcome::Unresolved => {
+            let proposed_value = match resolution.candidate {
+                Recommendation::KeepConfigured => value(&setting.configured.value),
+                Recommendation::KeepDefault => value(&setting.documented_default),
+                Recommendation::ReviewManualDisable => "0".into(),
+                Recommendation::InsufficientBasis => "unknown / unspecified".into(),
+            };
+            let _ = writeln!(
+                out,
+                "{indent}  Rule candidate (withheld): {} | proposed value: {proposed_value}",
+                code(&resolution.candidate).replace('_', " "),
+            );
+            let explanation = if resolution.outcome == ResolutionOutcome::Conflict {
+                "Reviewed rules propose different values. Evidence rank does not resolve the disagreement."
+            } else {
+                "A reviewed rule has an unresolved basis. Advice for this setting is withheld."
+            };
+            let _ = writeln!(out, "{indent}  {explanation}");
+        }
+        ResolutionOutcome::NotActionable => {
+            let _ = writeln!(
+                out,
+                "{indent}  Draft or out-of-scope rules do not supply advice; source strength is not rule approval."
+            );
+        }
+        ResolutionOutcome::Supported => {}
+    }
+    if !resolution.related_rules.is_empty() {
+        let _ = writeln!(
+            out,
+            "{indent}  Related rules: {}",
+            resolution.related_rules.join(", ")
+        );
     }
 }
 

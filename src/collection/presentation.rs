@@ -252,6 +252,7 @@ pub fn text(report: &AutomaticReport) -> String {
         for reason in &setting.reasons {
             let _ = writeln!(out, "    - {}", reason_text(*reason));
         }
+        crate::reports::resolution_text(&mut out, setting, "    ");
     }
     out.push_str("\nSetting provenance:\n");
     for (key, source) in &report.setting_sources {
