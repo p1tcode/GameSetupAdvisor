@@ -1,4 +1,4 @@
-# Deterministic, version-aware setup advisor
+# Deterministic, version-aware whole-setup advisor
 
 Date: 2026-11-01
 
@@ -13,6 +13,12 @@ capabilities collected for a selected game. Useful advice is the product accepta
 criterion. Discovering files, listing unknowns and passing software tests support
 that criterion but do not satisfy it.
 
+**Governing requirement:** assess as much of the selected game's impactful setup
+as possible, evaluate the relevant settings and their interactions, and weight
+the findings before choosing what to present. A short user-facing report must
+never imply a short list of settings checked. Examples, a particular subsystem
+and currently implemented collectors do not define the product's scope.
+
 The user confirmed:
 
 - The core must work completely without an LLM. Optional AI belongs to a later,
@@ -21,11 +27,15 @@ The user confirmed:
   was incorrectly recorded as a user requirement and is superseded.
 - Knowledge should cover the environment variables of installed Proton variants
   and versions, with an understanding of their applicability and recommendations.
-- The scope is the full Proton settings and VKD3D environment-variable surface
-  for those versions, including composite options such as `VKD3D_CONFIG` and
-  `STEAM_COMPAT_CONFIG`. Low latency is one category, not the delivery focus or
-  the acceptance gate. The earlier low-latency-first wording was the assistant's
-  narrowing of the user's requirement and is superseded.
+- Coverage spans game configuration, launchers/profiles/wrappers, Proton/Wine,
+  DXVK/VKD3D/NVAPI and other active graphics components, plus relevant hardware,
+  driver, system, session and display configuration. The full Proton settings and
+  VKD3D variable surfaces, including composite tokens, are parts of that scope.
+  They are not a new ceiling replacing the earlier latency-only ceiling.
+- Every supported potentially impactful setting must be assessed even if its
+  result will not be shown in the default report. Findings must be weighted by
+  relevance, impact, evidence and tradeoffs. Unsupported evaluation is explicitly
+  tracked rather than silently treated as checked, irrelevant or low impact.
 - General advice follows collected setup facts. Game-specific configuration
   readers and researched compatibility exceptions are useful supplements.
 - Maintaining an enormous hand-written per-game advice library is undesirable.
@@ -64,11 +74,12 @@ component capabilities and setting definitions. Game IDs belong in collectors,
 identity mapping and declarative compatibility supplements, not in general
 setting evaluators.
 
-The next implementation crosses collection identity, knowledge retrieval and
-assessment. Its coverage is organized around installed component versions and
-their complete setting surfaces, beginning with the normal `discover` →
-`analyze GAME` workflow. Selecting a few interesting tuning variables must not
-silently define which settings the application knows about.
+The next implementation crosses collection identity, knowledge retrieval,
+assessment, prioritization and presentation. Its coverage is organized around
+the selected game's whole setup and installed component versions, beginning
+with the normal `discover` → `analyze GAME` workflow. Selecting a few interesting
+tuning variables or limiting the visible findings must not define what gets
+evaluated.
 
 ## 4. Knowledge ownership and distribution
 
@@ -173,6 +184,9 @@ A setting definition includes:
 - Requirements involving execution platform, graphics API, hardware, component
   capabilities, game integration and interacting settings.
 - Decision semantics, tradeoffs and where a manual change belongs.
+- Impact dimensions and the evidence for their importance: compatibility,
+  stability, performance/frame pacing, latency, visual quality, resource use and
+  power, as relevant. Unknown impact is represented explicitly.
 
 Defaults and requirements are typed expressions over known facts; they are not
 inferred by feeding documentation prose to a general interpreter. Implement a
@@ -180,11 +194,11 @@ small closed vocabulary: equality, set membership, version-scope membership,
 presence, conjunction and explicit unknown results. Extend it when a sourced
 decision requires another operation. Catalog data never contains executable code.
 
-Game adapters project normalized facts such as configured low-latency mode,
-frame-generation variant, VSync and frame caps while preserving raw supported
-declarations and their provenance. They must not equate similarly named but
-different technologies: native Reflex, DXVK-NVAPI translation, an alternate VKD3D
-fork and an external Vulkan layer remain distinct capabilities.
+Adapters project normalized game, launcher/tool, renderer, driver, system and
+display facts while preserving supported declarations and their provenance.
+Examples include resolution/upscaling, feature selection, frame caps, allocation
+and cache controls, synchronization, DLL overrides, power policy and display
+mode. Similarly named but different technologies retain distinct capabilities.
 
 General checks evaluate the required facts only. An unknown graphics API can block
 an API-specific tuning decision while allowing a separately justified obsolete-
@@ -203,6 +217,42 @@ constraints can withhold that setting's advice; drafts and known-inapplicable
 rules do not veto valid advice. Normalize targets so aliases do not evade this
 policy. The richer advice module must not publish an action contradicted by the
 original settings engine.
+
+### Evaluation, weighting and presentation are separate stages
+
+1. **Coverage and collection:** discover the applicable definition sets and
+   supported configuration sources for this setup. Include unset options with
+   documented defaults and relevant system/component state. Track gaps in source,
+   collection, interpretation and evaluation separately.
+2. **Assessment:** evaluate every supported relevant setting and applicable
+   interaction before presentation filtering. Include known-good/no-change,
+   overridden and known-inapplicable results. An interaction can change a finding's
+   impact even when either setting alone appears harmless.
+3. **Weighting:** retain applicability, documented impact/significance, evidence
+   strength, interaction/conflict severity, user-goal tradeoffs and cost of the
+   proposed change as separate dimensions. Use them to produce a deterministic,
+   explainable priority. Distinguish corrective recommendations, conditional
+   tuning trials and informational cleanup. Do not manufacture percentage gains
+   or treat uncertain impact as zero.
+4. **Presentation:** select the most useful findings for the default summary.
+   Filtering, grouping and a display limit operate on the completed assessments,
+   never on the set of checks to run. Detailed output and snapshots retain the
+   normalized assessments, priority rationale and reasons for summary suppression,
+   subject to existing redaction requirements.
+
+The implementation plan must specify and test the priority policy. It must
+consider all impact dimensions rather than optimize only FPS or latency. Known
+blocking compatibility/stability problems receive appropriate prominence;
+goal-dependent tradeoffs remain explicit when no user preference is known.
+Priority never overrides the conflict/source/applicability gates above.
+
+Coverage distinguishes at least: discovered, collected or default-resolved,
+evaluated, known-inapplicable, missing evidence, unsupported assessment and
+resource-limited. "Hidden from the summary" is a presentation property of an
+evaluated result, not a coverage state. Unsupported/high-potential-impact areas
+remain visible in the coverage ledger and drive further knowledge/collector work.
+Finite resource limits must record unfinished work rather than claiming that
+the affected settings were checked.
 
 ## 7. Game-specific research and existing adaptations
 
@@ -280,22 +330,28 @@ action/definition changes rather than repurposing legacy meanings. Current draft
 previews remain draft during migration and are not blanket-approved by acceptance
 of this architecture.
 
-## 10. Broad setting coverage and delivery acceptance
+## 10. Whole-setup coverage and delivery acceptance
 
-The implementation plan must budget for the full Proton/VKD3D setting surface
-of the supported installed releases. It must not defer the remaining variables
-until a low-latency demo is complete. The same model also accommodates DXVK,
-DXVK-NVAPI and related settings discussed with the user.
+The implementation plan must start from a whole-setup coverage matrix and expose
+its gaps. It must include the full supported Proton/VKD3D surfaces and related
+DXVK/NVAPI, game, launcher/tool, driver, system and display settings. A few named
+examples or the settings selected for default display cannot become a scope
+boundary. Implementation order may prioritize impactful gaps, but the coverage
+ledger must retain the broader requirement.
 
 The coverage matrix spans, where implemented by the particular release:
 
 - Renderer, graphics API, device and feature-level selection.
+- Game graphics/quality, resolution, upscaling and feature combinations.
+- Launcher/profile inheritance, wrapper/tool participation and overrides.
 - Synchronization and scheduling controls.
 - Memory, allocation, upload-heap and queue behavior.
 - Shader/pipeline caching and compilation controls.
 - Presentation, frame limits, VSync and latency controls.
 - Compatibility overrides, DLL/component selection, NVAPI and feature toggles.
 - Wayland/HDR and other supported display integration settings.
+- Relevant driver, hardware-capability, CPU/power-policy and session/display
+  configuration affecting the selected game.
 - Logging, diagnostics and path controls, labelled by purpose rather than
   indiscriminately recommended as performance tweaks.
 
@@ -311,6 +367,8 @@ Delivery is accepted when:
    defaults/overrides, obsolete controls, invalid values, prerequisites and
    interactions. A different game with equivalent relevant facts receives the
    same general assessment without adding a game-specific evaluator.
+   Changing summary filters or its item limit must leave the assessed setting
+   and interaction set unchanged.
 4. Real reports provide useful, sourced decisions across multiple setting
    categories. Low-latency checks and configuration cleanup alone do not satisfy
    broad coverage; neither does an inventory whose entries all end in unknown.
@@ -319,6 +377,13 @@ Delivery is accepted when:
    CS2 and Space Marine 2 as validation cases, and synthetic independent game
    identities/runner versions demonstrate reuse and version boundaries. Those
    game names do not define the assessment engine's scope.
+6. Assessments carry explainable impact/priority dimensions and cover interactions
+   across layers. Tests verify that material compatibility/stability findings,
+   sourced tuning opportunities and low-impact informational findings are
+   prioritized appropriately without weakening evidence or conflict handling.
+7. The detailed assessment retains evaluated results omitted from the summary.
+   Coverage distinguishes hidden findings from missing, unsupported or unfinished
+   checks; a concise report cannot mask an unassessed part of the setup.
 
 A recommendation is not required for every diagnostic/internal/path variable.
 An explained default, justified no-change decision or inapplicability result can
@@ -334,8 +399,8 @@ corresponding measurement evidence.
 
 Implementation can proceed in batches across this coverage matrix, but progress
 must report category and setting coverage, including discovered, interpreted and
-actionable entries. A successful single-category demonstration is not completion
-of the application goal.
+evaluated entries, actionable findings and evaluation gaps. A successful
+single-category demonstration is not completion of the application goal.
 
 ## 11. Decisions left to the implementation plan
 
@@ -353,7 +418,8 @@ snapshot reassessment. They are not recorded as prior user decisions.
 
 Builder review identified real-versus-synthetic acceptance and the guard for
 all-installed inventory as material planning questions. The subsequent user
-correction established that acceptance must cover the broad Proton/VKD3D settings
-surface, rather than require a particular low-latency result. Section 10 now
-reflects that requirement. Section 5's selected-game guard boundary remains a
-proposed implementation choice preserving the existing collection policy.
+corrections established that acceptance must cover the whole impactful setup,
+evaluate and weight its settings/interactions, and apply presentation filtering
+only afterwards. Sections 1, 6 and 10 now make that governing requirement explicit.
+Section 5's selected-game guard boundary remains a proposed implementation choice
+preserving the existing collection policy.

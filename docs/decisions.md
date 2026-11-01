@@ -438,3 +438,21 @@ and useful-recommendation acceptance claims are no longer current.
 - Useful real decisions remain the acceptance goal. A handful of latency tips or
   cleanup rules does not satisfy the required breadth. Existing draft proposals
   remain unapproved; this correction changes the design scope, not their status.
+
+## 2026-11-01 — Assess broadly, weight findings, present selectively
+
+- The user reiterated that coverage should be as broad as possible: every
+  potentially impactful setting should be evaluated and weighted even if it is
+  not shown to the user. Proton/VKD3D and low latency are examples within the
+  whole-setup goal, not ceilings on that goal.
+- Record this as the governing requirement at the start of both PLAN.md and the
+  design. Cover game, launcher/tool, compatibility/runtime, graphics-component,
+  driver/system and display settings and interactions where relevant.
+- Separate assessment, impact/priority weighting and presentation. Summary
+  filtering must not skip checks; detailed results retain assessed findings and
+  reasons for their priority/suppression. Coverage records missing, unsupported
+  and unfinished evaluations explicitly rather than treating them as low impact.
+- Weight applicability, impact, evidence, interactions and goal-dependent
+  tradeoffs without inventing gains or overriding conflict/applicability gates.
+  These are design requirements; the current narrow implementation does not yet
+  satisfy them.

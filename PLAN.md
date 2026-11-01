@@ -2,6 +2,13 @@
 
 Date: 2026-11-01
 
+**Governing product requirement:** assess as much of the selected game's impactful
+setup as possible. Evaluate relevant settings and interactions across game,
+launcher/tools, Proton/Wine, graphics components, driver/system and display
+configuration; weight the findings and then choose what the user sees. A short
+report must not limit which settings are checked. Track unsupported or unassessed
+areas explicitly. Named examples and the current collectors are not scope limits.
+
 Status (2026-11-01): Phases 0–3 and the Phase 4 history/conflict-resolution slices
 are implemented within documented coverage. Delivery now prioritizes useful
 setup decisions. Four new advice candidates produce three proposals on the local
@@ -17,9 +24,10 @@ Lutris/Heroic reading and explicit coverage gaps. See [current coverage](docs/co
 
 Latest direction (2026-11-01): the core is deterministic and LLM-free. General
 checks derive advice from collected setup/component facts; game-specific research
-is supplemental. Scope covers the full Proton settings and VKD3D variable surface
-for supported installed versions, including composite option tokens. Coverage
-and useful decisions must span setting categories; low latency is one category.
+is supplemental. Scope covers the whole impactful setup, including the full
+Proton settings and VKD3D variable surfaces for supported installed versions.
+Evaluation coverage is independent of presentation filtering. Findings are
+weighted by applicability, impact, evidence, interactions and tradeoffs.
 Network access is permitted when declared to the user. The
 earlier no-network requirement was incorrectly attributed to the user. The
 [version-aware advisor design](docs/superpowers/specs/2026-11-01-deterministic-advisor-design.md)
@@ -106,9 +114,16 @@ Revision 1 – main findings:
 
 The program shall provide a launcher-independent overview of which game, Proton, DXVK, VKD3D and related settings are available and applicable for a specific game. It shall compare this with the configured setup, find possible misconfigurations and give reasoned recommendations.
 
+Assess all supported potentially impactful settings across the game's full setup,
+including relevant launcher/tool, driver, system and display configuration. The
+application shall evaluate them even when their results are omitted from the
+default report. Scope is determined by relevance to the game, not by a shortlist
+of visible tips. Explicit coverage gaps prevent unimplemented checks being
+mistaken for a clean bill of health.
+
 The chain that must work in the MVP:
 
-**Find game → identify game version and components → map available options and prerequisites → read the setup → assess combinations → recommend manual actions.**
+**Find game → identify versions/components → map relevant settings and prerequisites → read the setup → evaluate settings and interactions → weight findings → present useful manual advice.**
 
 The goal is to reduce trial and error. The Space Marine 2 incident motivates the product: an enabled VKD3D low-latency setting caused stuttering and poor performance with frame generation, and the user resolved the problem by disabling it. The exact historical variable and component version are unknown; the incident is therefore not a finished, verified causal rule. `[NEW]` The incident is used as a synthetic regression scenario (fixture) for combination rules, not as a rule in itself. If the problem can be reproduced, the game build, runner/component revision, relevant environment variables and log are recorded first; only then is a rule formulated.
 
@@ -140,7 +155,10 @@ A GUI, automatic application of settings, rollback of game configuration, automa
 
 ## 3. The report is the main product
 
-The report shall show relevant options even when the user has not already enabled them.
+The assessment shall include relevant options even when the user has not already
+enabled them. The default report prioritizes useful findings; detailed results
+retain the full normalized assessment and coverage. Summary filtering must never
+reduce the set of settings or interactions evaluated.
 
 | Field | Meaning |
 | --- | --- |
@@ -153,6 +171,14 @@ The report shall show relevant options even when the user has not already enable
 | Assessment | Suitable, documented problem, possible conflict, not relevant or unclear |
 | Recommendation | Keep default, recommended manual value or insufficient basis |
 | Evidence | Sources, rule version, component versions and uncertainty |
+| Impact and priority | Applicable impact dimensions, interactions, evidence, tradeoffs and explainable presentation priority |
+
+Weighting must account for compatibility, stability, performance/frame pacing,
+latency, visual quality, resource use and power where relevant. It must not turn
+unknown effects into zero impact or invented performance estimates. Preserve
+known-good/default and inapplicable assessments, and distinguish results hidden
+from the summary from checks that could not be performed. Priority does not
+override source/applicability review or conflict withholding.
 
 `[NEW]` Each report also has a summary with the analysis status (completed, partial, blocked, aborted or failed), data coverage (what was read, and what was unavailable or unsupported), tool version, schema version, rule version, knowledge version, which adapters and format versions were used `[NEW r2]` and the active policy values (for example the level-1 policy). "Not relevant" must be justified (for example that the game does not use D3D12). When several rules give conflicting recommendations, both are shown with their evidence strength; the tool does not silently choose between them, and gives no recommendation where the basis is insufficient.
 
