@@ -2,9 +2,14 @@
 
 Date: 2026-11-01
 
-Status: Phases 0–3 and the Phase 4 history/conflict-resolution slices are implemented within documented coverage as of 2026-11-01: Rust foundation, manual assessments, guarded PE inspection, automatic discovery/collection, release-aware DXVK-NVAPI evidence, immutable snapshots, comparisons, user marks, offline reassessment and same-setting evidence ranking with conflict withholding. Phase 3 uses the limited-reading cut line for Lutris/Heroic and reports unsupported launcher chains, unknown component identity and missing facts explicitly. Production rules remain draft pending human review; adaptation identification and real launcher-chain verification remain open. See [the decision log](docs/decisions.md), [Phase 3 verification](docs/phase3.md), [history contracts and verification](docs/history.md), [rule resolution](docs/rule-resolution.md) and [current coverage](docs/coverage.md). `[CHANGED]` Revised 2026-10-31 after a critical review (see "Improvements and changes"). `[CHANGED r2]` Revised again on 2026-10-31 to record Per's decisions (level-1 blocking, privileges, language, license and project name). `[CLARIFIED r2]` The project, formerly called "Linux Game Support" (working title and folder name), is now named GameSetupAdvisor (§13). Earlier inventory statements below describe the review-time state; `docs/coverage.md` records the latest verified state.
+Status: Phases 0–3, the Phase 4 history/conflict-resolution slices and one human-reviewed automatic recommendation are implemented within documented coverage as of 2026-11-01: Rust foundation, manual assessments, guarded PE inspection, automatic discovery/collection, release-aware DXVK-NVAPI evidence, immutable snapshots, comparisons, user marks, offline reassessment and same-setting evidence ranking with conflict withholding. The first reviewed rule connects Space Marine 2 saved frame generation to exact runner/component references. Phase 3 uses the limited-reading cut line for Lutris/Heroic and reports unsupported launcher chains, unknown component identity and missing facts explicitly. Three initial rules remain draft; broader recommendation coverage, adaptation identification and real launcher-chain verification remain open. See [the decision log](docs/decisions.md), [Phase 3 verification](docs/phase3.md), [history contracts and verification](docs/history.md), [rule resolution](docs/rule-resolution.md), [the real recommendation path](docs/space-marine-2.md) and [current coverage](docs/coverage.md). `[CHANGED]` Revised 2026-10-31 after a critical review (see "Improvements and changes"). `[CHANGED r2]` Revised again on 2026-10-31 to record Per's decisions (level-1 blocking, privileges, language, license and project name). `[CLARIFIED r2]` The project, formerly called "Linux Game Support" (working title and folder name), is now named GameSetupAdvisor (§13). Earlier inventory statements below describe the review-time state; `docs/coverage.md` records the latest verified state.
 
-Latest follow-up (2026-11-01): Steam native-Linux/runtime-aware reporting distinguishes
+Latest follow-up (2026-11-01): a [human-reviewed Space Marine 2 recommendation](docs/space-marine-2.md)
+connects automatically collected saved frame generation with exact CachyOS entry-script
+and alternate-component artifact matches. It advises keeping standard VKD3D while
+saved frame generation is enabled. Three initial rules remain draft.
+
+Earlier follow-up (2026-11-01): Steam native-Linux/runtime-aware reporting distinguishes
 selected platform, compatibility tool and runtime dependency; fixes case-normalized
 runtime lookup and literal argument-only launch options; preserves earlier snapshots.
 Native ELF/script inspection remains an explicit gap. See [native coverage](docs/native-linux.md).
@@ -13,8 +18,8 @@ Phase 1 update (2026-10-31): the manual-input vertical core is implemented:
 named game/profile registration, limited launch parsing, typed facts and unknowns,
 version-scoped candidate rules, a built-in TOML catalog, redacted text/JSON reports,
 JSON Schema, deterministic golden tests and private XDG registration storage.
-All production rules remain draft; the source-verified recommendation deliverable
-is still gated on human review. This update supersedes the help/version-only
+At that Phase 1 milestone all production rules remained draft; the source-verified
+recommendation deliverable was still gated on human review. This update superseded the help/version-only
 status above. Exact implemented scope and contracts are in [docs/phase1.md](docs/phase1.md).
 
 ## Improvements and changes (revision 2026-10-31)
@@ -473,8 +478,9 @@ History slice implemented: explicit guarded snapshot capture, immutable redacted
 content-addressed storage, separate user experience marks, provenance-aware
 comparison and offline reassessment with current catalogs. Snapshot v1 embeds
 automatic v2; unsupported earlier formats are rejected clearly. See
-[history contracts](docs/history.md). Production recommendation review
-and adaptation identification remain open. Same-setting conflict resolution and
+[history contracts](docs/history.md). One saved-frame-generation exclusion has
+received explicit human review; broader recommendation review and adaptation
+identification remain open. Same-setting conflict resolution and
 evidence ranking are implemented with explicit withheld candidates, deterministic
 ordering and backward-compatible snapshot metadata; see [rule resolution](docs/rule-resolution.md).
 

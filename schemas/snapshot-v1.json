@@ -611,6 +611,17 @@
         },
         "observed_low_latency": {
           "$ref": "#/$defs/Fact4"
+        },
+        "saved_frame_generation_enabled": {
+          "description": "Saved on/off declaration, without inventing a DLSS/FSR variant or runtime use.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fact4"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
@@ -1037,6 +1048,17 @@
     "LaunchProfile": {
       "type": "object",
       "properties": {
+        "bundled_low_latency": {
+          "description": "Included alternate DLL set; does not identify an effective prefix copy.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComponentIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "diagnostics": {
           "type": "array",
           "items": {
@@ -1067,6 +1089,17 @@
         },
         "runner": {
           "$ref": "#/$defs/ComponentIdentity"
+        },
+        "runner_script": {
+          "description": "Exact source match for the runner's entry script, not its whole source tree.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComponentIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "system": {
           "$ref": "#/$defs/SystemProfile"
@@ -1383,6 +1416,8 @@
         "launcher_config",
         "system_detection",
         "runner_metadata",
+        "game_config",
+        "binary_inspection",
         "unavailable"
       ]
     },
@@ -1492,7 +1527,10 @@
         "configured_value_unknown",
         "offset_tuning",
         "hardware_unknown",
-        "hardware_unsupported"
+        "hardware_unsupported",
+        "saved_frame_generation_excludes_low_latency",
+        "saved_frame_generation_disabled",
+        "collection_interrupted"
       ]
     },
     "Recommendation": {
@@ -1508,12 +1546,14 @@
       "type": "string",
       "enum": [
         "pinned_runner",
+        "pinned_runner_script",
         "pinned_component",
         "graphics_api",
         "component_presence",
         "game_integration",
         "frame_generation_variant",
-        "gpu_vendor"
+        "gpu_vendor",
+        "saved_frame_generation"
       ]
     },
     "ResolutionOutcome": {

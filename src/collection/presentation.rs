@@ -128,6 +128,16 @@ pub fn text(report: &AutomaticReport) -> String {
         let _ = write!(out, " ({})", words(&reason));
     }
     out.push_str("\nBasis: guarded automatic collection; private paths hidden.\nIncluded files and configured declarations do not establish runtime use.\nUnspecified = no value collected; unknown = a value or fact could not be established. Neither implies a default.\n");
+    if report
+        .settings
+        .iter()
+        .any(|s| s.recommendation != crate::model::Recommendation::InsufficientBasis)
+    {
+        out.push_str("\nRecommendations for the saved setup:\n");
+        for setting in &report.settings {
+            crate::reports::action_text(&mut out, setting, "  ");
+        }
+    }
     let _ = writeln!(
         out,
         "\nLaunch-chain syntax: {}\nWrappers (outer to inner): {}",
@@ -203,6 +213,39 @@ pub fn text(report: &AutomaticReport) -> String {
             words(&report.facts.runner.family),
             String::from(report.facts.runner.version.clone())
         );
+        if let Some(script) = &report.facts.runner_script {
+            let _ = writeln!(
+                out,
+                "Runner entry script: exact source match {} (script only)",
+                script
+                    .revision
+                    .as_ref()
+                    .map(|r| r.as_str())
+                    .unwrap_or("unknown")
+            );
+        }
+        if let Some(component) = &report.facts.bundled_low_latency {
+            let _ = writeln!(
+                out,
+                "Bundled low-latency VKD3D: exact release-artifact set; source {} (included, not effective-copy identification)",
+                component
+                    .revision
+                    .as_ref()
+                    .map(|r| r.as_str())
+                    .unwrap_or("unknown")
+            );
+        }
+        if let Some(fact) = &report.facts.features.saved_frame_generation_enabled {
+            let _ = writeln!(
+                out,
+                "Saved frame generation: {} (game configuration)",
+                match fact.value {
+                    Some(true) => "enabled",
+                    Some(false) => "disabled",
+                    None => "not established",
+                }
+            );
+        }
     }
     let _ = writeln!(
         out,

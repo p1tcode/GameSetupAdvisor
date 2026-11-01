@@ -1,7 +1,7 @@
 //! Pure assessment. Draft catalog entries cannot produce recommendations.
 
 use crate::{
-    catalog::{Catalog, Rule},
+    catalog::{Catalog, Evaluator, Rule},
     model::*,
 };
 
@@ -77,6 +77,18 @@ pub(crate) fn assess_settings(profile: &LaunchProfile, catalog: &Catalog) -> Vec
     settings
 }
 
+pub(crate) fn withhold_interrupted(settings: &mut [SettingReport]) {
+    for setting in settings {
+        if setting.recommendation != Recommendation::InsufficientBasis {
+            setting.recommendation = Recommendation::InsufficientBasis;
+            setting.reasons.push(Reason::CollectionInterrupted);
+            if let Some(resolution) = &mut setting.resolution {
+                resolution.outcome = ResolutionOutcome::Unresolved;
+            }
+        }
+    }
+}
+
 fn configured(profile: &LaunchProfile, setting: SettingId, reviewed: bool) -> Fact<SettingValue> {
     if profile
         .diagnostics
@@ -124,7 +136,11 @@ pub(crate) fn assess_rule(
 ) -> SettingReport {
     let reviewed = rule.review.is_some();
     let scoped = reviewed
-        && if rule.setting == SettingId::ProtonUseWined3d {
+        && if rule.evaluator == Evaluator::SavedFrameGenerationExclusion {
+            profile.runner_script.as_ref().is_some_and(|script| {
+                catalog.matches(script, ComponentFamily::CachyosProton, "S002")
+            })
+        } else if rule.setting == SettingId::ProtonUseWined3d {
             catalog.matches(&profile.runner, ComponentFamily::ValveProton, "S001")
         } else {
             catalog.matches(&profile.runner, ComponentFamily::CachyosProton, "S002")
@@ -154,6 +170,8 @@ pub(crate) fn assess_rule(
         Some(Reason::RuleUnreviewed)
     } else if !profile.diagnostics.is_empty() {
         Some(Reason::LaunchUnclear)
+    } else if rule.evaluator == Evaluator::SavedFrameGenerationExclusion {
+        saved_frame_generation_exclusion(profile, catalog, &mut result)
     } else if rule.setting == SettingId::ProtonUseWined3d {
         wined3d(profile, catalog, &mut result)
     } else {
@@ -163,6 +181,67 @@ pub(crate) fn assess_rule(
         result.reasons.push(reason);
     }
     result
+}
+
+fn saved_frame_generation_exclusion(
+    profile: &LaunchProfile,
+    catalog: &Catalog,
+    result: &mut SettingReport,
+) -> Option<Reason> {
+    if !profile
+        .runner_script
+        .as_ref()
+        .is_some_and(|s| catalog.matches(s, ComponentFamily::CachyosProton, "S002"))
+        || !profile
+            .bundled_low_latency
+            .as_ref()
+            .is_some_and(|s| catalog.matches(s, ComponentFamily::Vkd3dLowLatency, "S003"))
+    {
+        return Some(Reason::VersionUnknown);
+    }
+    result.availability = Availability::Available;
+    match profile.features.saved_frame_generation_enabled.as_ref() {
+        Some(Fact {
+            value: Some(true),
+            origin: Origin::GameConfig,
+            kind: FactKind::Configured,
+        }) => (),
+        Some(Fact {
+            value: Some(false),
+            origin: Origin::GameConfig,
+            kind: FactKind::Configured,
+        }) => {
+            result.assessment = Assessment::NotRelevant;
+            return Some(Reason::SavedFrameGenerationDisabled);
+        }
+        _ => return Some(Reason::FrameGenerationUnknown),
+    }
+    // A malformed compat flag must not masquerade as an omitted selector.
+    if result.configured.value.is_none()
+        && profile
+            .environment
+            .get(&EnvironmentKey::CompatConfig)
+            .is_some_and(|f| !matches!(f.value, Some(SettingValue::CompatFlags(_))))
+    {
+        return Some(Reason::ConfiguredValueUnknown);
+    }
+    result.documented_default = Some(SettingValue::Boolean(false));
+    match result.configured.value {
+        None => {
+            result.assessment = Assessment::Suitable;
+            result.recommendation = Recommendation::KeepDefault;
+        }
+        Some(SettingValue::Boolean(false)) => {
+            result.assessment = Assessment::Suitable;
+            result.recommendation = Recommendation::KeepConfigured;
+        }
+        Some(SettingValue::Boolean(true)) => {
+            result.assessment = Assessment::PossibleConflict;
+            result.recommendation = Recommendation::ReviewManualDisable;
+        }
+        _ => return Some(Reason::ConfiguredValueUnknown),
+    }
+    Some(Reason::SavedFrameGenerationExcludesLowLatency)
 }
 
 fn api(

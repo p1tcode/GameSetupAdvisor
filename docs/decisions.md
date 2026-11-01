@@ -325,3 +325,26 @@ before the plan's real-recommendation milestone.
 - Full validation passed with **120 Rust/schema tests**. Local CS2/Space Marine 2
   assessments completed under their guards; legacy snapshot reassessment and
   personal-registration preservation passed. See [policy and verification](rule-resolution.md).
+
+## 2026-11-01 — First reviewed automatic recommendation
+
+- Prioritize actual setup decisions over infrastructure-only milestones. The local
+  product acceptance test previously yielded zero actionable recommendations.
+- Per explicitly approved a narrow exclusion: keep standard VKD3D while saved
+  frame generation is enabled, because the exact bundled low-latency revision
+  documents no frame-generation support. Explicit enablement receives manual
+  disable advice; absence receives scoped keep-default advice without claiming
+  inherited/script overrides are absent. The three initial rules stay draft.
+- Identify the runner entry script separately from the whole runner. Identify the
+  alternate DLL set by exact official-archive hashes, sizes and architectures,
+  separately from the effective prefix copy. Embed the references for offline use.
+- Collect Space Marine 2's versioned JSON saved Boolean from one unambiguous account
+  directory under the selected prefix. Preserve Boolean-only semantics; no guessed
+  frame-generation variant, selected GPU or runtime state is needed for the
+  source's blanket incompatibility. Discard account IDs and unrelated values.
+- Fresh automatic text/JSON runs produced one supported `keep_default` result,
+  with completed guards and 30/31 usable binaries. The advice is compatibility
+  guidance, not a demonstrated FPS gain. See [evidence and scope](space-marine-2.md).
+- All validation checks passed with **128 Rust/schema tests**. Existing local
+  snapshots load/reassess without new invented facts, and their bytes/modes/timestamps
+  and all three personal registrations were preserved.

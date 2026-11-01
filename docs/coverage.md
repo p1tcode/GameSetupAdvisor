@@ -13,7 +13,7 @@ names, account IDs or command lines are reproduced here.
 | Core | Typed facts, conservative version comparison, bounded launch parsing, deterministic rule evaluation and redaction |
 | Quality | Formatting, Clippy, rule/parser/CLI tests, JSON Schema validation, text/JSON goldens, unprivileged smoke check, cargo-deny and CI |
 | Launcher adapters | Native/Flatpak identity discovery; Steam and Faugus supported configuration subsets; limited Lutris YAML and Heroic Legendary reading; per-instance policies |
-| Rule engine / game analysis | Three source-pinned draft settings; deterministic same-setting evidence ranking and conflict/uncertainty withholding; hypothetical reviewed rules tested; real recommendations pending human review; see [resolution policy](rule-resolution.md) |
+| Rule engine / game analysis | One human-reviewed saved-frame-generation exclusion, three initial draft rules; exact CachyOS entry-script and alternate-DLL references; Space Marine 2 saved Boolean collection; see [real recommendation](space-marine-2.md) and [resolution policy](rule-resolution.md) |
 | PE parser / process guard | Explicit level-2 PE32/PE32+ inspection through a bounded demand-read cache, streaming hashes, 1 GiB file ceiling, normal imports/exports, fixed numeric versions; `/proc` guard and bounded worker; synthetic native/Wine-style targets verified |
 | Reports / snapshots | Immutable automatic v2 captures, separate user-experience marks, same-instance/game/profile comparison, offline reassessment and explicit old-schema rejection; see [history](history.md) |
 | Automatic system collection | PCI GPU vendor/device/driver, module-version file when present, numeric kernel release, session type and declared Vulkan manifest API versions; runtime capabilities unknown |
@@ -111,3 +111,9 @@ Hypothetical reviewed conflicts withhold advice irrespective of evidence rank;
 production drafts remain non-actionable. Local native/Windows reports and both
 pre-extension snapshots were checked, preserving all three registrations. See
 [rule-resolution verification](rule-resolution.md#verification-2026-11-01).
+
+The first [reviewed automatic recommendation](space-marine-2.md) passes **128
+Rust/schema tests** and all validation checks. Actual automatic text/JSON runs now
+produce one supported keep-default decision from exact runner/alternate-component
+matches and a saved frame-generation flag, with 30/31 usable binaries. Existing
+snapshots and all three personal registrations passed preservation checks.

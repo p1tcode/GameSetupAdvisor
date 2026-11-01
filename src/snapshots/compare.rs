@@ -41,6 +41,11 @@ fn projection(report: &AutomaticReport) -> Result<Projection, &'static str> {
     for (field, data) in [
         ("runner", value(&report.facts.runner)?),
         ("vkd3d", value(&report.facts.vkd3d)?),
+        ("runner_script", value(&report.facts.runner_script)?),
+        (
+            "bundled_low_latency",
+            value(&report.facts.bundled_low_latency)?,
+        ),
         ("features", value(&report.facts.features)?),
         ("declared_system", value(&report.facts.system)?),
     ] {

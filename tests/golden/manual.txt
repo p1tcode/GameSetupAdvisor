@@ -38,6 +38,20 @@ proton.vkd3d_low_latency [draft]
     Draft or out-of-scope rules do not supply advice; source strength is not rule approval.
   Sources: S002, S003 | rule version: 1
 
+proton.vkd3d_low_latency.saved_frame_generation [source_verified]
+  Keep the standard VKD3D path while saved frame generation is enabled: the exact bundled low-latency fork does not support frame generation.
+  Values: 0 (disabled), 1 (enabled)
+  Saved configured value: unknown / unspecified (unavailable)
+  Default: unknown / unspecified | availability: unknown
+  Assessment: unclear
+  Prerequisites: pinned_runner_script, pinned_component, saved_frame_generation
+  Reason: The exact component family and pinned revision have not been established.
+  Recommendation: Insufficient basis for a change.
+  Resolution: unresolved | source strength: a | evidence rank: unranked
+    Rule candidate (withheld): insufficient basis | proposed value: unknown / unspecified
+    A reviewed rule has an unresolved basis. Advice for this setting is withheld.
+  Sources: S002, S003 | rule version: 1
+
 vkd3d.low_latency_offset [draft]
   Adjust the low-latency fork's frame-pacing offset in microseconds.
   Values: 0..500 microseconds
@@ -55,9 +69,9 @@ Sources (human review status is shown per rule):
   S001 [a]: https://github.com/ValveSoftware/Proton/blob/bc896217ffcd67f892f952b010f898fe7bd0f0a1/README.md
     Runtime Config Options; lines 293-321; checked 2026-10-31
   S002 [a]: https://github.com/CachyOS/proton-cachyos/blob/26827b131c93a1ef9e29f27e0260f1051fccbff5/proton
-    lines 1214-1218 and 2036; checked 2026-10-31
+    lines 1214-1218, 1851-1858 and 2036; extras/vkd3d-low-latency gitlink; checked 2026-10-31
   S003 [a]: https://github.com/netborg-afps/vkd3d-low-latency/blob/f4e0518cdd35fee0629e25367422bcbc17cbc122/README.md
     Options; Reflex API Requirements; Status & Limitations; checked 2026-10-31
 
-Knowledge: 0.1.0 | sha256: f24ab0872934d25a35fbcc53237b6a76952e02be19efc8e6a9893e836edc1b6a
+Knowledge: 0.2.0 | sha256: d3b685d6dfa7ff0fb151131e84cde2d8551620852cbc267f6e0eb80974b9936b
 Schema: v1 | tool: 0.1.0-dev

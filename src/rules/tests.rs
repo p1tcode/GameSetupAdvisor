@@ -3,10 +3,13 @@ use crate::{launch, versions::Revision};
 
 #[path = "resolution_tests.rs"]
 mod resolution;
+#[path = "saved_frame_generation_tests.rs"]
+mod saved_frame_generation;
 
 // Hypothetical review records exist only in tests. They do not approve actual source claims.
 fn hypothetical_catalog() -> Catalog {
     let mut catalog = Catalog::builtin().unwrap();
+    catalog.rules.retain(|r| r.evaluator == Evaluator::Setting);
     for rule in &mut catalog.rules {
         rule.review = Some(Review {
             reviewer: "synthetic-fixture-only".to_owned(),
@@ -92,7 +95,7 @@ fn space_marine_motivated_scenarios_keep_unknowns_unknown() {
 fn production_drafts_never_recommend_even_with_complete_inputs() {
     let catalog = Catalog::builtin().unwrap();
     let profile = combination();
-    for rule in &catalog.rules {
+    for rule in catalog.rules.iter().filter(|r| r.review.is_none()) {
         let result = assess_rule(&profile, &catalog, rule);
         assert_eq!(result.review_status, ReviewStatus::Draft);
         assert_eq!(result.reasons, [Reason::RuleUnreviewed]);
@@ -100,7 +103,10 @@ fn production_drafts_never_recommend_even_with_complete_inputs() {
         assert_eq!(result.documented_default, None);
     }
     assert_eq!(profile.features.observed_low_latency.value, None);
-    for result in assess_settings(&profile, &catalog) {
+    for result in assess_settings(&profile, &catalog)
+        .into_iter()
+        .filter(|r| r.review_status == ReviewStatus::Draft)
+    {
         assert_eq!(result.recommendation, Recommendation::InsufficientBasis);
         let resolution = result.resolution.unwrap();
         assert_eq!(resolution.outcome, ResolutionOutcome::NotActionable);

@@ -490,6 +490,8 @@
         "launcher_config",
         "system_detection",
         "runner_metadata",
+        "game_config",
+        "binary_inspection",
         "unavailable"
       ]
     },
@@ -514,7 +516,10 @@
         "configured_value_unknown",
         "offset_tuning",
         "hardware_unknown",
-        "hardware_unsupported"
+        "hardware_unsupported",
+        "saved_frame_generation_excludes_low_latency",
+        "saved_frame_generation_disabled",
+        "collection_interrupted"
       ]
     },
     "ReassessmentEnvelope": {
@@ -536,12 +541,14 @@
       "type": "string",
       "enum": [
         "pinned_runner",
+        "pinned_runner_script",
         "pinned_component",
         "graphics_api",
         "component_presence",
         "game_integration",
         "frame_generation_variant",
-        "gpu_vendor"
+        "gpu_vendor",
+        "saved_frame_generation"
       ]
     },
     "ResolutionOutcome": {

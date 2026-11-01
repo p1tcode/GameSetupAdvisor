@@ -223,7 +223,7 @@ fn offline_reassessment_uses_current_catalog_and_keeps_original_evidence_and_dra
         assessed.knowledge_version,
         Catalog::builtin().unwrap().version
     );
-    assert_eq!(assessed.settings.len(), 3);
+    assert_eq!(assessed.settings.len(), 4);
     assert!(
         assessed
             .settings
@@ -295,7 +295,7 @@ fn earlier_v2_captures_without_platform_metadata_keep_their_hash_and_unknown_sco
     loaded.validate().unwrap();
     assert_eq!(canonical(&loaded).unwrap(), bytes);
     assert!(loaded.capture.report.execution.is_none());
-    assert_eq!(reassess(&loaded).unwrap().settings.len(), 3);
+    assert_eq!(reassess(&loaded).unwrap().settings.len(), 4);
     assert!(!reassess(&loaded).unwrap().nvapi.features.is_empty());
 }
 
@@ -306,7 +306,13 @@ fn rule_resolution_reassesses_legacy_evidence_without_rewriting_or_changing_setu
     let derived = reassess(&legacy).unwrap();
     assert!(derived.settings.iter().all(|s| {
         s.resolution.as_ref().is_some_and(|r| {
-            r.outcome == ResolutionOutcome::NotActionable && r.policy_version == SchemaVersion::V1
+            r.outcome
+                == if s.review_status == ReviewStatus::Draft {
+                    ResolutionOutcome::NotActionable
+                } else {
+                    ResolutionOutcome::Unresolved
+                }
+                && r.policy_version == SchemaVersion::V1
         })
     }));
     let mut current = legacy.capture.report.clone();
@@ -330,6 +336,62 @@ fn rule_resolution_reassesses_legacy_evidence_without_rewriting_or_changing_setu
         .unwrap()
         .validate(&serde_json::to_value(&current).unwrap())
         .unwrap();
+}
+
+#[test]
+fn reviewed_saved_setup_advice_reassesses_offline_but_aborted_captures_never_advise() {
+    let catalog = Catalog::builtin().unwrap();
+    let reference = &catalog.runner_artifacts[0];
+    let mut capture = report();
+    capture.facts.diagnostics.clear();
+    capture.facts.environment.clear();
+    capture.guard.state = GuardState::Completed;
+    capture.facts.runner_script = Some(ComponentIdentity {
+        family: ComponentFamily::CachyosProton,
+        revision: Some(reference.runner_revision.clone()),
+        origin: Origin::RunnerMetadata,
+        ..Default::default()
+    });
+    capture.facts.bundled_low_latency = Some(ComponentIdentity {
+        family: ComponentFamily::Vkd3dLowLatency,
+        revision: Some(reference.component_revision.clone()),
+        origin: Origin::BinaryInspection,
+        ..Default::default()
+    });
+    capture.facts.features.saved_frame_generation_enabled = Some(Fact {
+        value: Some(true),
+        origin: Origin::GameConfig,
+        kind: FactKind::Configured,
+    });
+    let stored = snapshot(capture.clone());
+    let bytes = canonical(&stored).unwrap();
+    let derived = reassess(&stored).unwrap();
+    assert_eq!(
+        derived
+            .settings
+            .iter()
+            .filter(|s| s.recommendation == Recommendation::KeepDefault)
+            .count(),
+        1
+    );
+    assert_eq!(canonical(&stored).unwrap(), bytes);
+    let restored: Snapshot = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(canonical(&restored).unwrap(), bytes);
+    capture.guard.state = GuardState::Aborted;
+    capture.status = AnalysisStatus::Aborted;
+    let stopped = reassess(&snapshot(capture)).unwrap();
+    assert!(
+        stopped
+            .settings
+            .iter()
+            .all(|s| s.recommendation == Recommendation::InsufficientBasis)
+    );
+    assert!(
+        stopped
+            .settings
+            .iter()
+            .any(|s| s.reasons.contains(&Reason::CollectionInterrupted))
+    );
 }
 
 #[test]

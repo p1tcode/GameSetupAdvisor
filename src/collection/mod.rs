@@ -13,7 +13,9 @@ pub use nvapi::{
 };
 pub mod policy;
 mod presentation;
+mod runner;
 mod selection;
+mod space_marine_2;
 mod steam;
 mod steam_execution;
 mod system;
@@ -155,7 +157,9 @@ fn analyze_guarded(
                 let mut selected = game.clone();
                 selected.installation = root.to_owned();
                 tools::collect(&mut c, &selected, &mut config);
+                space_marine_2::collect(&mut c, &selected, &mut config);
                 binaries = selection::collect(&mut c, &selected, &config, guard);
+                runner::identify_bundled(&mut config, &binaries);
             }
         }
     }
@@ -212,6 +216,9 @@ fn analyze_guarded(
     let (nvapi, sources) = nvapi::assess_scoped(&binaries, config.nvapi_declarations, native)?;
     if native {
         assessed.settings.clear();
+    }
+    if summary.state != GuardState::Completed {
+        crate::rules::withhold_interrupted(&mut assessed.settings);
     }
     assessed.sources.extend(collection_sources());
     assessed.sources.extend(sources);

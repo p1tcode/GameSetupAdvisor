@@ -242,6 +242,36 @@ pub fn resolution_text(out: &mut String, setting: &SettingReport, indent: &str) 
     }
 }
 
+/// Concrete action for the reviewed saved-frame-generation rule, shared by report views.
+pub fn action_text(out: &mut String, setting: &SettingReport, indent: &str) {
+    if !setting
+        .reasons
+        .contains(&Reason::SavedFrameGenerationExcludesLowLatency)
+    {
+        return;
+    }
+    let action = match setting.recommendation {
+        Recommendation::KeepDefault => {
+            "Keep the standard VKD3D path: leave PROTON_VKD3D_LOWLATENCY unset, or explicitly set it to 0. No selector override was found in the collected launch settings; this does not rule out inherited or script-supplied overrides."
+        }
+        Recommendation::KeepConfigured => {
+            "Keep PROTON_VKD3D_LOWLATENCY=0 while using the saved frame-generation configuration."
+        }
+        Recommendation::ReviewManualDisable => {
+            "Change PROTON_VKD3D_LOWLATENCY to 0 in this game's launch settings while using the saved frame-generation configuration."
+        }
+        Recommendation::InsufficientBasis => return,
+    };
+    let _ = writeln!(out, "{indent}{action}");
+    let _ = writeln!(
+        out,
+        "{indent}Why: saved frame generation is enabled, and the exact bundled low-latency fork documents no frame-generation support. Rule: {} v{}; sources: {}.",
+        setting.rule_id,
+        setting.rule_version,
+        setting.sources.join(", ")
+    );
+}
+
 pub(crate) fn reason_text(reason: Reason) -> &'static str {
     match reason {
         Reason::RuleUnreviewed => "Draft rule: human source/applicability review is pending.",
@@ -279,6 +309,15 @@ pub(crate) fn reason_text(reason: Reason) -> &'static str {
         }
         Reason::HardwareUnknown => "The GPU prerequisite for this pinned fork is unknown.",
         Reason::HardwareUnsupported => "The pinned fork documents Intel GPUs as unsupported.",
+        Reason::SavedFrameGenerationExcludesLowLatency => {
+            "Saved frame generation is enabled. The exact bundled low-latency fork explicitly does not support frame generation; keep the standard VKD3D path. This assesses saved configuration, not runtime use or an FPS gain."
+        }
+        Reason::SavedFrameGenerationDisabled => {
+            "Saved frame generation is disabled; this exclusion rule does not advise enabling the low-latency fork."
+        }
+        Reason::CollectionInterrupted => {
+            "Collection did not complete under the process guard; advice is withheld."
+        }
     }
 }
 

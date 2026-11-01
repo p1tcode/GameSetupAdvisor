@@ -1,6 +1,6 @@
 # Original factual metadata; references point to independently licensed sources.
 # Human review is required before adding a [rules.review] record.
-version = "0.1.0"
+version = "0.2.0"
 
 [[sources]]
 id = "S001"
@@ -14,9 +14,43 @@ strength = "a"
 id = "S002"
 url = "https://github.com/CachyOS/proton-cachyos/blob/26827b131c93a1ef9e29f27e0260f1051fccbff5/proton"
 revision = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
-location = "lines 1214-1218 and 2036"
+location = "lines 1214-1218, 1851-1858 and 2036; extras/vkd3d-low-latency gitlink"
 checked = "2026-10-31"
 strength = "a"
+
+# Reference extracted without execution from the official release archive.
+# The release tree pins extras/vkd3d-low-latency to S003. All four DLLs are required.
+[[runner_artifacts]]
+runner_revision = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+component_revision = "f4e0518cdd35fee0629e25367422bcbc17cbc122"
+archive_url = "https://github.com/CachyOS/proton-cachyos/releases/download/cachyos-11.0-20261015-slr/proton-cachyos-11.0-20261015-slr-x86_64.tar.xz"
+archive_sha256 = "35e16eab636724e3ed7aa8e2dbc33eb8e102e0c63bbc28b5a39af544c75d5bd3"
+script_size = 119538
+script_sha256 = "6de153556453698d38c49ad7a6c8d7528134181f6b9e9c5fd240a0b9e38130d0"
+
+[[runner_artifacts.files]]
+relative = "files/lib/wine/vkd3d-low-latency/i386-windows/d3d12.dll"
+architecture = "x86"
+size = 126990
+sha256 = "c51071d4a0136e36d2d1b6e34dcb3a8cc9a966aa1ae1760bc3b272a12b0bb31b"
+
+[[runner_artifacts.files]]
+relative = "files/lib/wine/vkd3d-low-latency/i386-windows/d3d12core.dll"
+architecture = "x86"
+size = 7131150
+sha256 = "e29b01cf1b87b7cc78d748d21d277305c3e196ffc7ccca09bbea6b3b813e5342"
+
+[[runner_artifacts.files]]
+relative = "files/lib/wine/vkd3d-low-latency/x86_64-windows/d3d12.dll"
+architecture = "x86_64"
+size = 118784
+sha256 = "fdfee7587b6330cc7a4ea24eda0af38e499dd0812a7fd0a99b50378427ba362a"
+
+[[runner_artifacts.files]]
+relative = "files/lib/wine/vkd3d-low-latency/x86_64-windows/d3d12core.dll"
+architecture = "x86_64"
+size = 6369280
+sha256 = "78e63ad2ff216fbd93cd182e86d37c4ba5b0fde0ce100e72ca85c288a1507dea"
 
 [[sources]]
 id = "S003"
@@ -52,3 +86,19 @@ description = "Adjust the low-latency fork's frame-pacing offset in microseconds
 sources = ["S002", "S003"]
 prerequisites = ["pinned_runner", "pinned_component", "graphics_api", "component_presence", "game_integration", "frame_generation_variant", "gpu_vendor"]
 domain = { kind = "integer", minimum = 0, maximum = 500, unit = "microseconds" }
+
+[[rules]]
+id = "proton.vkd3d_low_latency.saved_frame_generation"
+version = 1
+setting = "proton_vkd3d_low_latency"
+evaluator = "saved_frame_generation_exclusion"
+description = "Keep the standard VKD3D path while saved frame generation is enabled: the exact bundled low-latency fork does not support frame generation."
+sources = ["S002", "S003"]
+prerequisites = ["pinned_runner_script", "pinned_component", "saved_frame_generation"]
+domain = { kind = "boolean" }
+
+[rules.review]
+reviewer = "Per (interactive source/applicability review)"
+date = "2026-11-01"
+source_revisions = { S002 = "26827b131c93a1ef9e29f27e0260f1051fccbff5", S003 = "f4e0518cdd35fee0629e25367422bcbc17cbc122" }
+frame_generation_variants = []

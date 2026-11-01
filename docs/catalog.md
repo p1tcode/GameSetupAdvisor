@@ -1,9 +1,11 @@
 # Initial catalog and version model
 
-Status: Phase 1 catalog and candidate rule functions implemented. All initial rules
+Status: One [reviewed automatic recommendation](space-marine-2.md) supplements the
+Phase 1 catalog and candidate rule functions. All three initial rules
 remain **draft** until their evidence and applicability receive the human review
 required by PLAN.md §6. Metadata is in `data/settings/catalog.toml`; production
-reports withhold recommendations and reviewed defaults. See `phase1.md` for coverage.
+those rules withhold recommendations and reviewed defaults. See `phase1.md` for
+historical coverage and `space-marine-2.md` for the reviewed rule and artifact basis.
 
 The Phase 4 [resolution policy](rule-resolution.md) ranks same-setting candidates
 by source strength, preserves disagreements and withholds conflicting or unresolved

@@ -7,8 +7,9 @@ setting**. It is used by saved-manual assessment, automatic assessment and offli
 snapshot reassessment. Native-Linux assessment still excludes the Windows catalog.
 Resolution is pure: it performs no collection, network access or setting changes.
 
-The built-in catalog still contains three draft rules. No source review has been
-invented or promoted. Conflict scenarios use explicitly hypothetical reviewed
+The built-in catalog contains three initial draft rules and one
+[human-reviewed saved-frame-generation exclusion](space-marine-2.md).
+Conflict scenarios use explicitly hypothetical reviewed
 fixtures; they do not establish a real game compatibility claim. Cross-setting
 interactions remain the responsibility of the individual combination rules.
 

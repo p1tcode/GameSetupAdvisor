@@ -5,6 +5,8 @@ use serde_json::json;
 
 #[path = "native_tests.rs"]
 mod native;
+#[path = "recommendation_tests.rs"]
+mod recommendation;
 
 use std::{
     cell::RefCell,

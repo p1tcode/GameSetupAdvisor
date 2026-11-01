@@ -221,6 +221,30 @@ pub(crate) fn collect<H: Host>(
         }
         candidates.extend(components);
     }
+    // Reserve four additional slots for the exact reference's alternate DLL set.
+    // A matching entry script gates these probes; no broad component-name guessing.
+    if let (Some(root), Some(script)) = (&config.runner, &config.profile.runner_script)
+        && let Ok(catalog) = crate::catalog::Catalog::builtin()
+    {
+        for reference in catalog
+            .runner_artifacts
+            .iter()
+            .filter(|r| script.revision.as_ref() == Some(&r.runner_revision))
+            .take(1)
+        {
+            for file in &reference.files {
+                let path = root.join(&file.relative);
+                if seen.insert(path.clone()) {
+                    let role = if file.relative.ends_with("/d3d12core.dll") {
+                        "low_latency_d3d12core"
+                    } else {
+                        "low_latency_d3d12"
+                    };
+                    candidates.push((Area::Runner, root.clone(), path, role.into()));
+                }
+            }
+        }
+    }
     let mut result = Vec::new();
     for (area, root, path, role) in candidates {
         if guard.reason().is_some() {

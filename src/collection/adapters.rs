@@ -4,7 +4,7 @@ use super::{
     io::{Host, Kind, MAX_CONFIG},
     model::*,
 };
-use crate::{launch, model::*, versions::VersionLabel};
+use crate::{launch, model::*};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -832,26 +832,11 @@ fn runner_metadata<H: Host>(c: &mut Collector<'_, H>, root: &Path, config: &mut 
     if let Some(selection) = &mut config.runner_selection {
         selection.installation_found = true;
     }
-    if let Ok(bytes) = c.bytes(&root.join("version"), Area::Runner, "runner.version") {
-        let text = std::str::from_utf8(&bytes).unwrap_or("").trim();
-        let token = text.split_whitespace().last().unwrap_or("");
-        let (family, label) = (
-            ComponentFamily::Unknown,
-            token.strip_prefix("proton-").unwrap_or(token),
-        );
-        if let Ok(version) = VersionLabel::new(label) {
-            config.profile.runner = ComponentIdentity {
-                family,
-                version,
-                revision: None,
-                origin: Origin::RunnerMetadata,
-            };
-        }
-    }
+    super::runner::metadata(c, &root, config);
     gap(
         &mut c.gaps,
         Area::Runner,
-        "runner.exact_revision_and_effective_prefix_copies",
+        "runner.whole_build_and_effective_prefix_copies",
         CollectionIssue::ComponentIdentityUnknown,
     );
 }

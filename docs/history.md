@@ -116,7 +116,9 @@ captured facts/file hashes only. It returns a new derived report referencing the
 snapshot ID and captured status, with current catalog hashes and source versions.
 It does not rediscover the game, read its configuration/binaries, check processes,
 update the snapshot or claim that the stored facts describe today's setup. Draft
-rules remain draft. All history-only commands work while a game is running.
+the initial rules remain draft; a newer [reviewed exclusion](space-marine-2.md)
+requires captured source/artifact identity and saved frame-generation evidence.
+All history-only commands work while a game is running.
 
 ## Storage boundary and limits
 

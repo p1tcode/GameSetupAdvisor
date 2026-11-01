@@ -30,6 +30,8 @@ vocabulary!(Origin {
     LauncherConfig,
     SystemDetection,
     RunnerMetadata,
+    GameConfig,
+    BinaryInspection,
     Unavailable
 });
 vocabulary!(FactKind {
@@ -107,6 +109,9 @@ vocabulary!(Reason {
     OffsetTuning,
     HardwareUnknown,
     HardwareUnsupported,
+    SavedFrameGenerationExcludesLowLatency,
+    SavedFrameGenerationDisabled,
+    CollectionInterrupted,
 });
 vocabulary!(Recommendation {
     InsufficientBasis,
@@ -135,12 +140,14 @@ vocabulary!(CoverageArea {
 });
 vocabulary!(Requirement {
     PinnedRunner,
+    PinnedRunnerScript,
     PinnedComponent,
     GraphicsApi,
     ComponentPresence,
     GameIntegration,
     FrameGenerationVariant,
-    GpuVendor
+    GpuVendor,
+    SavedFrameGeneration
 });
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -238,6 +245,9 @@ pub struct FeatureProfile {
     pub low_latency_component: Fact<bool>,
     pub low_latency_integration: Fact<bool>,
     pub observed_low_latency: Fact<bool>,
+    /// Saved on/off declaration, without inventing a DLSS/FSR variant or runtime use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_frame_generation_enabled: Option<Fact<bool>>,
 }
 
 impl Default for FeatureProfile {
@@ -248,6 +258,7 @@ impl Default for FeatureProfile {
             low_latency_component: Fact::manual(None, FactKind::Included),
             low_latency_integration: Fact::manual(None, FactKind::Included),
             observed_low_latency: Fact::manual(None, FactKind::HistoricallyObserved),
+            saved_frame_generation_enabled: None,
         }
     }
 }
@@ -261,6 +272,12 @@ pub struct LaunchProfile {
     pub vkd3d: ComponentIdentity,
     pub features: FeatureProfile,
     pub system: SystemProfile,
+    /// Exact source match for the runner's entry script, not its whole source tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_script: Option<ComponentIdentity>,
+    /// Included alternate DLL set; does not identify an effective prefix copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundled_low_latency: Option<ComponentIdentity>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]

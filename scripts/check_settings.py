@@ -48,8 +48,11 @@ def main():
             result = next(item for item in report["settings"] if item["setting"] == setting)
             assert result["configured"]["value"] == expected, (name, result)
             assert report["status"] == "partial"
-            assert all(item["review_status"] == "draft" and item["recommendation"] == "insufficient_basis"
+            assert all(item["recommendation"] == "insufficient_basis"
                        for item in report["settings"])
+            assert sum(item['review_status'] == 'draft' for item in report['settings']) == 3
+            reviewed = next(item for item in report['settings'] if item['review_status'] == 'source_verified')
+            assert reviewed['reasons'] == (['launch_unclear'] if report['facts']['diagnostics'] else ['version_unknown'])
             assert report["facts"]["features"]["observed_low_latency"]["value"] is None
             assert not (sandbox / "SHOULD_NOT_EXIST").exists()
             print(f"PASS {name}: configured={json.dumps(expected, separators=(',', ':'))}; draft advice withheld")

@@ -2,8 +2,8 @@
   "schema_version": "v1",
   "tool": "gamesetupadvisor",
   "tool_version": "0.1.0-dev",
-  "knowledge_version": "0.1.0",
-  "knowledge_sha256": "f24ab0872934d25a35fbcc53237b6a76952e02be19efc8e6a9893e836edc1b6a",
+  "knowledge_version": "0.2.0",
+  "knowledge_sha256": "d3b685d6dfa7ff0fb151131e84cde2d8551620852cbc267f6e0eb80974b9936b",
   "status": "partial",
   "game_id": "synthetic-game",
   "profile_id": "default",
@@ -189,6 +189,53 @@
       }
     },
     {
+      "setting": "proton_vkd3d_low_latency",
+      "valid_values": {
+        "kind": "boolean"
+      },
+      "prerequisites": [
+        "pinned_runner_script",
+        "pinned_component",
+        "saved_frame_generation"
+      ],
+      "rule_id": "proton.vkd3d_low_latency.saved_frame_generation",
+      "rule_version": 1,
+      "review_status": "source_verified",
+      "review": {
+        "reviewer": "Per (interactive source/applicability review)",
+        "date": "2026-11-01",
+        "source_revisions": {
+          "S002": "26827b131c93a1ef9e29f27e0260f1051fccbff5",
+          "S003": "f4e0518cdd35fee0629e25367422bcbc17cbc122"
+        },
+        "frame_generation_variants": []
+      },
+      "availability": "unknown",
+      "configured": {
+        "value": null,
+        "origin": "unavailable",
+        "kind": "configured"
+      },
+      "documented_default": null,
+      "assessment": "unclear",
+      "reasons": [
+        "version_unknown"
+      ],
+      "recommendation": "insufficient_basis",
+      "sources": [
+        "S002",
+        "S003"
+      ],
+      "resolution": {
+        "policy_version": "v1",
+        "candidate": "insufficient_basis",
+        "outcome": "unresolved",
+        "evidence_strength": "a",
+        "evidence_rank": null,
+        "related_rules": []
+      }
+    },
+    {
       "setting": "vkd3d_low_latency_offset",
       "valid_values": {
         "kind": "integer",
@@ -248,7 +295,7 @@
       "id": "S002",
       "url": "https://github.com/CachyOS/proton-cachyos/blob/26827b131c93a1ef9e29f27e0260f1051fccbff5/proton",
       "revision": "26827b131c93a1ef9e29f27e0260f1051fccbff5",
-      "location": "lines 1214-1218 and 2036",
+      "location": "lines 1214-1218, 1851-1858 and 2036; extras/vkd3d-low-latency gitlink",
       "checked": "2026-10-31",
       "strength": "a"
     },
