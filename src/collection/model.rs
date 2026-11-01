@@ -199,6 +199,11 @@ pub struct AutomaticReport {
     pub sources: Vec<Source>,
     pub knowledge_version: String,
     pub knowledge_sha256: String,
+    /// Optional in earlier v2 captures; omission preserves their canonical bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice_context: Option<crate::advice::Context>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice: Option<crate::advice::Report>,
 }
 
 vocabulary!(Wrapper {

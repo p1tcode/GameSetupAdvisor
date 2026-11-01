@@ -340,6 +340,7 @@ fn goverlay<H: Host>(
                     | "WINEPREFIX"
                     | "PROTONPATH"
             ) || super::nvapi::is_key(key)
+                || crate::advice::is_key(key)
         })
         .map(|((_, key), value)| format!("{key}={value}"))
         .collect();

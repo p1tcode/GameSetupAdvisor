@@ -7,6 +7,10 @@ names, account IDs or command lines are reproduced here.
 
 ## Implemented coverage
 
+Advice-first follow-up: four [review-preview candidates](advice.md) connect saved
+CS2 settings, native/Proton scope and Space Marine 2 experience reports to proposed
+actions. Publication is pending the user's requested exact-output review.
+
 CS2 follow-up: the normal workflow now identifies the legacy Goverlay/CachyOS
 wrapper chain and collects selected script exports plus saved video settings.
 See [CS2 format, provenance and limits](cs2.md). Runtime wrapper effects and a
@@ -18,7 +22,7 @@ reviewed CS2 tuning recommendation remain outside this collection slice.
 | Core | Typed facts, conservative version comparison, bounded launch parsing, deterministic rule evaluation and redaction |
 | Quality | Formatting, Clippy, rule/parser/CLI tests, JSON Schema validation, text/JSON goldens, unprivileged smoke check, cargo-deny and CI |
 | Launcher adapters | Native/Flatpak identity discovery; Steam and Faugus supported configuration subsets; limited Lutris YAML and Heroic Legendary reading; per-instance policies |
-| Rule engine / game analysis | Four draft rules; earlier saved-frame-generation recommendation suspended pending game applicability review; exact CachyOS entry-script and alternate-DLL references and saved Boolean collection retained; see [audit](space-marine-2.md) and [resolution policy](rule-resolution.md) |
+| Rule engine / game analysis | Four original draft settings rules plus four advice-preview candidates with scoped actions and comparable cases; three preview candidates match the local CS2/Space Marine 2 setups; publication pending [report review](advice-review.md); earlier saved-frame-generation recommendation remains suspended |
 | PE parser / process guard | Explicit level-2 PE32/PE32+ inspection through a bounded demand-read cache, streaming hashes, 1 GiB file ceiling, normal imports/exports, fixed numeric versions; `/proc` guard and bounded worker; synthetic native/Wine-style targets verified |
 | Reports / snapshots | Immutable automatic v2 captures, separate user-experience marks, same-instance/game/profile comparison, offline reassessment and explicit old-schema rejection; see [history](history.md) |
 | Automatic system collection | PCI GPU vendor/device/driver, module-version file when present, numeric kernel release, session type and declared Vulkan manifest API versions; runtime capabilities unknown |

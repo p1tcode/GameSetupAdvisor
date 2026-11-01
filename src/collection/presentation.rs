@@ -128,6 +128,9 @@ pub fn text(report: &AutomaticReport) -> String {
         let _ = write!(out, " ({})", words(&reason));
     }
     out.push_str("\nBasis: guarded automatic collection; private paths hidden.\nIncluded files and configured declarations do not establish runtime use.\nUnspecified = no value collected; unknown = a value or fact could not be established. Neither implies a default.\n");
+    if let Some(advice) = &report.advice {
+        out.push_str(&crate::advice::text(advice));
+    }
     if report
         .settings
         .iter()

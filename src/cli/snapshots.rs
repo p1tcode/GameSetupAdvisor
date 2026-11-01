@@ -164,6 +164,9 @@ pub(super) fn execute(args: &ArgMatches) -> Result<i32, (i32, &'static str)> {
                     report.knowledge_version,
                     report.knowledge_sha256
                 );
+                if let Some(advice) = &report.advice {
+                    text.push_str(&gamesetupadvisor::advice::text(advice));
+                }
                 if !report
                     .execution
                     .as_ref()

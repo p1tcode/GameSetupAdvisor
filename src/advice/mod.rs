@@ -1,0 +1,425 @@
+//! Source-scoped setup decisions and comparable cases. Pure evaluation of a capture.
+mod catalog;
+mod declarations;
+mod model;
+mod presentation;
+pub(crate) use declarations::{is_key, parse};
+pub use model::*;
+pub use presentation::text;
+
+use crate::{
+    collection::{AutomaticReport, LaunchPlatform, Launcher},
+    guard::GuardState,
+    model::{ComponentFamily, EvidenceStrength, GpuVendor, SettingValue},
+};
+use catalog::{Catalog, Evaluator, Rule};
+
+const RUNNER: &str = "26827b131c93a1ef9e29f27e0260f1051fccbff5";
+
+fn scoped_runner(r: &AutomaticReport) -> bool {
+    r.facts.runner_script.as_ref().is_some_and(|s| {
+        s.family == ComponentFamily::CachyosProton
+            && s.revision.as_ref().is_some_and(|v| v.as_str() == RUNNER)
+    })
+}
+fn saved(r: &AutomaticReport, key: &str) -> Option<i32> {
+    match r.game_declarations.get(&format!("cs2.saved.{key}")) {
+        Some(SettingValue::Integer(n)) => Some(*n),
+        _ => None,
+    }
+}
+fn rank(s: EvidenceStrength) -> u8 {
+    match s {
+        EvidenceStrength::A => 0,
+        EvidenceStrength::B => 1,
+        EvidenceStrength::C => 2,
+        EvidenceStrength::D => 3,
+    }
+}
+fn action(
+    operation: Operation,
+    target: &str,
+    value: Option<Value>,
+    instruction: &str,
+    conditions: &[&str],
+    rollback: Option<&str>,
+) -> Action {
+    Action {
+        operation,
+        target: target.into(),
+        value,
+        instruction: instruction.into(),
+        conditions: conditions.iter().map(|s| (*s).into()).collect(),
+        rollback: rollback.map(str::to_owned),
+    }
+}
+fn native_keys(r: &AutomaticReport, context: &Context) -> Vec<String> {
+    let allowed = [
+        "PROTON_ENABLE_NVAPI",
+        "PROTON_DISABLE_NVAPI",
+        "PROTON_FORCE_NVAPI",
+        "PROTON_ENABLE_WAYLAND",
+        "PROTON_ENABLE_HDR",
+        "PROTON_VKD3D_LOWLATENCY",
+        "PROTON_DXVK_LOWLATENCY",
+        "PROTON_USE_WINED3D",
+        "VKD3D_LOW_LATENCY_OFFSET",
+    ];
+    allowed
+        .into_iter()
+        .filter(|k| {
+            context.environment.contains_key(*k)
+                || r.configured_tools
+                    .contains_key(&format!("goverlay.fgmod.export.{k}"))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+fn evaluate(
+    r: &AutomaticReport,
+    context: &Context,
+    rule: &Rule,
+    catalog: &Catalog,
+) -> Option<(Finding, Option<Action>)> {
+    let app = context.steam_app_id;
+    let native = r.native_scope();
+    let windows = r
+        .execution
+        .as_ref()
+        .is_some_and(|e| e.platform == LaunchPlatform::Windows);
+    let mut f = Finding {
+        rule_id: rule.id.clone(),
+        rule_version: rule.version,
+        title: rule.title.clone(),
+        status: Status::Draft,
+        review: rule.review.clone(),
+        evidence_strength: catalog
+            .sources
+            .iter()
+            .filter(|s| rule.sources.contains(&s.id))
+            .map(|s| s.strength)
+            .max_by_key(|s| rank(*s))?,
+        basis: vec![],
+        rationale: rule.rationale.clone(),
+        limitations: rule.limitations.clone(),
+        missing: vec![],
+        sources: rule.sources.clone(),
+        related_cases: vec![],
+        action: None,
+        proposed_action: None,
+    };
+    let proposed = match rule.evaluator {
+        Evaluator::Cs2Latency => {
+            if app != Some(730) || !native {
+                return None;
+            }
+            let mode = saved(r, "setting.r_low_latency");
+            let device = saved(r, "deviceid");
+            let nvidia = saved(r, "vendorid") == Some(0x10de)
+                && device.is_some_and(|id| {
+                    r.system.gpus.iter().any(|g| {
+                        g.vendor == GpuVendor::Nvidia && g.pci_device == format!("{id:04x}")
+                    })
+                });
+            if !nvidia {
+                f.missing
+                    .push("Saved NVIDIA device selection matching an installed device.".into());
+            }
+            if !matches!(mode, Some(0..=2)) {
+                f.missing
+                    .push("Supported CS2 saved low-latency mode (video format 16).".into());
+            }
+            if !f.missing.is_empty() {
+                None
+            } else {
+                let mode = mode.unwrap();
+                f.basis.push(format!("Native Linux CS2; saved r_low_latency={mode}; saved NVIDIA device matches installed PCI device."));
+                let instruction = match mode {
+                    0 => {
+                        "Try Low Latency = Enabled (1) in CS2's Advanced Video menu as the responsiveness baseline."
+                    }
+                    1 => {
+                        "Keep Low Latency = Enabled (1) as the baseline. Consider Boost only if lowest latency matters more than power and maximum FPS."
+                    }
+                    _ => {
+                        "Your saved mode is Enabled + Boost (2). Compare Enabled (1) as the balanced baseline; keep Boost if you deliberately prioritize lowest latency over power and maximum FPS."
+                    }
+                };
+                Some(action(
+                    if mode == 1 {
+                        Operation::Keep
+                    } else {
+                        Operation::Trial
+                    },
+                    "cs2.r_low_latency",
+                    Some(Value::Integer(1)),
+                    instruction,
+                    &[
+                        "Use this only if the native Linux game's menu exposes Low Latency for the intended NVIDIA GPU.",
+                        "Check the setting in-game; a saved file alone does not establish that the driver honors it.",
+                    ],
+                    Some(
+                        "Restore the previous in-game Low Latency mode if the comparison is worse for your priorities.",
+                    ),
+                ))
+            }
+        }
+        Evaluator::NativeProtonDeclarations => {
+            if app != Some(730) || !native {
+                return None;
+            }
+            let keys = native_keys(r, context);
+            if keys.is_empty() {
+                return None;
+            }
+            for key in &keys {
+                if let Some(d) = context.environment.get(key) {
+                    f.basis
+                        .push(format!("{key}: launcher declaration from {}.", d.source));
+                }
+                if r.configured_tools
+                    .contains_key(&format!("goverlay.fgmod.export.{key}"))
+                {
+                    f.basis.push(format!("{key}: declaration in selected Goverlay fgmod script; execution unverified."));
+                }
+            }
+            Some(action(
+                Operation::RemoveDeclaration,
+                "cs2.per_game_proton_declarations",
+                Some(Value::Tokens(keys)),
+                "Remove the listed Proton-only declarations from CS2's own launch options/profile when they serve no wrapper-specific purpose. Configure native low latency in the game.",
+                &[
+                    "Confirm the wrapper launches native Linux CS2 and does not independently use these names.",
+                    "Use a per-game profile; do not remove settings from a shared Goverlay script used by Windows games.",
+                ],
+                Some("Restore the original per-game declarations if the wrapper needs them."),
+            ))
+        }
+        Evaluator::LegacyNvapi => {
+            if !windows {
+                return None;
+            }
+            let launcher = context.environment.get("PROTON_ENABLE_NVAPI");
+            let script = r
+                .configured_tools
+                .get("goverlay.fgmod.export.PROTON_ENABLE_NVAPI");
+            if launcher.is_none() && script.is_none() {
+                return None;
+            }
+            if !scoped_runner(r) {
+                f.missing
+                    .push("Exact supported CachyOS runner entry-script identity.".into());
+                None
+            } else {
+                f.basis.push("Exact CachyOS entry-script match; legacy PROTON_ENABLE_NVAPI declaration collected.".into());
+                Some(action(
+                    Operation::RemoveDeclaration,
+                    "PROTON_ENABLE_NVAPI",
+                    None,
+                    "Stop relying on PROTON_ENABLE_NVAPI to enable NVAPI in this runner. Remove it from this game's profile if it only targets Proton; leave the runner's supported NVAPI policy in charge.",
+                    &[
+                        "Confirm that an external wrapper does not independently consume this legacy variable.",
+                    ],
+                    Some(
+                        "Restore the declaration if your wrapper requires it; it still does not control NVAPI in the identified Proton entry script.",
+                    ),
+                ))
+            }
+        }
+        Evaluator::Sm2UploadTrial => {
+            if app != Some(2183900) || !windows {
+                return None;
+            }
+            f.related_cases = catalog
+                .cases
+                .iter()
+                .filter(|c| Some(c.steam_app_id) == app)
+                .map(|c| compare_case(c, r))
+                .collect();
+            if !scoped_runner(r) {
+                f.missing.push("Exact supported CachyOS entry-script identity for the referenced upstream option.".into());
+            }
+            let value = context.environment.get("VKD3D_CONFIG");
+            let mut tokens = match value.map(|d| &d.value) {
+                Some(Value::Tokens(tokens)) => tokens.clone(),
+                None => vec![],
+                _ => {
+                    f.missing.push("Unambiguous allowlisted VKD3D_CONFIG tokens; existing contents cannot safely be reconstructed.".into());
+                    vec![]
+                }
+            };
+            f.basis.push("Steam identifies Space Marine 2; Windows compatibility selected. Symptom and bottleneck are not measured.".into());
+            if let Some(d) = value {
+                f.basis.push(format!(
+                    "VKD3D_CONFIG declaration collected from {}.",
+                    d.source
+                ));
+            } else {
+                f.basis.push("No literal VKD3D_CONFIG declaration collected; inherited/script values may still exist.".into());
+            }
+            if !f.missing.is_empty() {
+                None
+            } else {
+                let enabled = tokens.iter().any(|s| s == "no_upload_hvv");
+                if enabled {
+                    tokens.retain(|s| s != "no_upload_hvv");
+                } else {
+                    tokens.push("no_upload_hvv".into());
+                    tokens.sort();
+                }
+                Some(action(
+                    Operation::Trial,
+                    "VKD3D_CONFIG",
+                    Some(Value::Tokens(tokens)),
+                    if enabled {
+                        "Compare the same scene without the no_upload_hvv token. Keep other VKD3D_CONFIG tokens unchanged; remove the variable only if no tokens remain."
+                    } else {
+                        "If Space Marine 2 has poor GPU utilization or CPU-bound performance, compare the same scene with no_upload_hvv added to VKD3D_CONFIG. Merge it into one comma-separated value, preserving other tokens."
+                    },
+                    &[
+                        "Confirm the reported symptom first. Skip this trial when the game is already performing well.",
+                        "Check inherited/wrapper VKD3D_CONFIG values before editing. The proposed token list reflects collected launcher declarations only.",
+                        "Use the same scene and graphics settings; compare both CPU-heavy and GPU-heavy scenes. Stop the game before changing settings.",
+                    ],
+                    Some(
+                        "Restore the original VKD3D_CONFIG value if performance or stability worsens; do not retain the workaround solely because an older report recommended it.",
+                    ),
+                ))
+            }
+        }
+    };
+    Some((f, proposed))
+}
+
+fn compare_case(c: &catalog::Case, r: &AutomaticReport) -> RelatedCase {
+    let row =
+        |dimension: &str, reported: String, collected: Option<String>, comparison| Comparison {
+            dimension: dimension.into(),
+            reported,
+            collected,
+            comparison,
+        };
+    let runner = String::from(r.facts.runner.version.clone());
+    let different_family = r.facts.runner.family != ComponentFamily::Unknown
+        && r.facts.runner.family != c.runner_family;
+    let devices: Vec<_> = r
+        .system
+        .gpus
+        .iter()
+        .filter(|g| g.vendor == c.gpu_vendor)
+        .collect();
+    let driver = if let [device] = devices.as_slice() {
+        device.driver_version.clone()
+    } else {
+        None
+    };
+    let driver_match = match &driver {
+        Some(v) if v == &c.driver => Match::Matches,
+        Some(_) if c.driver.bytes().all(|b| b.is_ascii_digit() || b == b'.') => Match::Differs,
+        _ => Match::Unknown,
+    };
+    RelatedCase {
+        id: c.id.clone(),
+        source: c.source.clone(),
+        outcome: c.outcome.clone(),
+        comparisons: vec![
+            row(
+                "steam_app_id",
+                c.steam_app_id.to_string(),
+                Some(c.steam_app_id.to_string()),
+                Match::Matches,
+            ),
+            row(
+                "game_version",
+                c.game_version.clone(),
+                r.game
+                    .build
+                    .as_ref()
+                    .map(|b| format!("Steam build {b}; patch mapping unavailable")),
+                Match::Unknown,
+            ),
+            row(
+                "runner",
+                c.runner.clone(),
+                Some(runner),
+                if different_family {
+                    Match::Differs
+                } else {
+                    Match::Unknown
+                },
+            ),
+            row(
+                "gpu",
+                c.gpu.clone(),
+                Some(
+                    r.system
+                        .gpus
+                        .iter()
+                        .map(|g| format!("{:?} PCI {} (installed)", g.vendor, g.pci_device))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
+                Match::Unknown,
+            ),
+            row(
+                "installed_driver_for_reported_vendor",
+                c.driver.clone(),
+                driver,
+                driver_match,
+            ),
+            row(
+                "bottleneck_or_symptom",
+                c.bottleneck.clone(),
+                None,
+                Match::Unknown,
+            ),
+        ],
+    }
+}
+
+fn assess_with(r: &AutomaticReport, catalog: &Catalog, preview: bool) -> Report {
+    let mut findings = Vec::new();
+    if let Some(context) = &r.advice_context {
+        // Never infer a game identity from a title, a manual label or a key string.
+        if r.integration.launcher == Launcher::Steam {
+            for rule in &catalog.rules {
+                if let Some((mut f, candidate)) = evaluate(r, context, rule, catalog) {
+                    if r.guard.state != GuardState::Completed {
+                        f.status = Status::CollectionIncomplete;
+                        f.missing.push("Completed collection guard.".into());
+                    } else if !f.missing.is_empty() {
+                        f.status = Status::NeedsEvidence;
+                    } else if rule.review.is_none() {
+                        if preview {
+                            f.proposed_action = candidate;
+                        }
+                    } else if let Some(action) = candidate {
+                        f.status = if action.conditions.is_empty() {
+                            Status::Recommended
+                        } else {
+                            Status::Conditional
+                        };
+                        f.action = Some(action);
+                    }
+                    findings.push(f);
+                }
+            }
+        }
+    }
+    findings.sort_by(|a, b| a.rule_id.cmp(&b.rule_id));
+    Report {
+        catalog_version: catalog.version.clone(),
+        catalog_sha256: Catalog::hash(),
+        preview,
+        findings,
+        sources: catalog.sources.clone(),
+    }
+}
+
+pub fn assess(r: &AutomaticReport, preview: bool) -> Result<Report, &'static str> {
+    Ok(assess_with(r, &Catalog::builtin()?, preview))
+}
+
+#[cfg(test)]
+mod tests;

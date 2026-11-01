@@ -387,3 +387,19 @@ and useful-recommendation acceptance claims are no longer current.
 - Withdraw the earlier useful-recommendation acceptance claim. A genuine applicable
   setup recommendation is still an unmet product goal; a successful test count is
   not a substitute. See [the audit](space-marine-2.md).
+
+## 2026-11-01 — Refocus on setup decisions and comparable experience
+
+- The user confirmed that finding settings and giving practical advice is the
+  application's purpose. Infrastructure completion must not substitute for this
+  acceptance criterion. Research and source-scoped recommendations take priority.
+- Advice can use documented semantics and context-dependent experience, with
+  explicit limits. It need not wait for local gameplay measurements to recommend
+  a documented baseline or offer a conditional, reversible trial.
+- Add a versioned game/setup advice catalog, structured manual actions, relevant
+  case comparisons and precise per-decision blockers. Preserve source/review
+  gates, runtime uncertainty and immutable historical captures.
+- The user selected **Review report first** for the initial CS2 low-latency/native
+  cleanup and CachyOS NVAPI/Space Marine 2 upload-heap candidates. They remain draft;
+  an explicit `--preview-advice` reveals proposals without publishing them.
+  See [the report contract and next decisions](advice.md).

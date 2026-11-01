@@ -70,6 +70,8 @@ fn report() -> AutomaticReport {
         sources,
         knowledge_version: catalog.version,
         knowledge_sha256: Catalog::builtin_hash(),
+        advice_context: None,
+        advice: None,
     }
 }
 fn snapshot(report: AutomaticReport) -> Snapshot {

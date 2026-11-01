@@ -24,6 +24,7 @@ pub(crate) struct Configuration {
     pub tools: BTreeMap<String, SettingValue>,
     pub game_declarations: BTreeMap<String, SettingValue>,
     pub nvapi_declarations: BTreeMap<String, super::NvapiDeclaration>,
+    pub tuning_declarations: BTreeMap<String, crate::advice::Declaration>,
     pub chain: LaunchChain,
     pub runner_selection: Option<RunnerSelection>,
     pub execution: Execution,
@@ -117,6 +118,9 @@ pub(super) fn env(config: &mut Configuration, assignments: &[String], source: &s
     for item in assignments {
         if let Some((key, value)) = item.split_once('=') {
             super::nvapi::declaration(config, key, value, source);
+            if let Some(value) = crate::advice::parse(key, value, source) {
+                config.tuning_declarations.insert(key.into(), value);
+            }
         }
         if let Some((key, value)) = item.split_once('=')
             && matches!(
@@ -157,14 +161,17 @@ pub(super) fn options(config: &mut Configuration, options: &str, source: &str) {
     if supported && let Some(tokens) = launch::tokens(options) {
         let paths: Vec<_> = tokens
             .into_iter()
+            .take_while(|(s, _)| s != "%command%")
+            .filter(|(_, plain)| *plain)
             .map(|(s, _)| s)
             .filter(|s| {
                 s.starts_with("MANGOHUD_CONFIGFILE=")
                     || s.starts_with("DXVK_CONFIG_FILE=")
                     || s.starts_with("WINEPREFIX=")
                     || s.starts_with("PROTONPATH=")
-                    || s.split_once('=')
-                        .is_some_and(|(key, _)| super::nvapi::is_key(key))
+                    || s.split_once('=').is_some_and(|(key, _)| {
+                        super::nvapi::is_key(key) || crate::advice::is_key(key)
+                    })
             })
             .collect();
         env(config, &paths, source);

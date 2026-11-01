@@ -10,7 +10,12 @@ and static game/prefix/runner evidence in one assessment.
 Space Marine 2 saved settings and exact runner/component artifacts are collected.
 The earlier [frame-generation recommendation is suspended](docs/space-marine-2.md):
 those facts did not establish game-side low-latency integration or a tested conflict.
-All four current rules are draft and withhold recommendations.
+All four rules in the original settings catalog are draft and withhold recommendations.
+An [advice-first review preview](docs/advice.md) now connects CS2 saved settings
+and Space Marine 2 cases to proposed manual actions, conditions and rollback steps.
+Use `analyze GAME --preview-advice` to review the four new draft candidates.
+The first [real-setup review](docs/advice-review.md) contains the three proposals
+that matched the local installations.
 CS2 assessments now recognize the legacy Goverlay/CachyOS launch chain and collect
 [saved video configuration](docs/cs2.md) automatically.
 See the [implemented scope and limits](docs/phase3.md) and [PLAN.md](PLAN.md).

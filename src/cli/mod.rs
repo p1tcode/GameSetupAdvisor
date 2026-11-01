@@ -107,6 +107,8 @@ fn command() -> Command {
         .subcommand(Command::new("analyze").about("Automatically collect and assess one discovered game")
             .arg(Arg::new("id").required(true).value_name("GAME").help("Exact game key printed by discover; not a path or Steam App ID"))
             .arg(json())
+            .arg(Arg::new("preview-advice").long("preview-advice").action(ArgAction::SetTrue)
+                .help("Show unapproved advice candidates for source/applicability review; does not activate rules"))
             .after_help("Run discover first and copy a GAME key. No DLL/EXE selection or manual facts are required.\nConfiguration, system details, runner/prefix evidence and bounded automatic binary selection share one process guard. Stop the game first; detected startup aborts collection.\nIncluded libraries, configured declarations and runtime use remain distinct. Missing facts stay unknown; draft rules produce no recommendations.\nManual registrations supply paths only; use check for saved manual facts.\nExit 3: partial coverage; 4: blocked; 5: aborted."))
         .subcommand(Command::new("integrations").about("Show or set per-instance collection policies")
             .arg(Arg::new("instance").value_parser(collection::INSTANCE_IDS))
@@ -236,7 +238,11 @@ fn execute(matches: &ArgMatches) -> Result<i32, (i32, &'static str)> {
                     2,
                     "Game key not found. Run discover and copy an exact GAME key.",
                 ))?;
-            let report = collection::analyze(game).map_err(usage)?;
+            let mut report = collection::analyze(game).map_err(usage)?;
+            if args.get_flag("preview-advice") {
+                report.advice =
+                    Some(gamesetupadvisor::advice::assess(&report, true).map_err(usage)?);
+            }
             emit(&if args.get_flag("json") {
                 serde_json::to_string_pretty(&report)
                     .map_err(|_| (1, "Cannot render automatic assessment."))?

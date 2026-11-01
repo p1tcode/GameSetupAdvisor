@@ -95,6 +95,7 @@ pub fn reassess(snapshot: &Snapshot) -> Result<Reassessment, &'static str> {
         settings,
         nvapi,
         sources,
+        advice: Some(crate::advice::assess(report, false)?),
     })
 }
 pub fn schema() -> schemars::Schema {

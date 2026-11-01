@@ -2,9 +2,27 @@
 
 Date: 2026-11-01
 
-Status: Phases 0–3 and the Phase 4 history/conflict-resolution slices are implemented within documented coverage as of 2026-11-01: Rust foundation, manual assessments, guarded PE inspection, automatic discovery/collection, release-aware DXVK-NVAPI evidence, immutable snapshots, comparisons, user marks, offline reassessment and same-setting evidence ranking with conflict withholding. The earlier Space Marine 2 recommendation is suspended: collected artifacts and saved frame generation did not establish game-side integration or a tested conflict. All four current rules are draft; a useful, applicable recommendation remains an unmet acceptance goal. Phase 3 retains limited Lutris/Heroic reading and explicit coverage gaps. See [the decision log](docs/decisions.md), [Phase 3 verification](docs/phase3.md), [history contracts and verification](docs/history.md), [rule resolution](docs/rule-resolution.md), [the recommendation audit](docs/space-marine-2.md) and [current coverage](docs/coverage.md). `[CHANGED]` Revised 2026-10-31 after a critical review (see "Improvements and changes"). `[CHANGED r2]` Revised again on 2026-10-31 to record Per's decisions (level-1 blocking, privileges, language, license and project name). `[CLARIFIED r2]` The project, formerly called "Linux Game Support" (working title and folder name), is now named GameSetupAdvisor (§13). Earlier inventory statements below describe the review-time state; `docs/coverage.md` records the latest verified state.
+Status (2026-11-01): Phases 0–3 and the Phase 4 history/conflict-resolution slices
+are implemented within documented coverage. Delivery now prioritizes useful
+setup decisions. Four new advice candidates produce three proposals on the local
+CS2/Space Marine 2 setups; the user requested [exact report review](docs/advice-review.md)
+before publication. The four original settings rules remain draft, including the
+suspended Space Marine 2 frame-generation exclusion. A published, applicable
+recommendation remains an unmet acceptance goal. Phase 3 retains limited
+Lutris/Heroic reading and explicit coverage gaps. See [current coverage](docs/coverage.md),
+[the decision log](docs/decisions.md), [history](docs/history.md),
+[rule resolution](docs/rule-resolution.md) and [the applicability audit](docs/space-marine-2.md).
 
-Latest correction (2026-11-01): catalog 0.2.1 suspends the saved-frame-generation
+`[CHANGED]` Revised 2026-10-31 after a critical review (see "Improvements and changes"). `[CHANGED r2]` Revised again on 2026-10-31 to record Per's decisions (level-1 blocking, privileges, language, license and project name). `[CLARIFIED r2]` The project, formerly called "Linux Game Support" (working title and folder name), is now named GameSetupAdvisor (§13). Earlier inventory statements below describe the review-time state; `docs/coverage.md` records the latest verified state.
+
+Latest focus (2026-11-01): deliver useful sourced decisions from the automatic
+workflow. The [first advice preview](docs/advice.md) adds four scoped candidates,
+explicit manual actions/conditional trials, comparable cases and per-decision
+missing facts. The user requested exact report review before publication; these
+candidates are not approved recommendations. Broader collection work is driven
+by the next setup question it will answer.
+
+Earlier correction (2026-11-01): catalog 0.2.1 suspends the saved-frame-generation
 recommendation after its game-specific applicability was challenged. The v2
 candidate adds D3D12/game-integration prerequisites and has no active review.
 Collection/evaluator tests are not game-compatibility tests. See [the audit](docs/space-marine-2.md).
@@ -490,7 +508,7 @@ content-addressed storage, separate user experience marks, provenance-aware
 comparison and offline reassessment with current catalogs. Snapshot v1 embeds
 automatic v2; unsupported earlier formats are rejected clearly. See
 [history contracts](docs/history.md). The earlier saved-frame-generation exclusion
-is suspended after an applicability audit; all four rules currently withhold
+is suspended after an applicability audit; all four original settings rules withhold
 advice. Recommendation review and adaptation identification remain open.
 Same-setting conflict resolution and
 evidence ranking are implemented with explicit withheld candidates, deterministic

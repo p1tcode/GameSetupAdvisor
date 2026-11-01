@@ -8,6 +8,61 @@ fn script(exports: &str) -> String {
 const VIDEO: &str = r#""video.cfg" { "Version" "16" "VendorID" "4318" "DeviceID" "11266" "setting.defaultres" "3072" "setting.defaultresheight" "1728" "setting.mat_vsync" "0" "setting.r_low_latency" "2" "PrivateAccount" "PRIVATE_ACCOUNT" }"#;
 
 #[test]
+fn advice_declarations_follow_launcher_precedence_without_importing_arguments_or_scripts() {
+    let host = Memory::default();
+    let mut c = Collector::new(&host);
+    let mut config = adapters::Configuration::default();
+    adapters::env(
+        &mut config,
+        &[
+            "VKD3D_CONFIG=no_upload_hvv".into(),
+            "PROTON_ENABLE_NVAPI=0".into(),
+        ],
+        "fixture.global",
+    );
+    chain::collect(
+        &mut c,
+        &mut config,
+        "PROTON_ENABLE_NVAPI=1 env VKD3D_CONFIG=descriptor_heap,no_upload_hvv %command% PROTON_ENABLE_HDR=1 SECRET=PRIVATE_SECRET",
+        Path::new("/fixture/game"),
+        "steam.launch_options",
+    );
+    assert_eq!(
+        config.tuning_declarations["PROTON_ENABLE_NVAPI"].value,
+        crate::advice::Value::Integer(1)
+    );
+    assert_eq!(
+        config.tuning_declarations["VKD3D_CONFIG"].source,
+        "steam.launch_options"
+    );
+    assert!(!config.tuning_declarations.contains_key("PROTON_ENABLE_HDR"));
+    for options in [
+        "PROTON_ENABLE_HDR=1",
+        "custom %command%",
+        "PROTON_ENABLE_HDR=$(touch /private) %command%",
+    ] {
+        let mut config = adapters::Configuration::default();
+        chain::collect(
+            &mut c,
+            &mut config,
+            options,
+            Path::new("/fixture/game"),
+            "steam.launch_options",
+        );
+        assert!(config.tuning_declarations.is_empty());
+    }
+    let data = serde_json::to_string(&config.tuning_declarations).unwrap();
+    assert!(!data.contains("PRIVATE_SECRET") && !data.contains("SECRET"));
+    let mut config = adapters::Configuration::default();
+    adapters::options(
+        &mut config,
+        "PROTON_ENABLE_NVAPI=1 %command%",
+        "fixture.options",
+    );
+    assert_eq!(config.tuning_declarations.len(), 1);
+}
+
+#[test]
 fn actual_chain_shape_is_automatic_and_exports_remain_script_declarations() {
     let mut host = Memory::default();
     host.put("/private path/goverlay/fgmod/fgmod", script("export LD_PRELOAD=\"/private/secret.so\" PROTON_ENABLE_NVAPI=1 MANGOHUD=1\nexport PROTON_VKD3D_LOWLATENCY=1\nexport WINEDLLOVERRIDES=\"$WINEDLLOVERRIDES,dxgi=n,b\"\nexport SECRET_TOKEN=PRIVATE_SECRET"));

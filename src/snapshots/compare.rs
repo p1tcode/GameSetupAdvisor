@@ -29,6 +29,9 @@ fn projection(report: &AutomaticReport) -> Result<Projection, &'static str> {
     put!(Configuration, "launch_chain", report.launch_chain);
     put!(Configuration, "runner_selection", report.runner_selection);
     put!(Configuration, "execution", report.execution);
+    if let Some(context) = &report.advice_context {
+        put!(Configuration, "advice_context", context);
+    }
     for (key, fact) in &report.facts.environment {
         let key_text = value(key)?;
         let key_text = key_text.as_str().ok_or("invalid environment key")?;
@@ -131,6 +134,16 @@ fn projection(report: &AutomaticReport) -> Result<Projection, &'static str> {
     put!(Assessment, "nvapi.identity", sorted(&nvapi)?);
     put!(Assessment, "nvapi.context", sorted(&report.nvapi.features)?);
     put!(Knowledge, "sources", sorted(&report.sources)?);
+    if let Some(advice) = &report.advice {
+        put!(
+            Knowledge,
+            "advice_catalog",
+            json!({"version":advice.catalog_version,"sha256":advice.catalog_sha256,"sources":advice.sources})
+        );
+        for finding in &advice.findings {
+            put!(Assessment, format!("advice.{}", finding.rule_id), finding);
+        }
+    }
     for setting in &report.settings {
         put!(Assessment, setting.rule_id, setting);
     }

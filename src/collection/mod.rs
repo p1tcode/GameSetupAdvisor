@@ -225,7 +225,7 @@ fn analyze_guarded(
     }
     assessed.sources.extend(collection_sources());
     assessed.sources.extend(sources);
-    Ok(AutomaticReport {
+    let mut report = AutomaticReport {
         schema_version: AutomaticSchemaVersion::V2,
         envelope: AutomaticEnvelope::AutomaticAssessment,
         tool: Tool::Gamesetupadvisor,
@@ -251,7 +251,16 @@ fn analyze_guarded(
         sources: assessed.sources,
         knowledge_version: assessed.knowledge_version,
         knowledge_sha256: assessed.knowledge_sha256,
-    })
+        advice_context: Some(crate::advice::Context {
+            steam_app_id: (game.instance.launcher == Launcher::Steam)
+                .then(|| game.local_id.parse::<u32>().ok())
+                .flatten(),
+            environment: config.tuning_declarations,
+        }),
+        advice: None,
+    };
+    report.advice = Some(crate::advice::assess(&report, false)?);
+    Ok(report)
 }
 
 fn collection_sources() -> Vec<Source> {

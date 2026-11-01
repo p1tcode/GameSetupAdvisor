@@ -1,0 +1,126 @@
+# Original summaries and references, not copied community posts.
+# Draft candidates: user requested exact report review before publication.
+version = "0.1.0"
+
+[[sources]]
+id = "K001"
+url = "https://www.nvidia.com/en-us/geforce/news/counter-strike-2-released-featuring-nvidia-reflex/"
+revision = "article-2023-09-27; checked-2026-11-01"
+checked = "2026-11-01"
+strength = "b"
+scope = "CS2 Reflex Enabled baseline; Boost trades power/FPS for latency. Windows-oriented launch article; not Linux runtime verification or a prediction for this machine."
+
+[[sources]]
+id = "K002"
+url = "https://github.com/SteamDatabase/GameTracking-CS2/blob/00037586b57e4f3efabf50076a15ce2a6c2f3004/DumpSource2/convars.txt#L8319-L8320"
+revision = "00037586b57e4f3efabf50076a15ce2a6c2f3004"
+checked = "2026-11-01"
+strength = "c"
+scope = "Mirrored game convar: r_low_latency 0 off, 1 on, 2 NVIDIA-only on+Boost. Saved-video format 16; not proof that a Linux driver honors it."
+
+[[sources]]
+id = "K003"
+url = "https://github.com/CachyOS/proton-cachyos/blob/26827b131c93a1ef9e29f27e0260f1051fccbff5/proton"
+revision = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+checked = "2026-11-01"
+strength = "a"
+scope = "Proton-only component selection and Wine Wayland setup; lines 1035, 2017-2018, 2448-2454 implement NVAPI control. PROTON_ENABLE_NVAPI is not read in this script. Wrappers may independently read it."
+
+[[sources]]
+id = "K004"
+url = "https://github.com/HansKristian-Work/vkd3d-proton/blob/0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506/README.md#environment-variables"
+revision = "0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506"
+checked = "2026-11-01"
+strength = "a"
+scope = "no_upload_hvv disables host-visible VRAM for UPLOAD heaps, with potential GPU-performance cost. Upstream submodule pinned by K003; does not identify an effective installed DLL."
+
+[[sources]]
+id = "K005"
+url = "https://github.com/HansKristian-Work/vkd3d-proton/issues/1406#issuecomment-2351065301"
+revision = "issuecomment-2351065301; updated-2024-09-14T17:13:22Z"
+checked = "2026-11-01"
+strength = "d"
+scope = "One Space Marine 2 comparison: no_upload_hvv improved a CPU-bound low-resolution scene and regressed a GPU-bound scene. Hardware context in issuecomment-2351059534."
+
+[[sources]]
+id = "K006"
+url = "https://github.com/HansKristian-Work/vkd3d-proton/issues/2257"
+revision = "issue-2257; report-2024-12-19; checked-2026-11-01"
+checked = "2026-11-01"
+strength = "d"
+scope = "Space Marine 2 Hotfix 5.1 / RTX 4070 Super / NVIDIA 565.77 / Proton experimental-9.0-20241217: no_upload_hvv only partly helped, depending on scene. Not a current-build fix."
+
+[[rules]]
+id = "cs2.in_game_low_latency"
+version = 1
+evaluator = "cs2_latency"
+title = "Choose CS2's in-game low-latency mode"
+rationale = "NVIDIA recommends Enabled as the baseline. Enabled + Boost is a deliberate lowest-latency tradeoff, with extra power use and potentially lower FPS. The saved mode lets this advice address your current choice."
+limitations = ["The NVIDIA guide is Windows-oriented; the Linux menu must expose and honor this setting. No latency reduction is measured here.", "Saved NVIDIA device selection is configuration, not proof of the active GPU. A matching installed NVIDIA device is required for this candidate."]
+sources = ["K001", "K002"]
+
+[[rules]]
+id = "cs2.native_proton_declarations"
+version = 1
+evaluator = "native_proton_declarations"
+title = "Clean up Proton-only declarations for native CS2"
+rationale = "The launcher selects the native Linux game. Proton's NVAPI, Wine Wayland/HDR and alternate Direct3D component selectors do not configure the native game's renderer."
+limitations = ["This is configuration cleanup, not an FPS claim.", "Script declarations are not effective-environment observations. Review the per-game wrapper/profile; a shared script can also serve Windows games.", "ENABLE_HDR_WSI and native Vulkan layers are separate controls and are not included in this removal candidate."]
+sources = ["K003"]
+
+[[rules]]
+id = "cachyos.legacy_nvapi_toggle"
+version = 1
+evaluator = "legacy_nvapi"
+title = "Replace reliance on the legacy NVAPI enable toggle"
+rationale = "The exact collected CachyOS entry script does not read PROTON_ENABLE_NVAPI. Its NVAPI controls are PROTON_DISABLE_NVAPI and PROTON_FORCE_NVAPI; availability also depends on runner defaults and the driver."
+limitations = ["Removing an unused Proton toggle is cleanup, not proof that NVAPI is currently active.", "An external wrapper may interpret the legacy name. Confirm that before removing it from the game's profile; do not edit a shared wrapper globally.", "Do not replace it blindly with PROTON_FORCE_NVAPI=1: that also spoofs driver/vendor information in this revision."]
+sources = ["K003"]
+
+[[rules]]
+id = "sm2.upload_heap_trial"
+version = 1
+evaluator = "sm2_upload_trial"
+title = "Consider no_upload_hvv only for a matching Space Marine 2 symptom"
+rationale = "Same-game reports describe scene-dependent gains and losses from disabling host-visible upload heaps. The documented GPU cost and opposing reports support a controlled trial for poor GPU utilization or CPU-bound performance, not a universal optimization."
+limitations = ["Reports concern older game/runner/driver versions. Similarity is shown dimension by dimension; matching the game alone does not validate a workaround.", "The scan does not measure the bottleneck, frame rate, Resizable BAR state or the symptom. Confirm the symptom before trying this.", "This is unrelated to proving the alternate low-latency fork's game integration or a frame-generation conflict."]
+sources = ["K003", "K004", "K005", "K006"]
+
+[[cases]]
+id = "sm2.upload_heap.cpu_scene"
+source = "K005"
+steam_app_id = 2183900
+game_version = "September 2024 build; exact build not reported"
+runner = "Proton Experimental; exact revision not reported"
+runner_family = "valve_proton"
+gpu = "AMD RX 6900 XT"
+gpu_vendor = "amd"
+driver = "Mesa 24.x; reporter supplied inconsistent version strings"
+bottleneck = "CPU-bound scene at 800x600"
+outcome = "Reported 100 to 117 FPS with no_upload_hvv in the low-resolution comparison. One user's result, not an expected gain."
+
+[[cases]]
+id = "sm2.upload_heap.gpu_scene"
+source = "K005"
+steam_app_id = 2183900
+game_version = "September 2024 build; exact build not reported"
+runner = "Proton Experimental; exact revision not reported"
+runner_family = "valve_proton"
+gpu = "AMD RX 6900 XT"
+gpu_vendor = "amd"
+driver = "Mesa 24.x; reporter supplied inconsistent version strings"
+bottleneck = "GPU-bound scene at 2560x1440"
+outcome = "The same reporter saw 100 to 88 FPS with no_upload_hvv in the higher-resolution comparison. Evidence against enabling it universally."
+
+[[cases]]
+id = "sm2.upload_heap.nvidia"
+source = "K006"
+steam_app_id = 2183900
+game_version = "Hotfix 5.1"
+runner = "experimental-9.0-20241217"
+runner_family = "valve_proton"
+gpu = "NVIDIA RTX 4070 Super"
+gpu_vendor = "nvidia"
+driver = "565.77"
+bottleneck = "Poor GPU utilization; resolution scaling did not improve performance"
+outcome = "no_upload_hvv partially helped in some scenes; it did not resolve the reported performance gap."

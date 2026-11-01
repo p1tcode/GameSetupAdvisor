@@ -4,6 +4,27 @@
   "title": "AutomaticReport",
   "type": "object",
   "properties": {
+    "advice": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Report"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "advice_context": {
+      "description": "Optional in earlier v2 captures; omission preserves their canonical bytes.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Context"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "binaries": {
       "type": "array",
       "items": {
@@ -158,6 +179,49 @@
     "knowledge_sha256"
   ],
   "$defs": {
+    "Action": {
+      "type": "object",
+      "properties": {
+        "conditions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "instruction": {
+          "type": "string"
+        },
+        "operation": {
+          "$ref": "#/$defs/Operation"
+        },
+        "rollback": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "target",
+        "instruction",
+        "conditions"
+      ]
+    },
     "AnalysisStatus": {
       "type": "string",
       "enum": [
@@ -268,6 +332,32 @@
         "launcher_chains_unverified"
       ]
     },
+    "Comparison": {
+      "type": "object",
+      "properties": {
+        "collected": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "comparison": {
+          "$ref": "#/$defs/Match"
+        },
+        "dimension": {
+          "type": "string"
+        },
+        "reported": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "dimension",
+        "reported",
+        "comparison"
+      ]
+    },
     "CompatFlag": {
       "type": "string",
       "enum": [
@@ -322,6 +412,50 @@
         "family",
         "version",
         "origin"
+      ]
+    },
+    "Context": {
+      "type": "object",
+      "properties": {
+        "environment": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Declaration"
+          }
+        },
+        "steam_app_id": {
+          "description": "Public store identity, never an account ID or a title-derived guess.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "environment"
+      ]
+    },
+    "Declaration": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        },
+        "source": {
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/Value"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "source",
+        "kind"
       ]
     },
     "Diagnostic": {
@@ -676,6 +810,107 @@
       "additionalProperties": false,
       "required": [
         "slot"
+      ]
+    },
+    "Finding": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "Published advice only. Draft previews never populate this field.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Action"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "basis": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidence_strength": {
+          "$ref": "#/$defs/EvidenceStrength"
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "proposed_action": {
+          "description": "Explicit review preview only; never an approved recommendation.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Action"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "related_cases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RelatedCase"
+          }
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Review2"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rule_id": {
+          "type": "string"
+        },
+        "rule_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "$ref": "#/$defs/Status"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "rule_id",
+        "rule_version",
+        "title",
+        "status",
+        "evidence_strength",
+        "basis",
+        "rationale",
+        "limitations",
+        "missing",
+        "sources",
+        "related_cases"
       ]
     },
     "FixedVersion": {
@@ -1056,6 +1291,14 @@
         "streamline"
       ]
     },
+    "Match": {
+      "type": "string",
+      "enum": [
+        "matches",
+        "differs",
+        "unknown"
+      ]
+    },
     "Method": {
       "type": "string",
       "enum": [
@@ -1322,6 +1565,15 @@
         "kind"
       ]
     },
+    "Operation": {
+      "type": "string",
+      "enum": [
+        "keep",
+        "set",
+        "remove_declaration",
+        "trial"
+      ]
+    },
     "Origin": {
       "type": "string",
       "enum": [
@@ -1458,6 +1710,67 @@
         "review_manual_disable"
       ]
     },
+    "RelatedCase": {
+      "type": "object",
+      "properties": {
+        "comparisons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Comparison"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "source",
+        "outcome",
+        "comparisons"
+      ]
+    },
+    "Report": {
+      "type": "object",
+      "properties": {
+        "catalog_sha256": {
+          "type": "string"
+        },
+        "catalog_version": {
+          "type": "string"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Finding"
+          }
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Source2"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "catalog_version",
+        "catalog_sha256",
+        "preview",
+        "findings",
+        "sources"
+      ]
+    },
     "Requirement": {
       "type": "string",
       "enum": [
@@ -1509,6 +1822,29 @@
         "date",
         "source_revisions",
         "frame_generation_variants"
+      ]
+    },
+    "Review2": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "reviewer": {
+          "type": "string"
+        },
+        "source_revisions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "reviewer",
+        "date",
+        "source_revisions"
       ]
     },
     "ReviewStatus": {
@@ -1834,6 +2170,48 @@
         "strength"
       ]
     },
+    "Source2": {
+      "type": "object",
+      "properties": {
+        "checked": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "strength": {
+          "$ref": "#/$defs/EvidenceStrength"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "url",
+        "revision",
+        "checked",
+        "strength",
+        "scope"
+      ]
+    },
+    "Status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "recommended",
+        "conditional",
+        "needs_evidence",
+        "collection_incomplete"
+      ]
+    },
     "SteamRuntime": {
       "type": "string",
       "enum": [
@@ -1929,6 +2307,61 @@
       "type": "string",
       "enum": [
         "unknown"
+      ]
+    },
+    "Value": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "integer"
+            },
+            "value": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "tokens"
+            },
+            "value": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
       ]
     },
     "ValueDomain": {

@@ -163,4 +163,6 @@ pub struct Reassessment {
     pub settings: Vec<SettingReport>,
     pub nvapi: NvapiReport,
     pub sources: Vec<Source>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice: Option<crate::advice::Report>,
 }

@@ -1,5 +1,6 @@
 //! Deterministic assessment of explicitly supplied, privacy-filtered game facts.
 
+pub mod advice;
 pub mod catalog;
 pub mod collection;
 pub mod guard;
