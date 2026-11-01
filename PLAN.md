@@ -17,7 +17,10 @@ Lutris/Heroic reading and explicit coverage gaps. See [current coverage](docs/co
 
 Latest direction (2026-11-01): the core is deterministic and LLM-free. General
 checks derive advice from collected setup/component facts; game-specific research
-is supplemental. Network access is permitted when declared to the user. The
+is supplemental. Scope covers the full Proton settings and VKD3D variable surface
+for supported installed versions, including composite option tokens. Coverage
+and useful decisions must span setting categories; low latency is one category.
+Network access is permitted when declared to the user. The
 earlier no-network requirement was incorrectly attributed to the user. The
 [version-aware advisor design](docs/superpowers/specs/2026-11-01-deterministic-advisor-design.md)
 is pending approval; the current binary remains offline and existing advice
@@ -263,9 +266,9 @@ Each rule or piece of information should contain:
 - `[NEW]` Status (`draft` or `source-verified`). "Source-verified" means that the rule has at least one pinned source (tag or commit), a cited location, a date checked and a review by a person. Drafts are not used in recommendations.
 - `[NEW]` `[PROPOSAL]` Evidence scale: **A** pinned source code or official documentation for the version in question; **B** official patch notes or release notes without code confirmation; **C** static analysis of files; **D** user report or bug report. The scale shall make "evidence strength" comparable between rules.
 
-The first catalog shall be small and source-verified. Prioritize low-latency options and frame-generation prerequisites, graphics API and component choices, and relevant configuration overrides. Overlapping FPS limiters can be a point of investigation; multiple limiters shall not automatically be classified as an error.
+`[CORRECTED 2026-11-01]` The catalog targets the full Proton settings and VKD3D environment-variable surface for supported installed versions, including aliases and composite options such as `VKD3D_CONFIG` and `STEAM_COMPAT_CONFIG`. Reusable component definitions supply meaning, values, defaults, prerequisites and interactions. The earlier small, low-latency-first catalog was an implementation narrowing, not the user's intended product scope. Source/applicability review still controls actionable recommendations.
 
-`[NEW]` `[PROPOSAL]` Starting set, decided in Phase 0 (each entry must be source-verified before use): (1) the low-latency options in Proton, DXVK and VKD3D and their prerequisites, with `VKD3D_LOW_LATENCY_OFFSET` as a separate setting; (2) the frame-generation variants from §5 as a prerequisite for (1); (3) graphics API derived from PE imports (D3D11 versus D3D12), as an indication and not as evidence of active use; (4) `STEAM_COMPAT_CONFIG` and the overriding effect of environment variables; (5) overlapping FPS limiters (MangoHud, Gamescope, the game's own) as a point of investigation; (6) `WINEDLLOVERRIDES` and replacement DLLs. Keep the set so small that every entry has a fixture, a source and a test.
+Coverage includes renderer/API/device selection, synchronization, memory/upload/queue behavior, shader caches, presentation/frame caps, compatibility and DLL overrides, feature toggles, display integration and diagnostics. Relevant DXVK/NVAPI, launcher/tool and game settings use the same assessment model. Each supported release needs explicit discovery, semantic and assessment coverage; undiscovered or uninterpreted settings must not disappear behind a curated shortlist. Debug/internal/path controls are classified by purpose rather than treated as universal performance tweaks. Multiple FPS limiters are not automatically an error.
 
 The source basis combines:
 

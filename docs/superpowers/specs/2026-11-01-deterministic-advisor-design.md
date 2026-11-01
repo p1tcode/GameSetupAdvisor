@@ -21,6 +21,11 @@ The user confirmed:
   was incorrectly recorded as a user requirement and is superseded.
 - Knowledge should cover the environment variables of installed Proton variants
   and versions, with an understanding of their applicability and recommendations.
+- The scope is the full Proton settings and VKD3D environment-variable surface
+  for those versions, including composite options such as `VKD3D_CONFIG` and
+  `STEAM_COMPAT_CONFIG`. Low latency is one category, not the delivery focus or
+  the acceptance gate. The earlier low-latency-first wording was the assistant's
+  narrowing of the user's requirement and is superseded.
 - General advice follows collected setup facts. Game-specific configuration
   readers and researched compatibility exceptions are useful supplements.
 - Maintaining an enormous hand-written per-game advice library is undesirable.
@@ -60,8 +65,10 @@ identity mapping and declarative compatibility supplements, not in general
 setting evaluators.
 
 The next implementation crosses collection identity, knowledge retrieval and
-assessment. It should be delivered in decision-producing slices, beginning with
-the normal `discover` → `analyze GAME` workflow.
+assessment. Its coverage is organized around installed component versions and
+their complete setting surfaces, beginning with the normal `discover` →
+`analyze GAME` workflow. Selecting a few interesting tuning variables must not
+silently define which settings the application knows about.
 
 ## 4. Knowledge ownership and distribution
 
@@ -90,6 +97,19 @@ A discovered name is labelled documented or code-referenced as appropriate; it
 does not automatically become a supported user-facing tuning option. New or
 unrecognized syntax is an adapter coverage gap, not evidence that the option is
 absent. An obsolete option may still be documented and must retain that status.
+
+Each supported release has a coverage manifest accounting for every documented
+setting and each statically identified environment/configuration control in the
+supported source formats. Composite token options have individual definitions;
+knowing the name `VKD3D_CONFIG` alone does not count as understanding its options.
+Record unrecognized source constructs as coverage gaps. Separate public tuning
+controls, compatibility workarounds, diagnostics, path controls and internal
+plumbing so an internal environment reference is not marketed as an optimization.
+
+The inventory must not be restricted to the current small configured-value
+allowlist. Expanding knowledge of public option names and semantics is separate
+from deciding which local values can safely be collected or exported. Sensitive
+path/credential values remain redacted or presence-only.
 
 Project maintainers own the small set of semantic definitions, parser adapters
 and general checks. Upstream projects own their documentation and fixes. A
@@ -260,34 +280,51 @@ action/definition changes rather than repurposing legacy meanings. Current draft
 previews remain draft during migration and are not blanket-approved by acceptance
 of this architecture.
 
-## 10. First delivery and acceptance
+## 10. Broad setting coverage and delivery acceptance
 
-Deliver one complete generic path before expanding collection or adding more
-game-specific tips:
+The implementation plan must budget for the full Proton/VKD3D setting surface
+of the supported installed releases. It must not defer the remaining variables
+until a low-latency demo is complete. The same model also accommodates DXVK,
+DXVK-NVAPI and related settings discussed with the user.
 
-1. Resolve the selected installed runner to version-matched source context and
-   display its relevant option inventory, supported meanings and coverage.
-2. Apply general native-versus-Proton setting applicability and version-scoped
-   legacy/obsolete-option checks without any game-ID gate. For example, the
-   current exact CachyOS legacy-NVAPI finding becomes a component rule and the
-   native cleanup finding works for any confirmed native game.
-3. Add a sourced low-latency decision using normalized API/integration/component
-   facts, with at least one actionable, reviewed result from an actual CS2 or
-   Space Marine 2 capture. This requires any further research/collection needed
-   to establish the decision's applicability. A justified keep-enabled/baseline
-   decision qualifies; a synthetic-only positive case or configuration cleanup
-   alone does not. Show the precise missing requirement for the corresponding
-   unresolved setup. Do not revive the withdrawn Space Marine 2 inference.
-4. Run the normal CLI against CS2 and Space Marine 2, plus synthetic independent
-   game identities and different runner versions. Demonstrate both a real useful
-   matched decision and reuse across games; an inventory-only result fails the
-   milestone. Publication of source claims still needs the required review.
+The coverage matrix spans, where implemented by the particular release:
 
-This acceptance condition makes the product goal explicit; it is not a promise
-that current evidence already supports either game's low-latency advice. If the
-required evidence cannot be established, report the decision as blocked and
-bring that specific blocker back to the user. Do not relax the milestone or
-substitute another test-count/cleanup milestone without agreement.
+- Renderer, graphics API, device and feature-level selection.
+- Synchronization and scheduling controls.
+- Memory, allocation, upload-heap and queue behavior.
+- Shader/pipeline caching and compilation controls.
+- Presentation, frame limits, VSync and latency controls.
+- Compatibility overrides, DLL/component selection, NVAPI and feature toggles.
+- Wayland/HDR and other supported display integration settings.
+- Logging, diagnostics and path controls, labelled by purpose rather than
+  indiscriminately recommended as performance tweaks.
+
+Delivery is accepted when:
+
+1. Version-matched inventory accounts for the documented settings, recognized
+   source controls, aliases and composite-option tokens. The report exposes
+   extraction/semantic gaps; there is no hidden shortlist of supported tips.
+2. Each setting can show its meaning, domain, conditional default, configured
+   value/origin, availability, relevant prerequisites and assessment—or exactly
+   which of those facts is not established. Unset relevant settings are included.
+3. Reusable checks apply to that inventory and the captured setup, including
+   defaults/overrides, obsolete controls, invalid values, prerequisites and
+   interactions. A different game with equivalent relevant facts receives the
+   same general assessment without adding a game-specific evaluator.
+4. Real reports provide useful, sourced decisions across multiple setting
+   categories. Low-latency checks and configuration cleanup alone do not satisfy
+   broad coverage; neither does an inventory whose entries all end in unknown.
+   Individual unsupported conclusions remain withheld rather than invented.
+5. The normal CLI is exercised on the available real installations, including
+   CS2 and Space Marine 2 as validation cases, and synthetic independent game
+   identities/runner versions demonstrate reuse and version boundaries. Those
+   game names do not define the assessment engine's scope.
+
+A recommendation is not required for every diagnostic/internal/path variable.
+An explained default, justified no-change decision or inapplicability result can
+be useful. Where an actionable conclusion is unsupported, identify the missing
+basis for that setting. Publication of source claims still requires review;
+the suspended frame-generation inference is not reinstated.
 
 Acceptance checks also cover version mismatch, changed upstream format, unknown
 custom builds, alias/override precedence, conflicting advice, interrupted capture,
@@ -295,10 +332,10 @@ network failure/offline mode, atomic refresh and old-snapshot preservation. A
 specific reported FPS/latency benefit is never an acceptance claim without the
 corresponding measurement evidence.
 
-Next decisions after that vertical slice: remaining Proton/DXVK/VKD3D variables,
-NVAPI/Reflex paths, frame-generation variants, limiters, DLL overrides, HDR/Wayland
-and relevant game settings. Expand based on setup questions answered, with a
-coverage ledger separating discovered options from actionable reviewed checks.
+Implementation can proceed in batches across this coverage matrix, but progress
+must report category and setting coverage, including discovered, interpreted and
+actionable entries. A successful single-category demonstration is not completion
+of the application goal.
 
 ## 11. Decisions left to the implementation plan
 
@@ -314,8 +351,9 @@ static definition-pack distribution, claim-level maintainer review, one shared
 decision resolver, selected-game-only local runner-content reads and network-free
 snapshot reassessment. They are not recorded as prior user decisions.
 
-Builder review identified the real-versus-synthetic low-latency acceptance boundary
-and the guard for all-installed inventory as material planning questions. Sections
-5 and 10 now make both explicit. The former follows the user's repeated practical-
-advice requirement; the latter is a proposed implementation boundary preserving
-the existing guard policy.
+Builder review identified real-versus-synthetic acceptance and the guard for
+all-installed inventory as material planning questions. The subsequent user
+correction established that acceptance must cover the broad Proton/VKD3D settings
+surface, rather than require a particular low-latency result. Section 10 now
+reflects that requirement. Section 5's selected-game guard boundary remains a
+proposed implementation choice preserving the existing collection policy.

@@ -422,3 +422,19 @@ and useful-recommendation acceptance claims are no longer current.
   [written design](superpowers/specs/2026-11-01-deterministic-advisor-design.md)
   records proposed implementation choices for separate approval. No product-code
   change or new recommendation approval is implied by this documentation update.
+
+## 2026-11-01 — Correct the low-latency-first scope narrowing
+
+- The user explicitly challenged the continued focus on low latency: the intended
+  scope is broadly all VKD3D environment variables and Proton settings for the
+  installed versions. The original incident is background, not the product's
+  feature boundary.
+- Remove the design's mandatory low-latency first milestone. Account for the
+  complete supported source setting surface, including composite tokens, and
+  evaluate it through reusable component/setup rules across setting categories.
+- Knowledge coverage and actionable advice are distinct: every discovered control
+  needs explicit coverage/status, while diagnostic/internal/path controls need
+  appropriate classification and unsupported conclusions remain withheld.
+- Useful real decisions remain the acceptance goal. A handful of latency tips or
+  cleanup rules does not satisfy the required breadth. Existing draft proposals
+  remain unapproved; this correction changes the design scope, not their status.
