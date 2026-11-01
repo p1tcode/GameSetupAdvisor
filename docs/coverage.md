@@ -17,6 +17,7 @@ names, account IDs or command lines are reproduced here.
 | PE parser / process guard | Explicit level-2 PE32/PE32+ inspection through a bounded demand-read cache, streaming hashes, 1 GiB file ceiling, normal imports/exports, fixed numeric versions; `/proc` guard and bounded worker; synthetic native/Wine-style targets verified |
 | Reports / snapshots | Immutable automatic v2 captures, separate user-experience marks, same-instance/game/profile comparison, offline reassessment and explicit old-schema rejection; see [history](history.md) |
 | Automatic system collection | PCI GPU vendor/device/driver, module-version file when present, numeric kernel release, session type and declared Vulkan manifest API versions; runtime capabilities unknown |
+| Native Linux / Steam Runtime | Launcher-declared platform and runtime/dependency scoping; known runtime app IDs and literal argument-only options; native ELF/script inspection and native recommendation rules remain unimplemented; see [native coverage](native-linux.md) |
 
 Manual assertions are recorded as such; they are not detected facts. The registration
 path is not inspected by `register` or `check`. See [Phase 1 contracts](phase1.md) for exact supported fields,
@@ -98,3 +99,9 @@ plus snapshot/mark write-boundary checks. Local history retained both a **26/27*
 partial capture and a later missing-insight abort, with working comparison and
 offline reassessment. Three personal registrations were preserved. See
 [history verification](history.md#verification-2026-11-01).
+
+The native-Linux follow-up passes **111 Rust/schema tests** and full validation.
+Local CS2 resolves its native-Linux/Sniper declaration; its opaque wrapper and
+unimplemented ELF/script inspection remain explicit. Space Marine 2 retains
+**26/27** binary results with a separate Steam Runtime 4 dependency. Existing
+history and registrations are preserved; see [native verification](native-linux.md#verification-2026-11-01).

@@ -184,6 +184,9 @@ pub struct AutomaticReport {
     pub facts: LaunchProfile,
     pub launch_chain: LaunchChain,
     pub runner_selection: Option<RunnerSelection>,
+    /// Launcher-declared platform and runtime; absent in earlier automatic v2 captures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<Execution>,
     pub setting_sources: BTreeMap<EnvironmentKey, String>,
     pub system: System,
     pub configured_tools: BTreeMap<String, SettingValue>,
@@ -227,6 +230,78 @@ pub struct RunnerSelection {
     pub name: String,
     pub source: String,
     pub installation_found: bool,
+}
+
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchPlatform {
+    NativeLinux,
+    Windows,
+    #[default]
+    Unknown,
+}
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CompatibilityKind {
+    None,
+    SteamLinuxRuntime,
+    LinuxCompatibility,
+    WindowsCompatibility,
+    #[default]
+    Unknown,
+}
+vocabulary!(SteamRuntime {
+    Scout,
+    Soldier,
+    Sniper,
+    Steamrt4
+});
+impl SteamRuntime {
+    pub fn app_id(self) -> u32 {
+        match self {
+            Self::Scout => 1070560,
+            Self::Soldier => 1391110,
+            Self::Sniper => 1628350,
+            Self::Steamrt4 => 4183110,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Scout => "Steam Linux Runtime 1.0 (scout)",
+            Self::Soldier => "Steam Linux Runtime 2.0 (soldier)",
+            Self::Sniper => "Steam Linux Runtime 3.0 (sniper)",
+            Self::Steamrt4 => "Steam Linux Runtime 4.0",
+        }
+    }
+    pub(crate) fn from_app_id(id: u32) -> Option<Self> {
+        [Self::Scout, Self::Soldier, Self::Sniper, Self::Steamrt4]
+            .into_iter()
+            .find(|r| r.app_id() == id)
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeSelection {
+    pub runtime: SteamRuntime,
+    pub source: String,
+    /// Installation metadata only, not proof that the runtime can start or is in use.
+    pub installation_found: bool,
+}
+#[derive(Clone, Default, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Execution {
+    pub platform: LaunchPlatform,
+    pub compatibility: CompatibilityKind,
+    pub source: Option<String>,
+    /// A native game's selected runtime or a compatibility tool's declared dependency.
+    pub steam_runtime: Option<RuntimeSelection>,
+}
+impl AutomaticReport {
+    pub(crate) fn native_scope(&self) -> bool {
+        self.execution
+            .as_ref()
+            .is_some_and(|e| e.platform == LaunchPlatform::NativeLinux)
+    }
 }
 
 pub(crate) fn gap(gaps: &mut Vec<Gap>, area: Area, source: &str, issue: CollectionIssue) {

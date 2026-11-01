@@ -26,6 +26,12 @@ pub(crate) struct Configuration {
     pub nvapi_declarations: BTreeMap<String, super::NvapiDeclaration>,
     pub chain: LaunchChain,
     pub runner_selection: Option<RunnerSelection>,
+    pub execution: Execution,
+}
+impl Configuration {
+    pub(crate) fn native_scope(&self) -> bool {
+        self.execution.platform == LaunchPlatform::NativeLinux
+    }
 }
 pub(crate) struct Collector<'a, H> {
     pub host: &'a H,
@@ -209,6 +215,7 @@ pub(crate) fn collect<H: Host>(
     }
     if let Some(runner) = config.tool_paths.get("PROTONPATH") {
         config.runner = Some(runner.clone());
+        config.execution = Execution::default();
         config.runner_selection = Some(RunnerSelection {
             name: "Explicit PROTONPATH".into(),
             source: config
@@ -236,6 +243,7 @@ pub(crate) fn collect<H: Host>(
         }
         if key == "PROTONPATH" {
             config.runner = None;
+            config.execution = Execution::default();
             config.runner_selection = Some(RunnerSelection {
                 name: "Explicit PROTONPATH".into(),
                 source: source.into(),
@@ -270,7 +278,13 @@ pub(crate) fn collect<H: Host>(
         // declarations. An opaque wrapper does not erase that evidence.
         config.tool_paths.clear();
     }
-    if let Some(root) = config.runner.clone() {
+    if game.instance.launcher == Launcher::Steam {
+        super::steam_execution::dependency(c, &mut config, game);
+    }
+    if config.execution.platform == LaunchPlatform::NativeLinux {
+        // Linux runtime directories are not Wine/Proton distributions. Keep any
+        // independently recorded path declarations, but do not scan them as PE runners.
+    } else if let Some(root) = config.runner.clone() {
         runner_metadata(c, &root, &mut config);
     } else if !config
         .runner_selection
@@ -407,7 +421,7 @@ pub(super) fn find_runner<H: Host>(
     paths: &Paths,
     steam_root: &Path,
     name: &str,
-) -> Result<Option<PathBuf>, CollectionIssue> {
+) -> Result<Option<(PathBuf, LaunchPlatform)>, CollectionIssue> {
     let mut matches = Vec::new();
     for directory in [
         steam_root.join("compatibilitytools.d"),
@@ -448,8 +462,8 @@ pub(super) fn find_runner<H: Host>(
             if install != "." {
                 return Err(CollectionIssue::UnsupportedFormat);
             }
-            if !matches.contains(&root) {
-                matches.push(root);
+            if !matches.iter().any(|(path, _)| path == &root) {
+                matches.push((root, super::steam_execution::declared_platform(tool)));
                 c.observations.push(Observation {
                     source: "runner.compatibilitytool".into(),
                     method: Method::Configuration,

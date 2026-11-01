@@ -23,6 +23,11 @@ fn parse(text: &str, game_root: &Path) -> Option<Vec<Step>> {
         return Some(Vec::new());
     }
     let words = launch::tokens(text)?;
+    // Steam appends options without %command% as game arguments. Even text
+    // shaped like an assignment is not an environment override in that form.
+    if !text.contains("%command%") {
+        return Some(Vec::new());
+    }
     if words.iter().filter(|(s, _)| s == "%command%").count() != 1 {
         return None;
     }
@@ -158,7 +163,19 @@ pub fn collect<H: Host>(
         gap(
             &mut c.gaps,
             Area::Launcher,
-            "launch.literal_syntax",
+            if text.len() <= launch::MAX_INPUT
+                && launch::tokens(text).is_some_and(|words| {
+                    words
+                        .iter()
+                        .filter(|(s, plain)| s == "%command%" && *plain)
+                        .count()
+                        == 1
+                })
+            {
+                "launch.unsupported_wrapper_or_arguments"
+            } else {
+                "launch.literal_syntax"
+            },
             CollectionIssue::UnsupportedChain,
         );
         return;

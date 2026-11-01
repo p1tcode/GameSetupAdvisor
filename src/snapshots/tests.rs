@@ -57,6 +57,7 @@ fn report() -> AutomaticReport {
         facts,
         launch_chain: LaunchChain::default(),
         runner_selection: None,
+        execution: None,
         setting_sources: BTreeMap::new(),
         system: System::default(),
         configured_tools: BTreeMap::new(),
@@ -230,6 +231,71 @@ fn offline_reassessment_uses_current_catalog_and_keeps_original_evidence_and_dra
             .all(|s| s.recommendation == Recommendation::InsufficientBasis)
     );
     assert_eq!(canonical(&old).unwrap(), before);
+}
+
+#[test]
+fn native_scope_is_preserved_in_text_comparison_and_offline_reassessment() {
+    let old = report();
+    let mut native = old.clone();
+    native.execution = Some(crate::collection::Execution {
+        platform: crate::collection::LaunchPlatform::NativeLinux,
+        compatibility: crate::collection::CompatibilityKind::SteamLinuxRuntime,
+        source: Some("steam.app_default".into()),
+        steam_runtime: Some(crate::collection::RuntimeSelection {
+            runtime: crate::collection::SteamRuntime::Sniper,
+            source: "steam.app_default".into(),
+            installation_found: true,
+        }),
+    });
+    native.settings.clear();
+    native.nvapi.features.clear();
+    let current = snapshot(native);
+    let bytes = canonical(&current).unwrap();
+    let text = super::text(&current);
+    assert!(text.contains("Launcher-selected platform: native linux"));
+    assert!(text.contains("Steam Linux Runtime 3.0 (sniper)"));
+    assert!(text.contains("ELF executables and launch scripts are not inspected"));
+    assert!(
+        !text.contains("Runner metadata:")
+            && !text.contains("winevulkan")
+            && !text.contains("adds Opacity Micromaps")
+    );
+    let assessed = reassess(&current).unwrap();
+    jsonschema::validator_for(&serde_json::to_value(schema()).unwrap())
+        .unwrap()
+        .validate(&serde_json::to_value(&current).unwrap())
+        .unwrap();
+    jsonschema::validator_for(&serde_json::to_value(reassessment_schema()).unwrap())
+        .unwrap()
+        .validate(&serde_json::to_value(&assessed).unwrap())
+        .unwrap();
+    assert!(assessed.settings.is_empty() && assessed.nvapi.features.is_empty());
+    assert_eq!(
+        assessed.execution.unwrap().platform,
+        crate::collection::LaunchPlatform::NativeLinux
+    );
+    assert_eq!(canonical(&current).unwrap(), bytes);
+    let comparison = compare(&snapshot(old), &current).unwrap();
+    assert!(comparison.setup_changed && !comparison.knowledge_changed);
+    assert!(
+        comparison
+            .changes
+            .iter()
+            .any(|c| c.area == ChangeArea::Assessment && c.field == "nvapi.context")
+    );
+}
+
+#[test]
+fn earlier_v2_captures_without_platform_metadata_keep_their_hash_and_unknown_scope() {
+    let legacy = snapshot(report());
+    let bytes = canonical(&legacy).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("\"execution\""));
+    let loaded: Snapshot = serde_json::from_slice(&bytes).unwrap();
+    loaded.validate().unwrap();
+    assert_eq!(canonical(&loaded).unwrap(), bytes);
+    assert!(loaded.capture.report.execution.is_none());
+    assert_eq!(reassess(&loaded).unwrap().settings.len(), 3);
+    assert!(!reassess(&loaded).unwrap().nvapi.features.is_empty());
 }
 
 #[test]

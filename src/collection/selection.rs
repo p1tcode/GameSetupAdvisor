@@ -52,6 +52,17 @@ pub(crate) fn collect<H: Host>(
     config: &Configuration,
     guard: &Guard,
 ) -> Vec<Binary> {
+    if config.native_scope() {
+        // Select by configured platform, not by stray Windows DLLs in a Linux
+        // installation. ELF and script inspection have no implemented worker yet.
+        gap(
+            &mut c.gaps,
+            Area::Game,
+            "native_elf_and_script_inspection",
+            CollectionIssue::NotCollected,
+        );
+        return Vec::new();
+    }
     let started = Instant::now();
     let mut candidates = Vec::<Candidate>::new();
     let mut seen = BTreeSet::new();

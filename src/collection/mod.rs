@@ -15,6 +15,7 @@ pub mod policy;
 mod presentation;
 mod selection;
 mod steam;
+mod steam_execution;
 mod system;
 mod tools;
 pub use discovery::{INSTANCE_IDS, Policies};
@@ -199,14 +200,18 @@ fn analyze_guarded(
             CollectionIssue::NotCollected,
         );
     }
+    let native = config.native_scope();
     let mut assessed = crate::rules::assess(&Registration {
         id: GameId::try_from(game.key.clone())?,
         profile_id: GameId::try_from("automatic".to_owned())?,
         installation: PrivatePath::new(root.to_owned())?,
         profile: config.profile.clone(),
     })?;
+    let (nvapi, sources) = nvapi::assess_scoped(&binaries, config.nvapi_declarations, native)?;
+    if native {
+        assessed.settings.clear();
+    }
     assessed.sources.extend(collection_sources());
-    let (nvapi, sources) = nvapi::assess(&binaries, config.nvapi_declarations)?;
     assessed.sources.extend(sources);
     Ok(AutomaticReport {
         schema_version: AutomaticSchemaVersion::V2,
@@ -221,6 +226,7 @@ fn analyze_guarded(
         facts: config.profile,
         launch_chain: config.chain,
         runner_selection: config.runner_selection,
+        execution: Some(config.execution),
         setting_sources: config.sources,
         system,
         configured_tools: config.tools,
@@ -246,7 +252,10 @@ fn collection_sources() -> Vec<Source> {
         ("C006","https://github.com/benjamimgois/goverlay","1e7284a695bc3e6097b37f4d10edc52515f72d27","bgmod.lpr (1.9.4); declarations only"),
         ("C007","https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/Engine/UGameUserSettings?application_version=5.6","5.6","GameUserSettings config; VSync and integral frame-limit declarations only"),
         ("C008","https://github.com/ValvePython/vdf/blob/v3.4/vdf/__init__.py","3.4","Binary KeyValues tag constants; bounded appinfo v28/v29 subset"),
-    ].into_iter().map(|(id,url,revision,location)|Source {id:id.into(),url:url.into(),revision:revision.into(),location:location.into(),checked:"2026-10-31".into(),strength:EvidenceStrength::B}).collect()
+        ("C009","https://github.com/ValveSoftware/steam-runtime/blob/63a2b0050a4466a92b5c314eef1e0de93c5f53f4/README.md","63a2b0050a4466a92b5c314eef1e0de93c5f53f4","Native Linux runtimes and Proton runtime dependencies; official runtime app IDs"),
+        ("C010","https://wiki.archlinux.org/index.php?title=Steam&oldid=887938#Launch_options","887938","Literal argument-only launch options versus %command% substitution; no shell evaluation"),
+        ("C011","https://github.com/ValveSoftware/Proton/blob/bc896217ffcd67f892f952b010f898fe7bd0f0a1/compatibilitytool.vdf.template","bc896217ffcd67f892f952b010f898fe7bd0f0a1","Configured custom-tool from_oslist/to_oslist; independent of runtime dependency"),
+    ].into_iter().map(|(id,url,revision,location)|Source {id:id.into(),url:url.into(),revision:revision.into(),location:location.into(),checked:if matches!(id,"C009" | "C010" | "C011") {"2026-11-01".into()} else {"2026-10-31".into()},strength:EvidenceStrength::B}).collect()
 }
 
 pub fn schema() -> schemars::Schema {

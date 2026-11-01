@@ -116,6 +116,7 @@ fn declarations(out: &mut String, title: &str, values: &BTreeMap<String, Setting
     }
 }
 pub fn text(report: &AutomaticReport) -> String {
+    let native = report.native_scope();
     let mut out = format!(
         "GameSetupAdvisor — {}\nGame: {}\nStatus: {} | guard: {}",
         report.game.title,
@@ -136,6 +137,38 @@ pub fn text(report: &AutomaticReport) -> String {
             "none identified"
         )
     );
+    if let Some(execution) = &report.execution {
+        let _ = writeln!(
+            out,
+            "Launcher-selected platform: {} | source: {}\nCompatibility type: {}",
+            words(&execution.platform),
+            execution.source.as_deref().unwrap_or("unknown"),
+            words(&execution.compatibility)
+        );
+        if let Some(runtime) = &execution.steam_runtime {
+            let _ = writeln!(
+                out,
+                "Steam Linux Runtime: {} | {} | source: {} | installation: {}",
+                runtime.runtime.name(),
+                if execution.compatibility == CompatibilityKind::SteamLinuxRuntime {
+                    "selected tool"
+                } else {
+                    "declared dependency"
+                },
+                runtime.source,
+                if runtime.installation_found {
+                    "found"
+                } else {
+                    "unresolved"
+                }
+            );
+        }
+        if native && report.launch_chain.status != ChainStatus::Supported {
+            out.push_str("Assessment scope follows the launcher's Linux declaration; the unresolved launch chain may change actual behavior.\n");
+        }
+    } else {
+        out.push_str("Launcher-selected platform: not recorded in this capture\n");
+    }
     if let Some(selection) = &report.runner_selection {
         let _ = writeln!(
             out,
@@ -153,12 +186,14 @@ pub fn text(report: &AutomaticReport) -> String {
     } else {
         out.push_str("Runner selection: unknown\n");
     }
-    let _ = writeln!(
-        out,
-        "Runner metadata: family {}; version {}",
-        words(&report.facts.runner.family),
-        String::from(report.facts.runner.version.clone())
-    );
+    if !native {
+        let _ = writeln!(
+            out,
+            "Runner metadata: family {}; version {}",
+            words(&report.facts.runner.family),
+            String::from(report.facts.runner.version.clone())
+        );
+    }
     let _ = writeln!(
         out,
         "\nSystem: kernel {}; session {}",
@@ -187,7 +222,10 @@ pub fn text(report: &AutomaticReport) -> String {
         )
     );
     out.push_str("\nSettings:\n");
-    for setting in &report.settings {
+    if native {
+        out.push_str("  The current settings catalog targets Windows compatibility. Proton/VKD3D rules and DXVK-NVAPI release advice are outside this launcher-selected native-Linux assessment scope.\n");
+    }
+    for setting in report.settings.iter().filter(|_| !native) {
         let _ = writeln!(
             out,
             "  {}: {} | origin: {}\n    Assessment: {}; recommendation: {}\n    Rule: {} v{} ({}) | sources: {}",
@@ -227,74 +265,82 @@ pub fn text(report: &AutomaticReport) -> String {
         .iter()
         .filter(|b| b.result.evidence.is_some() && b.result.issue.is_none())
         .count();
-    let nvapi = &report.nvapi;
-    let _ = writeln!(
-        out,
-        "\nDXVK-NVAPI (offline reference {}; catalog {}):",
-        nvapi.reference_release, nvapi.catalog_version
-    );
-    if nvapi.copies.is_empty() {
-        out.push_str("  No NVAPI candidates inspected; installation and version remain unknown.\n");
-    }
-    for copy in &nvapi.copies {
-        let _ = write!(out, "  {}/<file-{}>: ", words(&copy.area), copy.slot);
-        if let Some(matched) = &copy.exact_release_artifact {
+    if !native {
+        let nvapi = &report.nvapi;
+        let _ = writeln!(
+            out,
+            "\nDXVK-NVAPI (offline reference {}; catalog {}):",
+            nvapi.reference_release, nvapi.catalog_version
+        );
+        if nvapi.copies.is_empty() {
+            out.push_str(
+                "  No NVAPI candidates inspected; installation and version remain unknown.\n",
+            );
+        }
+        for copy in &nvapi.copies {
+            let _ = write!(out, "  {}/<file-{}>: ", words(&copy.area), copy.slot);
+            if let Some(matched) = &copy.exact_release_artifact {
+                let _ = writeln!(
+                    out,
+                    "DXVK-NVAPI {} | exact release-artifact hash, size and architecture | source: {}",
+                    matched.version, matched.source
+                );
+            } else {
+                out.push_str(
+                    "component identity/version unknown; no usable exact release-artifact match\n",
+                );
+            }
+        }
+        out.push_str(
+            "  Effective copy and runtime use: unknown; recommendation: insufficient basis.\n",
+        );
+        out.push_str("  DXVK-NVAPI forwards feature calls; its presence does not establish DLSS, Reflex or OMM use.\n");
+        if nvapi.declarations.is_empty() {
+            out.push_str("  NVAPI environment declarations: unspecified\n");
+        }
+        for (key, declaration) in &nvapi.declarations {
+            let value = match declaration.value {
+                super::NvapiValue::Integer(value) => value.to_string(),
+                super::NvapiValue::Empty => "empty".into(),
+                super::NvapiValue::Nonempty => "nonempty (value omitted)".into(),
+                super::NvapiValue::Unknown => "unknown (value omitted)".into(),
+            };
             let _ = writeln!(
                 out,
-                "DXVK-NVAPI {} | exact release-artifact hash, size and architecture | source: {}",
-                matched.version, matched.source
+                "  {key}: {value} | configured at {} | sources: {}",
+                declaration.source,
+                declaration.sources.join(", ")
             );
-        } else {
-            out.push_str(
-                "component identity/version unknown; no usable exact release-artifact match\n",
+            if key == "DXVK_NVAPI_DRIVER_VERSION" {
+                out.push_str("    Reported-driver override only; not installed-driver evidence.\n");
+            } else if key == "DISABLE_DXVK_NVAPI_VKREFLEX" {
+                out.push_str(
+                    "    In the referenced layer, any nonempty value (including 0) disables it.\n",
+                );
+            }
+        }
+        out.push_str("  Release context (informational; prerequisite satisfaction unknown):\n");
+        for feature in &nvapi.features {
+            let _ = writeln!(
+                out,
+                "    {} | sources: {}",
+                feature.description,
+                feature.sources.join(", ")
             );
+            for requirement in &feature.requirements {
+                let _ = writeln!(out, "      - {requirement}");
+            }
         }
     }
-    out.push_str(
-        "  Effective copy and runtime use: unknown; recommendation: insufficient basis.\n",
-    );
-    out.push_str("  DXVK-NVAPI forwards feature calls; its presence does not establish DLSS, Reflex or OMM use.\n");
-    if nvapi.declarations.is_empty() {
-        out.push_str("  NVAPI environment declarations: unspecified\n");
-    }
-    for (key, declaration) in &nvapi.declarations {
-        let value = match declaration.value {
-            super::NvapiValue::Integer(value) => value.to_string(),
-            super::NvapiValue::Empty => "empty".into(),
-            super::NvapiValue::Nonempty => "nonempty (value omitted)".into(),
-            super::NvapiValue::Unknown => "unknown (value omitted)".into(),
-        };
+    if native {
+        out.push_str("\nNative binaries: ELF executables and launch scripts are not inspected by this build.\n");
+    } else {
         let _ = writeln!(
             out,
-            "  {key}: {value} | configured at {} | sources: {}",
-            declaration.source,
-            declaration.sources.join(", ")
+            "\nStatic binaries: {usable} usable / {} attempted",
+            report.binaries.len()
         );
-        if key == "DXVK_NVAPI_DRIVER_VERSION" {
-            out.push_str("    Reported-driver override only; not installed-driver evidence.\n");
-        } else if key == "DISABLE_DXVK_NVAPI_VKREFLEX" {
-            out.push_str(
-                "    In the referenced layer, any nonempty value (including 0) disables it.\n",
-            );
-        }
     }
-    out.push_str("  Release context (informational; prerequisite satisfaction unknown):\n");
-    for feature in &nvapi.features {
-        let _ = writeln!(
-            out,
-            "    {} | sources: {}",
-            feature.description,
-            feature.sources.join(", ")
-        );
-        for requirement in &feature.requirements {
-            let _ = writeln!(out, "      - {requirement}");
-        }
-    }
-    let _ = writeln!(
-        out,
-        "\nStatic binaries: {usable} usable / {} attempted",
-        report.binaries.len()
-    );
     for binary in &report.binaries {
         let _ = write!(
             out,
@@ -333,7 +379,13 @@ pub fn text(report: &AutomaticReport) -> String {
     }
     coverage(&mut out, &report.coverage);
     out.push_str("\nSources:\n");
-    for source in &report.sources {
+    for source in report.sources.iter().filter(|s| {
+        !native
+            || matches!(
+                s.id.as_str(),
+                "C001" | "C006" | "C007" | "C008" | "C009" | "C010" | "C011"
+            )
+    }) {
         let _ = writeln!(out, "  {}: {} @ {}", source.id, source.url, source.revision);
     }
     out

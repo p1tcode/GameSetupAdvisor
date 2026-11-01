@@ -271,3 +271,27 @@ before the plan's real-recommendation milestone.
   by strengthened snapshot/mark write-boundary checks. The local trial retained
   a 26/27 partial capture and a separate missing-insight abort; history comparison
   and reassessment passed, preserving three personal registrations.
+
+## 2026-11-01 — Native Linux and Steam runtime follow-up
+
+- The user's CS2 report exposed a case mismatch: `SteamLinuxRuntime_sniper` did
+  not match normalized appinfo keys. Resolve built-in names/aliases consistently
+  and distinguish the declared Linux runtime from Windows compatibility tools.
+- Retain explicit launcher-selected platform and runtime/dependency metadata.
+  Custom-tool OS declarations come from the same read as the selected path;
+  installed runtimes, generic custom names and stray Windows DLLs are insufficient
+  to establish a platform. Keep unknown/ambiguous choices and opaque wrappers explicit.
+- Scope native reports to supported configuration/runtime/system evidence. Do not
+  present Windows-only rules or generic NVAPI release information as native advice.
+  Native ELF/script inspection remains a named gap, with a partial assessment.
+- Accept literal argument-only Steam options without treating argument-shaped
+  assignments as environment overrides. Continue rejecting shell evaluation and
+  unknown wrapper forms. CS2's actual unresolved wrapper remains a coverage gap.
+- Extend automatic v2/reassessment v1 with optional execution metadata. Earlier
+  snapshots round-trip without new fields or changed IDs; captured native scope
+  carries through comparison/reassessment. Scope changes do not imply catalog changes.
+- Verification: **111 Rust/schema tests** and the full gate passed. Local CS2 now
+  resolves native Linux/Sniper, while Space Marine 2 retains 26/27 binary results
+  and records Steam Runtime 4 as its Windows runner's dependency. Two earlier
+  snapshots and three registrations retain bytes/modes/timestamps. See
+  [native verification](native-linux.md#verification-2026-11-01).

@@ -97,6 +97,17 @@
         "envelope": {
           "$ref": "#/$defs/AutomaticEnvelope"
         },
+        "execution": {
+          "description": "Launcher-declared platform and runtime; absent in earlier automatic v2 captures.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Execution"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "facts": {
           "$ref": "#/$defs/LaunchProfile"
         },
@@ -338,6 +349,16 @@
         "vkd3d_low_latency"
       ]
     },
+    "CompatibilityKind": {
+      "type": "string",
+      "enum": [
+        "none",
+        "steam_linux_runtime",
+        "linux_compatibility",
+        "windows_compatibility",
+        "unknown"
+      ]
+    },
     "ComponentFamily": {
       "type": "string",
       "enum": [
@@ -404,6 +425,39 @@
         "b",
         "c",
         "d"
+      ]
+    },
+    "Execution": {
+      "type": "object",
+      "properties": {
+        "compatibility": {
+          "$ref": "#/$defs/CompatibilityKind"
+        },
+        "platform": {
+          "$ref": "#/$defs/LaunchPlatform"
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "steam_runtime": {
+          "description": "A native game's selected runtime or a compatibility tool's declared dependency.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeSelection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "platform",
+        "compatibility"
       ]
     },
     "Fact": {
@@ -972,6 +1026,14 @@
         "wrappers"
       ]
     },
+    "LaunchPlatform": {
+      "type": "string",
+      "enum": [
+        "native_linux",
+        "windows",
+        "unknown"
+      ]
+    },
     "LaunchProfile": {
       "type": "object",
       "properties": {
@@ -1521,6 +1583,27 @@
         "block"
       ]
     },
+    "RuntimeSelection": {
+      "type": "object",
+      "properties": {
+        "installation_found": {
+          "description": "Installation metadata only, not proof that the runtime can start or is in use.",
+          "type": "boolean"
+        },
+        "runtime": {
+          "$ref": "#/$defs/SteamRuntime"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "runtime",
+        "source",
+        "installation_found"
+      ]
+    },
     "SchemaVersion": {
       "type": "string",
       "enum": [
@@ -1731,6 +1814,15 @@
         "location",
         "checked",
         "strength"
+      ]
+    },
+    "SteamRuntime": {
+      "type": "string",
+      "enum": [
+        "scout",
+        "soldier",
+        "sniper",
+        "steamrt4"
       ]
     },
     "Symbol": {

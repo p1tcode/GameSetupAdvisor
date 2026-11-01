@@ -46,13 +46,17 @@ fn name<'a>(value: &'a Value, id: &str) -> Result<Option<&'a str>, CollectionIss
     )
 }
 fn label(name: &str) -> String {
-    match name {
+    match name.to_ascii_lowercase().as_str() {
         "proton-cachyos-slr" => "Proton-CachyOS SLR",
         "proton-cachyos" => "Proton-CachyOS",
         "proton_experimental" => "Proton Experimental",
         "proton_hotfix" => "Proton Hotfix",
         "proton-stable" => "Proton stable",
         "native" => "Native (no compatibility tool)",
+        "steamlinuxruntime" => "Steam Linux Runtime 1.0 (scout)",
+        "steamlinuxruntime_soldier" => "Steam Linux Runtime 2.0 (soldier)",
+        "steamlinuxruntime_sniper" => "Steam Linux Runtime 3.0 (sniper)",
+        "steamlinuxruntime_4" => "Steam Linux Runtime 4.0",
         _ => "Custom/other compatibility tool",
     }
     .into()
@@ -75,9 +79,13 @@ pub fn resolve<H: Host>(
             });
             if tool == "native" {
                 config.prefix = None;
+                super::steam_execution::native(config, "steam.per_game_mapping");
                 return Ok(None);
             }
-            if let Some(root) = adapters::find_runner(c, paths, &game.launcher_root, tool)? {
+            if let Some((root, platform)) =
+                adapters::find_runner(c, paths, &game.launcher_root, tool)?
+            {
+                super::steam_execution::apply_platform(config, platform, "steam.per_game_mapping");
                 return Ok(Some(root));
             }
         }
@@ -112,6 +120,7 @@ pub fn resolve<H: Host>(
         });
         if tool == "native" {
             config.prefix = None;
+            super::steam_execution::native(config, source);
             return Ok(None);
         }
         let custom = if explicit.is_some() {
@@ -119,10 +128,28 @@ pub fn resolve<H: Host>(
         } else {
             adapters::find_runner(c, paths, &game.launcher_root, &tool)?
         };
-        let root = if custom.is_some() {
-            custom
+        let root = if let Some((root, platform)) = custom {
+            super::steam_execution::apply_platform(config, platform, source);
+            Some(root)
         } else {
-            builtin_root(c, game, manifest, &tool)?
+            let id = builtin_id(manifest, &tool)?;
+            if let Some(runtime) = id.and_then(SteamRuntime::from_app_id) {
+                super::steam_execution::native(config, source);
+                config.execution.compatibility = CompatibilityKind::SteamLinuxRuntime;
+                config.execution.steam_runtime = Some(RuntimeSelection {
+                    runtime,
+                    source: source.into(),
+                    installation_found: false,
+                });
+                config.runner_selection.as_mut().unwrap().name = runtime.name().into();
+                config.prefix = None;
+            } else if let Some(entry) = matching_entry(manifest, &tool)? {
+                super::steam_execution::platform(config, entry, source);
+            }
+            match id {
+                Some(id) => installed_app_root(c, game, id)?,
+                None => None,
+            }
         };
         root.map(Some).ok_or(CollectionIssue::Missing)
     })();
@@ -130,6 +157,9 @@ pub fn resolve<H: Host>(
         Ok(root) => {
             if let Some(selection) = &mut config.runner_selection {
                 selection.installation_found = root.is_some();
+            }
+            if let Some(runtime) = &mut config.execution.steam_runtime {
+                runtime.installation_found = root.is_some();
             }
             config.runner = root;
         }
@@ -225,38 +255,46 @@ fn choose<H: Host>(
     }
     Ok(("proton-stable".into(), "steam.stable_fallback"))
 }
-fn builtin_root<H: Host>(
-    c: &mut Collector<'_, H>,
-    game: &Game,
-    manifest: &Value,
+fn matching_entry<'a>(
+    manifest: &'a Value,
     tool: &str,
-) -> Result<Option<PathBuf>, CollectionIssue> {
+) -> Result<Option<&'a Value>, CollectionIssue> {
     let entries = formats::at(manifest, &["appinfo", "extended", "compat_tools"])
         .and_then(Value::as_object)
         .ok_or(CollectionIssue::UnsupportedFormat)?;
-    let mut ids = BTreeSet::new();
+    let mut found = None;
     for (key, value) in entries {
-        if key == tool
+        if key.eq_ignore_ascii_case(tool)
             || formats::string(value, &["aliases"])
-                .is_some_and(|s| s.split(',').any(|alias| alias == tool))
+                .is_some_and(|s| s.split(',').any(|alias| alias.eq_ignore_ascii_case(tool)))
         {
-            let id = value
+            if found.is_some() {
+                return Err(CollectionIssue::Ambiguous);
+            }
+            found = Some(value);
+        }
+    }
+    Ok(found)
+}
+fn builtin_id(manifest: &Value, tool: &str) -> Result<Option<u32>, CollectionIssue> {
+    matching_entry(manifest, tool)?
+        .map(|entry| {
+            entry
                 .get("appid")
                 .and_then(|v| {
                     v.as_str()
                         .and_then(|s| s.parse::<u32>().ok())
                         .or_else(|| v.as_u64().and_then(|n| u32::try_from(n).ok()))
                 })
-                .ok_or(CollectionIssue::UnsupportedFormat)?;
-            ids.insert(id);
-        }
-    }
-    if ids.len() > 1 {
-        return Err(CollectionIssue::Ambiguous);
-    }
-    let Some(id) = ids.first() else {
-        return Ok(None);
-    };
+                .ok_or(CollectionIssue::UnsupportedFormat)
+        })
+        .transpose()
+}
+pub(super) fn installed_app_root<H: Host>(
+    c: &mut Collector<'_, H>,
+    game: &Game,
+    id: u32,
+) -> Result<Option<PathBuf>, CollectionIssue> {
     let mut libraries = BTreeSet::from([game.launcher_root.clone()]);
     if let Some(root) = game.index.parent().and_then(|p| p.parent()) {
         libraries.insert(root.to_owned());

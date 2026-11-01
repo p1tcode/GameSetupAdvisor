@@ -28,6 +28,7 @@ fn projection(report: &AutomaticReport) -> Result<Projection, &'static str> {
     put!(Configuration, "game.build", report.game.build);
     put!(Configuration, "launch_chain", report.launch_chain);
     put!(Configuration, "runner_selection", report.runner_selection);
+    put!(Configuration, "execution", report.execution);
     for (key, fact) in &report.facts.environment {
         let key_text = value(key)?;
         let key_text = key_text.as_str().ok_or("invalid environment key")?;
@@ -123,7 +124,7 @@ fn projection(report: &AutomaticReport) -> Result<Projection, &'static str> {
         json!({"version":report.nvapi.catalog_version,"sha256":report.nvapi.catalog_sha256,"reference_release":report.nvapi.reference_release})
     );
     put!(Assessment, "nvapi.identity", sorted(&nvapi)?);
-    put!(Knowledge, "nvapi_context", sorted(&report.nvapi.features)?);
+    put!(Assessment, "nvapi.context", sorted(&report.nvapi.features)?);
     put!(Knowledge, "sources", sorted(&report.sources)?);
     for setting in &report.settings {
         put!(Assessment, setting.rule_id, setting);

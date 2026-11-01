@@ -66,13 +66,18 @@ pub fn reassess(snapshot: &Snapshot) -> Result<Reassessment, &'static str> {
     snapshot.validate()?;
     let report = &snapshot.capture.report;
     let catalog = Catalog::builtin()?;
+    let native = report.native_scope();
     let settings = catalog
         .rules
         .iter()
+        .filter(|_| !native)
         .map(|rule| crate::rules::assess_rule(&report.facts, &catalog, rule))
         .collect();
-    let (nvapi, nvapi_sources) =
-        collection::nvapi::assess(&report.binaries, report.nvapi.declarations.clone())?;
+    let (nvapi, nvapi_sources) = collection::nvapi::assess_scoped(
+        &report.binaries,
+        report.nvapi.declarations.clone(),
+        native,
+    )?;
     let mut sources = catalog.sources.clone();
     sources.extend(nvapi_sources);
     Ok(Reassessment {
@@ -81,6 +86,7 @@ pub fn reassess(snapshot: &Snapshot) -> Result<Reassessment, &'static str> {
         based_on: snapshot.id.clone(),
         key: snapshot.capture.key.clone(),
         captured_status: report.status,
+        execution: report.execution.clone(),
         tool_version: crate::VERSION.into(),
         knowledge_version: catalog.version,
         knowledge_sha256: Catalog::builtin_hash(),

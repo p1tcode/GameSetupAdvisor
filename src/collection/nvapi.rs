@@ -204,6 +204,18 @@ pub(super) fn declaration(config: &mut Configuration, key: &str, value: &str, so
     );
 }
 
+pub(crate) fn assess_scoped(
+    binaries: &[Binary],
+    declarations: BTreeMap<String, NvapiDeclaration>,
+    native_linux: bool,
+) -> Result<(NvapiReport, Vec<Source>), &'static str> {
+    let (mut report, sources) = assess(binaries, declarations)?;
+    if native_linux {
+        report.features.clear();
+    }
+    Ok((report, sources))
+}
+
 pub(crate) fn assess(
     binaries: &[Binary],
     declarations: BTreeMap<String, NvapiDeclaration>,

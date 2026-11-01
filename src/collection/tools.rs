@@ -64,6 +64,9 @@ pub(crate) fn collect<H: Host>(c: &mut Collector<'_, H>, game: &Game, config: &m
                 .unwrap_or_else(|| game.installation.join("bgmod.conf")),
         ),
     ] {
+        if name == "dxvk" && config.native_scope() {
+            continue;
+        }
         // A selected wrapper's configuration was already projected, in launch order.
         if name == "goverlay" && config.tool_paths.contains_key("GSA_BGMOD_CONFIG") {
             continue;
@@ -134,6 +137,9 @@ pub(crate) fn collect<H: Host>(c: &mut Collector<'_, H>, game: &Game, config: &m
             "Saved/Config/Linux/GameUserSettings.ini",
         ),
     ] {
+        if config.native_scope() && label.starts_with("unreal.saved_windows") {
+            continue;
+        }
         if let Ok(bytes) = c.bytes(&game.installation.join(relative), Area::Game, label) {
             match ini(&bytes) {
                 Ok(values) => {

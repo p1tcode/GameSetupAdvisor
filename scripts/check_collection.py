@@ -253,6 +253,63 @@ def main():
             if running:
                 terminate(running)
 
+        # A declared Linux runtime scopes collection independently of stray PE
+        # files, including the same files examined in the Windows workflow above.
+        write(apps / 'appmanifest_1628350.acf', '"AppState" { "appid" "1628350" "installdir" "Synthetic Runtime" }')
+        write(apps / 'common/Synthetic Runtime/toolmanifest.vdf', '"manifest" { "compatmanager_layer_name" "container-runtime" }')
+        (steam / 'appcache/appinfo.vdf').write_bytes(appinfo({
+            900000001: {'common': {'oslist': 'windows,linux', 'type': 'Game'}},
+            891390: {'extended': {'app_mappings': {'900000001': {'tool': 'SteamLinuxRuntime_sniper'}},
+                                  'compat_tools': {'steamlinuxruntime_sniper': {'appid': 1628350}}}},
+            228980: {'common': {'type': 'Tool'}},
+        }))
+        options = '-novid +fps_max 0 PROTON_USE_WINED3D=1'
+        write(steam / 'userdata/123456/config/localconfig.vdf', '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { "900000001" { "LaunchOptions" ' + json.dumps(options) + ' } } } } } }')
+        before_native = fingerprint(sandbox)
+        watch = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        assert watch >= 0
+        for path in [game / 'a.exe', prefix / 'system32/nvapi64.dll', runner / 'version']:
+            assert libc.inotify_add_watch(watch, os.fsencode(path), 0x20) >= 0
+        try:
+            native = decode(run('analyze', key, '--json'), 3)
+            assert native['execution']['platform'] == 'native_linux'
+            assert native['execution']['compatibility'] == 'steam_linux_runtime'
+            assert native['execution']['steam_runtime']['installation_found']
+            assert native['launch_chain']['status'] == 'supported'
+            assert not native['facts']['environment']
+            assert not native['binaries'] and not native['settings'] and not native['nvapi']['features']
+            assert any(g['source'] == 'native_elf_and_script_inspection' for g in native['coverage'])
+            assert not any(g['area'] in ('prefix', 'runner') for g in native['coverage'])
+            try:
+                events = os.read(watch, 4096)
+            except BlockingIOError:
+                events = b''
+            assert not events, 'native selection opened Windows binary or runner-version candidates'
+        finally:
+            os.close(watch)
+        assert fingerprint(sandbox) == before_native
+        readable = run('analyze', key)
+        assert readable.returncode == 3 and not readable.stderr
+        assert 'Steam Linux Runtime 3.0 (sniper)' in readable.stdout
+        assert 'ELF executables and launch scripts are not inspected' in readable.stdout
+        assert all(word not in readable.stdout for word in ('Runner metadata:', 'winevulkan', 'VK_KHR_opacity_micromap'))
+        protected_before = outside_history()
+        native_snapshot = decode(run('snapshot', 'save', key, '--json'), 3)
+        derived = decode(run('snapshot', 'reassess', native_snapshot['id'], '--json'), 3)
+        assert derived['execution']['platform'] == 'native_linux'
+        assert not derived['settings'] and not derived['nvapi']['features']
+        changed_scope = decode(run('snapshot', 'compare', first_id, native_snapshot['id'], '--json'))
+        assert changed_scope['setup_changed'] and not changed_scope['knowledge_changed']
+        assert outside_history() == protected_before
+        running = subprocess.Popen([str(target), '30'])
+        try:
+            blocked_native = decode(run('analyze', key, '--json'), 4)
+            assert blocked_native['execution']['platform'] == 'unknown'
+            assert not blocked_native['observations']
+        finally:
+            terminate(running)
+        print('PASS native runtime scope, argument-only options, excluded Windows reads and scoped history')
+
         original = policy_file.read_bytes()
         policy_file.write_text('{"steam-native":"disabled","steam-native":"enabled"}')
         assert run('discover', '--json').returncode == 2

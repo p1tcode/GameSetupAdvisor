@@ -155,6 +155,8 @@ pub struct Reassessment {
     pub based_on: Id,
     pub key: ComparisonKey,
     pub captured_status: AnalysisStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<crate::collection::Execution>,
     pub tool_version: String,
     pub knowledge_version: String,
     pub knowledge_sha256: String,

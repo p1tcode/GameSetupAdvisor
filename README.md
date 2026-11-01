@@ -3,7 +3,8 @@
 Read-only, per-game setup advice for Linux®: compare a game's launcher, runner,
 components and settings with sourced rules, then recommend manual changes.
 
-**Development status:** Phase 3 automatic discovery and guarded collection.
+**Development status:** Automatic discovery/guarded collection, Phase 4 history,
+and Steam native-Linux/runtime-aware reporting.
 Select a discovered game to collect supported launcher settings, system details
 and static game/prefix/runner evidence in one assessment.
 The initial catalog remains **draft** pending human source/applicability review,
@@ -77,6 +78,24 @@ if missing), or `disabled` (skip that instance). Policies live privately in
 ```
 
 See [Phase 3](docs/phase3.md) for format coverage, limits, provenance and validation.
+
+### Native Linux games and Steam Linux Runtime
+
+Reports distinguish the **launcher-selected platform** from the compatibility
+tool and any declared Steam Linux Runtime dependency. A native game can select
+Steam Linux Runtime directly; Proton can depend on the same runtime while running
+a Windows game. Installed runtime directories alone do not establish either case.
+
+For a declared native-Linux selection, reports focus on collected configuration,
+runtime and system evidence. The Windows-only settings catalog and DXVK-NVAPI
+release advice are outside that assessment scope. Native ELF executables and
+launch scripts are explicitly **not inspected** by the current binary worker.
+An opaque wrapper remains an explicit gap, even when Steam's platform declaration
+is known. See [native-Linux coverage](docs/native-linux.md).
+
+Steam argument-only launch options (for example `-novid +fps_max 0`) are accepted
+as literal game arguments. Environment assignments and recognized wrappers are
+interpreted only in a `%command%` template; shell evaluation is never performed.
 
 ## Save and compare assessments
 

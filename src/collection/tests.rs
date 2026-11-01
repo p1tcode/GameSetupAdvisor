@@ -3,6 +3,9 @@ use super::*;
 use crate::model::{EnvironmentKey, SettingValue};
 use serde_json::json;
 
+#[path = "native_tests.rs"]
+mod native;
+
 use std::{
     cell::RefCell,
     collections::BTreeMap,

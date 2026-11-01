@@ -4,6 +4,11 @@ Date: 2026-11-01
 
 Status: Phases 0–3 and the Phase 4 history slice are implemented within documented coverage as of 2026-11-01: Rust foundation, manual assessments, guarded PE inspection, automatic discovery/collection, release-aware DXVK-NVAPI evidence, immutable snapshots, comparisons, user marks and offline reassessment. Phase 3 uses the limited-reading cut line for Lutris/Heroic and reports unsupported launcher chains, unknown component identity and missing facts explicitly. Production rules remain draft pending human review; adaptation identification, multi-rule conflict ranking and real launcher-chain verification remain open. See [the decision log](docs/decisions.md), [Phase 3 verification](docs/phase3.md), [history contracts and verification](docs/history.md) and [current coverage](docs/coverage.md). `[CHANGED]` Revised 2026-10-31 after a critical review (see "Improvements and changes"). `[CHANGED r2]` Revised again on 2026-10-31 to record Per's decisions (level-1 blocking, privileges, language, license and project name). `[CLARIFIED r2]` The project, formerly called "Linux Game Support" (working title and folder name), is now named GameSetupAdvisor (§13). Earlier inventory statements below describe the review-time state; `docs/coverage.md` records the latest verified state.
 
+Latest follow-up (2026-11-01): Steam native-Linux/runtime-aware reporting distinguishes
+selected platform, compatibility tool and runtime dependency; fixes case-normalized
+runtime lookup and literal argument-only launch options; preserves earlier snapshots.
+Native ELF/script inspection remains an explicit gap. See [native coverage](docs/native-linux.md).
+
 Phase 1 update (2026-10-31): the manual-input vertical core is implemented:
 named game/profile registration, limited launch parsing, typed facts and unknowns,
 version-scoped candidate rules, a built-in TOML catalog, redacted text/JSON reports,

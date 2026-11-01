@@ -158,13 +158,23 @@ pub(super) fn execute(args: &ArgMatches) -> Result<i32, (i32, &'static str)> {
                 json(&report)?
             } else {
                 let mut text = format!(
-                    "Stored-evidence reassessment of {}\nCaptured status: {}\nCurrent settings catalog: {} ({})\nCurrent NVAPI reference: {}\n",
+                    "Stored-evidence reassessment of {}\nCaptured status: {}\nCurrent settings catalog: {} ({})\n",
                     report.based_on,
                     word(&report.captured_status),
                     report.knowledge_version,
-                    report.knowledge_sha256,
-                    report.nvapi.reference_release
+                    report.knowledge_sha256
                 );
+                if !report
+                    .execution
+                    .as_ref()
+                    .is_some_and(|e| e.platform == collection::LaunchPlatform::NativeLinux)
+                {
+                    let _ = writeln!(
+                        text,
+                        "Current NVAPI reference: {}",
+                        report.nvapi.reference_release
+                    );
+                }
                 for setting in &report.settings {
                     let _ = writeln!(
                         text,
@@ -176,6 +186,13 @@ pub(super) fn execute(args: &ArgMatches) -> Result<i32, (i32, &'static str)> {
                         word(&setting.review_status),
                         setting.sources.join(", ")
                     );
+                }
+                if report
+                    .execution
+                    .as_ref()
+                    .is_some_and(|e| e.platform == collection::LaunchPlatform::NativeLinux)
+                {
+                    text.push_str("Launcher-selected platform: native Linux. Windows compatibility rules and DXVK-NVAPI release advice are outside this assessment scope.\n");
                 }
                 text.push_str(
                     "Uses captured facts only; current setup and runtime use remain unknown.\n",
