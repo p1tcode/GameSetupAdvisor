@@ -1,7 +1,8 @@
 # Phase 1: manual-input core
 
-For the current CLI terminology, profile contents and per-command input sources,
-start with [the usage guide](usage.md).
+This document records the original manual-input core. A registration binds a
+user-chosen game/profile identity to an explicitly supplied game directory,
+launch options and typed declarations; `check` assesses those saved inputs.
 
 Phase 1 implements analysis level 0: pure assessment of explicitly supplied facts
 stored in application-owned configuration. No game path is statted, canonicalized,

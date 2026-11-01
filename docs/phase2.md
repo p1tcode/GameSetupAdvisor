@@ -6,8 +6,8 @@ unchanged; `check` continues to evaluate only stored facts.
 
 ## Usage and result contract
 
-Start with [games, profiles and information sources](usage.md) for terminology and
-a worked example. The selected profile supplies the saved game directory to
+`GAME` is the registered game ID; `--profile` selects a named registration
+(default: `default`). The selected profile supplies the saved game directory to
 `inspect`; its manual launch settings and feature declarations are assessed by
 `check` separately. Inspection does not update either profile or assessment.
 

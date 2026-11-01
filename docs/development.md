@@ -12,8 +12,10 @@ cargo install cargo-deny --version 0.20.2 --locked
 ```
 
 Run development tools as a normal user. Dependency installation and advisory
-database refreshes can access the network; this is separate from the product's
-offline runtime contract.
+database refreshes can access the network. The current product binary makes no
+network requests; the governing product requirements permit declared network
+access. This permission does not authorize telemetry or private configuration
+uploads.
 
 ## Language server
 

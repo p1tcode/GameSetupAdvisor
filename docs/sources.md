@@ -82,7 +82,7 @@ Sources were consulted as format references; no upstream implementation was copi
 The DXVK/MangoHud scalar readers only report file declarations; version-specific
 defaults, units, precedence and effects are not used for advice. Native/Flatpak
 paths and all documented subsets are fixture-tested; real launcher chains and
-installed launcher builds remain unverified. See [Phase 3](phase3.md).
+installed launcher builds remain unverified.
 
 ## DXVK-NVAPI release references (2026-11-01)
 

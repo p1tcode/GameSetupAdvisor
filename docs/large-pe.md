@@ -76,4 +76,7 @@ hashes, with sampled worker peak RSS of 6,684 KiB. Suspended-worker startup
 cancellation completed in 116 ms and the next selection was not opened. The
 standalone fuzz target compile-check also passed; this is not a long fuzz campaign.
 
-Real-installation results are recorded separately in [Phase 2](phase2.md).
+User-reported local inspection parsed an 85,129,768-byte PE32+ executable and a
+77,788,528-byte PE32+ DLL after the original 64 MiB refusal. Their combined local
+run completed in 178 ms. These are observations from one setup, not timing
+guarantees, evidence of runtime use or verification of real launcher chains.
