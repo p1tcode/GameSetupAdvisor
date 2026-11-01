@@ -115,9 +115,11 @@ Free-form notes are not included in this first slice.
 captured facts/file hashes only. It returns a new derived report referencing the
 snapshot ID and captured status, with current catalog hashes and source versions.
 It does not rediscover the game, read its configuration/binaries, check processes,
-update the snapshot or claim that the stored facts describe today's setup. Draft
-the initial rules remain draft; a newer [reviewed exclusion](space-marine-2.md)
-requires captured source/artifact identity and saved frame-generation evidence.
+update the snapshot or claim that the stored facts describe today's setup.
+Catalog 0.2.1 suspends the [earlier saved-frame-generation recommendation](space-marine-2.md).
+Reassessment withholds that advice even when the old capture contains exact
+artifact matches and saved frame generation. Showing a historical snapshot still
+displays its original recorded result; reassessment never rewrites it.
 All history-only commands work while a game is running.
 
 ## Storage boundary and limits

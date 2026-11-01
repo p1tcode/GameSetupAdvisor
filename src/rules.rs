@@ -200,6 +200,17 @@ fn saved_frame_generation_exclusion(
         return Some(Reason::VersionUnknown);
     }
     result.availability = Availability::Available;
+    if let Some(reason) = api(profile, GraphicsApi::D3d12, result) {
+        return Some(reason);
+    }
+    match profile.features.low_latency_integration.value {
+        Some(true) => (),
+        Some(false) => {
+            result.assessment = Assessment::NotRelevant;
+            return Some(Reason::IntegrationAbsent);
+        }
+        None => return Some(Reason::IntegrationUnknown),
+    }
     match profile.features.saved_frame_generation_enabled.as_ref() {
         Some(Fact {
             value: Some(true),

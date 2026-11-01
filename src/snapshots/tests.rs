@@ -339,7 +339,7 @@ fn rule_resolution_reassesses_legacy_evidence_without_rewriting_or_changing_setu
 }
 
 #[test]
-fn reviewed_saved_setup_advice_reassesses_offline_but_aborted_captures_never_advise() {
+fn withdrawn_advice_is_removed_by_reassessment_without_rewriting_historical_results() {
     let catalog = Catalog::builtin().unwrap();
     let reference = &catalog.runner_artifacts[0];
     let mut capture = report();
@@ -363,6 +363,44 @@ fn reviewed_saved_setup_advice_reassesses_offline_but_aborted_captures_never_adv
         origin: Origin::GameConfig,
         kind: FactKind::Configured,
     });
+    // Reconstruct a recorded v1 outcome. This is historical data, never a
+    // current catalog approval or a claim of successful gameplay verification.
+    capture.knowledge_version = "0.2.0".into();
+    capture.settings = crate::rules::assess_settings(&capture.facts, &catalog);
+    let old = capture
+        .settings
+        .iter_mut()
+        .find(|s| s.rule_id.ends_with(".saved_frame_generation"))
+        .unwrap();
+    old.rule_version = 1;
+    old.prerequisites = vec![
+        Requirement::PinnedRunnerScript,
+        Requirement::PinnedComponent,
+        Requirement::SavedFrameGeneration,
+    ];
+    old.review = Some(Review {
+        reviewer: "historical-fixture-only".into(),
+        date: "2026-11-01".into(),
+        source_revisions: catalog
+            .sources
+            .iter()
+            .filter(|s| old.sources.contains(&s.id))
+            .map(|s| {
+                (
+                    s.id.clone(),
+                    crate::versions::Revision::try_from(s.revision.clone()).unwrap(),
+                )
+            })
+            .collect(),
+        frame_generation_variants: vec![],
+    });
+    old.recommendation = Recommendation::KeepDefault;
+    old.review_status = ReviewStatus::SourceVerified;
+    old.reasons = vec![Reason::SavedFrameGenerationExcludesLowLatency];
+    old.assessment = Assessment::Suitable;
+    old.availability = Availability::Available;
+    old.documented_default = Some(SettingValue::Boolean(false));
+    old.resolution = None;
     let stored = snapshot(capture.clone());
     let bytes = canonical(&stored).unwrap();
     let derived = reassess(&stored).unwrap();
@@ -370,10 +408,18 @@ fn reviewed_saved_setup_advice_reassesses_offline_but_aborted_captures_never_adv
         derived
             .settings
             .iter()
-            .filter(|s| s.recommendation == Recommendation::KeepDefault)
+            .filter(|s| s.recommendation != Recommendation::InsufficientBasis)
             .count(),
-        1
+        0
     );
+    let current = derived
+        .settings
+        .iter()
+        .find(|s| s.rule_id.ends_with(".saved_frame_generation"))
+        .unwrap();
+    assert_eq!(current.review_status, ReviewStatus::Draft);
+    assert_eq!(current.rule_version, 2);
+    assert_eq!(current.reasons, [Reason::RuleUnreviewed]);
     assert_eq!(canonical(&stored).unwrap(), bytes);
     let restored: Snapshot = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(canonical(&restored).unwrap(), bytes);
@@ -385,12 +431,6 @@ fn reviewed_saved_setup_advice_reassesses_offline_but_aborted_captures_never_adv
             .settings
             .iter()
             .all(|s| s.recommendation == Recommendation::InsufficientBasis)
-    );
-    assert!(
-        stopped
-            .settings
-            .iter()
-            .any(|s| s.reasons.contains(&Reason::CollectionInterrupted))
     );
 }
 

@@ -328,6 +328,9 @@ before the plan's real-recommendation milestone.
 
 ## 2026-11-01 — First reviewed automatic recommendation
 
+Historical decision, superseded by the withdrawal below. Its source-applicability
+and useful-recommendation acceptance claims are no longer current.
+
 - Prioritize actual setup decisions over infrastructure-only milestones. The local
   product acceptance test previously yielded zero actionable recommendations.
 - Per explicitly approved a narrow exclusion: keep standard VKD3D while saved
@@ -366,3 +369,21 @@ before the plan's real-recommendation milestone.
   exports in both text and JSON. The process guards completed.
 - This is a verified collection improvement, not a second production recommendation.
   Any CS2 advice still needs its own source/applicability review. See [coverage](cs2.md).
+
+## 2026-11-01 — Withdraw the saved-frame-generation recommendation
+
+- The user challenged whether the Space Marine 2 message was evidence-driven and
+  whether its explanation confused game integration with a frame-generation conflict.
+  Audit confirmed that the template was conditionally triggered by real collected
+  files, but that v1 omitted game-integration and graphics-API prerequisites.
+- The pinned source separately requires Reflex or waitable DXGI swapchains and
+  lists frame generation as unsupported in that fork revision. Collection did not
+  establish active integration, lack of game support, or a game-specific failure.
+  Tests verifying that a rule fires do not validate the rule's applicability.
+- Suspend the recommendation in catalog 0.2.1. Its v2 candidate adds explicit
+  D3D12/game-integration gates and has no active review approval. Retain the source
+  references and collected facts. Historical v1 review/output remains historical;
+  current assessment and offline reassessment must withhold the actionable advice.
+- Withdraw the earlier useful-recommendation acceptance claim. A genuine applicable
+  setup recommendation is still an unmet product goal; a successful test count is
+  not a substitute. See [the audit](space-marine-2.md).

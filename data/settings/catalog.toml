@@ -1,6 +1,6 @@
 # Original factual metadata; references point to independently licensed sources.
 # Human review is required before adding a [rules.review] record.
-version = "0.2.0"
+version = "0.2.1"
 
 [[sources]]
 id = "S001"
@@ -89,16 +89,14 @@ domain = { kind = "integer", minimum = 0, maximum = 500, unit = "microseconds" }
 
 [[rules]]
 id = "proton.vkd3d_low_latency.saved_frame_generation"
-version = 1
+version = 2
 setting = "proton_vkd3d_low_latency"
 evaluator = "saved_frame_generation_exclusion"
-description = "Keep the standard VKD3D path while saved frame generation is enabled: the exact bundled low-latency fork does not support frame generation."
+description = "Suspended candidate: the pinned fork's frame-generation limitation requires game-specific applicability review, including D3D12 and game-side low-latency integration."
 sources = ["S002", "S003"]
-prerequisites = ["pinned_runner_script", "pinned_component", "saved_frame_generation"]
+prerequisites = ["pinned_runner_script", "pinned_component", "graphics_api", "game_integration", "saved_frame_generation"]
 domain = { kind = "boolean" }
 
-[rules.review]
-reviewer = "Per (interactive source/applicability review)"
-date = "2026-11-01"
-source_revisions = { S002 = "26827b131c93a1ef9e29f27e0260f1051fccbff5", S003 = "f4e0518cdd35fee0629e25367422bcbc17cbc122" }
-frame_generation_variants = []
+# v1's review is historical, not approval for v2. Suspended 2026-11-01 after
+# applicability was challenged: exact included DLLs plus a saved flag did not
+# establish game integration or a tested incompatibility. See docs/space-marine-2.md.

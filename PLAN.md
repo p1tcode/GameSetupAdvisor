@@ -2,18 +2,23 @@
 
 Date: 2026-11-01
 
-Status: Phases 0–3, the Phase 4 history/conflict-resolution slices and one human-reviewed automatic recommendation are implemented within documented coverage as of 2026-11-01: Rust foundation, manual assessments, guarded PE inspection, automatic discovery/collection, release-aware DXVK-NVAPI evidence, immutable snapshots, comparisons, user marks, offline reassessment and same-setting evidence ranking with conflict withholding. The first reviewed rule connects Space Marine 2 saved frame generation to exact runner/component references. Phase 3 uses the limited-reading cut line for Lutris/Heroic and reports unsupported launcher chains, unknown component identity and missing facts explicitly. Three initial rules remain draft; broader recommendation coverage, adaptation identification and real launcher-chain verification remain open. See [the decision log](docs/decisions.md), [Phase 3 verification](docs/phase3.md), [history contracts and verification](docs/history.md), [rule resolution](docs/rule-resolution.md), [the real recommendation path](docs/space-marine-2.md) and [current coverage](docs/coverage.md). `[CHANGED]` Revised 2026-10-31 after a critical review (see "Improvements and changes"). `[CHANGED r2]` Revised again on 2026-10-31 to record Per's decisions (level-1 blocking, privileges, language, license and project name). `[CLARIFIED r2]` The project, formerly called "Linux Game Support" (working title and folder name), is now named GameSetupAdvisor (§13). Earlier inventory statements below describe the review-time state; `docs/coverage.md` records the latest verified state.
+Status: Phases 0–3 and the Phase 4 history/conflict-resolution slices are implemented within documented coverage as of 2026-11-01: Rust foundation, manual assessments, guarded PE inspection, automatic discovery/collection, release-aware DXVK-NVAPI evidence, immutable snapshots, comparisons, user marks, offline reassessment and same-setting evidence ranking with conflict withholding. The earlier Space Marine 2 recommendation is suspended: collected artifacts and saved frame generation did not establish game-side integration or a tested conflict. All four current rules are draft; a useful, applicable recommendation remains an unmet acceptance goal. Phase 3 retains limited Lutris/Heroic reading and explicit coverage gaps. See [the decision log](docs/decisions.md), [Phase 3 verification](docs/phase3.md), [history contracts and verification](docs/history.md), [rule resolution](docs/rule-resolution.md), [the recommendation audit](docs/space-marine-2.md) and [current coverage](docs/coverage.md). `[CHANGED]` Revised 2026-10-31 after a critical review (see "Improvements and changes"). `[CHANGED r2]` Revised again on 2026-10-31 to record Per's decisions (level-1 blocking, privileges, language, license and project name). `[CLARIFIED r2]` The project, formerly called "Linux Game Support" (working title and folder name), is now named GameSetupAdvisor (§13). Earlier inventory statements below describe the review-time state; `docs/coverage.md` records the latest verified state.
 
-Latest follow-up (2026-11-01): [CS2 automatic collection](docs/cs2.md) recognizes
+Latest correction (2026-11-01): catalog 0.2.1 suspends the saved-frame-generation
+recommendation after its game-specific applicability was challenged. The v2
+candidate adds D3D12/game-integration prerequisites and has no active review.
+Collection/evaluator tests are not game-compatibility tests. See [the audit](docs/space-marine-2.md).
+
+Earlier follow-up (2026-11-01): [CS2 automatic collection](docs/cs2.md) recognizes
 the legacy Goverlay `fgmod → dlss-swapper → game-performance` launch chain,
 projects script export declarations and reads single-account saved video settings.
 This closes a real normal-workflow collection gap; a reviewed CS2 recommendation
 is still pending.
 
-Earlier follow-up (2026-11-01): a [human-reviewed Space Marine 2 recommendation](docs/space-marine-2.md)
-connects automatically collected saved frame generation with exact CachyOS entry-script
-and alternate-component artifact matches. It advises keeping standard VKD3D while
-saved frame generation is enabled. Three initial rules remain draft.
+Earlier follow-up (2026-11-01): a [Space Marine 2 recommendation](docs/space-marine-2.md)
+connected automatically collected saved frame generation with exact CachyOS
+entry-script and alternate-component artifact matches. Its original approval and
+acceptance claim have been superseded by the applicability audit above.
 
 Earlier follow-up (2026-11-01): Steam native-Linux/runtime-aware reporting distinguishes
 selected platform, compatibility tool and runtime dependency; fixes case-normalized
@@ -484,9 +489,10 @@ History slice implemented: explicit guarded snapshot capture, immutable redacted
 content-addressed storage, separate user experience marks, provenance-aware
 comparison and offline reassessment with current catalogs. Snapshot v1 embeds
 automatic v2; unsupported earlier formats are rejected clearly. See
-[history contracts](docs/history.md). One saved-frame-generation exclusion has
-received explicit human review; broader recommendation review and adaptation
-identification remain open. Same-setting conflict resolution and
+[history contracts](docs/history.md). The earlier saved-frame-generation exclusion
+is suspended after an applicability audit; all four rules currently withhold
+advice. Recommendation review and adaptation identification remain open.
+Same-setting conflict resolution and
 evidence ranking are implemented with explicit withheld candidates, deterministic
 ordering and backward-compatible snapshot metadata; see [rule resolution](docs/rule-resolution.md).
 

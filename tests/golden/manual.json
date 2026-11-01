@@ -2,8 +2,8 @@
   "schema_version": "v1",
   "tool": "gamesetupadvisor",
   "tool_version": "0.1.0-dev",
-  "knowledge_version": "0.2.0",
-  "knowledge_sha256": "d3b685d6dfa7ff0fb151131e84cde2d8551620852cbc267f6e0eb80974b9936b",
+  "knowledge_version": "0.2.1",
+  "knowledge_sha256": "6844264b009a566ab2ff0d29d26d3f580e3bff4262f4110a0d0a29f3402210dc",
   "status": "partial",
   "game_id": "synthetic-game",
   "profile_id": "default",
@@ -196,20 +196,14 @@
       "prerequisites": [
         "pinned_runner_script",
         "pinned_component",
+        "graphics_api",
+        "game_integration",
         "saved_frame_generation"
       ],
       "rule_id": "proton.vkd3d_low_latency.saved_frame_generation",
-      "rule_version": 1,
-      "review_status": "source_verified",
-      "review": {
-        "reviewer": "Per (interactive source/applicability review)",
-        "date": "2026-11-01",
-        "source_revisions": {
-          "S002": "26827b131c93a1ef9e29f27e0260f1051fccbff5",
-          "S003": "f4e0518cdd35fee0629e25367422bcbc17cbc122"
-        },
-        "frame_generation_variants": []
-      },
+      "rule_version": 2,
+      "review_status": "draft",
+      "review": null,
       "availability": "unknown",
       "configured": {
         "value": null,
@@ -219,7 +213,7 @@
       "documented_default": null,
       "assessment": "unclear",
       "reasons": [
-        "version_unknown"
+        "rule_unreviewed"
       ],
       "recommendation": "insufficient_basis",
       "sources": [
@@ -229,7 +223,7 @@
       "resolution": {
         "policy_version": "v1",
         "candidate": "insufficient_basis",
-        "outcome": "unresolved",
+        "outcome": "not_actionable",
         "evidence_strength": "a",
         "evidence_rank": null,
         "related_rules": []

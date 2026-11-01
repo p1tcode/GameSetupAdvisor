@@ -1,11 +1,11 @@
 # Initial catalog and version model
 
-Status: One [reviewed automatic recommendation](space-marine-2.md) supplements the
-Phase 1 catalog and candidate rule functions. All three initial rules
-remain **draft** until their evidence and applicability receive the human review
-required by PLAN.md §6. Metadata is in `data/settings/catalog.toml`; production
-those rules withhold recommendations and reviewed defaults. See `phase1.md` for
-historical coverage and `space-marine-2.md` for the reviewed rule and artifact basis.
+Status: Catalog **0.2.1** contains four **draft** rules and emits no recommendations.
+The [saved-frame-generation exclusion](space-marine-2.md) v1 was suspended after
+its game-specific applicability was challenged. Its v2 candidate adds explicit
+D3D12/game-integration prerequisites and has no active review approval.
+Metadata is in `data/settings/catalog.toml`. See `phase1.md` for historical coverage
+and `space-marine-2.md` for the evidence audit and retained artifact collection.
 
 The Phase 4 [resolution policy](rule-resolution.md) ranks same-setting candidates
 by source strength, preserves disagreements and withholds conflicting or unresolved

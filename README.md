@@ -7,10 +7,10 @@ components and settings with sourced rules, then recommend manual changes.
 and Steam native-Linux/runtime-aware reporting.
 Select a discovered game to collect supported launcher settings, system details
 and static game/prefix/runner evidence in one assessment.
-One [human-reviewed recommendation](docs/space-marine-2.md) now connects real
-Space Marine 2 saved settings to exact runner/component artifacts: keep the
-standard VKD3D path while frame generation is enabled. Three initial rules remain
-draft pending review.
+Space Marine 2 saved settings and exact runner/component artifacts are collected.
+The earlier [frame-generation recommendation is suspended](docs/space-marine-2.md):
+those facts did not establish game-side low-latency integration or a tested conflict.
+All four current rules are draft and withhold recommendations.
 CS2 assessments now recognize the legacy Goverlay/CachyOS launch chain and collect
 [saved video configuration](docs/cs2.md) automatically.
 See the [implemented scope and limits](docs/phase3.md) and [PLAN.md](PLAN.md).
@@ -106,8 +106,8 @@ interpreted only in a `%command%` template; shell evaluation is never performed.
 Settings include a [recommendation-resolution result](docs/rule-resolution.md):
 source strength and evidence rank are explicit, and conflicting or unresolved
 reviewed rules withhold advice. A stronger source never silently overrides a
-contradictory recommendation. The saved-frame-generation exclusion is reviewed;
-the three initial rules remain draft.
+contradictory recommendation. The saved-frame-generation exclusion's earlier
+approval is historical; its replacement and the three initial rules are draft.
 
 From the project directory, use `GAME` from `discover`. Replace `BEFORE` and
 `AFTER` with full snapshot IDs from `snapshot list`. `save` collects under the

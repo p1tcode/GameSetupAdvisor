@@ -18,7 +18,7 @@ reviewed CS2 tuning recommendation remain outside this collection slice.
 | Core | Typed facts, conservative version comparison, bounded launch parsing, deterministic rule evaluation and redaction |
 | Quality | Formatting, Clippy, rule/parser/CLI tests, JSON Schema validation, text/JSON goldens, unprivileged smoke check, cargo-deny and CI |
 | Launcher adapters | Native/Flatpak identity discovery; Steam and Faugus supported configuration subsets; limited Lutris YAML and Heroic Legendary reading; per-instance policies |
-| Rule engine / game analysis | One human-reviewed saved-frame-generation exclusion, three initial draft rules; exact CachyOS entry-script and alternate-DLL references; Space Marine 2 saved Boolean collection; see [real recommendation](space-marine-2.md) and [resolution policy](rule-resolution.md) |
+| Rule engine / game analysis | Four draft rules; earlier saved-frame-generation recommendation suspended pending game applicability review; exact CachyOS entry-script and alternate-DLL references and saved Boolean collection retained; see [audit](space-marine-2.md) and [resolution policy](rule-resolution.md) |
 | PE parser / process guard | Explicit level-2 PE32/PE32+ inspection through a bounded demand-read cache, streaming hashes, 1 GiB file ceiling, normal imports/exports, fixed numeric versions; `/proc` guard and bounded worker; synthetic native/Wine-style targets verified |
 | Reports / snapshots | Immutable automatic v2 captures, separate user-experience marks, same-instance/game/profile comparison, offline reassessment and explicit old-schema rejection; see [history](history.md) |
 | Automatic system collection | PCI GPU vendor/device/driver, module-version file when present, numeric kernel release, session type and declared Vulkan manifest API versions; runtime capabilities unknown |
@@ -117,8 +117,16 @@ production drafts remain non-actionable. Local native/Windows reports and both
 pre-extension snapshots were checked, preserving all three registrations. See
 [rule-resolution verification](rule-resolution.md#verification-2026-11-01).
 
-The first [reviewed automatic recommendation](space-marine-2.md) passes **128
-Rust/schema tests** and all validation checks. Actual automatic text/JSON runs now
-produce one supported keep-default decision from exact runner/alternate-component
+The earlier [automatic recommendation implementation](space-marine-2.md) passed **128
+Rust/schema tests** and all validation checks. Actual automatic text/JSON runs then
+produced one keep-default decision from exact runner/alternate-component
 matches and a saved frame-generation flag, with 30/31 usable binaries. Existing
 snapshots and all three personal registrations passed preservation checks.
+
+That v1 recommendation is now suspended. Those tests established collection and
+rule execution, not actual game integration, a runtime conflict or a performance
+benefit. Catalog 0.2.1 withholds the advice, including on snapshot reassessment.
+The correction passes **134 Rust/schema tests** and the code-validation suite.
+Fresh local text/JSON assessments retain the saved flag and exact artifact facts
+with completed guards and 30/31 usable binaries, but emit no actionable advice.
+See [withdrawal verification](space-marine-2.md#withdrawal-verification-2026-11-01).

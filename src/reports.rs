@@ -242,7 +242,8 @@ pub fn resolution_text(out: &mut String, setting: &SettingReport, indent: &str) 
     }
 }
 
-/// Concrete action for the reviewed saved-frame-generation rule, shared by report views.
+/// Action rendering also retained for immutable reports from the withdrawn v1 rule.
+/// Current production metadata leaves its replacement draft and non-actionable.
 pub fn action_text(out: &mut String, setting: &SettingReport, indent: &str) {
     if !setting
         .reasons
