@@ -1,0 +1,25 @@
+{
+  "source_path": "/home/pit/Projects/GameSetupAdvisor/docs/native-linux.md",
+  "type": "SPEC",
+  "confidence": "medium",
+  "manifest_override": false,
+  "title": "Native Linux and Steam Linux Runtime",
+  "summary": "Describes native Linux and Steam Linux Runtime classification, collection boundaries, launch-option parsing, and snapshot compatibility for automatic reports and offline reassessment.",
+  "scope": [
+    "native Linux",
+    "Steam Linux Runtime",
+    "compatibility tools",
+    "launcher metadata",
+    "execution",
+    "Steam launch options",
+    "snapshots",
+    "offline reassessment"
+  ],
+  "cross_refs": [
+    "sources.md",
+    "cs2.md"
+  ],
+  "locked": false,
+  "precedence": null,
+  "notes": "Combines explanatory prose and verification results with execution fields, launch parsing rules and snapshot compatibility contracts; technical contract signals favor SPEC over DOC."
+}

@@ -1,0 +1,31 @@
+{
+  "source_path": "/home/pit/Projects/GameSetupAdvisor/docs/phase3.md",
+  "type": "SPEC",
+  "confidence": "medium",
+  "manifest_override": false,
+  "title": "Phase 3: automatic collection contract",
+  "summary": "Defines automatic game discovery and guarded collection contracts, launcher configuration coverage, privacy boundaries, binary selection limits, report schemas and verification results.",
+  "scope": [
+    "game discovery",
+    "automatic assessments",
+    "integration policies",
+    "Steam",
+    "Faugus",
+    "Lutris",
+    "Heroic",
+    "launcher configuration",
+    "GOverlay",
+    "MangoHud",
+    "system collection",
+    "binary selection",
+    "DXVK-NVAPI",
+    "automatic report schemas"
+  ],
+  "cross_refs": [
+    "catalog.md#offline-dxvk-nvapi-release-reference",
+    "schemas/automatic-v2.json"
+  ],
+  "locked": false,
+  "precedence": null,
+  "notes": "Contains command guidance and verification history, but implementation contracts, report schema versioning and bounded collection rules dominate; classified as SPEC rather than DOC. No type frontmatter or filename convention."
+}

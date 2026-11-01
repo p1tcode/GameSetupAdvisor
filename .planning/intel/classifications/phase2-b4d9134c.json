@@ -1,0 +1,25 @@
+{
+  "source_path": "/home/pit/Projects/GameSetupAdvisor/docs/phase2.md",
+  "type": "SPEC",
+  "confidence": "medium",
+  "manifest_override": false,
+  "title": "Phase 2: guarded static inspection",
+  "summary": "Defines guarded static inspection contracts, file and parsing limits, report semantics, verification coverage, worker isolation, and launcher-detection limitations.",
+  "scope": [
+    "static inspection",
+    "process guard",
+    "PE files",
+    "inspection reports",
+    "game profiles",
+    "worker supervision",
+    "launcher chains"
+  ],
+  "cross_refs": [
+    "process-guard.md",
+    "large-pe.md",
+    "../fuzz/README.md"
+  ],
+  "locked": false,
+  "precedence": null,
+  "notes": "Includes usage guidance, verification results, and implementation status, but explicit inspection contracts, report fields, exit codes, and resource bounds favor SPEC over DOC."
+}

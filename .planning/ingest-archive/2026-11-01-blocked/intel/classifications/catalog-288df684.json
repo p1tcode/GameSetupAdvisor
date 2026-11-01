@@ -1,0 +1,26 @@
+{
+  "source_path": "/home/pit/Projects/GameSetupAdvisor/docs/catalog.md",
+  "type": "SPEC",
+  "confidence": "medium",
+  "manifest_override": false,
+  "title": "Initial catalog and version model",
+  "summary": "Defines the initial settings catalog, component version representations and comparison policies, and offline DXVK-NVAPI release identification and environment-value handling.",
+  "scope": [
+    "settings catalog",
+    "low-latency rules",
+    "frame generation",
+    "component versions",
+    "version comparison",
+    "DXVK-NVAPI",
+    "artifact fingerprints",
+    "environment keys"
+  ],
+  "cross_refs": [
+    "space-marine-2.md",
+    "phase1.md",
+    "rule-resolution.md"
+  ],
+  "locked": false,
+  "precedence": null,
+  "notes": ""
+}

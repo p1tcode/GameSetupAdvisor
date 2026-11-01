@@ -1,0 +1,27 @@
+{
+  "source_path": "/home/pit/Projects/GameSetupAdvisor/docs/phase1.md",
+  "type": "SPEC",
+  "confidence": "medium",
+  "manifest_override": false,
+  "title": "Phase 1: manual-input core",
+  "summary": "Defines Phase 1 manual-input assessment contracts for CLI declarations, launch parsing, private storage, deterministic reports, and the human-review gate.",
+  "scope": [
+    "manual-input assessment",
+    "CLI commands",
+    "profiles",
+    "launch options",
+    "environment variables",
+    "registration storage",
+    "report schema",
+    "rule catalog",
+    "human-review gate",
+    "host-collection interface"
+  ],
+  "cross_refs": [
+    "schemas/report-v1.json",
+    "docs/sources.md"
+  ],
+  "locked": false,
+  "precedence": null,
+  "notes": ""
+}

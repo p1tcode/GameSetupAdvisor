@@ -1,0 +1,26 @@
+{
+  "source_path": "/home/pit/Projects/GameSetupAdvisor/docs/usage.md",
+  "type": "DOC",
+  "confidence": "medium",
+  "manifest_override": false,
+  "title": "Games, profiles and information sources",
+  "summary": "Usage guide for automatic game analysis, saved manual profiles, information sources, static file inspection, and interpreting reports.",
+  "scope": [
+    "games",
+    "manual profiles",
+    "launcher settings",
+    "launch options",
+    "environment values",
+    "PE files",
+    "inspection reports"
+  ],
+  "cross_refs": [
+    "phase3.md",
+    "phase1.md#launch-option-grammar-and-precedence",
+    "large-pe.md",
+    "phase2.md"
+  ],
+  "locked": false,
+  "precedence": null,
+  "notes": ""
+}

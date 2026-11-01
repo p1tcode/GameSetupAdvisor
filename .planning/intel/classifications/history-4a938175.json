@@ -1,0 +1,27 @@
+{
+  "source_path": "/home/pit/Projects/GameSetupAdvisor/docs/history.md",
+  "type": "SPEC",
+  "confidence": "medium",
+  "manifest_override": false,
+  "title": "Assessment snapshots and history",
+  "summary": "Describes immutable assessment snapshots, comparison identity and semantics, user experience marks, offline reassessment, public schemas, storage safeguards, limits, and verification.",
+  "scope": [
+    "assessment snapshots",
+    "snapshot comparison",
+    "user experience marks",
+    "offline reassessment",
+    "snapshot storage",
+    "NVAPI catalog"
+  ],
+  "cross_refs": [
+    "snapshot-v1.json",
+    "comparison-v1.json",
+    "reassessment-v1.json",
+    "native-linux.md",
+    "rule-resolution.md",
+    "space-marine-2.md"
+  ],
+  "locked": false,
+  "precedence": null,
+  "notes": "Includes DOC-like workflow and verification sections, but snapshot identity, comparison semantics, schema compatibility, exit statuses, and storage constraints favor SPEC. No frontmatter or classification filename convention."
+}

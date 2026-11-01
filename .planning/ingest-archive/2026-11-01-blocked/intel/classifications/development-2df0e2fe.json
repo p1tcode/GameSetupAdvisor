@@ -1,0 +1,26 @@
+{
+  "source_path": "/home/pit/Projects/GameSetupAdvisor/docs/development.md",
+  "type": "DOC",
+  "confidence": "medium",
+  "manifest_override": false,
+  "title": "Development tooling",
+  "summary": "Guide to the pinned Rust toolchain, Neovim language-server setup, shared validation scripts, dependency checks, and CI validation.",
+  "scope": [
+    "Rust toolchain",
+    "rust-analyzer",
+    "Clippy",
+    "rustfmt",
+    "Neovim",
+    "Cargo",
+    "cargo-deny",
+    "validation scripts",
+    "CI"
+  ],
+  "cross_refs": [
+    "https://rust-analyzer.github.io/book/configuration.html",
+    "https://neovim.io/doc/user/lsp.html#vim.lsp.config()"
+  ],
+  "locked": false,
+  "precedence": null,
+  "notes": ""
+}
