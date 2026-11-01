@@ -402,6 +402,7 @@
       "type": "string",
       "enum": [
         "unsupported_launch_syntax",
+        "wrapper_effects_unverified",
         "input_too_large",
         "omitted_environment",
         "invalid_value"
@@ -2076,7 +2077,10 @@
         "gamemode",
         "mangohud",
         "gamescope",
-        "goverlay"
+        "goverlay",
+        "goverlay_fgmod",
+        "dlss_swapper",
+        "game_performance"
       ]
     }
   }

@@ -179,6 +179,59 @@ pub fn text(report: &AutomaticReport) -> String {
     } else {
         out.push_str("Launcher-selected platform: not recorded in this capture\n");
     }
+    if report
+        .launch_chain
+        .wrappers
+        .contains(&Wrapper::GoverlayFgmod)
+    {
+        out.push_str("Goverlay fgmod: selected script exports are collected as declarations; shell effects are not evaluated.\n");
+    }
+    if report.launch_chain.wrappers.contains(&Wrapper::DlssSwapper) {
+        out.push_str("dlss-swapper: requested by launch options. The referenced CachyOS helper sets Proton NGX / DXVK-NVAPI DLSS overrides.\n");
+    }
+    if report
+        .launch_chain
+        .wrappers
+        .contains(&Wrapper::GamePerformance)
+    {
+        out.push_str("game-performance: requested by launch options. The referenced CachyOS helper requests a performance power profile while the command runs.\n");
+    }
+    if report
+        .launch_chain
+        .wrappers
+        .iter()
+        .any(|w| matches!(w, Wrapper::DlssSwapper | Wrapper::GamePerformance))
+    {
+        out.push_str("Helper names identify launcher requests, not resolved executables or successful runtime effects (C013).\n");
+    }
+    let saved = |key: &str| match report.game_declarations.get(key) {
+        Some(SettingValue::Integer(n)) => Some(*n),
+        _ => None,
+    };
+    if let (Some(width), Some(height)) = (
+        saved("cs2.saved.setting.defaultres"),
+        saved("cs2.saved.setting.defaultresheight"),
+    ) {
+        let _ = writeln!(out, "\nCS2 saved video configuration: {width} × {height}");
+        if let Some(vsync) = saved("cs2.saved.setting.mat_vsync") {
+            let _ = writeln!(out, "  VSync: {}", if vsync == 0 { "off" } else { "on" });
+        }
+        if let Some(latency) = saved("cs2.saved.setting.r_low_latency") {
+            let label = match latency {
+                0 => "off",
+                1 => "on",
+                2 => "on + NVIDIA Boost",
+                _ => "unrecognized",
+            };
+            let _ = writeln!(
+                out,
+                "  Low latency: {label} (saved r_low_latency={latency}; C014)"
+            );
+        }
+        out.push_str(
+            "  Source: cs2.saved_video, format 16; saved declarations, not runtime measurements.\n",
+        );
+    }
     if let Some(selection) = &report.runner_selection {
         let already_shown = report.execution.as_ref().is_some_and(|execution| {
             execution.compatibility == CompatibilityKind::SteamLinuxRuntime
@@ -387,7 +440,7 @@ pub fn text(report: &AutomaticReport) -> String {
         }
     }
     if native {
-        out.push_str("\nNative binaries: ELF executables and launch scripts are not inspected by this build.\n");
+        out.push_str("\nNative game binaries: ELF executables and game entry scripts are not inspected by this build. Selected wrapper declarations are reported above.\n");
     } else {
         let _ = writeln!(
             out,

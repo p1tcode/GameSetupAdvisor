@@ -254,7 +254,7 @@ fn native_scope_is_preserved_in_text_comparison_and_offline_reassessment() {
     let text = super::text(&current);
     assert!(text.contains("Launcher-selected platform: native linux"));
     assert!(text.contains("Steam Linux Runtime 3.0 (sniper)"));
-    assert!(text.contains("ELF executables and launch scripts are not inspected"));
+    assert!(text.contains("ELF executables and game entry scripts are not inspected"));
     assert!(
         !text.contains("Runner metadata:")
             && !text.contains("winevulkan")

@@ -14,6 +14,7 @@ enum Step {
     Environment(Vec<String>),
     Wrapper(Wrapper),
     Goverlay(PathBuf),
+    Fgmod(PathBuf),
 }
 fn parse(text: &str, game_root: &Path) -> Option<Vec<Step>> {
     if text.len() > launch::MAX_INPUT {
@@ -63,6 +64,8 @@ fn parse(text: &str, game_root: &Path) -> Option<Vec<Step>> {
             "/usr/bin/gamemoderun" => "gamemoderun",
             "/usr/bin/mangohud" => "mangohud",
             "/usr/bin/gamescope" => "gamescope",
+            "/usr/bin/dlss-swapper" => "dlss-swapper",
+            "/usr/bin/game-performance" => "game-performance",
             other => other,
         };
         assignments_allowed = false;
@@ -76,6 +79,8 @@ fn parse(text: &str, game_root: &Path) -> Option<Vec<Step>> {
                 }
             }
             "gamemoderun" => steps.push(Step::Wrapper(Wrapper::Gamemode)),
+            "dlss-swapper" => steps.push(Step::Wrapper(Wrapper::DlssSwapper)),
+            "game-performance" => steps.push(Step::Wrapper(Wrapper::GamePerformance)),
             "mangohud" => {
                 steps.push(Step::Wrapper(Wrapper::Mangohud));
                 if words.get(at).is_some_and(|(s, _)| s == "--dlsym") {
@@ -132,10 +137,14 @@ fn parse(text: &str, game_root: &Path) -> Option<Vec<Step>> {
                 } else {
                     PathBuf::from(word)
                 };
-                if path.file_name()?.to_str()? != "bgmod" || !crate::guard::physical_syntax(&path) {
+                if !crate::guard::physical_syntax(&path) {
                     return None;
                 }
-                steps.push(Step::Goverlay(path));
+                steps.push(match path.file_name()?.to_str()? {
+                    "bgmod" => Step::Goverlay(path),
+                    "fgmod" => Step::Fgmod(path),
+                    _ => return None,
+                });
                 if words.get(at).is_some_and(|(s, _)| s == "--") {
                     at += 1;
                 }
@@ -186,6 +195,40 @@ pub fn collect<H: Host>(
             Step::Environment(values) => adapters::env(config, &values, source),
             Step::Wrapper(wrapper) => {
                 config.chain.wrappers.push(wrapper);
+                if matches!(wrapper, Wrapper::DlssSwapper | Wrapper::GamePerformance) {
+                    config
+                        .profile
+                        .diagnostics
+                        .insert(Diagnostic::WrapperEffectsUnverified);
+                    gap(
+                        &mut c.gaps,
+                        Area::Tools,
+                        if wrapper == Wrapper::DlssSwapper {
+                            "dlss_swapper.command_resolution_and_effects"
+                        } else {
+                            "game_performance.command_resolution_and_effects"
+                        },
+                        CollectionIssue::NotCollected,
+                    );
+                }
+            }
+            Step::Fgmod(path) => {
+                config.chain.wrappers.push(Wrapper::GoverlayFgmod);
+                // Literal exports are declarations in a script, not an evaluated
+                // environment. Preserve this distinction even when parsing succeeds.
+                config
+                    .profile
+                    .diagnostics
+                    .insert(Diagnostic::WrapperEffectsUnverified);
+                if let Err(issue) = super::fgmod::collect(c, config, &path) {
+                    gap(&mut c.gaps, Area::Tools, "goverlay.fgmod.script", issue);
+                }
+                gap(
+                    &mut c.gaps,
+                    Area::Tools,
+                    "goverlay.fgmod.control_flow_and_runtime_effects",
+                    CollectionIssue::NotCollected,
+                );
             }
             Step::Goverlay(path) => {
                 config.chain.wrappers.push(Wrapper::Goverlay);
@@ -204,6 +247,12 @@ pub fn collect<H: Host>(
         (Wrapper::Gamemode, "gamemode.launcher_requested"),
         (Wrapper::Mangohud, "mangohud.launcher_requested"),
         (Wrapper::Gamescope, "gamescope.launcher_requested"),
+        (Wrapper::GoverlayFgmod, "goverlay.fgmod.launcher_requested"),
+        (Wrapper::DlssSwapper, "dlss_swapper.launcher_requested"),
+        (
+            Wrapper::GamePerformance,
+            "game_performance.launcher_requested",
+        ),
     ] {
         if config.chain.wrappers.contains(&wrapper) {
             config

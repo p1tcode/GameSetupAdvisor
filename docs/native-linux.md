@@ -119,8 +119,10 @@ Research references: C001, C009–C011 in [the source register](sources.md).
   native snapshot save/comparison/reassessment. A running synthetic native target
   blocks collection before any platform metadata is collected.
 - The guarded local CS2 assessment resolves native Linux and the installed Sniper
-  runtime from Steam's app-default mapping. Its opaque launch wrapper is still
-  unsupported; ELF/script inspection is explicitly uncollected. Windows settings
+  runtime from Steam's app-default mapping. At that milestone its opaque wrapper
+  was unsupported; the later [CS2 collector](cs2.md) recognizes the legacy
+  Goverlay/CachyOS chain and projects selected script exports and saved video
+  settings. Native game ELF/entry-script inspection remains uncollected. Windows settings
   and generic NVAPI feature context are omitted from this scope.
 - The guarded local Space Marine 2 assessment identifies a Windows compatibility
   selection and Steam Runtime 4 as a separate runner-manifest dependency. It

@@ -299,7 +299,7 @@ def main():
         assert readable.stdout.count('Steam Linux Runtime 3.0 (sniper)') == 1
         assert 'Runner selection:' not in readable.stdout
         assert 'C007:' in readable.stdout  # Collected Unreal declarations retain their source.
-        assert 'ELF executables and launch scripts are not inspected' in readable.stdout
+        assert 'ELF executables and game entry scripts are not inspected' in readable.stdout
         assert all(word not in readable.stdout for word in ('Runner metadata:', 'winevulkan', 'VK_KHR_opacity_micromap', 'delayed_imports_and_dynamic_loading'))
         protected_before = outside_history()
         native_snapshot = decode(run('snapshot', 'save', key, '--json'), 3)

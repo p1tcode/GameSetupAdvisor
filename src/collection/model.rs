@@ -206,7 +206,10 @@ vocabulary!(Wrapper {
     Gamemode,
     Mangohud,
     Gamescope,
-    Goverlay
+    Goverlay,
+    GoverlayFgmod,
+    DlssSwapper,
+    GamePerformance
 });
 #[derive(
     Clone, Copy, Default, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord,

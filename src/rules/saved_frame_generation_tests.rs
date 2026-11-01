@@ -92,7 +92,7 @@ fn approved_exclusion_produces_concrete_advice_from_saved_facts_without_gpu_or_v
 
 #[test]
 fn exclusions_require_exact_evidence_and_do_not_turn_fg_off_into_an_enable_recommendation() {
-    for case in 0..10 {
+    for case in 0..11 {
         let mut profile = basis();
         match case {
             0 => profile.runner_script = None,
@@ -135,7 +135,12 @@ fn exclusions_require_exact_evidence_and_do_not_turn_fg_off_into_an_enable_recom
                     Fact::manual(Some(SettingValue::Unknown), FactKind::Configured),
                 );
             }
-            _ => profile.runner_script.as_mut().unwrap().family = ComponentFamily::ValveProton,
+            9 => profile.runner_script.as_mut().unwrap().family = ComponentFamily::ValveProton,
+            _ => {
+                profile
+                    .diagnostics
+                    .insert(Diagnostic::WrapperEffectsUnverified);
+            }
         }
         assert_eq!(
             result(&profile).recommendation,

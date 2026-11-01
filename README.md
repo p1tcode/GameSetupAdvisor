@@ -11,6 +11,8 @@ One [human-reviewed recommendation](docs/space-marine-2.md) now connects real
 Space Marine 2 saved settings to exact runner/component artifacts: keep the
 standard VKD3D path while frame generation is enabled. Three initial rules remain
 draft pending review.
+CS2 assessments now recognize the legacy Goverlay/CachyOS launch chain and collect
+[saved video configuration](docs/cs2.md) automatically.
 See the [implemented scope and limits](docs/phase3.md) and [PLAN.md](PLAN.md).
 
 **Normal workflow:** `discover` → `analyze GAME`. Steam and Faugus have supported

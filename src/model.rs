@@ -64,6 +64,7 @@ vocabulary!(ComponentFamily {
 });
 vocabulary!(Diagnostic {
     UnsupportedLaunchSyntax,
+    WrapperEffectsUnverified,
     InputTooLarge,
     OmittedEnvironment,
     InvalidValue

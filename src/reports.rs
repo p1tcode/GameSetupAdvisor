@@ -279,7 +279,7 @@ pub(crate) fn reason_text(reason: Reason) -> &'static str {
             "The exact component family and pinned revision have not been established."
         }
         Reason::LaunchUnclear => {
-            "Unsupported launch syntax prevents reconstructing the effective configuration."
+            "Unsupported launch syntax or unverified wrapper effects prevent reconstructing the effective configuration."
         }
         Reason::ApiUnknown => "The game's graphics API is unknown.",
         Reason::ApiNotApplicable => "The supplied graphics API is outside this setting's scope.",

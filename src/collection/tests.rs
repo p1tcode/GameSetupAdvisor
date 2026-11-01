@@ -3,6 +3,8 @@ use super::*;
 use crate::model::{EnvironmentKey, SettingValue};
 use serde_json::json;
 
+#[path = "cs2_tests.rs"]
+mod cs2_coverage;
 #[path = "native_tests.rs"]
 mod native;
 #[path = "recommendation_tests.rs"]

@@ -348,3 +348,21 @@ before the plan's real-recommendation milestone.
 - All validation checks passed with **128 Rust/schema tests**. Existing local
   snapshots load/reassess without new invented facts, and their bytes/modes/timestamps
   and all three personal registrations were preserved.
+
+## 2026-11-01 — Automatic legacy Goverlay chain and CS2 settings
+
+- The user correctly identified an application gap: Steam launch options were
+  already collected, but the legacy `fgmod → dlss-swapper → game-performance`
+  grammar was unsupported. This information belongs in ordinary automatic
+  assessment; users should not have to provide it to a diagnostic.
+- Recognize the ordered wrapper declarations and project the selected generated
+  script's allowlisted literal exports. Do not resolve bare commands through an
+  assumed PATH, execute wrappers, or treat script text as an effective environment.
+  Independent literal exports survive an omitted dynamic export line.
+- Add a single-account CS2 saved-video collector for format 16. Report resolution,
+  VSync and sourced low-latency mode labels, retaining saved versus runtime semantics.
+- The real `discover → analyze` workflow now obtains the three wrappers, 3072×1728,
+  VSync off, saved low-latency mode 2 (on + NVIDIA Boost) and selected Goverlay
+  exports in both text and JSON. The process guards completed.
+- This is a verified collection improvement, not a second production recommendation.
+  Any CS2 advice still needs its own source/applicability review. See [coverage](cs2.md).

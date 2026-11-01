@@ -2,7 +2,9 @@
 mod adapters;
 mod appinfo;
 mod chain;
+mod cs2;
 mod discovery;
+mod fgmod;
 mod formats;
 mod io;
 mod lutris_library;
@@ -158,6 +160,7 @@ fn analyze_guarded(
                 selected.installation = root.to_owned();
                 tools::collect(&mut c, &selected, &mut config);
                 space_marine_2::collect(&mut c, &selected, &mut config);
+                cs2::collect(&mut c, &selected, &mut config);
                 binaries = selection::collect(&mut c, &selected, &config, guard);
                 runner::identify_bundled(&mut config, &binaries);
             }
@@ -264,7 +267,10 @@ fn collection_sources() -> Vec<Source> {
         ("C009","https://github.com/ValveSoftware/steam-runtime/blob/63a2b0050a4466a92b5c314eef1e0de93c5f53f4/README.md","63a2b0050a4466a92b5c314eef1e0de93c5f53f4","Native Linux runtimes and Proton runtime dependencies; official runtime app IDs"),
         ("C010","https://wiki.archlinux.org/index.php?title=Steam&oldid=887938#Launch_options","887938","Literal argument-only launch options versus %command% substitution; no shell evaluation"),
         ("C011","https://github.com/ValveSoftware/Proton/blob/bc896217ffcd67f892f952b010f898fe7bd0f0a1/compatibilitytool.vdf.template","bc896217ffcd67f892f952b010f898fe7bd0f0a1","Configured custom-tool from_oslist/to_oslist; independent of runtime dependency"),
-    ].into_iter().map(|(id,url,revision,location)|Source {id:id.into(),url:url.into(),revision:revision.into(),location:location.into(),checked:if matches!(id,"C009" | "C010" | "C011") {"2026-11-01".into()} else {"2026-10-31".into()},strength:EvidenceStrength::B}).collect()
+        ("C012","https://github.com/benjamimgois/goverlay/blob/a78db94c1fdd2dd9b6c4e9eb2f19904f03fdf20d/overlayunit.pas","a78db94c1fdd2dd9b6c4e9eb2f19904f03fdf20d","Legacy fgmod export insertion after Execute the original command; literal declarations only, not script identity or evaluated effects"),
+        ("C013","https://github.com/CachyOS/CachyOS-Settings/tree/f79b237defab24c45c1d49ad570abd9d3dc03609/usr/bin","f79b237defab24c45c1d49ad570abd9d3dc03609","dlss-swapper and game-performance wrapper names; launcher requests, not local executable identity"),
+        ("C014","https://github.com/SteamDatabase/GameTracking-CS2/blob/00037586b57e4f3efabf50076a15ce2a6c2f3004/DumpSource2/convars.txt#L8319-L8320","00037586b57e4f3efabf50076a15ce2a6c2f3004","Mirrored game convar description: r_low_latency 0 off, 1 on, 2 NVIDIA-only on + boost; saved-value label, not runtime support or tuning advice"),
+    ].into_iter().map(|(id,url,revision,location)|Source {id:id.into(),url:url.into(),revision:revision.into(),location:location.into(),checked:if matches!(id,"C009" | "C010" | "C011" | "C012" | "C013" | "C014") {"2026-11-01".into()} else {"2026-10-31".into()},strength:EvidenceStrength::B}).collect()
 }
 
 pub fn schema() -> schemars::Schema {

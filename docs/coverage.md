@@ -7,6 +7,11 @@ names, account IDs or command lines are reproduced here.
 
 ## Implemented coverage
 
+CS2 follow-up: the normal workflow now identifies the legacy Goverlay/CachyOS
+wrapper chain and collects selected script exports plus saved video settings.
+See [CS2 format, provenance and limits](cs2.md). Runtime wrapper effects and a
+reviewed CS2 tuning recommendation remain outside this collection slice.
+
 | Area | Current state |
 | --- | --- |
 | CLI | Discover, analyze, integration policies, manual register/list/check/inspect, snapshot save/list/show/compare/mark/reassess, seven current schemas, text/JSON; both binary names |
