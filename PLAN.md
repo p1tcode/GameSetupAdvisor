@@ -15,7 +15,15 @@ Lutris/Heroic reading and explicit coverage gaps. See [current coverage](docs/co
 
 `[CHANGED]` Revised 2026-10-31 after a critical review (see "Improvements and changes"). `[CHANGED r2]` Revised again on 2026-10-31 to record Per's decisions (level-1 blocking, privileges, language, license and project name). `[CLARIFIED r2]` The project, formerly called "Linux Game Support" (working title and folder name), is now named GameSetupAdvisor (§13). Earlier inventory statements below describe the review-time state; `docs/coverage.md` records the latest verified state.
 
-Latest focus (2026-11-01): deliver useful sourced decisions from the automatic
+Latest direction (2026-11-01): the core is deterministic and LLM-free. General
+checks derive advice from collected setup/component facts; game-specific research
+is supplemental. Network access is permitted when declared to the user. The
+earlier no-network requirement was incorrectly attributed to the user. The
+[version-aware advisor design](docs/superpowers/specs/2026-11-01-deterministic-advisor-design.md)
+is pending approval; the current binary remains offline and existing advice
+candidates remain unapproved.
+
+Earlier focus (2026-11-01): deliver useful sourced decisions from the automatic
 workflow. The [first advice preview](docs/advice.md) adds four scoped candidates,
 explicit manual actions/conditional trials, comparable cases and per-decision
 missing facts. The user requested exact report review before publication; these
@@ -118,7 +126,8 @@ The tool shall supplement GOverlay and existing launchers. The development machi
 - The program may store its own settings, reports, knowledge data and snapshots.
 - Recommendations shall have rationale, source basis, prerequisites and visible uncertainty.
 - Unknown information shall not be interpreted as missing support or a disabled feature.
-- `[NEW]` Offline by default: no network access and no telemetry in the MVP. Verified in test (§11).
+- `[CORRECTED 2026-11-01]` Network access for knowledge lookup is permitted when declared to the user. No telemetry or undisclosed upload of private configuration. The previous blanket no-network requirement was not the user's intent. The current binary is still offline; networking behavior is specified in the proposed advisor design.
+- `[CLARIFIED 2026-11-01]` The core is fully functional without an LLM. Any optional AI integration is a separate future feature. General recommendations use version-aware component knowledge and collected setup facts; game-specific collectors and researched exceptions supplement them.
 - `[NEW]` Read-only in game, prefix and launcher areas: files are opened read-only, and helper files (for example SQLite journals) are not written there (§7).
 - `[NEW]` Secrets and personal data are not copied into reports, snapshots or fixtures without explicit permission (§14).
 - `[NEW r2]` Unprivileged operation: the program never requires root or administrator rights. All MVP functionality works as the normal user, without elevated privileges, capabilities or setuid helpers. A capability that would need elevated privileges is opt-in and may only be added under the disclosure and fallback rules in §8 and §14; declining must never break the core.
@@ -266,7 +275,7 @@ The source basis combines:
 4. PCGamingWiki for configuration paths and game information.
 5. ProtonDB and bug reports as context-dependent experience.
 
-The MVP should use curated local knowledge data. External lookups must get clear source and freshness information when they are introduced. User reports shall not automatically be promoted to universal compatibility rules.
+The MVP should use reusable, version-aware component definitions and source-linked knowledge appropriate to installed releases. Network lookups are permitted with clear user disclosure, provenance and freshness information. A large hand-written per-game catalog is not the primary architecture. User reports shall not automatically be promoted to universal compatibility rules. The [proposed deterministic advisor design](docs/superpowers/specs/2026-11-01-deterministic-advisor-design.md) defines retrieval, caching and review boundaries for approval.
 
 `[NEW]` Knowledge data has its own version (semver and content hash) that is written into every report. In the MVP the data is either built into the binary or read from a versioned directory; not both without a defined priority. License and terms: sources such as PCGamingWiki and ProtonDB have their own terms of use that must be checked before content is stored in `data/knowledge/`; store facts and references (URL, revision, date), not copied text. `[CHANGED r2]` Code from projects with copyleft licenses (several of those mentioned, such as GOverlay and Lutris, are GPL; verify per project) is read only to understand formats and is never copied or closely translated into this project, which is MIT-licensed (§13, §14).
 
@@ -556,7 +565,7 @@ Tests shall cover real failure modes and contracts:
 - **Write boundaries:** Game and launcher fixtures are identical before and after analysis; writing happens only in the program's own permitted areas. `[CHANGED]` "Identical" means the same content, file mode and modification time for each file and the same file-tree structure; access time is ignored, since reading changes it. `[NEW r2]` `[PROPOSAL]` Extra technique: run the analysis in a mount namespace created with `unshare -r -m` (a user namespace plus a mount namespace, no real privileges), in which the fixture trees (games, launchers, prefixes, a mock `$HOME`) are bind-mounted read-only and only the program's own XDG directories are a writable temporary directory. Any other write then fails with a read-only error and fails the test. Inside `-r` the process sees UID 0; the UID-dependent tests (the same-user check in §8 and the no-root test below) therefore run outside this namespace, or the program is started in a nested user namespace that maps the real UID back (verified on the development machine with util-linux 2.42). This needs unprivileged user namespaces, which a kernel setting or distribution policy can disable. Fallback: if the namespace cannot be created, the test reports "skipped: no user namespaces" visibly (never as a silent pass), and the content, mode, modification-time and tree comparison above remains the guarantee and always runs. At least one CI job must support user namespaces and fails if this test is skipped there; local runs may skip. The namespace test complements the comparison and does not replace it: a read-only mount only catches writes to the mounted trees, while the comparison also catches changes anywhere in the fixtures. The technique is taken from GameDoc's read-only test (§12).
 - **Reports:** Stable JSON schema, deterministic assessments and meaningful differences between snapshots. `[NEW]` JSON is validated against JSON Schema, the text report has golden files, and CLI exit codes and the separation of stdout and stderr are tested (`assert_cmd`).
 - `[NEW]` **Secrets and privacy:** Fixtures with synthetic secrets (API key, token, username, home path) must not appear in the report, JSON or snapshot (§14). `[NEW r2]` The same holds for full command lines and any environment values seen by the process guard.
-- `[NEW]` **Offline:** The analysis opens no network connections (for example run in a network-less namespace in CI where possible).
+- `[CORRECTED 2026-11-01]` **Knowledge networking:** test declared lookups, source/version matching, failed refreshes and deterministic cached assessment. Explicit offline operation and history-only commands open no network connections. Existing network-less checks continue to cover those paths when networking is introduced.
 - `[NEW]` **System profile:** Synthetic fixtures for NVIDIA, AMD and Intel and for missing driver insight, so that rules do not assume one vendor.
 - `[NEW r2]` **Unprivileged operation:** The full test suite and a smoke run of every MVP command run in CI as a non-root user. A test asserts that the effective UID is not 0 and that the effective capability set (`CapEff` in `/proc/self/status`) is empty, and that no command spawns `sudo`, `pkexec` or `su` (checked with stand-in executables on `PATH` that record any invocation). If an elevated capability is ever added, additional tests cover the disclosure text (goal, what is touched, what still works if declined), the non-interactive "declined" default and the graceful-degradation path.
 - `[NEW]` **Real machine (manual, not CI):** Read-only run against the development machine's installations with before/after comparison of file trees (Phase 5).

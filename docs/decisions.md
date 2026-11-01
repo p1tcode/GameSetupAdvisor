@@ -403,3 +403,22 @@ and useful-recommendation acceptance claims are no longer current.
   cleanup and CachyOS NVAPI/Space Marine 2 upload-heap candidates. They remain draft;
   an explicit `--preview-advice` reveals proposals without publishing them.
   See [the report contract and next decisions](advice.md).
+
+## 2026-11-01 — General deterministic advice and declared network lookups
+
+- The user clarified that advice must generalize from each game's collected
+  setup. Game-specific configuration readers and researched exceptions are
+  useful, but a growing collection of hardcoded per-game recommendations is not
+  the intended core. Installed Proton variants/versions and their component
+  environment variables should supply reusable context.
+- Correct the earlier network requirement: the user explicitly said that
+  network access was never a limitation they wanted and is acceptable when
+  declared. This corrects the recorded requirement; it is not approval for
+  telemetry or private configuration uploads.
+- The user rejected an LLM-assisted core. The selected approach is deterministic,
+  version-aware lookup and assessment, fully useful without an LLM. Optional AI
+  belongs to a separately decided future feature.
+- The user agreed to this direction. The
+  [written design](superpowers/specs/2026-11-01-deterministic-advisor-design.md)
+  records proposed implementation choices for separate approval. No product-code
+  change or new recommendation approval is implied by this documentation update.

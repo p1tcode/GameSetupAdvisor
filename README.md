@@ -16,6 +16,10 @@ and Space Marine 2 cases to proposed manual actions, conditions and rollback ste
 Use `analyze GAME --preview-advice` to review the four new draft candidates.
 The first [real-setup review](docs/advice-review.md) contains the three proposals
 that matched the local installations.
+The agreed next direction is a deterministic, LLM-free advisor with general
+component/version checks and disclosed network lookups. The
+[design is pending approval](docs/superpowers/specs/2026-11-01-deterministic-advisor-design.md);
+the current binary still uses embedded knowledge.
 CS2 assessments now recognize the legacy Goverlay/CachyOS launch chain and collect
 [saved video configuration](docs/cs2.md) automatically.
 See the [implemented scope and limits](docs/phase3.md) and [PLAN.md](PLAN.md).

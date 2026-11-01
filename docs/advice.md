@@ -1,5 +1,10 @@
 # Advice-first implementation and review preview
 
+This document describes the implemented preview at `b419a13`. The user subsequently
+selected a general, deterministic, LLM-free approach with declared network
+lookups; see the [design for approval](superpowers/specs/2026-11-01-deterministic-advisor-design.md).
+The candidates below remain unapproved during that redesign.
+
 ## Product acceptance
 
 The next product milestone is useful, defensible answers for the automatically
@@ -71,7 +76,7 @@ Driver comparisons use installed devices of the reported vendor; a known driver
 from another GPU vendor cannot fill a missing value. Installed driver matches
 still do not establish which device/driver was used at runtime.
 
-The application stays offline. Research is performed during catalog authoring;
+The current implementation is offline. Research is performed during catalog authoring;
 assessment and reassessment use embedded versioned knowledge with a content hash.
 
 ## Collection and history
