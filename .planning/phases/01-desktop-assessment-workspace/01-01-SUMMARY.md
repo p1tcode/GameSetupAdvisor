@@ -26,6 +26,7 @@ key-files:
   modified:
     - .planning/STATE.md
     - .planning/ROADMAP.md
+    - .planning/state.json
 key-decisions:
   - "The project user explicitly approved only target-lexicon =0.13.5 / Apache-2.0 WITH LLVM-exception in the proposed gtk4 =0.11.5 / libadwaita =0.9.2 graph; the global allowlist and both dependency audits remain intact."
   - "The project user explicitly approved distro-managed dynamic GTK >=4.14 / libadwaita >=1.5, binding features v4_12/v1_5, applicable LGPL/MIT obligations and development-only GI/AT-SPI tooling; no bundling, static linking or native-product acceptance is authorized."
@@ -51,7 +52,7 @@ status: complete
 - **Task verification completed:** 2026-11-02T23:53:46Z (2026-11-03 user-facing date).
 - **First task commit:** 2026-11-02T19:08:28Z; the interval includes a real human checkpoint, not continuous execution.
 - **Tasks:** 2/2, including task 1 and its correction completed before this continuation.
-- **Files changed:** one task deliverable; four paths including summary/state/roadmap closeout.
+- **Files changed:** one task deliverable; five paths including summary/state/roadmap closeout and the tracked SDK state sidecar.
 - **Actuals measurement:** 27,421 characters in `git diff --no-ext-diff --no-color <plan_head_before> <plan_head_after>`, divided by four and rounded up to 6,856. `git rev-list --count <plan_head_before>..<plan_head_after>` measured four commits, including the checkpoint-state commit. The persisted original ledger was retained; subsequent closeout commits are outside this measured snapshot.
 
 ## Accomplishments
@@ -75,6 +76,7 @@ The earlier commits were verified as ancestors of this branch; task 1 was not re
 - `.planning/phases/01-desktop-assessment-workspace/01-01-SUMMARY.md` — complete disposition, verification, measured actuals and handoff.
 - `.planning/STATE.md` — checkpoint history, resolved approval blocker, decision tracking and next-plan pointer.
 - `.planning/ROADMAP.md` — 01-01 complete; 01-02 ready, Phase 1 still in progress.
+- `.planning/state.json` — tracked state sidecar refreshed by the mandated SDK state handlers.
 
 ## Decisions Made
 

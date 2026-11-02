@@ -2,18 +2,18 @@
 gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Desktop Assessment Workspace
-current_plan: 1
+current_plan: 2
 status: executing
-stopped_at: 01-01-01 committed as 278530b537f77dbaed056ee9f93a4ef514c46864; published LICENCE evidence corrected; awaiting actual 01-01-02 blocking-human approval of both unchanged scopes; decision PENDING
-last_updated: "2026-11-02T19:15:41.888Z"
-last_activity: 2026-11-02
-last_activity_desc: Phase 01 execution started
-state_head: 2f514f31fdea1de15fcb6dcef1b5f4d12c7a8fc8
+stopped_at: "Completed 01-01-PLAN.md; both exact dependency/native scopes explicitly approved by the project user (2026-11-03 user-facing date; recorded 2026-11-02T23:51:06Z); 01-02 ready for separate dispatch, no implementation acceptance"
+last_updated: "2026-11-02T23:56:01.550Z"
+last_activity: 2026-11-03
+last_activity_desc: Completed 01-01 dependency approval; 01-02 ready for separate dispatch
+state_head: d690c6f4450d1df48a00973f2371603aab1df720
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 10
-  completed_plans: 0
+  completed_plans: 1
   percent: 0
 ---
 
@@ -30,32 +30,38 @@ See: .planning/PROJECT.md (updated 2026-11-02)
 
 Phase: 01 (Desktop Assessment Workspace) — EXECUTING
 Total Phases: 5
-Plan: 1 of 10
-Current Plan: 1
+Plan: 2 of 10
+Current Plan: 2
 Total Plans in Phase: 10
-Status: Executing Phase 01
-Last activity: 2026-11-02 — Phase 01 execution started
+Status: Ready to execute
+Last activity: 2026-11-03 — Completed 01-01 dependency approval; 01-02 ready for separate dispatch
 
-Progress: [░░░░░░░░░░] 0% [░░░░░░░░░░]
+Progress: [░░░░░░░░░░] 0% (0/5 phases complete). Phase 01 plans: 1/10 complete.
 
-This is a new GSD cycle over existing software. Historical source phases 0–4 are not pending roadmap phases. No implementation plan or phase has been executed in this cycle.
+This is a new GSD cycle over existing software. Historical source phases 0–4 are not pending roadmap phases. The 01-01 dependency-approval prelude is complete; 01-02 implementation has not started. UI-01, UI-02, UI-03, CORE-01, SAFE-01 and SAFE-02 remain incomplete; licensing approval is not implementation or native-product acceptance.
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 0
-- Average duration: Not applicable — no plans executed
-- Total execution time: 0 hours in this planning cycle
+- Total plans completed: 1 (approval prelude only)
+- Average duration: Not established — earlier active time was not supplied
+- Recorded execution time: 3m 39s for the 01-01 continuation through task verification; excludes prior work, human wait and closeout
 
 **By Phase:**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
-| - | - | - | - |
+| 01 | 1/10 | 3m 39s recorded continuation only | Not established |
 
 **Recent Trend:**
-- Last 5 plans: None
+- Last 5 plans: 01-01 (3m 39s continuation only)
 - Trend: Not established
+
+**Per-Plan Metrics:**
+
+| Plan | Duration | Tasks | Files |
+|------|----------|-------|-------|
+| Phase 01 P01 | 3m 39s (continuation only) | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -68,10 +74,12 @@ Decisions and pending design choices are logged in PROJECT.md.
 - Declared public network access is permitted; retrieval/cache/pack policies are still proposals, and private uploads are not authorized.
 - Existing collection, evidence, privacy, review and history contracts remain; no Accepted ADR or new recommendation approval was invented.
 - All current settings/advice rules remain draft; the withdrawn Space Marine 2 v1 approval does not approve v2. Real and synthetic acceptance stay separate.
+- [Phase 01]: The project user explicitly approved only target-lexicon =0.13.5 / Apache-2.0 WITH LLVM-exception in the proposed gtk4 =0.11.5 / libadwaita =0.9.2 graph; the global allowlist and both dependency audits remain intact.
+- [Phase 01]: The project user explicitly approved distro-managed dynamic GTK >=4.14 / libadwaita >=1.5, binding features v4_12/v1_5, applicable LGPL/MIT obligations and development-only GI/AT-SPI tooling; no bundling, static linking or native-product acceptance is authorized.
 
 ### Pending Todos
 
-None captured as standalone todos. Next workflow: Phase 1 discussion, including desktop UI design and integration choices, followed by phase planning.
+None captured as standalone todos. Next workflow: the orchestrator separately dispatches `.planning/phases/01-desktop-assessment-workspace/01-02-PLAN.md`; this continuation does not start implementation.
 
 ### Blockers/Concerns
 
@@ -80,7 +88,6 @@ None captured as standalone todos. Next workflow: Phase 1 discussion, including 
 - Phase 2 must confirm provider/release coverage, all-installed inventory guard and retrieval/offline/cache/pack design; proposed 24-hour caching is not approved.
 - Useful multi-category decisions still require actual per-rule source/applicability review; tests, architecture approval and experience marks cannot substitute.
 - Consult codebase concerns for provenance/storage boundaries, slow guarded I/O and canonical snapshot compatibility. Real launcher early-start coverage remains unverified.
-- 01-01 remains paused at 01-01-02 (blocking-human): explicit authorized approval of target-lexicon =0.13.5 / Apache-2.0 WITH LLVM-exception AND the native dynamic GTK/libadwaita boundary is PENDING. The libadwaita 0.9.2 published LICENCE text is verified from the checksum-matching archive and exact-version docs.rs; the earlier filename-search evidence gap is resolved, independently of unavailable GitLab web access. No adoption or 01-02 continuation is authorized.
 
 ## Deferred Items
 
@@ -92,6 +99,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-02T19:15:41.875Z
-Stopped at: 01-01-01 committed as 278530b537f77dbaed056ee9f93a4ef514c46864; published LICENCE evidence corrected; awaiting actual 01-01-02 blocking-human approval of both unchanged scopes; decision PENDING
-Resume file: .planning/phases/01-desktop-assessment-workspace/01-01-PLAN.md
+Last session: 2026-11-02T23:56:01.537Z
+Stopped at: Completed 01-01-PLAN.md; both exact dependency/native scopes explicitly approved by the project user (2026-11-03 user-facing date; recorded 2026-11-02T23:51:06Z); 01-02 ready for separate dispatch, no implementation acceptance
+Resume file: .planning/phases/01-desktop-assessment-workspace/01-02-PLAN.md
