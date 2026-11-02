@@ -4,11 +4,11 @@ current_phase: 01
 current_phase_name: Desktop Assessment Workspace
 current_plan: 1
 status: executing
-stopped_at: 01-01-01 committed as 278530b537f77dbaed056ee9f93a4ef514c46864; awaiting 01-01-02 blocking-human dependency/native-boundary review; decision PENDING
-last_updated: "2026-11-02T19:08:58.378Z"
+stopped_at: 01-01-01 committed as 278530b537f77dbaed056ee9f93a4ef514c46864; published LICENCE evidence corrected; awaiting actual 01-01-02 blocking-human approval of both unchanged scopes; decision PENDING
+last_updated: "2026-11-02T19:15:41.888Z"
 last_activity: 2026-11-02
 last_activity_desc: Phase 01 execution started
-state_head: 278530b537f77dbaed056ee9f93a4ef514c46864
+state_head: 2f514f31fdea1de15fcb6dcef1b5f4d12c7a8fc8
 progress:
   total_phases: 5
   completed_phases: 0
@@ -80,7 +80,7 @@ None captured as standalone todos. Next workflow: Phase 1 discussion, including 
 - Phase 2 must confirm provider/release coverage, all-installed inventory guard and retrieval/offline/cache/pack design; proposed 24-hour caching is not approved.
 - Useful multi-category decisions still require actual per-rule source/applicability review; tests, architecture approval and experience marks cannot substitute.
 - Consult codebase concerns for provenance/storage boundaries, slow guarded I/O and canonical snapshot compatibility. Real launcher early-start coverage remains unverified.
-- 01-01 is paused at 01-01-02 (blocking-human): explicit authorized approval of target-lexicon =0.13.5 / Apache-2.0 WITH LLVM-exception AND the native dynamic GTK/libadwaita boundary is pending. Adwaita Rust upstream license-text verification is also unresolved (official GitLab reads returned CRAWL_HTTP_406); registry declares MIT. No adoption or 01-02 continuation is authorized.
+- 01-01 remains paused at 01-01-02 (blocking-human): explicit authorized approval of target-lexicon =0.13.5 / Apache-2.0 WITH LLVM-exception AND the native dynamic GTK/libadwaita boundary is PENDING. The libadwaita 0.9.2 published LICENCE text is verified from the checksum-matching archive and exact-version docs.rs; the earlier filename-search evidence gap is resolved, independently of unavailable GitLab web access. No adoption or 01-02 continuation is authorized.
 
 ## Deferred Items
 
@@ -92,6 +92,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-02T19:08:58.366Z
-Stopped at: 01-01-01 committed as 278530b537f77dbaed056ee9f93a4ef514c46864; awaiting 01-01-02 blocking-human dependency/native-boundary review; decision PENDING
+Last session: 2026-11-02T19:15:41.875Z
+Stopped at: 01-01-01 committed as 278530b537f77dbaed056ee9f93a4ef514c46864; published LICENCE evidence corrected; awaiting actual 01-01-02 blocking-human approval of both unchanged scopes; decision PENDING
 Resume file: .planning/phases/01-desktop-assessment-workspace/01-01-PLAN.md

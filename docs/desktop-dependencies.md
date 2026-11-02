@@ -17,12 +17,13 @@ legal attestation or native-product acceptance. Phase execution and UI-SPEC
 approval do not authorize either boundary. No reviewer identity or approval is
 inferred from an account name, research result or workflow setting.
 
-**Open evidence blocker:** the official GNOME GitLab upstream license text for
-the Rust `libadwaita` binding could not be retrieved: the pinned raw, blob and API
-requests returned `CRAWL_HTTP_406`. Its exact published package declares MIT, but
-this session has not independently inspected that upstream license file. Resolve
-and record that review at the checkpoint before adoption; do not describe the
-unavailable text as verified or infer that it is absent upstream.
+**Evidence correction, 2026-11-02:** the complete MIT license text is present as
+`libadwaita-0.9.2/LICENCE` in the checksum-verified published archive and matches
+the [exact-version docs.rs source][adw-license]. The earlier filename search
+omitted the British spelling `LICENCE`; the resulting license-text evidence gap
+is now resolved. GNOME GitLab web retrieval remains unavailable, separately
+documented below, but is not an additional adoption blocker given the verified
+published artifact. **The actual human approval of both scopes remains PENDING.**
 
 ## Exact proposed packages and provenance
 
@@ -61,11 +62,16 @@ candidate packages are **not** dependencies adopted by this repository.
   condition and warranty/liability disclaimer. This is not the native GTK license.
 - **Adwaita Rust binding:** the registry declares MIT, and the official
   [binding documentation][adw-binding-docs] confirms the library identity.
-  The cached published archive contains the manifest and upstream revision, but
-  no standalone `LICENSE`/`COPYING` file was found in its file list. The
-  [pinned upstream LICENSE location][adw-license] and corresponding GitLab API
-  request were unavailable as described above. Do not substitute native
-  libadwaita's LGPL text for this binding's missing license-text verification.
+  The checksum-matching published archive contains **`libadwaita-0.9.2/LICENCE`**.
+  Its complete text was read without filesystem extraction and compared with
+  the [exact-version docs.rs source][adw-license]: the MIT permission grant,
+  copyright/permission-notice retention clause and warranty/liability disclaimer
+  match. The archive member is 1,024 bytes with SHA-256
+  `8cf56d10131ce201cf69ab74b111d3ebac1acca3833d7efb39ae357224b70edb`.
+  This is verified published license text, not merely a manifest declaration.
+  The earlier search covered `LICENSE`/`COPYING` but missed `LICENCE`; it did not
+  establish that the package lacked license text. Native libadwaita's LGPL text
+  remains a separate licensing boundary.
 - **target-lexicon:** the [pinned upstream LICENSE][lexicon-license] was retrieved.
   It contains Apache 2.0 **and** the section headed
   `LLVM Exceptions to the Apache 2.0 License`. The first exception addresses
@@ -76,8 +82,13 @@ candidate packages are **not** dependencies adopted by this repository.
   attribution and notice material, including the exception.
 
 Registry and upstream pages were retrieved through the configured research
-service after the runtime's direct web-fetch action was unavailable. Failed
-GNOME GitLab retrievals are explicitly distinguished from successful reads.
+service after the runtime's direct web-fetch action was unavailable. The earlier
+GNOME GitLab raw/blob/API requests using the incorrect filename `LICENSE`
+returned `CRAWL_HTTP_406`; those historical failures were not retried. A targeted
+request for the [correct pinned upstream `LICENCE` path][adw-upstream-license]
+also returned `CRAWL_HTTP_406`. That separate upstream-web accessibility
+limitation does not invalidate the checksum-verified archive or the successful
+docs.rs text comparison, and no longer creates a license-text evidence blocker.
 
 ## Why the license-policy gate remains closed
 
@@ -238,7 +249,7 @@ Keep the research evidence separate:
 
 | Evidence | What it establishes | What it does not establish |
 | --- | --- | --- |
-| Fresh registry, checksum and retrieved license records above | Exact published identities/declarations; observed texts with the Adwaita text gap explicitly open | Complete supply-chain audit, human policy approval or legal compliance |
+| Fresh registry, checksum and retrieved license records above | Exact published identities/declarations and observed license texts, including Adwaita's complete published `LICENCE` matched to exact-version docs.rs | Complete supply-chain audit, human policy approval or legal compliance; independent retrieval of the unavailable GNOME GitLab page |
 | Research P1: 146 baseline Rust tests | Reported earlier baseline test results | New desktop acceptance; full Python gate was not run in that research |
 | Research P2: scratch build and failed license audit | Scratch compilation and actual rejected LLVM-exception expression | Permission to adopt or a green production dependency graph |
 | Research P3: scratch GTK-linked discovery/background analysis/self-worker with synthetic PE | Narrow self-worker path, reported partial result/completed guard, redaction and unchanged fixture | Finished application, installed menu workflow or complete assessment coverage |
@@ -250,9 +261,9 @@ actual desktop, minimum-distro and human acceptance remain separate gates.
 
 ## Exact disposition requested at checkpoint `01-01-02`
 
-After resolving the upstream Adwaita license-text review gap, the authorized
-reviewer must explicitly approve **both** of these scopes, or reject and state
-the constraint/required alternative:
+With the published Adwaita license text now verified, the authorized reviewer
+must still explicitly approve **both** of these unchanged scopes, or reject and
+state the constraint/required alternative:
 
 1. Allow **only** `Apache-2.0 WITH LLVM-exception` for
    **`target-lexicon =0.13.5`**, as the transitive build dependency in the proposed
@@ -291,6 +302,14 @@ the stated native-license/API context, not as a pinned package substitute.
 - Context7 `/gtk-rs/gtk4-rs`, retrieved 2026-11-02: native-library version
   features and `pkg-config` setup, citing upstream `gtk4/README.md` and
   `book/src/project_setup.md`. No installation command from those examples was run.
+- Corrected Adwaita license evidence, 2026-11-02: the existing Cargo-cache archive
+  `libadwaita-0.9.2.crate`, matching the registry SHA-256 above, contains
+  `libadwaita-0.9.2/LICENCE`. Its complete MIT text was read and compared with
+  [docs.rs for exactly 0.9.2][adw-license]. The [correct pinned upstream
+  path][adw-upstream-license] was requested but returned `CRAWL_HTTP_406`;
+  successful artifact verification and unavailable upstream web access are
+  distinct observations. The earlier wrong-spelling search/fetch failures are
+  retained above as history, not as a current approval prerequisite.
 
 [gtk-registry]: https://crates.io/api/v1/crates/gtk4/0.11.5
 [adw-registry]: https://crates.io/api/v1/crates/libadwaita/0.9.2
@@ -300,7 +319,8 @@ the stated native-license/API context, not as a pinned package substitute.
 [lexicon-upstream]: https://github.com/bytecodealliance/target-lexicon
 [adw-dependencies]: https://crates.io/api/v1/crates/libadwaita/0.9.2/dependencies
 [gtk-license]: https://raw.githubusercontent.com/gtk-rs/gtk4-rs/2fcbc1544689df84b4f607d4dd6e7be668482494/LICENSE
-[adw-license]: https://gitlab.gnome.org/World/Rust/libadwaita-rs/-/blob/df30231e27a00e3759081243ef0c31e71ddf7760/LICENSE
+[adw-license]: https://docs.rs/crate/libadwaita/0.9.2/source/LICENCE
+[adw-upstream-license]: https://gitlab.gnome.org/World/Rust/libadwaita-rs/-/raw/df30231e27a00e3759081243ef0c31e71ddf7760/LICENCE
 [lexicon-license]: https://raw.githubusercontent.com/bytecodealliance/target-lexicon/6647bd7d681d3e218c88568d8285dfd8cae2dd97/LICENSE
 [adw-binding-docs]: https://world.pages.gitlab.gnome.org/Rust/libadwaita-rs/stable/latest/docs/libadwaita/
 [gtk-native]: https://docs.gtk.org/gtk4/index.html
