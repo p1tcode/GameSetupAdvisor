@@ -4,11 +4,11 @@ current_phase: 01
 current_phase_name: Desktop Assessment Workspace
 current_plan: 1
 status: executing
-stopped_at: Phase 1 execution initialized; dependency-adoption checkpoint pending
-last_updated: "2026-11-02T18:56:33.036Z"
+stopped_at: 01-01-01 committed as 278530b537f77dbaed056ee9f93a4ef514c46864; awaiting 01-01-02 blocking-human dependency/native-boundary review; decision PENDING
+last_updated: "2026-11-02T19:08:58.378Z"
 last_activity: 2026-11-02
 last_activity_desc: Phase 01 execution started
-state_head: f4b044a333cfc847994730ca386abbfaa8826831
+state_head: 278530b537f77dbaed056ee9f93a4ef514c46864
 progress:
   total_phases: 5
   completed_phases: 0
@@ -80,6 +80,7 @@ None captured as standalone todos. Next workflow: Phase 1 discussion, including 
 - Phase 2 must confirm provider/release coverage, all-installed inventory guard and retrieval/offline/cache/pack design; proposed 24-hour caching is not approved.
 - Useful multi-category decisions still require actual per-rule source/applicability review; tests, architecture approval and experience marks cannot substitute.
 - Consult codebase concerns for provenance/storage boundaries, slow guarded I/O and canonical snapshot compatibility. Real launcher early-start coverage remains unverified.
+- 01-01 is paused at 01-01-02 (blocking-human): explicit authorized approval of target-lexicon =0.13.5 / Apache-2.0 WITH LLVM-exception AND the native dynamic GTK/libadwaita boundary is pending. Adwaita Rust upstream license-text verification is also unresolved (official GitLab reads returned CRAWL_HTTP_406); registry declares MIT. No adoption or 01-02 continuation is authorized.
 
 ## Deferred Items
 
@@ -91,6 +92,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-02T18:56:33.023Z
-Stopped at: Phase 1 execution initialized; dependency-adoption checkpoint pending
+Last session: 2026-11-02T19:08:58.366Z
+Stopped at: 01-01-01 committed as 278530b537f77dbaed056ee9f93a4ef514c46864; awaiting 01-01-02 blocking-human dependency/native-boundary review; decision PENDING
 Resume file: .planning/phases/01-desktop-assessment-workspace/01-01-PLAN.md
