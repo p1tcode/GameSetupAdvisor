@@ -1,21 +1,33 @@
 # Desktop dependency adoption review
 
-## Decision record — PENDING
+## Decision record — APPROVED (both exact scopes)
 
 | Field | Recorded value |
 | --- | --- |
 | Plan / checkpoint | `01-01` / `01-01-02`, `gate="blocking-human"` |
 | Evidence checked | 2026-11-02 |
-| Authorized reviewer | Not yet supplied |
-| Reviewer response / decision date | Not yet received |
-| Exact-version license allowance | **PENDING — not authorized** |
-| Native dynamic-library / development-tool boundary | **PENDING — not authorized** |
-| Continuation to `01-02` | **BLOCKED** |
+| Authorized reviewer | The project user in this OpenCode session, as explicitly disclosed in the approval question; no alternate reviewer name supplied |
+| Actual reviewer response | **Approve both scopes** |
+| Decision date | **2026-11-03**, current user-facing date |
+| Approval recorded at (actual UTC) | **2026-11-02T23:51:06Z** (2026-11-03T00:51:06+01:00 locally) |
+| Exact-version license allowance | **APPROVED** — only `target-lexicon =0.13.5` / `Apache-2.0 WITH LLVM-exception` in the proposed `gtk4 =0.11.5` / `libadwaita =0.9.2` graph |
+| Native dynamic-library / development-tool boundary | **APPROVED** — distro-managed dynamic GTK >=4.14 / libadwaita >=1.5, binding features `v4_12` / `v1_5`, LGPL/MIT obligations and development-only GI/AT-SPI tooling as bounded below |
+| Continuation to `01-02` | **AUTHORIZED within these exact scopes**; implementation, both dependency audits and native acceptance remain separate gates |
 
-This is an evidence packet, not a dependency adoption, license-policy change,
-legal attestation or native-product acceptance. Phase execution and UI-SPEC
-approval do not authorize either boundary. No reviewer identity or approval is
-inferred from an account name, research result or workflow setting.
+This is an evidence packet and actual human disposition, not a dependency
+adoption, implemented license-policy change, legal attestation or native-product
+acceptance. Authorization comes from the user's explicit response, not phase
+execution or UI-SPEC approval. No legal name or machine username is inferred;
+the reviewer identity is the session identity disclosed in the question.
+
+The user selected **“Approve both scopes”**, described in the question as
+**“Authorize these exact dependency and licensing scopes, record my approval,
+and continue Phase 1 implementation.”** The question expressly named the exact
+target-lexicon exception, the GTK/libadwaita dynamic-library boundary, the
+4.14/1.5 native floor, `v4_12`/`v1_5` features and development-only GI/AT-SPI tools.
+Its displayed 2026-11-02 date preceded the user-facing date rollover; this record
+uses the current **2026-11-03** decision date and the actual UTC recording time
+above, not a backdated approval or an invented exact click timestamp.
 
 **Evidence correction, 2026-11-02:** the complete MIT license text is present as
 `libadwaita-0.9.2/LICENCE` in the checksum-verified published archive and matches
@@ -23,7 +35,8 @@ the [exact-version docs.rs source][adw-license]. The earlier filename search
 omitted the British spelling `LICENCE`; the resulting license-text evidence gap
 is now resolved. GNOME GitLab web retrieval remains unavailable, separately
 documented below, but is not an additional adoption blocker given the verified
-published artifact. **The actual human approval of both scopes remains PENDING.**
+published artifact. **Both scopes now have the explicit human approval recorded
+above; the evidence correction alone did not authorize adoption.**
 
 ## Exact proposed packages and provenance
 
@@ -90,7 +103,7 @@ also returned `CRAWL_HTTP_406`. That separate upstream-web accessibility
 limitation does not invalidate the checksum-verified archive or the successful
 docs.rs text comparison, and no longer creates a license-text evidence blocker.
 
-## Why the license-policy gate remains closed
+## Why a scoped license-policy change is still required
 
 The existing `deny.toml` covers all project features and development dependencies.
 It allows plain `Apache-2.0` and MIT, but not the expression
@@ -113,11 +126,12 @@ audit returned `OK` for the three named packages; this review retains that
 historical result and freshly checks their official identities, without claiming
 to have rerun that audit or resolved the future production graph.
 
-Only an explicit authorized decision may permit a later **package-and-version
-scoped** allowance for `target-lexicon =0.13.5` and precisely
-`Apache-2.0 WITH LLVM-exception`. It must not become a top-level allowlist entry,
-an allowance for other versions/packages, a license relabeling or disabled checks.
-A materially different graph requires renewed review/replanning.
+The explicit human decision above permits `01-02` to implement a later
+**package-and-version scoped** allowance for `target-lexicon =0.13.5` and precisely
+`Apache-2.0 WITH LLVM-exception`; this prelude does not implement it. It must not
+become a top-level allowlist entry, an allowance for other versions/packages, a
+license relabeling or disabled checks. A materially different graph requires
+renewed review/replanning.
 
 Both existing dependency-policy gates must remain intact and run against the
 adopted graph in the dependent plan, after approval:
@@ -126,9 +140,10 @@ adopted graph in the dependent plan, after approval:
 - From `fuzz/`: `cargo deny --locked --config ../deny.toml check`.
 
 These are the gates invoked by `scripts/validate.py --group dependencies`.
-Neither was run here: the proposed graph has deliberately not been adopted.
-Passing the current CLI graph would not approve the proposed one. Cargo package
-license metadata also does not discharge native shared-library obligations.
+Neither was run during task `01-01-01`: the proposed graph had deliberately not
+been adopted. Any validation of the unchanged CLI graph in this continuation is
+baseline evidence only; it cannot pass the proposed graph's future audits. Cargo
+package license metadata also does not discharge native shared-library obligations.
 
 ## Native GTK/libadwaita boundary
 
@@ -245,6 +260,14 @@ plans or the UI contract. The metadata command checks the existing package and
 its two CLI targets; `--no-deps` does **not** validate the proposed dependency
 graph, run either dependency-policy gate or approve any license.
 
+Task `01-01-02` reran the same metadata command successfully when recording the
+actual approval. The package remains `gamesetupadvisor 0.1.0-dev`, with exactly
+the `gamesetupadvisor` and `gsadvisor` binary targets and no adopted desktop
+dependencies. Comparison against the original plan baseline again found no Cargo,
+dependency-policy, application, plan or UI-contract changes. All six Phase 1
+requirements remain unchecked and Pending. These automated checks supplement,
+but do not supply or replace, the human disposition.
+
 Keep the research evidence separate:
 
 | Evidence | What it establishes | What it does not establish |
@@ -255,15 +278,16 @@ Keep the research evidence separate:
 | Research P3: scratch GTK-linked discovery/background analysis/self-worker with synthetic PE | Narrow self-worker path, reported partial result/completed guard, redaction and unchanged fixture | Finished application, installed menu workflow or complete assessment coverage |
 | Research P4: Wayland/X11 initialization, theme and widget/signal assertions | Those scratch toolkit observations | Actual product menu launch, resizing, keyboard usability, screen-reader or full-workflow acceptance |
 
-Research probes were not rerun, broad application tests were not run for this
-documentation-only prelude, and no native-product acceptance is claimed. Future
-actual desktop, minimum-distro and human acceptance remain separate gates.
+Research probes were not rerun, and task `01-01-01` did not run broad application
+tests. The continuation's verification results are recorded separately in
+`01-01-SUMMARY.md`; no baseline test run establishes native-product acceptance.
+Future actual desktop, minimum-distro and human acceptance remain separate gates.
 
-## Exact disposition requested at checkpoint `01-01-02`
+## Exact disposition recorded at checkpoint `01-01-02`
 
-With the published Adwaita license text now verified, the authorized reviewer
-must still explicitly approve **both** of these unchanged scopes, or reject and
-state the constraint/required alternative:
+After the published Adwaita license-text correction, the project user in this
+OpenCode session explicitly approved **both** unchanged scopes on the decision
+date recorded above:
 
 1. Allow **only** `Apache-2.0 WITH LLVM-exception` for
    **`target-lexicon =0.13.5`**, as the transitive build dependency in the proposed
@@ -274,18 +298,22 @@ state the constraint/required alternative:
    notice and replacement obligations, including the separately scoped
    **development-only Python GI/Atspi driver and native test prerequisites**.
 
-Record the actual response, authorized reviewer identity, decision date and
-exact accepted/rejected scope here in the continuation. There is currently no
-such response. Pending, ambiguous, partial or rejected approval does not unblock
-`01-02`. Rejection of either boundary stops dependent implementation for
-toolkit-specific replanning while preserving the approved UI interaction contract.
+The actual response is **“Approve both scopes”**, with the authorization wording
+and reviewer identity recorded above. This resolves the `blocking-human` gate
+and permits the separately dispatched `01-02` to implement only those scopes.
+No Cargo manifest/lockfile, dependency policy or application code is changed by
+this decision record. No package or host prerequisite is installed here. Pending,
+ambiguous, partial or rejected responses would not have unblocked continuation;
+a materially different scope still requires renewed review/replanning.
 
 Even approval of both scopes does **not** authorize an allowlist-wide change,
 static/bundled native libraries, copyleft code copying, rule publication,
 recommendation approval, telemetry, private-data inspection, weakening the
 unsafe-code prohibition or a process-guard/worker bypass. Both CLI names and
-their text/JSON behavior remain intact. No requirement or plan is complete merely
-because this review packet exists.
+their text/JSON behavior remain intact. This disposition completes only the
+`01-01` adoption-review prelude, not implementation or native acceptance.
+**UI-01, UI-02, UI-03, CORE-01, SAFE-01 and SAFE-02 remain incomplete** until their
+full implementation and verification exist.
 
 ## Source register
 
