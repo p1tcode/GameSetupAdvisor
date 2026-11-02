@@ -6,7 +6,7 @@
     {
       "number": "1",
       "name": "Desktop Assessment Workspace",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "number": "2",
@@ -34,5 +34,5 @@
     "label": "Advance to the next step",
     "reason": "Phase 1 of 5 · 0% · executing"
   },
-  "updated_at": "2026-11-02T18:13:03.741Z"
+  "updated_at": "2026-11-02T18:56:32.966Z"
 }
