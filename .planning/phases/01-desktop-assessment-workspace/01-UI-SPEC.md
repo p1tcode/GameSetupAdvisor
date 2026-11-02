@@ -376,7 +376,7 @@ These are display labels for existing issues, not new coverage states. Preserve 
 
 ## Appearance and Installed Entry
 
-- Every application launch starts with **System**, as locked by D-10. Override is session-only for this phase, adopting the research recommendation; no report storage is reused for UI preferences.
+- D-10 locks an initial **System** preference with System/Light/Dark overrides. Starting each launch with System and keeping the override session-only are Phase 1 design choices adopted from the research recommendation, not separately stated user decisions; no report storage is reused for UI preferences.
 - Use the default `StyleManager` with `ColorScheme::Default` for System, `ForceLight` for Light and `ForceDark` for Dark. System follows supported live preference changes. If `system-supports-color-schemes` is false, retain the selected System radio and show C29; do not claim detection succeeded.
 - Present Appearance as a native popover with labeled, mutually exclusive choices, keyboard radio navigation and a visible selected state. Selecting one updates immediately without closing the report or starting work. Preserve high-contrast treatment independently of the color-scheme choice.
 - The installed menu entry is named **GameSetupAdvisor**, launches the desktop directly without a terminal, and works outside the checkout. Follow the host-native user-local installation recommendation in research; no container/Flatpak delivery of the advisor. Both CLI names stay independently usable. Do not inspect/install packages, implement the icon or alter launchers as part of writing this artifact.

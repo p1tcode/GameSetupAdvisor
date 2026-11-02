@@ -1,0 +1,3 @@
+No external API integration: Local GTK presentation, appearance/accessibility and installation reuse the Rust library; no remote service, provider or endpoint is added.
+
+The finalized scope detector ran on 2026-11-02 and returned `detected: true` from the sentence “No external-API or ORM schema integration is added.” This is a vocabulary false positive, not an unexamined input. The local toolkit and test-only AT-SPI driver are native platform facilities. Optional user activation of an allowlisted public citation launches the existing URI handler; it does not fetch or integrate an external knowledge API. No fictitious capability matrix or implicit opt-out is created.

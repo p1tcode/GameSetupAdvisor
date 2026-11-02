@@ -29,7 +29,34 @@ This is a new GSD cycle beginning at Phase 1. Historical source phases 0–4 are
   3. User can distinguish loading/empty states and partial, blocked, aborted or failed reports; a completed guard does not appear as complete coverage, and safely retained evidence remains distinguishable from missing evidence.
   4. For equivalent captured facts and knowledge, desktop and both CLI entry points expose the same conclusions, while documented text/JSON, status and versioned-contract behavior remains available.
   5. Desktop assessment neither changes game/launcher/runner/system settings nor executes inspected content; guarded/bounded collection, interruption withholding, private-data redaction and evidence-kind distinctions remain observable in results and boundary checks.
-**Plans**: TBD
+**Plans**: 0/10 plans executed
+**Wave 1**
+- [ ] 01-01-PLAN.md
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 01-02-PLAN.md
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 01-03-PLAN.md
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 01-04-PLAN.md
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [ ] 01-05-PLAN.md
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [ ] 01-06-PLAN.md
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [ ] 01-07-PLAN.md
+- [ ] 01-08-PLAN.md
+
+**Wave 8** *(blocked on Wave 7 completion)*
+- [ ] 01-09-PLAN.md
+
+**Wave 9** *(blocked on Wave 8 completion)*
+- [ ] 01-10-PLAN.md
 **UI hint**: yes
 
 **Scope notes**: Reuse existing discovery, collection and report capabilities. Current draft-only results are valid input for this initial slice, not evidence of useful-advice acceptance. Whole-setup categories not yet covered must remain visible as limits rather than be implied complete. Integrating the desktop must account for worker self-execution, host visibility and the mapped provenance/storage concerns.
@@ -119,7 +146,7 @@ This is a new GSD cycle beginning at Phase 1. Historical source phases 0–4 are
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Desktop Assessment Workspace | 0/TBD | Not started | - |
+| 1. Desktop Assessment Workspace | 0/10 | Planned     | - |
 | 2. Version-Matched Whole-Setup Explorer | 0/TBD | Not started | - |
 | 3. Reusable Whole-Setup Decisions | 0/TBD | Not started | - |
 | 4. Explainable Priorities and Complete Reports | 0/TBD | Not started | - |

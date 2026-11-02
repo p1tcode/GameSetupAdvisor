@@ -1,0 +1,38 @@
+{
+  "contract": "1.0.0",
+  "flavor": "core",
+  "milestone": null,
+  "phases": [
+    {
+      "number": "1",
+      "name": "Desktop Assessment Workspace",
+      "status": "pending"
+    },
+    {
+      "number": "2",
+      "name": "Version-Matched Whole-Setup Explorer",
+      "status": "pending"
+    },
+    {
+      "number": "3",
+      "name": "Reusable Whole-Setup Decisions",
+      "status": "pending"
+    },
+    {
+      "number": "4",
+      "name": "Explainable Priorities and Complete Reports",
+      "status": "pending"
+    },
+    {
+      "number": "5",
+      "name": "Reproducible Desktop History",
+      "status": "pending"
+    }
+  ],
+  "next": {
+    "command": "/gsd-progress --next",
+    "label": "Advance to the next step",
+    "reason": "Phase 1 of 5 · 0% · executing"
+  },
+  "updated_at": "2026-11-02T18:13:03.741Z"
+}
