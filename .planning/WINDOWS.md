@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 5
+open_count: 0
 waived_count: 0
-fixed_count: 0
-total_count: 5
-last_updated: 2026-11-03T17:19:57.696Z
+fixed_count: 11
+total_count: 11
+last_updated: 2026-11-03T17:48:26.085Z
 ---
 
 # Broken Windows Ledger
@@ -15,11 +15,17 @@ last_updated: 2026-11-03T17:19:57.696Z
 
 | id | phase | kind | file | line | description | status | reason | recorded_at | resolved_at |
 |----|-------|------|------|------|-------------|--------|--------|-------------|-------------|
-| 1 | 01 | unrun-verify | scripts/check_desktop.py |  | 01-02 X11 tracer not run: mandatory first host-Wayland positive tracer is blocked at native row activation. | open |  | 2026-11-03T17:19:57.503Z |  |
-| 2 | 01 | unrun-verify | src/workspace/mod.rs |  | 01-02 workspace tests not created or run: task 2 expansion prohibited until the production tracer passes. | open |  | 2026-11-03T17:19:57.549Z |  |
-| 3 | 01 | unrun-verify | src/desktop/mod.rs |  | 01-02 post-extraction Wayland tracer not run: task 2 has not started. | open |  | 2026-11-03T17:19:57.598Z |  |
-| 4 | 01 | unrun-verify | tests/cli_contract.rs |  | 01-02 task 2 CLI/collection/report/history contract command not run: task 2 has not started. | open |  | 2026-11-03T17:19:57.646Z |  |
-| 5 | 01 | unmet-truth | scripts/check_desktop.py |  | 01-02 positive host-Wayland tracer fails: discovered native LIST_ITEM has no AT-SPI action interface; no assessment or accepted PE evidence proved. | open |  | 2026-11-03T17:19:57.696Z |  |
+| 1 | 01 | unrun-verify | scripts/check_desktop.py |  | 01-02 X11 tracer not run: mandatory first host-Wayland positive tracer is blocked at native row activation. | fixed |  | 2026-11-03T17:19:57.503Z | 2026-11-03T17:47:38.964Z |
+| 2 | 01 | unrun-verify | src/workspace/mod.rs |  | 01-02 workspace tests not created or run: task 2 expansion prohibited until the production tracer passes. | fixed |  | 2026-11-03T17:19:57.549Z | 2026-11-03T17:47:39.012Z |
+| 3 | 01 | unrun-verify | src/desktop/mod.rs |  | 01-02 post-extraction Wayland tracer not run: task 2 has not started. | fixed |  | 2026-11-03T17:19:57.598Z | 2026-11-03T17:47:39.061Z |
+| 4 | 01 | unrun-verify | tests/cli_contract.rs |  | 01-02 task 2 CLI/collection/report/history contract command not run: task 2 has not started. | fixed |  | 2026-11-03T17:19:57.646Z | 2026-11-03T17:47:39.108Z |
+| 5 | 01 | unmet-truth | scripts/check_desktop.py |  | 01-02 positive host-Wayland tracer fails: discovered native LIST_ITEM has no AT-SPI action interface; no assessment or accepted PE evidence proved. | fixed |  | 2026-11-03T17:19:57.696Z | 2026-11-03T17:47:39.156Z |
+| 6 | 01 | deviation | scripts/check_desktop.py |  | Resolved prior RED preflight: use the actual accessibility-services registry directory. | fixed |  | 2026-11-03T17:47:39.205Z | 2026-11-03T17:48:25.833Z |
+| 7 | 01 | deviation | scripts/check_desktop.py |  | Resolved prior build/private startup: supported CSS loader and absolute dbus-daemon with empty fixture PATH. | fixed |  | 2026-11-03T17:47:39.253Z | 2026-11-03T17:48:25.883Z |
+| 8 | 01 | deviation | scripts/check_desktop.py |  | Resolved prior private AT-SPI setup: dbus-daemon implementation and service directory limited to org.a11y.Bus. | fixed |  | 2026-11-03T17:47:39.301Z | 2026-11-03T17:48:25.935Z |
+| 9 | 01 | deviation | src/desktop/mod.rs |  | Resolved native activation: real ListView and visible button click instead of assuming LIST_ITEM has AT-SPI Action. | fixed |  | 2026-11-03T17:47:39.354Z | 2026-11-03T17:48:25.984Z |
+| 10 | 01 | deviation | tests/test_workspace_projection.py |  | Added unittest reporter adapter for real Rust projection assertions because the RED classifier has no Rust-console adapter. | fixed |  | 2026-11-03T17:47:39.402Z | 2026-11-03T17:48:26.036Z |
+| 11 | 01 | deviation | src/workspace/mod.rs |  | Resolved introduced strict large-enum lint by boxing the owned terminal report projection. | fixed |  | 2026-11-03T17:47:39.450Z | 2026-11-03T17:48:26.085Z |
 
 ````json
 [
@@ -30,10 +36,10 @@ last_updated: 2026-11-03T17:19:57.696Z
     "file": "scripts/check_desktop.py",
     "line": null,
     "description": "01-02 X11 tracer not run: mandatory first host-Wayland positive tracer is blocked at native row activation.",
-    "status": "open",
+    "status": "fixed",
     "reason": "",
     "recorded_at": "2026-11-03T17:19:57.503Z",
-    "resolved_at": null,
+    "resolved_at": "2026-11-03T17:47:38.964Z",
     "milestone": null
   },
   {
@@ -43,10 +49,10 @@ last_updated: 2026-11-03T17:19:57.696Z
     "file": "src/workspace/mod.rs",
     "line": null,
     "description": "01-02 workspace tests not created or run: task 2 expansion prohibited until the production tracer passes.",
-    "status": "open",
+    "status": "fixed",
     "reason": "",
     "recorded_at": "2026-11-03T17:19:57.549Z",
-    "resolved_at": null,
+    "resolved_at": "2026-11-03T17:47:39.012Z",
     "milestone": null
   },
   {
@@ -56,10 +62,10 @@ last_updated: 2026-11-03T17:19:57.696Z
     "file": "src/desktop/mod.rs",
     "line": null,
     "description": "01-02 post-extraction Wayland tracer not run: task 2 has not started.",
-    "status": "open",
+    "status": "fixed",
     "reason": "",
     "recorded_at": "2026-11-03T17:19:57.598Z",
-    "resolved_at": null,
+    "resolved_at": "2026-11-03T17:47:39.061Z",
     "milestone": null
   },
   {
@@ -69,10 +75,10 @@ last_updated: 2026-11-03T17:19:57.696Z
     "file": "tests/cli_contract.rs",
     "line": null,
     "description": "01-02 task 2 CLI/collection/report/history contract command not run: task 2 has not started.",
-    "status": "open",
+    "status": "fixed",
     "reason": "",
     "recorded_at": "2026-11-03T17:19:57.646Z",
-    "resolved_at": null,
+    "resolved_at": "2026-11-03T17:47:39.108Z",
     "milestone": null
   },
   {
@@ -82,10 +88,88 @@ last_updated: 2026-11-03T17:19:57.696Z
     "file": "scripts/check_desktop.py",
     "line": null,
     "description": "01-02 positive host-Wayland tracer fails: discovered native LIST_ITEM has no AT-SPI action interface; no assessment or accepted PE evidence proved.",
-    "status": "open",
+    "status": "fixed",
     "reason": "",
     "recorded_at": "2026-11-03T17:19:57.696Z",
-    "resolved_at": null,
+    "resolved_at": "2026-11-03T17:47:39.156Z",
+    "milestone": null
+  },
+  {
+    "id": 6,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "scripts/check_desktop.py",
+    "line": null,
+    "description": "Resolved prior RED preflight: use the actual accessibility-services registry directory.",
+    "status": "fixed",
+    "reason": "",
+    "recorded_at": "2026-11-03T17:47:39.205Z",
+    "resolved_at": "2026-11-03T17:48:25.833Z",
+    "milestone": null
+  },
+  {
+    "id": 7,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "scripts/check_desktop.py",
+    "line": null,
+    "description": "Resolved prior build/private startup: supported CSS loader and absolute dbus-daemon with empty fixture PATH.",
+    "status": "fixed",
+    "reason": "",
+    "recorded_at": "2026-11-03T17:47:39.253Z",
+    "resolved_at": "2026-11-03T17:48:25.883Z",
+    "milestone": null
+  },
+  {
+    "id": 8,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "scripts/check_desktop.py",
+    "line": null,
+    "description": "Resolved prior private AT-SPI setup: dbus-daemon implementation and service directory limited to org.a11y.Bus.",
+    "status": "fixed",
+    "reason": "",
+    "recorded_at": "2026-11-03T17:47:39.301Z",
+    "resolved_at": "2026-11-03T17:48:25.935Z",
+    "milestone": null
+  },
+  {
+    "id": 9,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "src/desktop/mod.rs",
+    "line": null,
+    "description": "Resolved native activation: real ListView and visible button click instead of assuming LIST_ITEM has AT-SPI Action.",
+    "status": "fixed",
+    "reason": "",
+    "recorded_at": "2026-11-03T17:47:39.354Z",
+    "resolved_at": "2026-11-03T17:48:25.984Z",
+    "milestone": null
+  },
+  {
+    "id": 10,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "tests/test_workspace_projection.py",
+    "line": null,
+    "description": "Added unittest reporter adapter for real Rust projection assertions because the RED classifier has no Rust-console adapter.",
+    "status": "fixed",
+    "reason": "",
+    "recorded_at": "2026-11-03T17:47:39.402Z",
+    "resolved_at": "2026-11-03T17:48:26.036Z",
+    "milestone": null
+  },
+  {
+    "id": 11,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "src/workspace/mod.rs",
+    "line": null,
+    "description": "Resolved introduced strict large-enum lint by boxing the owned terminal report projection.",
+    "status": "fixed",
+    "reason": "",
+    "recorded_at": "2026-11-03T17:47:39.450Z",
+    "resolved_at": "2026-11-03T17:48:26.085Z",
     "milestone": null
   }
 ]

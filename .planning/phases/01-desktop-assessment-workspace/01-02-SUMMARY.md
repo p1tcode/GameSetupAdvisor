@@ -2,133 +2,176 @@
 phase: 01-desktop-assessment-workspace
 plan: "02"
 subsystem: desktop
-tags: [gtk4, libadwaita, wayland, atspi, tracer, halted]
+tags: [gtk4, libadwaita, wayland, x11, atspi, workspace, tdd]
 requires:
   - phase: 01-01
-    provides: Explicit exact-version dependency and native dynamic-library approval
+    provides: Exact dependency/native-library approval
 provides:
-  - Committed RED actual-process tracer and a compiled, uncommitted implementation attempt
-  - Reproduced native row-action blocker with private-session setup corrected
-affects: [01-02-resume, 01-03, desktop-verification]
+  - Actual host-Wayland discovery, explicit assessment and accepted production PE-worker evidence
+  - Separately verified X11 compatibility and fail-closed strict Wayland
+  - Toolkit-independent single-operation service and safe five-area report projection
+affects: [01-03, 01-04, 01-06, desktop-verification]
 actuals:
-  tokens: 20629
-  tasks: 0
-  commits: 1
+  tokens: 34384
+  tasks: 2
+  commits: 7
 plan_head_before: 40598a22fb3187e209749cbdbb0f38d93cf55efd
-plan_head_after: dbc774f0ad02acc909b453906a450c8fd3942522
+plan_head_after: a945810cb730cb59947ce29cca7d65c5767c3599
 tech-stack:
-  added: ["gtk4 =0.11.5/v4_12 (uncommitted)", "libadwaita =0.9.2/v1_5 (uncommitted)"]
-  patterns: [Early worker dispatch, private-session PID-scoped native observation, single-operation admission]
+  added: ["gtk4 =0.11.5/v4_12 (optional)", "libadwaita =0.9.2/v1_5 (optional)"]
+  patterns: [Early self-worker dispatch, PID-scoped private AT-SPI, native button activation, bounded owned messages, allowlisted display projection]
 key-files:
-  created: [scripts/check_desktop.py, src/bin/gsadvisor_desktop.rs]
-  modified: [Cargo.toml, Cargo.lock, deny.toml]
+  created: [scripts/check_desktop.py, src/bin/gsadvisor_desktop.rs, src/workspace/mod.rs, src/desktop/mod.rs, tests/test_workspace_projection.py]
+  modified: [Cargo.toml, Cargo.lock, deny.toml, src/lib.rs, docs/decisions.md]
 key-decisions:
-  - "Do not expand beyond the tracer or accept X11 as host-Wayland evidence while native activation is failing."
-  - "Private AT-SPI tests use the documented ATSPI_DBUS_IMPLEMENTATION=dbus-daemon selection and a session service directory limited to org.a11y.Bus."
+  - "Use ListView with a visible native button and documented list.activate-item action; external driving requires button role plus click, never a title label or assumed row Action."
+  - "Keep host-Wayland proof primary, with fresh private dbus-daemon/AT-SPI services and separately labeled Xvfb-X11 evidence."
+  - "Keep five-group projection and captured reports outside GTK; route every gap once, withholding unknown raw labels through a visible Report-wide limits fallback."
 requirements-completed: []
 requirements-referenced: [UI-01, UI-02, UI-03, CORE-01, SAFE-01, SAFE-02]
 coverage:
-  - id: tracer
-    description: Required production host-Wayland selection-to-PE path remains unproved
+  - id: native-tracer
+    description: Actual host-Wayland explicit Assess reaches accepted guarded PE evidence without selection-triggered reads
     verification:
       - kind: e2e
         ref: python3 scripts/check_desktop.py --suite tracer --backend wayland --wayland-display host
-        status: fail
-    human_judgment: true
-    rationale: Implementation is blocked; this is not an approvable native acceptance result.
-duration: 14m
+        status: pass
+    human_judgment: false
+  - id: backend-compatibility
+    description: Separate X11 positives, disclosed default fallback and strict unavailable-Wayland rejection
+    verification:
+      - kind: e2e
+        ref: python3 scripts/check_desktop.py --suite tracer --backend x11
+        status: pass
+    human_judgment: false
+  - id: five-area-projection
+    description: Five ordered areas, safe gap ownership and preserved capture bytes, with native group presence
+    verification:
+      - kind: unit
+        ref: cargo test --locked --lib workspace::
+        status: pass
+      - kind: automated_ui
+        ref: python3 scripts/check_desktop.py --suite tracer --backend wayland --wayland-display host
+        status: pass
+    human_judgment: false
+  - id: compatibility-policy
+    description: Existing CLI/schema/history behavior and approved dependency policy remain intact
+    verification:
+      - kind: integration
+        ref: cargo test --locked --test cli_contract --test collection_contract --test report_contract --test history_contract
+        status: pass
+      - kind: other
+        ref: python3 scripts/validate.py
+        status: pass
+    human_judgment: false
+duration: 31min
 started_at: "2026-11-03T17:05:40Z"
-stopped_at: "2026-11-03T17:19:28Z"
+continuation_started_at: "2026-11-03T17:30:14Z"
+verification_completed_at: "2026-11-03T17:47:09Z"
 completed: 2026-11-03
-status: halted
+status: complete
 ---
 
-# Phase 01 Plan 02: Native Desktop Tracer — Halted Summary
+# Phase 01 Plan 02: Native Desktop Tracer and Five-Area Workspace Summary
 
-**The desktop builds and its approved dependency graph passes policy, but the host-Wayland tracer cannot activate the discovered native row through AT-SPI. No task is complete and no positive PE path is claimed.**
+**Real GTK installation selection and explicit Assess now reach the unchanged guarded PE worker on host Wayland, with safe five-area reports and separate X11 compatibility proof.**
 
 ## Performance and Accounting
 
-- Active execution: 13m 48s through the final diagnostic/accounting snapshot; closeout follows.
-- Tasks completed: **0/2**. Task 01-02-01 is in GREEN implementation; 01-02-02 never started.
-- Five implementation/test paths are changed; four have uncommitted modifications and `src/bin/gsadvisor_desktop.rs` is intentionally untracked implementation WIP.
-- The persisted `.git/gsd-plan-head-before-01-02` ledger measures **one** commit through the recorded HEAD: the RED test commit only. No GREEN or completed-task commit exists.
-- Actual tokens: 82,516 characters / 4, rounded up to **20,629**, measured over `git diff --no-ext-diff --no-color <base>` plus the untracked binary's `git diff --no-index /dev/null ...`. This explicitly includes uncommitted realized work, not harness tokens; closeout documentation is outside that snapshot.
+- **Tasks:** 2/2 complete. No later plan was started.
+- **Recorded active time:** 30m 43s through final verification: prior 13m 48s plus this continuation's 16m 55s. Human wait, earlier prerequisite work and closeout are excluded.
+- **Files:** 10 product/test/documentation paths; 14 total paths in the measured base-to-HEAD diff, including prior planning history.
+- **Actuals:** 137,536 diff characters / 4 = **34,384 tokens**, not harness tokens. Measured with `git diff --no-ext-diff --no-color <plan_head_before> <plan_head_after>` before this closeout.
+- **Commits:** `git rev-list --count <plan_head_before>..<plan_head_after>` returned **7**. This includes the prior halt/correction/authorization commits, not seven completed-task commits. Closeout commits are outside the recorded snapshot; the original persisted ledger was retained.
 
-## Task Commits
+## Accomplishments
 
-- `dbc774f0ad02acc909b453906a450c8fd3942522` — `test(01-02): require real host-Wayland desktop tracer`.
-- This is a **RED commit**, not completion of task 01-02-01. The later test-driver corrections and all production changes remain uncommitted. Normal hooks ran; no bypass, branch change, push, reset, clean or stash was used.
+- Optional desktop target preserves both default-feature-free CLI binaries, exact approved dependency scope and early non-Unicode-fail-closed worker dispatch.
+- Native ListView/SingleSelection uses real visible buttons with GTK's standard activation semantics. The external observer distinguishes control role/action from a title label. Selection prepares the full-key workspace and performs no assessment; Assess alone submits the guarded operation.
+- One bounded worker owns private Game handles. The main thread drains owned messages nonblockingly; service admission rejects additional jobs until terminal delivery. Panic/error presentation is fixed, not raw payload text.
+- Five ordered setup areas distinguish findings, evidence and gaps, including truthful empty-area copy. Every original gap has one group owner or safe Report-wide limits entry; typed captures remain private and byte-preserved. The static binary row still opens accepted format/hash evidence.
+
+## Task Commits and Prior History
+
+| Stage | Commit | Meaning |
+|---|---|---|
+| Task 1 RED | `dbc774f` | Required actual host-Wayland tracer fails because desktop target is absent |
+| Prior halt | `a9e1128` | Honest halted summary; no task complete |
+| Tracking correction | `5417560` | Restored 1/10 completion; halted summary was not completion evidence |
+| Continuation authorization | `4be25b2` | User authorized another bounded native-activation repair pass |
+| Task 1 GREEN | `5ab6a95` | Approved graph and real native selection/Assess/PE path verified |
+| Task 2 RED | `af9d57e` | Three compiled projection assertions fail on missing groups/gap ownership |
+| Task 2 GREEN | `a945810` | Extracted service/native modules and five-area projection pass |
+
+Normal hooks and supplied-root/HEAD guards ran. No branch/worktree change, push, stash, reset/clean, additional package installation or privilege escalation. No tracked file deletion remains: the binary became a thin entry and its implementation moved to library modules.
 
 ## TDD Gate Compliance
 
 ### Task 01-02-01
 
-- Created the external tracer before adopting dependencies or writing product code.
-- An initial RED attempt hit a test preflight mistake (registry service directory) and was correctly rejected as `INVALID_RED`; it did not authorize GREEN.
-- After fixing test setup, `python3 scripts/check_desktop.py --suite tracer --backend wayland --wayland-display host` ran **2 tests**, both failing with `AssertionError: Missing required bin target: gsadvisor-desktop`.
-- `node /home/pit/.config/opencode/gsd-core/bin/gsd-tools.cjs check tdd-red-evidence target/01-02-01-RED.json --raw` returned **RED_EVIDENCE_OK**, `target_test_failed`, unittest format, target `test_default_wayland`.
-- Semantic assessment: the named test executed its required-target assertion before build/GUI launch; this accepted run was not an import, syntax, fixture or zero-test failure. The full generated evidence record remains in ignored `target/01-02-01-RED.json`.
-- GREEN is **blocked**. Latest tracer run: **2 exercised, 2 failed, 0 unavailable**, both at `GSA_TEST_FAILURE=Native action interface unavailable`.
-- No refactor or expansion occurred. The tracer feedback gate has **not** been reached; after a future passing task commit, rerun all tracer verification before task 2 (`human_verify_mode=end-of-phase`, automated-only tracer).
+The prior executor corrected an invalid preflight failure before recording valid RED. The accepted command ran two actual unittest cases, both asserting `Missing required bin target: gsadvisor-desktop`. The classifier returned `RED_EVIDENCE_OK`; this continuation rechecked the unchanged record at `target/01-02-01-RED.json`. The target assertion executed, not a syntax/import/fixture failure. GREEN was committed only after actual host-Wayland positives, separate X11 cases, both dependency audits, strict lint and full shared validation passed.
+
+**Tracer feedback gate:** after `5ab6a95`, reran all three task-1 verification commands in order (host Wayland, X11, dependency gates). All passed. Interactive `human_verify_mode=end-of-phase` plus automated-only verification therefore permitted expansion. Task 2 was not authored before this gate passed.
 
 ### Task 01-02-02
 
-Not started. No workspace tests or extracted library modules have been authored.
+Before extraction, added compile-only group-contract scaffolding and three inline Rust tests. `env GSA_TEST_INLINE_WORKSPACE=1 python3 tests/test_workspace_projection.py` preserved the actual Rust output in a unittest report: all three Rust tests executed and failed at the intended assertions (0 groups vs 5; 0 visible gaps vs 9; 0 safe unknown-source diagnostics vs 1). Capture-byte/redaction assertions passed before the last intended failure. The classifier returned `RED_EVIDENCE_OK` for `target/01-02-02-RED.json`; semantic assessment excludes compilation/discovery/fixture failures. The adapter now invokes the extracted library tests and still requires all three to execute. GREEN preserves and strengthens these assertions. No separate optional refactor commit was needed; extraction was task 2's planned implementation.
 
 ## Verification Actually Performed
 
-| Check | Actual outcome |
+| Command/check | Final result |
 |---|---|
-| Literal revised precondition, read-only | PASS: unprivileged matching real/effective UID; GTK 4.24.1 >=4.14; Adwaita 1.10.0 >=1.5; pkg-config, dbus-run-session/daemon, distro GI/Atspi and registry/bus executables; reachable same-user host Wayland pathname. No user accessibility objects enumerated. |
-| X11 tool lookup | Xvfb, xvfb-run and xauth present. Lookup only, not X11 acceptance. |
-| `query package-legitimacy check --ecosystem crates gtk4 libadwaita target-lexicon` | All three returned **OK**. Actual 01-01 both-scope authorization retained; no renewed approval or wider allowance. |
-| `cargo metadata --format-version 1` | PASS; Cargo resolved 45 additions, exact approved direct versions and target-lexicon 0.13.5. Existing dependency versions were not intentionally upgraded. |
-| `python3 scripts/validate.py --group dependencies` | PASS: root and fuzz advisories/bans/licenses/sources. Root warns about system-deps 7.0.8/9.0.1; fuzz warns the target-lexicon exception is unused. Neither check was weakened. |
-| `cargo fmt --all` | PASS before the native build. |
-| `cargo check --locked --features desktop --bin gsadvisor-desktop` | PASS, initially with deprecated CSS-loader warning. |
-| `cargo lint` | FAIL on that introduced deprecation. The code now uses the supported `load_from_string`; strict lint has **not** been rerun and is not claimed passed. |
-| Host-Wayland tracer after CSS correction | Cargo build passed. Private bus setup initially failed; after correction the real library row was found, but its Action interface was absent. Latest command above exits **1**, 2/2 cases failed. |
-| Owned synthetic diagnostic process | Actual startup emitted `GSA_DISPLAY_BACKEND=wayland`; early failure was AT-SPI dbus-broker registry activation through an absent private systemd service manager. This diagnostic is not a positive workflow pass. |
-| `git diff --exit-code -- src/inspection/worker.rs src/collection src/cli src/main.rs src/bin/gsadvisor.rs schemas tests/golden` | PASS: existing collector, worker limits/env clearing, CLI implementations and serialized contracts unchanged. |
-| `git diff --check`; changed-file stub scan | PASS; no TODO/FIXME/placeholder markers found. No stub is substituted for the required positive tracer. |
-| Owned diagnostic-helper cleanup | All six recorded debug/helper PIDs were confirmed exited; host compositor was never terminated. |
+| Read-only prerequisite checks | PASS: ordinary user; GTK 4.24.1, Adwaita 1.10.0; host socket and approved private-bus/GI tools available; Xvfb/xauth checked only for X11 |
+| `cargo lint` | PASS; introduced large-event lint corrected without suppression |
+| `cargo test --locked --lib workspace::` | PASS: 3 tests, no skipped/ignored cases |
+| `python3 tests/test_workspace_projection.py` | PASS: real Rust assertions and nonzero test-discovery check |
+| Host-Wayland tracer | PASS: default and strict cases, 2 exercised / 0 failed / 0 unavailable |
+| Separate X11 tracer | PASS: explicit X11, default X11-only fallback, strict-Wayland-unavailable rejection; 3 exercised / 0 failed / 0 unavailable |
+| Focused CLI/collection/report/history contracts | PASS: 12 tests without desktop features |
+| `python3 scripts/validate.py --group dependencies` | PASS: root and fuzz advisories/bans/licenses/sources; also repeated by full validation |
+| `python3 scripts/validate.py` | PASS before task 1 and after extraction: final 126 library + 23 integration tests, formatting/Clippy/rustdoc, 18 setting scenarios, positive inspection/collection lifecycle and write-boundary checks |
+| `cargo build --locked --no-default-features --bin gamesetupadvisor --bin gsadvisor` | PASS after both tasks |
+| Protected-source/schema/golden diff against original ledger base | PASS: existing collector, worker/limits, CLI implementations, schemas and goldens unchanged |
+| Stub/threat/diff scan | PASS: no goal-blocking stubs, skipped tests or unrun plan checks; no additional trust surface beyond the plan's native/collector/display boundaries |
 
-**Unrun:** X11 tracer; post-extraction Wayland tracer; `cargo test --locked --lib workspace::`; task-2 CLI/collection/report/history contract command; full shared validation and independent CLI-only build. No missing check is counted as passing. The four unrun plan verification commands and unmet positive tracer are recorded in `.planning/WINDOWS.md`.
+Final native binary SHA-256: `8d9b35c5b8fe64b293fa141c411510b7e71df03c9f11c18296deab01a047b62b`.
 
-## Implementation WIP and Boundaries
+| Final case | Scope / actual backend | Actual name + description reads (each) | Nonempty names / descriptions | PE / fixture |
+|---|---|---:|---:|---|
+| default-wayland | host-wayland / wayland | 1525 | 934 / 100 | accepted / unchanged |
+| strict-wayland | host-wayland / wayland | 1525 | 934 / 100 | accepted / unchanged |
+| default-x11-fallback | xvfb-x11 / x11 | 1492 | 955 / 100 | accepted / unchanged |
+| explicit-x11 | xvfb-x11 / x11 | 1471 | 934 / 100 | accepted / unchanged |
+| strict-wayland-unavailable | xvfb-x11 / unavailable as expected | not an observation case | not applicable | correctly rejected / unchanged |
 
-- `Cargo.toml`/`Cargo.lock`: optional exact GTK/Adwaita graph, empty default features, separate feature-required desktop target; both CLI targets and default-run unchanged.
-- `deny.toml`: only package/version-scoped target-lexicon 0.13.5 LLVM exception; all-feature/dev/source/advisory/fuzz policy remains.
-- `src/bin/gsadvisor_desktop.rs`: inline real service/projection/native implementation, early args_os worker handling, fixed panic hook, safe backend preference/type classification, one bounded collection worker, explicit Assess, separate report/guard labels and static evidence display. It compiles but is **not accepted**. No arbitrary worker path, fake reports, collection bypass, new package installation or production automation flag.
-- `scripts/check_desktop.py`: private HOME/XDG/runtime, explicit host socket, fresh session/accessibility bus, bounded PID-scoped value reads/native actions, synthetic PE and fingerprint/inotify assertions. No host clipboard, external-link activation or user accessibility bus access. The explicit supplied-binary path never rebuilds or substitutes its binary.
-- The initial library uses `gtk::ListBox` rows. Continuation must reconcile native activation with the approved `gtk::ListView` installation-list contract rather than adding a production test bypass or weakening the driver. The later five-group and full session/detail surfaces are not implemented.
+Each positive checks the actual GDK-type diagnostic, full installation identity, exact Assess description, inotify absence of selection-triggered content opens, explicit content reads, independent Partial/completed-monitoring statuses, accepted PE32+/fixture SHA-256, unknown runtime use and unchanged bytes/modes/mtime/ctime/tree. The post-extraction driver also requires all five groups and Report-wide limits. Generated final logs are in ignored `target/01-02-final-{wayland,x11}.log`.
 
-## Deviations and Fix Attempts
+Observation stayed on each launched synthetic PID and fresh private accessibility bus. The host compositor was only the explicit display connection: no host clipboard, external URL, user accessibility service or unrelated application inspection. Production worker environment clearing and resource limits were unchanged and accepted real evidence, not a hidden-mode-only substitute.
 
-The executor's three-fix limit was reached; no further repair or expansion was attempted.
+## Deviations from Plan and Repair History
 
-1. **[Rule 3 — Blocking] Test preflight directory correction:** the registry service is in `/usr/share/dbus-1/accessibility-services`, not `services`. Corrected before accepted RED; contained in `dbc774f`.
-2. **[Rule 1/3 — Bug/blocker] Native CSS and empty-PATH daemon startup:** replaced deprecated `load_from_data` with `load_from_string`; passed the pre-resolved daemon using dbus-run-session's documented `--dbus-daemon` option. Uncommitted. The subsequent build passed and reached native startup.
-3. **[Rule 3 — Blocking] Private AT-SPI activation:** this host defaults to dbus-broker, which attempted systemd activation unavailable on the isolated session. Used documented `ATSPI_DBUS_IMPLEMENTATION=dbus-daemon` and an owned session configuration permitting only the accessibility service, preventing unrelated portal activation. Uncommitted. The next run found the owned native row but failed its Action interface check.
+1. **[Rule 3 — Blocking, prior task 1] Registry service directory.** Corrected preflight to the actual `accessibility-services` directory before valid RED (`scripts/check_desktop.py`, `dbc774f`).
+2. **[Rule 1/3 — Bug/blocker, prior task 1] CSS and empty-PATH startup.** Replaced deprecated CSS loading and supplied the resolved dbus-daemon path; builds, strict lint and native runs now pass (`src/bin/gsadvisor_desktop.rs`, `scripts/check_desktop.py`, `5ab6a95`).
+3. **[Rule 3 — Blocking, prior task 1] Private AT-SPI activation.** Retained documented `ATSPI_DBUS_IMPLEMENTATION=dbus-daemon` and the owned service directory limited to `org.a11y.Bus`. No host-bus fallback (`scripts/check_desktop.py`, `5ab6a95`).
+4. **[Rule 1 — Bug, authorized continuation task 1] Genuine native activation.** Owned-tree inspection found LIST_ITEM had no Action, its parent had Selection, and labels exposed unrelated text actions. Official GTK/AT-SPI docs confirmed the distinction. Used approved ListView plus visible native buttons and exact `click` discovery, including the evidence row (`src/bin/gsadvisor_desktop.rs`, `scripts/check_desktop.py`, `5ab6a95`; subsequently extracted). First repair passed both Wayland positives; no fabricated action/test hook.
+5. **[Rule 3 — Blocking, task 2] RED report format.** Added the small unittest adapter because the canonical classifier has no Rust-console adapter. It preserves actual compiled test output and fails on missing test discovery (`tests/test_workspace_projection.py`, `af9d57e`, updated in `a945810`).
+6. **[Rule 1 — Bug, task 2] Introduced strict large-enum lint.** Boxed the owned terminal ReportView after adding groups; no lint allowance or weakened gate (`src/workspace/mod.rs`, `src/desktop/mod.rs`, `a945810`).
 
-No authentication gate occurred. Prior explicit administrator authorization/install was neither repeated nor broadened.
+Contributor-required decisions are recorded in `docs/decisions.md`; the tracer gained stronger native group-presence assertions. These small supporting paths exceed the task-2 file list but do not expand product scope. No architectural or dependency substitution occurred.
 
-## Deferred Issues / Precise Resume Point
+The earlier executor stopped after three cumulative repairs with **0/2** tasks complete and WIP uncommitted; that halt was valid. This explicitly authorized continuation preserved that WIP and the original RED/ledger, then resolved the native-action blocker. The prior halt is historical, not retroactively recast as a pass. WINDOWS entries 1–5 are now fixed only because their actual checks passed; entries 6–11 record the verified resolved deviations. No authentication gate occurred in this continuation.
 
-**Resume 01-02-01 GREEN, not task 2.** Preserve the RED commit and inspect the existing uncommitted work before editing. Latest failure is in `Observer.activate` for the discovered installation `LIST_ITEM`: `get_action_iface()` is absent or provides zero actions. Discovery reaches that row on the fresh private bus; selection, Assess, guarded PE evidence and final fixture equality have **not** been proven.
+## Issues and Remaining Scope
 
-Continuation requires orchestrator authorization for another bounded repair pass or targeted replanning. Investigate the supported native installation-row activation surface (including the UI-SPEC ListView contract), retain actual external actions and all value/backend/privacy bounds, then run host-Wayland positives first, separately X11 compatibility, both dependency audits, strict lint and shared validation. Do not substitute in-process/fake/headless/X11 results. Commit GREEN only after required acceptance passes; rerun the canonical tracer feedback chain before authoring task-2 tests/extraction. Resolve the WINDOWS entries only when their actual checks pass.
+Dependency audits retain policy warnings for approved `system-deps` 7/9 duplication and the root target-lexicon exception being unused by fuzz. Both policies pass; no unrelated dependency change was attempted.
 
-All six phase requirements stay **Pending**. No source approval, recommendation usefulness, gameplay acceptance, installed/native-human acceptance or phase completion is implied.
+No plan verification remains unrun. Native key bindings are supported by GTK; no injected host keyboard input, human keyboard/Orca usability or installed-menu acceptance is claimed. Full progress/session continuity, complete semantic drill-down, adaptive layout/appearance, packaging, headless CI floor/clipboard coverage and all held-out human backstops remain owned by 01-03 through 01-10. The honest unknown/empty/scope copy is not fabricated data or a stub for this plan's goal.
 
-## Tracking Closeout
+**All six whole-phase requirements remain Pending.** This completes the bounded tracer/five-area slice only, not whole-setup assessment, source review, useful recommendations, real launcher-chain or gameplay acceptance. Ready for the orchestrator to dispatch 01-03; no later work was started.
 
-The halted summary and WINDOWS ledger were committed as `a9e1128` before state/roadmap updates. SDK state handlers recorded the blocker, zero-task metric and precise resume point; `requirements.ready-ids` returned `ready: []` for all six IDs. No advance-plan or mark-complete mutation was run. The state handler and `roadmap.update-plan-progress 01` counted the halted summary as a completed second plan; corrected that bookkeeping back to **1/10 complete**, kept 01-02 unchecked, and explicitly labeled the blocker. Do not repeat a summary-count-only completion update on this halted record. This correction changes no implementation and is not an additional task repair attempt.
+## Self-Check: PASSED
 
-## Self-Check: PASSED (halt accounting only)
-
-- The driver, uncommitted native source, generated RED evidence, defect ledger and this summary exist.
-- The RED commit is an ancestor of HEAD; persisted base and measured one-commit snapshot match frontmatter.
-- Task-2 workspace module is absent, consistent with never starting expansion.
-- Working-tree status confirms the five uncommitted/WIP paths described above. This self-check validates the checkpoint record, **not** the failing implementation or task acceptance.
+- All five created product/test paths and this summary exist; all seven recorded commits are ancestors of HEAD.
+- SDK evaluation scope resolves this plan's commits on the current branch; the persisted base and measured seven-commit snapshot match frontmatter.
+- Final task commands and shared validation passed, unchanged collector/worker/schema/golden checks passed, and no product WIP remains.
+- WINDOWS has zero open entries after verified fixes; all six owning phase requirements are still unchecked. This summary now records completed plan evidence, replacing the prior correctly halted record.
