@@ -455,7 +455,7 @@ and useful-recommendation acceptance claims are no longer current.
 - Weight applicability, impact, evidence, interactions and goal-dependent
   tradeoffs without inventing gains or overriding conflict/applicability gates.
   These are design requirements; the current narrow implementation does not yet
-   satisfy them.
+  satisfy them.
 
 ## 2026-11-03 — Native desktop tracer and supported activation
 
@@ -478,3 +478,12 @@ and useful-recommendation acceptance claims are no longer current.
   [AT-SPI Action](https://gnome.pages.gitlab.gnome.org/at-spi2-core/libatspi/method.Action.do_action.html).
   Bindings remain pinned to gtk4 0.11.5/v4_12 and libadwaita 0.9.2/v1_5;
   no upstream implementation was copied or additional package installed.
+
+- After the committed tracer passed its repeated Wayland/X11/dependency feedback
+  gate, extract the same bounded service to `workspace` and feature-gated widgets
+  to `desktop`. Five ordered setup areas distinguish findings, available evidence
+  and recorded gaps. Each gap has one owner or a safe Report-wide limits fallback;
+  unrecognized labels are withheld, not copied from arbitrary report strings.
+  Preserve the original typed capture privately for later detail/parity work.
+  This is the initial five-area slice; full session continuity, progressive detail,
+  adaptive layout, installation and human acceptance remain in later plans.

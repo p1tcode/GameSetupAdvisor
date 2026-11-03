@@ -431,6 +431,10 @@ def observe(args):
                 names = [name for _, name, _, _ in rows]
                 require('Partial result' in names, 'Positive guarded assessment unavailable (blocked/aborted/failed)')
                 require('Guard: Monitoring completed' in names, 'Independent completed guard status absent')
+                for area in ('Game settings', 'Launcher', 'Runner / compatibility',
+                             'Graphics components', 'System / display', 'Report-wide limits'):
+                    require(area in names, 'Required setup area absent: ' + area)
+                require('No assessment findings returned' in names, 'Empty-group coverage copy absent')
                 require(watch.opened(), 'Explicit Assess did not read synthetic content')
                 binary_title = 'Static binary · file 1'
                 observer.activate(rows, binary_title, (observer.api.Role.PUSH_BUTTON,))

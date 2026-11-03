@@ -3,6 +3,8 @@
 pub mod advice;
 pub mod catalog;
 pub mod collection;
+#[cfg(feature = "desktop")]
+pub mod desktop;
 pub mod guard;
 pub mod inspection;
 pub mod launch;
@@ -13,6 +15,7 @@ pub mod rules;
 pub mod snapshots;
 pub mod storage;
 pub mod versions;
+pub mod workspace;
 
 /// Stable identifier for serialized data and application-owned directories.
 pub const TOOL_ID: &str = "gamesetupadvisor";
