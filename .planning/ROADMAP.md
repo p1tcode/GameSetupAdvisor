@@ -29,7 +29,7 @@ This is a new GSD cycle beginning at Phase 1. Historical source phases 0–4 are
   3. User can distinguish loading/empty states and partial, blocked, aborted or failed reports; a completed guard does not appear as complete coverage, and safely retained evidence remains distinguishable from missing evidence.
   4. For equivalent captured facts and knowledge, desktop and both CLI entry points expose the same conclusions, while documented text/JSON, status and versioned-contract behavior remains available.
   5. Desktop assessment neither changes game/launcher/runner/system settings nor executes inspected content; guarded/bounded collection, interruption withholding, private-data redaction and evidence-kind distinctions remain observable in results and boundary checks.
-**Plans**: 2/10 plans completed; 01-02 complete (2/2 tasks)
+**Plans**: 3/10 plans completed; 01-03 complete (2/2 tasks)
 **Wave 1**
 - [x] 01-01-PLAN.md
 
@@ -40,10 +40,12 @@ This is a new GSD cycle beginning at Phase 1. Historical source phases 0–4 are
 
 01-02-SUMMARY.md now has `status: complete` after the explicitly authorized bounded repair. Actual host-Wayland selection → Assess → guarded PE evidence passed before task 2 and again after extraction; X11 compatibility is separately verified. Prior halt/repair history is retained in the summary. This bounded slice does not complete the six whole-phase requirements or installed/human acceptance.
 
-**Wave 3** *(ready; not started)*
-- [ ] 01-03-PLAN.md
+**Wave 3** *(complete: shared early worker dispatch and real collection progress)*
+- [x] 01-03-PLAN.md
 
-**Wave 4** *(blocked on Wave 3 completion)*
+01-03-SUMMARY.md records both TDD tasks, accepted three-binary PE evidence, real observer/admission boundaries, nonblocking progress and frozen elapsed time. Host-Wayland default/strict tracers, separately labeled X11 compatibility and the full shared gate pass. Whole-phase requirements and native-human acceptance remain pending.
+
+**Wave 4** *(ready; not started)*
 - [ ] 01-04-PLAN.md
 
 **Wave 5** *(blocked on Wave 4 completion)*
@@ -150,7 +152,7 @@ This is a new GSD cycle beginning at Phase 1. Historical source phases 0–4 are
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Desktop Assessment Workspace | 2/10 | In Progress | - |
+| 1. Desktop Assessment Workspace | 3/10 | In Progress | - |
 | 2. Version-Matched Whole-Setup Explorer | 0/TBD | Not started | - |
 | 3. Reusable Whole-Setup Decisions | 0/TBD | Not started | - |
 | 4. Explainable Priorities and Complete Reports | 0/TBD | Not started | - |

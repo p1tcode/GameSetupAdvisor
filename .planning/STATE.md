@@ -2,19 +2,19 @@
 gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Desktop Assessment Workspace
-current_plan: 3
+current_plan: 4
 status: ready
-stopped_at: Completed 01-02-PLAN.md; both tasks verified and summary committed; 01-03 is next
-last_updated: "2026-11-03T17:53:34.062Z"
+stopped_at: Completed 01-03-PLAN.md; both tasks verified and summary committed; 01-04 is next
+last_updated: "2026-11-03T18:20:30.065Z"
 last_activity: 2026-11-03
-state_head: 8126fedcf22e54dd529d8a0ffcc48e4136fe3354
+last_activity_desc: 01-03 completed; shared worker dispatch, real stages and frozen elapsed time verified on host Wayland and separate X11
+state_head: 58524fb271457fa32741ca5972d75eff9ac9bc70
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 10
-  completed_plans: 2
+  completed_plans: 3
   percent: 0
-last_activity_desc: 01-02 completed; host-Wayland and separate X11 tracers, five-area projection and shared validation passed
 ---
 
 # Project State
@@ -30,31 +30,31 @@ See: .planning/PROJECT.md (updated 2026-11-02)
 
 Phase: 01 (Desktop Assessment Workspace) — In progress
 Total Phases: 5
-Plan: 3 of 10
-Current Plan: 3
+Plan: 4 of 10
+Current Plan: 4
 Total Plans in Phase: 10
 Status: Ready to execute
-Last activity: 2026-11-03 — 01-02 completed; 01-03 is next and has not started
+Last activity: 2026-11-03 — 01-03 completed; 01-04 is next and has not started
 
-Progress: [░░░░░░░░░░] 0% (0/5 phases complete). Phase 01 plans: 2/10 complete.
+Progress: [░░░░░░░░░░] 0% (0/5 phases complete). Phase 01 plans: 3/10 complete.
 
-This is a new GSD cycle over existing software. Historical source phases 0–4 are not pending roadmap phases. 01-01 and the bounded 01-02 tracer/five-area slice are complete. The previously halted 01-02 summary now records verified completion after explicit continuation authorization; both production task commits exist and no product WIP remains. Actual host-Wayland positives, separate X11 compatibility, projection/CLI contracts and shared validation pass. All six whole-phase requirements remain incomplete; installed/native-human and later planned behavior are not accepted yet.
+This is a new GSD cycle over existing software. Historical source phases 0–4 are not pending roadmap phases. 01-01 through 01-03 are complete, including the authorized 01-02 recovery. 01-03's two RED/GREEN pairs and truthful summary are committed; no product WIP remains. Three-binary positive worker contracts, real observer boundaries, nonblocking progress, frozen elapsed time, host-Wayland and separate X11 tracers, CLI/schema/history and full shared validation pass. All six whole-phase requirements remain incomplete; installed/native-human and later planned behavior are not accepted yet.
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 2 (approval prelude and bounded tracer/workspace slice)
+- Total plans completed: 3 (approval prelude, bounded tracer/workspace and shared dispatch/progress slices)
 - Average duration: Not established — earlier active time was not supplied
-- Recorded execution time: 34m 22s through verification (01-01 continuation 3m 39s; 01-02 prior attempt plus continuation 30m 43s); excludes unrecorded earlier work, human wait and closeout
+- Recorded execution time: 52m 35s through verification (01-01 continuation 3m 39s; 01-02 prior attempt plus continuation 30m 43s; 01-03 18m 13s); excludes unrecorded earlier work, human wait and closeout
 
 **By Phase:**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
-| 01 | 2/10 | 34m 22s recorded active time | Not established |
+| 01 | 3/10 | 52m 35s recorded active time | Not established |
 
 **Recent Trend:**
-- Last 5 plans: 01-01 (3m 39s continuation only), 01-02 (30m 43s recorded active, including prior halt)
+- Last 5 plans: 01-01 (3m 39s continuation only), 01-02 (30m 43s recorded active, including prior halt), 01-03 (18m 13s)
 - Trend: Not established
 
 **Per-Plan Metrics:**
@@ -63,6 +63,7 @@ This is a new GSD cycle over existing software. Historical source phases 0–4 a
 |------|----------|-------|-------|
 | Phase 01 P01 | 3m 39s (continuation only) | 2 tasks | 5 files |
 | Phase 01 P02 | 31min recorded active (17min continuation) | 2 tasks | 10 files |
+| Phase 01 P03 | 18m 13s | 2 tasks | 13 files |
 
 ## Accumulated Context
 
@@ -85,10 +86,13 @@ Decisions and pending design choices are logged in PROJECT.md.
 - [Phase 01]: Use ListView with a visible native button and documented list.activate-item action; external driving requires button role plus click, never a title label or assumed row Action.
 - [Phase 01]: Keep host-Wayland proof primary, with fresh private dbus-daemon/AT-SPI services and separately labeled Xvfb-X11 evidence.
 - [Phase 01]: Keep five-group projection and captured reports outside GTK; route every gap once, withholding unknown raw labels through a visible Report-wide limits fallback.
+- [Phase 01]: Keep original OS arguments and recognize worker mode in one inspection helper before any normal CLI/native initialization; never broaden desktop basename exemptions.
+- [Phase 01]: Drop contended progress updates rather than block collection; keep full owner/token attribution and a separate bounded reliable terminal channel.
+- [Phase 01]: Freeze the last eligible monotonic elapsed sample at terminal delivery, retaining the one-second display-rate limit even at completion; stage changes come only from work events.
 
 ### Pending Todos
 
-Next: orchestrator dispatch of `.planning/phases/01-desktop-assessment-workspace/01-03-PLAN.md`. No later plan started. 01-02's native activation and unrun-verification blockers are resolved by actual passing evidence; WINDOWS entries 1–11 are fixed. Keep UI-01, UI-02, UI-03, CORE-01, SAFE-01 and SAFE-02 pending until all owning plans and phase verification finish.
+Next: orchestrator dispatch of `.planning/phases/01-desktop-assessment-workspace/01-04-PLAN.md`. No later plan started. 01-03 has no unrun plan checks; WINDOWS entries 1–16 are fixed against actual passing evidence. Keep UI-01, UI-02, UI-03, CORE-01, SAFE-01 and SAFE-02 pending until all owning plans and phase verification finish. Native synthetic progress checks do not replace independent UI/Orca acceptance.
 
 ### Blockers/Concerns
 
@@ -108,6 +112,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-03T17:53:28.109Z
-Stopped at: Completed 01-02-PLAN.md; both tasks verified and summary committed; 01-03 is next
+Last session: 2026-11-03T18:20:30.051Z
+Stopped at: Completed 01-03-PLAN.md; both tasks verified and summary committed; 01-04 is next
 Resume file: None
