@@ -13,7 +13,7 @@ progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 10
-  completed_plans: 4
+  completed_plans: 3
   percent: 0
 ---
 
