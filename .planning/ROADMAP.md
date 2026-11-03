@@ -29,14 +29,16 @@ This is a new GSD cycle beginning at Phase 1. Historical source phases 0–4 are
   3. User can distinguish loading/empty states and partial, blocked, aborted or failed reports; a completed guard does not appear as complete coverage, and safely retained evidence remains distinguishable from missing evidence.
   4. For equivalent captured facts and knowledge, desktop and both CLI entry points expose the same conclusions, while documented text/JSON, status and versioned-contract behavior remains available.
   5. Desktop assessment neither changes game/launcher/runner/system settings nor executes inspected content; guarded/bounded collection, interruption withholding, private-data redaction and evidence-kind distinctions remain observable in results and boundary checks.
-**Plans**: 1/10 plans executed
+**Plans**: 1/10 plans completed; 01-02 halted (0/2 tasks complete)
 **Wave 1**
 - [x] 01-01-PLAN.md
 
-**Wave 2** *(ready for separate dispatch; 01-01 approved both exact dependency/native scopes)*
+**Wave 2** *(halted at 01-02-01 native AT-SPI row activation; retain RED commit and implementation WIP)*
 - [ ] 01-02-PLAN.md
 
 01-01 completed only the adoption-review prelude. UI-01, UI-02, UI-03, CORE-01, SAFE-01 and SAFE-02 remain pending until their implementation and verification are complete.
+
+01-02-SUMMARY.md has `status: halted`, not completion. Its host-Wayland tracer currently fails before explicit Assess; no positive PE evidence or task-2 expansion is accepted. Resume task 01-02-01 after a bounded repair/replan decision, not Wave 3.
 
 **Wave 3** *(blocked on Wave 2 completion)*
 - [ ] 01-03-PLAN.md
@@ -148,7 +150,7 @@ This is a new GSD cycle beginning at Phase 1. Historical source phases 0–4 are
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Desktop Assessment Workspace | 1/10 | In Progress | - |
+| 1. Desktop Assessment Workspace | 1/10 | Blocked — 01-02 tracer | - |
 | 2. Version-Matched Whole-Setup Explorer | 0/TBD | Not started | - |
 | 3. Reusable Whole-Setup Decisions | 0/TBD | Not started | - |
 | 4. Explainable Priorities and Complete Reports | 0/TBD | Not started | - |

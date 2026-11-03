@@ -122,6 +122,10 @@ Continuation requires orchestrator authorization for another bounded repair pass
 
 All six phase requirements stay **Pending**. No source approval, recommendation usefulness, gameplay acceptance, installed/native-human acceptance or phase completion is implied.
 
+## Tracking Closeout
+
+The halted summary and WINDOWS ledger were committed as `a9e1128` before state/roadmap updates. SDK state handlers recorded the blocker, zero-task metric and precise resume point; `requirements.ready-ids` returned `ready: []` for all six IDs. No advance-plan or mark-complete mutation was run. The state handler and `roadmap.update-plan-progress 01` counted the halted summary as a completed second plan; corrected that bookkeeping back to **1/10 complete**, kept 01-02 unchecked, and explicitly labeled the blocker. Do not repeat a summary-count-only completion update on this halted record. This correction changes no implementation and is not an additional task repair attempt.
+
 ## Self-Check: PASSED (halt accounting only)
 
 - The driver, uncommitted native source, generated RED evidence, defect ledger and this summary exist.
