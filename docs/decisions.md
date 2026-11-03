@@ -487,3 +487,19 @@ and useful-recommendation acceptance claims are no longer current.
   Preserve the original typed capture privately for later detail/parity work.
   This is the initial five-area slice; full session continuity, progressive detail,
   adaptive layout, installation and human acceptance remain in later plans.
+
+## 2026-11-03 — Shared early inspection dispatch
+
+- Both CLI aliases and the desktop now call `inspection::dispatch_worker` with
+  the original OS arguments before Clap or any GDK/GTK/GIO setup. Recognized
+  malformed/non-Unicode worker requests fail closed; ordinary arguments retain
+  their original parser. The descriptor protocol, parent identity, cleared child
+  environment, current-executable supervision and all resource limits are unchanged.
+- Three-binary tests require accepted synthetic PE evidence and its exact SHA-256
+  from an unlinked read-only descriptor with no environment, not rejection alone.
+  Separate real-guard tests reject synthetic desktop-name lookalikes; no desktop
+  basename exemption was added. Real procfs cases are serialized against this
+  test target's short-lived workers, and worker panic hooks remain child-scoped.
+- These contracts supplement the production native collection tracer, not replace
+  host-Wayland or installed/human acceptance. No dependency/schema change or new
+  collection capability is introduced.

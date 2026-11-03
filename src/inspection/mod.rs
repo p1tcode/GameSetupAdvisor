@@ -12,9 +12,24 @@ use crate::{
 };
 use std::path::PathBuf;
 
-/// Dispatch internal worker arguments before any normal application initialization.
-pub fn dispatch_worker(_arguments: &[std::ffi::OsString]) -> Option<i32> {
-    None
+/// Dispatch arguments excluding argv[0], before backend setup, GTK/GIO or CLI parsing.
+/// A recognized worker invocation always returns an exit code, even for invalid
+/// Unicode or malformed arguments. Ordinary OS arguments remain untouched.
+pub fn dispatch_worker(arguments: &[std::ffi::OsString]) -> Option<i32> {
+    if !arguments
+        .first()
+        .is_some_and(|arg| arg == worker::WORKER_FLAG)
+    {
+        return None;
+    }
+    let Some(arguments) = arguments[1..]
+        .iter()
+        .map(|arg| arg.to_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Some(1);
+    };
+    Some(worker::entry(&arguments))
 }
 
 pub fn inspect(

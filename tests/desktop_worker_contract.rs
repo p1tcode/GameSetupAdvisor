@@ -11,6 +11,7 @@ use std::{
     fs::{self, File},
     os::unix::{ffi::OsStringExt, fs::MetadataExt},
     process::{Child, Command, Output, Stdio},
+    sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
@@ -21,6 +22,8 @@ const BINARIES: [&str; 3] = [
     env!("CARGO_BIN_EXE_gsadvisor-desktop"),
 ];
 const PE: &[u8] = include_bytes!("fixtures/pe/pe64.bin");
+// Real procfs preflight must not race our other tests' deliberately short-lived workers.
+static PROCESS_CASE: Mutex<()> = Mutex::new(());
 
 fn parent_arguments() -> Vec<OsString> {
     let stat = fs::read_to_string("/proc/self/stat").unwrap();
@@ -103,9 +106,15 @@ fn shared_dispatch_fails_closed_and_leaves_ordinary_os_arguments_alone() {
     ] {
         assert_eq!(dispatch_worker(&arguments), None);
     }
+    // ASCII malformed inputs reach worker::entry, whose process-local panic hook
+    // belongs only in a child. Those cases are exercised against all binaries below.
     for arguments in [
-        vec![WORKER_FLAG.into()],
         vec![WORKER_FLAG.into(), OsString::from_vec(vec![0xff])],
+        vec![
+            WORKER_FLAG.into(),
+            "1".into(),
+            OsString::from_vec(vec![0xff]),
+        ],
     ] {
         assert_eq!(
             dispatch_worker(&arguments),
@@ -117,6 +126,7 @@ fn shared_dispatch_fails_closed_and_leaves_ordinary_os_arguments_alone() {
 
 #[test]
 fn all_three_binaries_accept_descriptor_fed_pe_without_any_environment() {
+    let _serial = PROCESS_CASE.lock().unwrap();
     for binary in BINARIES {
         let output = run(binary, &parent_arguments(), false);
         assert_eq!(output.status.code(), Some(0), "{binary}");
@@ -135,6 +145,7 @@ fn all_three_binaries_accept_descriptor_fed_pe_without_any_environment() {
 
 #[test]
 fn malformed_stale_and_non_unicode_worker_arguments_never_reach_gui_or_clap() {
+    let _serial = PROCESS_CASE.lock().unwrap();
     let valid = parent_arguments();
     let mut stale = valid.clone();
     stale[2] = (stale[2].to_str().unwrap().parse::<u64>().unwrap() + 1)
@@ -188,6 +199,7 @@ impl Drop for OwnedProcess {
 
 #[test]
 fn desktop_named_hostile_lookalikes_are_not_exempt_from_the_real_guard() {
+    let _serial = PROCESS_CASE.lock().unwrap();
     for name in ["gsadvisor-desktop", "gsadvisor-desktop-worker"] {
         let dir = tempfile::tempdir().unwrap();
         let executable = dir.path().join(name);
@@ -202,7 +214,12 @@ fn desktop_named_hostile_lookalikes_are_not_exempt_from_the_real_guard() {
         );
         assert!(child.0.try_wait().unwrap().is_none());
         let guard = Guard::start(dir.path());
+        assert_eq!(
+            guard.reason(),
+            Some(GuardReason::TargetRunning),
+            "{name}: {:?}",
+            guard.summary()
+        );
         assert_eq!(guard.summary().state, GuardState::Blocked);
-        assert_eq!(guard.reason(), Some(GuardReason::TargetRunning));
     }
 }
