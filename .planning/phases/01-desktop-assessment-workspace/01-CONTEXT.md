@@ -55,6 +55,20 @@ The final discussion review explicitly left the toolkit, core integration and pa
 
 </decisions>
 
+<execution_preferences>
+## Native Testing Courtesy — 2026-11-03
+
+The user permits opening the application but asks that testing be minimally intrusive while using the PC, especially while gaming. Repeated windows and focus stealing are disruptive. The user moved active implementation work to the background.
+
+- Prefer background builds, contracts and other non-GUI checks; use isolated Xvfb only for X11 validation.
+- Batch the minimum necessary host-Wayland checks after non-GUI checks pass. Avoid redundant launches, diagnostic popups and intentional desktop activation/focus requests.
+- A compositor may focus a newly mapped window regardless of test intent. Coordinate a short testing window before checks that need visible host windows or focus-sensitive interaction; leave those checks explicitly pending until exercised.
+- Do not change the user's compositor rules, focus policy, other applications or gaming session to accommodate testing. Preserve normal user-initiated application launch behavior.
+- Keep actual host-Wayland evidence distinct from isolated/headless/X11 results. Minimized disruption never authorizes skipped checks to be reported as passed.
+
+This is an execution preference, not an additional application feature or permission to weaken the UI acceptance contract.
+</execution_preferences>
+
 <canonical_refs>
 ## Canonical References
 

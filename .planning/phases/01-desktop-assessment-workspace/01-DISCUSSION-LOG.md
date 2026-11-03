@@ -287,3 +287,9 @@ After the explicitly authorized Xvfb installation, the user paused execution to 
 **User's clarification:** “it is fine to have if it is only for validating x11 support, but wayland is the prefered way of driving the application.”
 
 **Captured decision:** D-17 in `01-CONTEXT.md`: prefer native Wayland for the application and its primary verification path; retain Xvfb for separately identified X11 validation. X11 results cannot establish Wayland acceptance, and Xvfb is not an application runtime requirement. The existing dependency approvals remain valid.
+
+## Native Testing Courtesy — 2026-11-03
+
+**User's instruction:** “Opening the program as pleased is fine, but try to do it as little intrusive as possible. It’s annoying when using pcfor other things, that the windows pops up and steals focus. Specially when gaming.”
+
+The active 01-04 executor was moved to the background and instructed to batch necessary Wayland tests, avoid intentional desktop activation and repeated launches, continue independent non-GUI/isolated-X11 work, and coordinate unavoidable visible/focus-sensitive verification. It reported no further host-window launches after that instruction and left its final host-Wayland replay explicitly pending. This operational preference is recorded in `01-CONTEXT.md` without altering the application's normal launch semantics or substituting X11 evidence for Wayland.
