@@ -39,24 +39,24 @@ coverage:
         ref: cargo test --locked --features desktop --test desktop_worker_contract --test cli_contract
         status: pass
       - kind: unit
-        ref: cargo test --locked --lib inspection::worker::
+        ref: "cargo test --locked --lib inspection::worker::"
         status: pass
     human_judgment: false
   - id: actual-boundaries
     description: Actual collection boundaries, blocked/changed exclusion, no-op semantic parity and interrupted withholding
     verification:
       - kind: unit
-        ref: cargo test --locked --lib collection::
+        ref: "cargo test --locked --lib collection::"
         status: pass
       - kind: unit
-        ref: cargo test --locked --lib guard::
+        ref: "cargo test --locked --lib guard::"
         status: pass
     human_judgment: false
   - id: nonblocking-handoff
     description: Coalesced owner/token progress cannot delay terminal delivery; clocks do not invent stages or continue after completion
     verification:
       - kind: unit
-        ref: cargo test --locked --lib workspace::
+        ref: "cargo test --locked --lib workspace::"
         status: pass
     human_judgment: false
   - id: native-progress

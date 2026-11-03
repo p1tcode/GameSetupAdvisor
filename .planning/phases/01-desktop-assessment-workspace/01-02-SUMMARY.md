@@ -48,7 +48,7 @@ coverage:
     description: Five ordered areas, safe gap ownership and preserved capture bytes, with native group presence
     verification:
       - kind: unit
-        ref: cargo test --locked --lib workspace::
+        ref: "cargo test --locked --lib workspace::"
         status: pass
       - kind: automated_ui
         ref: python3 scripts/check_desktop.py --suite tracer --backend wayland --wayland-display host
