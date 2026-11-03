@@ -1882,8 +1882,10 @@ fn public_observer_entry_boundaries_use_only_isolated_fixture_environment() {
             .current_dir(dir.path()).output().unwrap();
         assert!(
             output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stdout)
+            "observer-entry child {}\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         );
         return;
     }
@@ -1900,38 +1902,42 @@ fn public_observer_entry_boundaries_use_only_isolated_fixture_environment() {
     let mut game = selected(&host, "steam-native");
     game.installation = std::env::current_dir().unwrap().join("created-at-boundary");
     assert!(!game.installation.exists());
-    struct Stop(Option<std::process::Child>);
-    impl Drop for Stop {
-        fn drop(&mut self) {
-            if let Some(child) = &mut self.0 {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-    }
-    let mut process = Stop(None);
+    // The public entry must reject an unavailable root before starting preflight.
     stages.clear();
-    let report = analyze_with_observer(&game, &mut |stage| {
-        stages.push(stage);
-        match stage {
-            AnalysisStage::CheckingInstallation => std::fs::create_dir(&game.installation).unwrap(),
-            AnalysisStage::CheckingGame => {
-                // An inert owned helper appears before preflight, not after it.
-                let helper = game.installation.join("gsadvisor-desktop");
-                std::fs::copy("/usr/bin/sleep", &helper).unwrap();
-                process.0 = Some(
-                    std::process::Command::new(helper)
-                        .arg("30")
-                        .env_clear()
-                        .spawn()
-                        .unwrap(),
-                );
+    assert_eq!(
+        analyze_with_observer(&game, &mut |stage| stages.push(stage)).err(),
+        Some("selected installation is unavailable")
+    );
+    assert_eq!(stages, [AnalysisStage::CheckingInstallation]);
+
+    // Exercise the same entry body with a deterministic guard. A live procfs scan
+    // may correctly fail closed on unrelated processes before matching a target;
+    // real target detection belongs to the guard and CLI lifecycle contracts.
+    let checking_game = std::cell::Cell::new(false);
+    let guard_started = std::cell::Cell::new(false);
+    stages.clear();
+    let report = analyze_observed_with_guard(
+        &game,
+        &mut |stage| {
+            stages.push(stage);
+            match stage {
+                AnalysisStage::CheckingInstallation => {
+                    std::fs::create_dir(&game.installation).unwrap();
+                }
+                AnalysisStage::CheckingGame => checking_game.set(true),
+                AnalysisStage::AssessingResults => {}
+                _ => panic!("blocked preflight must never enter evidence collection"),
             }
-            AnalysisStage::AssessingResults => {}
-            _ => panic!("blocked preflight must never enter evidence collection"),
-        }
-    })
+        },
+        |root| {
+            assert!(checking_game.get(), "observer must precede guard startup");
+            assert_eq!(root, game.installation.canonicalize().unwrap());
+            guard_started.set(true);
+            crate::guard::test_guard(Some(Duration::ZERO))
+        },
+    )
     .unwrap();
+    assert!(guard_started.get());
     assert_eq!(
         stages,
         [

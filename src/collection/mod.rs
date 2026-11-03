@@ -125,6 +125,16 @@ pub fn analyze_with_observer(
     game: &Game,
     observer: &mut AnalysisObserver<'_>,
 ) -> Result<AutomaticReport, &'static str> {
+    analyze_observed_with_guard(game, observer, Guard::start)
+}
+
+// Keep construction private: public entry points always use the real process guard.
+// Observer-ordering tests can supply a guard without depending on host visibility.
+fn analyze_observed_with_guard(
+    game: &Game,
+    observer: &mut AnalysisObserver<'_>,
+    start_guard: impl FnOnce(&std::path::Path) -> Guard,
+) -> Result<AutomaticReport, &'static str> {
     observer(AnalysisStage::CheckingInstallation);
     let paths = Paths::environment()?;
     // Root resolution is identity discovery, before any settings or binary reads.
@@ -135,7 +145,7 @@ pub fn analyze_with_observer(
         return Err("invalid installation root");
     }
     observer(AnalysisStage::CheckingGame);
-    let guard = Guard::start(&root);
+    let guard = start_guard(&root);
     analyze_guarded_observed(
         game,
         &paths,
