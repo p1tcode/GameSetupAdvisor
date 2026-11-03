@@ -544,3 +544,31 @@ and useful-recommendation acceptance claims are no longer current.
   Current gtk-rs docs and the pinned v4_12 APIs were checked. The post-extraction
   host-Wayland default/strict tracer passes real explicit assessment and accepted
   PE evidence; all-state native layout and human/Orca acceptance remain separate.
+
+## 2026-11-03 — Safe library refresh and private backend ownership
+
+- `workspace::jobs` owns `ProductionBackend` and every private `Game` handle.
+  Construction-time `Backend: Send` injection accepts only public discovery and
+  automatic-report DTOs; the default remains existing production discovery and
+  guarded analysis. Manual registrations still supply paths only. No policy editor,
+  lock removal, saved-assertion import or alternate worker path was added.
+- Bound requests and terminal delivery separately. Admission remains occupied
+  until terminal drain, rejecting busy submissions instead of queuing. Validate
+  the full available key before submission and again against private handles;
+  reject a backend report belonging to a different installation. Root/membership
+  and process-guard checks remain the existing collector's responsibility.
+- Refresh retains previous rows, original issue/source distinctions, integration
+  detection/policy labels and support-tool exclusion counts, including an empty
+  library. A successful result replaces availability by exact key. Failure or
+  disconnection preserves the previous discovery generation with fixed stale
+  copy; unknown raw source/instance labels remain visibly withheld.
+- Retain reports per full key in memory across library refresh. Vanished or
+  invalid targets stay readable, but cannot assess until successful rediscovery.
+  Never substitute a same-title installation. This is not persistent history or
+  the later finalized-report/latest-attempt continuity policy.
+- GTK mutations use a reducer snapshot, avoiding reentrant mutable-borrow failures
+  from native focus callbacks. Returning to Library restores the real row button
+  by full key; refresh does not move focus away from header/other-page controls.
+  AT-SPI global FOCUSED is not GTK's logical focus inside an inactive toplevel:
+  tests must not activate host windows to manufacture that precondition. Human
+  keyboard/Orca acceptance remains separate from synthetic action driving.

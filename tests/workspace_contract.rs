@@ -478,3 +478,181 @@ fn controlled_clock_still_freezes_without_inventing_collection_stages() {
     clock.advance(Duration::from_secs(5));
     assert!(progress.tick(clock.now()).is_none());
 }
+
+#[test]
+fn refresh_disconnection_and_invalid_target_preserve_context_but_require_rediscovery() {
+    use gamesetupadvisor::guard::{GuardReason, GuardState};
+    for invalid_report in [false, true] {
+        let mut session = loaded(&[A, B]);
+        session.intent(SessionIntent::Activate(A.into()));
+        session.intent(SessionIntent::Assess);
+        if invalid_report {
+            let mut report = automatic_report(A);
+            report.guard.state = GuardState::Blocked;
+            report.guard.reason = Some(GuardReason::InvalidTarget);
+            report.status = gamesetupadvisor::model::AnalysisStatus::Blocked;
+            session.apply(JobEvent::Finished {
+                token: AttemptToken(2),
+                key: A.into(),
+                result: Ok(Box::new(
+                    ReportView::project(report, AttemptToken(2)).unwrap(),
+                )),
+            });
+        } else {
+            assert!(session.fail_active(ServiceError::Unavailable));
+        }
+        assert!(!session.can_assess());
+        assert!(session.intent(SessionIntent::Assess).is_none());
+        assert_eq!(session.selected().unwrap().key, A);
+        session.intent(SessionIntent::Refresh);
+        assert!(session.fail_active(ServiceError::Failed));
+        assert_eq!(session.discovery_state(), DiscoveryState::RefreshFailed);
+        assert!(!session.can_assess());
+        assert_eq!(session.installations().len(), 2);
+        let Some(JobRequest::Discover { token }) = session.intent(SessionIntent::Refresh) else {
+            panic!("refresh")
+        };
+        assert!(!session.apply(JobEvent::Discovered {
+            token: AttemptToken(999),
+            result: Ok(DiscoveryView::project(&discovery(&[])))
+        }));
+        assert!(session.busy());
+        session.apply(JobEvent::Discovered {
+            token,
+            result: Ok(DiscoveryView::project(&discovery(&[A, B]))),
+        });
+        assert!(session.can_assess());
+        assert!(!session.fail_active(ServiceError::Failed));
+    }
+}
+
+#[test]
+fn library_many_long_labels_and_all_integration_policies_remain_lossless() {
+    let keys: Vec<_> = (0..96)
+        .map(|n| format!("steam-native-999999999999-{n:012x}"))
+        .collect();
+    let mut report = discovery(&keys.iter().map(String::as_str).collect::<Vec<_>>());
+    for row in &mut report.games {
+        row.title = "Long synthetic observatory Ω ".repeat(5);
+    }
+    let view = DiscoveryView::project(&report);
+    assert_eq!(view.installations.len(), 96);
+    for (row, key) in view.installations.iter().zip(&keys) {
+        assert_eq!(&row.key, key);
+        assert_eq!(row.title, report.games[0].title);
+        assert!(row.label().ends_with(key));
+    }
+    for (policy, label) in [
+        (IntegrationPolicy::Auto, "Auto"),
+        (IntegrationPolicy::Enabled, "Enabled"),
+        (IntegrationPolicy::Disabled, "Disabled"),
+    ] {
+        for detected in [false, true] {
+            report.instances[0].policy = policy;
+            report.instances[0].detected = detected;
+            let view = DiscoveryView::project(&report);
+            let integration = &view.integrations[0];
+            assert_eq!(integration.policy_label(), label);
+            assert_eq!(integration.detected, detected);
+            assert_eq!(
+                integration.detection_label(),
+                if policy == IntegrationPolicy::Disabled {
+                    "Not checked (disabled)"
+                } else if detected {
+                    "Detected"
+                } else {
+                    "Not detected"
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn production_backend_retains_handles_on_failure_and_drops_them_only_on_success() {
+    // Only this test child gets synthetic HOME/XDG; no threaded environment mutation.
+    if std::env::var_os("GSA_TEST_PRODUCTION_BACKEND").is_some() {
+        let mut backend = ProductionBackend::default();
+        let report = backend.discover(&mut |_| {}).unwrap();
+        assert_eq!(report.games.len(), 1);
+        let key = report.games[0].key.clone();
+        assert!(key.starts_with("manual-"));
+        assert_eq!(report.games[0].instance, "manual");
+        let root = std::env::current_dir().unwrap();
+        std::fs::remove_dir(root.join("game")).unwrap();
+        let policy = root.join("config/gamesetupadvisor/integrations.json");
+        std::fs::write(&policy, b"invalid synthetic policy").unwrap();
+        assert!(matches!(
+            backend.discover(&mut |_| {}),
+            Err(ServiceError::Failed)
+        ));
+        let mut stages = Vec::new();
+        assert!(matches!(
+            backend.assess(&key, &mut |stage| stages.push(stage)),
+            Err(ServiceError::Unavailable)
+        ));
+        assert_eq!(
+            stages,
+            [AnalysisStage::CheckingInstallation],
+            "failed refresh retained handle; collector still revalidates root before content"
+        );
+        std::fs::remove_file(policy).unwrap();
+        std::fs::remove_file(
+            root.join("config/gamesetupadvisor/registrations/synthetic.default.json"),
+        )
+        .unwrap();
+        assert!(backend.discover(&mut |_| {}).unwrap().games.is_empty());
+        stages.clear();
+        assert!(matches!(
+            backend.assess(&key, &mut |stage| stages.push(stage)),
+            Err(ServiceError::Unavailable)
+        ));
+        assert!(
+            stages.is_empty(),
+            "successful refresh removed the exact private handle"
+        );
+        return;
+    }
+    let sandbox = tempfile::TempDir::new().unwrap();
+    let game = sandbox.path().join("game");
+    std::fs::create_dir(&game).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_gsadvisor"))
+        .args(["register", "synthetic", "--path"])
+        .arg(game)
+        .args(["--env", "PROTON_USE_WINED3D=1"])
+        .env_clear()
+        .env("HOME", sandbox.path().join("home"))
+        .env("XDG_CONFIG_HOME", sandbox.path().join("config"))
+        .env("XDG_DATA_HOME", sandbox.path().join("data"))
+        .env("PATH", "")
+        .current_dir(sandbox.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "production_backend_retains_handles_on_failure_and_drops_them_only_on_success",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("GSA_TEST_PRODUCTION_BACKEND", "1")
+        .env("HOME", sandbox.path().join("home"))
+        .env("XDG_CONFIG_HOME", sandbox.path().join("config"))
+        .env("XDG_DATA_HOME", sandbox.path().join("data"))
+        .env("PATH", "")
+        .current_dir(sandbox.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}

@@ -1,0 +1,225 @@
+//! Single-operation service. Only this module owns production private Game handles.
+use super::{AttemptToken, DiscoveryView, JobProgress, ProgressSlot, ReportView};
+use crate::collection::{self, AnalysisObserver, AutomaticReport, DiscoveryReport, Game};
+use std::{collections::BTreeSet, panic::AssertUnwindSafe, sync::mpsc, thread};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JobRequest {
+    Discover { token: AttemptToken },
+    Assess { token: AttemptToken, key: String },
+}
+pub enum JobEvent {
+    Discovered {
+        token: AttemptToken,
+        result: Result<DiscoveryView, ServiceError>,
+    },
+    Finished {
+        token: AttemptToken,
+        key: String,
+        result: Result<Box<ReportView>, ServiceError>,
+    },
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceError {
+    Busy,
+    Unavailable,
+    Failed,
+}
+impl ServiceError {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Busy => "Wait for this operation to finish before starting another.",
+            Self::Unavailable => {
+                "Installation unavailable. Choose Refresh library and select the installation again. Your earlier result, if shown, is unchanged."
+            }
+            Self::Failed => {
+                "The assessment could not finish. Try again. If it fails again, restart the application."
+            }
+        }
+    }
+}
+
+/// Trusted construction-time operation provider, not a runtime bypass or Host capability.
+/// Only public DTOs cross this interface; production remains the default.
+pub trait Backend: Send {
+    fn discover(
+        &mut self,
+        observer: &mut AnalysisObserver<'_>,
+    ) -> Result<DiscoveryReport, ServiceError>;
+    fn assess(
+        &mut self,
+        key: &str,
+        observer: &mut AnalysisObserver<'_>,
+    ) -> Result<AutomaticReport, ServiceError>;
+}
+
+#[derive(Default)]
+pub struct ProductionBackend {
+    games: Vec<Game>,
+}
+impl Backend for ProductionBackend {
+    fn discover(
+        &mut self,
+        observer: &mut AnalysisObserver<'_>,
+    ) -> Result<DiscoveryReport, ServiceError> {
+        let (games, report) =
+            collection::discover_with_observer(observer).map_err(|_| ServiceError::Failed)?;
+        // A failed refresh never replaces the prior handles.
+        self.games = games;
+        Ok(report)
+    }
+    fn assess(
+        &mut self,
+        key: &str,
+        observer: &mut AnalysisObserver<'_>,
+    ) -> Result<AutomaticReport, ServiceError> {
+        let game = self
+            .games
+            .iter()
+            .find(|game| game.key == key)
+            .ok_or(ServiceError::Unavailable)?;
+        // Existing collection still revalidates root and launcher membership under its guard.
+        collection::analyze_with_observer(game, observer).map_err(|error| match error {
+            "selected installation is unavailable" | "invalid installation root" => {
+                ServiceError::Unavailable
+            }
+            _ => ServiceError::Failed,
+        })
+    }
+}
+
+/// Admission stays occupied until terminal delivery, not just queue removal.
+/// One worker, one bounded request, one reliable terminal; no deferred job queue.
+pub struct WorkspaceService {
+    pub(super) requests: mpsc::SyncSender<JobRequest>,
+    pub(super) events: mpsc::Receiver<JobEvent>,
+    pub(super) progress: ProgressSlot,
+    pub(super) busy: bool,
+    pub(super) available: BTreeSet<String>,
+}
+impl WorkspaceService {
+    pub fn spawn() -> Result<Self, ServiceError> {
+        Self::with_backend(ProductionBackend::default())
+    }
+
+    pub fn with_backend(mut backend: impl Backend + 'static) -> Result<Self, ServiceError> {
+        let (requests, receiver) = mpsc::sync_channel(1);
+        let (sender, events) = mpsc::sync_channel(1);
+        let progress = ProgressSlot::default();
+        let publisher = progress.clone();
+        thread::Builder::new()
+            .name("workspace".into())
+            .spawn(move || {
+                while let Ok(request) = receiver.recv() {
+                    let event = match request {
+                        JobRequest::Discover { token } => {
+                            let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                                let report = backend.discover(&mut |stage| {
+                                    publisher.publish(JobProgress {
+                                        token,
+                                        key: None,
+                                        stage,
+                                    })
+                                })?;
+                                Ok(DiscoveryView::project(&report))
+                            }))
+                            .unwrap_or(Err(ServiceError::Failed));
+                            JobEvent::Discovered { token, result }
+                        }
+                        JobRequest::Assess { token, key } => {
+                            let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                                let report = backend.assess(&key, &mut |stage| {
+                                    publisher.publish(JobProgress {
+                                        token,
+                                        key: Some(key.clone()),
+                                        stage,
+                                    })
+                                })?;
+                                if report.game.key != key {
+                                    return Err(ServiceError::Failed);
+                                }
+                                ReportView::project(report, token).map(Box::new)
+                            }))
+                            .unwrap_or(Err(ServiceError::Failed));
+                            JobEvent::Finished { token, key, result }
+                        }
+                    };
+                    // Independent of the coalesced progress slot, even when it is contended.
+                    if sender.send(event).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|_| ServiceError::Failed)?;
+        Ok(Self {
+            requests,
+            events,
+            progress,
+            busy: false,
+            available: BTreeSet::new(),
+        })
+    }
+    pub fn try_submit(&mut self, request: JobRequest) -> Result<(), ServiceError> {
+        if self.busy {
+            return Err(ServiceError::Busy);
+        }
+        if let JobRequest::Assess { key, .. } = &request
+            && !self.available.contains(key)
+        {
+            return Err(ServiceError::Unavailable);
+        }
+        let _ = self.progress.take();
+        self.requests
+            .try_send(request)
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => ServiceError::Busy,
+                mpsc::TrySendError::Disconnected(_) => ServiceError::Failed,
+            })?;
+        self.busy = true;
+        Ok(())
+    }
+    pub fn try_recv(&mut self) -> Result<Option<JobEvent>, ServiceError> {
+        match self.events.try_recv() {
+            Ok(event) => {
+                self.busy = false;
+                let _ = self.progress.take();
+                match &event {
+                    JobEvent::Discovered {
+                        result: Ok(view), ..
+                    } => {
+                        self.available = view
+                            .installations
+                            .iter()
+                            .map(|row| row.key.clone())
+                            .collect();
+                    }
+                    JobEvent::Finished {
+                        key,
+                        result: Err(ServiceError::Unavailable),
+                        ..
+                    } => {
+                        self.available.remove(key);
+                    }
+                    JobEvent::Finished {
+                        key,
+                        result: Ok(view),
+                        ..
+                    } if view.installation_unavailable() => {
+                        self.available.remove(key);
+                    }
+                    _ => {}
+                }
+                Ok(Some(event))
+            }
+            Err(mpsc::TryRecvError::Empty) => Ok(None),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.busy = false;
+                Err(ServiceError::Failed)
+            }
+        }
+    }
+    pub fn take_progress(&self) -> Option<JobProgress> {
+        let progress = self.progress.take();
+        if self.busy { progress } else { None }
+    }
+}

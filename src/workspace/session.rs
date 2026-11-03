@@ -1,5 +1,11 @@
 //! Pure library navigation; no collection or toolkit calls.
-use super::{AttemptToken, DiscoveryView, InstallationView, JobEvent, JobRequest};
+use super::{
+    AttemptToken, DiscoveryView, InstallationView, JobEvent, JobRequest, ReportView, ServiceError,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiscoveryState {
@@ -25,6 +31,7 @@ pub enum SessionIntent {
     Assess,
 }
 
+#[derive(Clone)]
 pub struct WorkspaceSession {
     discovery_state: DiscoveryState,
     discovery: Option<DiscoveryView>,
@@ -33,6 +40,9 @@ pub struct WorkspaceSession {
     library_visible: bool,
     active: Option<JobRequest>,
     next: u64,
+    discovery_generation: Option<AttemptToken>,
+    reports: BTreeMap<String, Arc<ReportView>>,
+    unavailable: BTreeSet<String>,
 }
 impl Default for WorkspaceSession {
     fn default() -> Self {
@@ -44,15 +54,18 @@ impl Default for WorkspaceSession {
             library_visible: true,
             active: None,
             next: 0,
+            discovery_generation: None,
+            reports: BTreeMap::new(),
+            unavailable: BTreeSet::new(),
         }
     }
 }
 impl WorkspaceSession {
-    pub fn report(&self, _key: &str) -> Option<std::sync::Arc<super::ReportView>> {
-        None
+    pub fn report(&self, key: &str) -> Option<Arc<ReportView>> {
+        self.reports.get(key).cloned()
     }
     pub fn discovery_generation(&self) -> Option<AttemptToken> {
-        None
+        self.discovery_generation
     }
     pub fn intent(&mut self, intent: SessionIntent) -> Option<JobRequest> {
         match intent {
@@ -67,6 +80,11 @@ impl WorkspaceSession {
                     .iter()
                     .find(|row| row.key == key)
                     .cloned()
+                    .or_else(|| {
+                        self.reports
+                            .get(&key)
+                            .map(|report| report.installation.clone())
+                    })
                 {
                     self.selected = Some(row);
                     self.anchor.focused_key = Some(key);
@@ -126,6 +144,17 @@ impl WorkspaceSession {
                     Ok(view) => {
                         self.discovery = Some(view);
                         self.discovery_state = DiscoveryState::Ready;
+                        self.discovery_generation = Some(token);
+                        self.unavailable.clear();
+                        // Update the live header only by the same full key; captures stay unchanged.
+                        if let Some(selected) = &self.selected
+                            && let Some(row) = self
+                                .installations()
+                                .iter()
+                                .find(|row| row.key == selected.key)
+                        {
+                            self.selected = Some(row.clone());
+                        }
                     }
                     Err(_) => {
                         self.discovery_state = if self.discovery.is_some() {
@@ -136,14 +165,47 @@ impl WorkspaceSession {
                     }
                 }
             }
-            JobEvent::Finished { token, key, .. } => {
-                if self.active != Some(JobRequest::Assess { token, key }) {
+            JobEvent::Finished { token, key, result } => {
+                if self.active
+                    != Some(JobRequest::Assess {
+                        token,
+                        key: key.clone(),
+                    })
+                {
                     return false;
+                }
+                match result {
+                    Ok(view) if view.installation.key == key && view.token == token => {
+                        if view.installation_unavailable() {
+                            self.unavailable.insert(key.clone());
+                        }
+                        self.reports.insert(key, Arc::from(view));
+                    }
+                    Err(ServiceError::Unavailable) => {
+                        self.unavailable.insert(key);
+                    }
+                    _ => {}
                 }
             }
         }
         self.active = None;
         true
+    }
+    pub fn fail_active(&mut self, error: ServiceError) -> bool {
+        let Some(request) = self.active.clone() else {
+            return false;
+        };
+        self.apply(match request {
+            JobRequest::Discover { token } => JobEvent::Discovered {
+                token,
+                result: Err(error),
+            },
+            JobRequest::Assess { token, key } => JobEvent::Finished {
+                token,
+                key,
+                result: Err(error),
+            },
+        })
     }
     pub fn discovery_state(&self) -> DiscoveryState {
         self.discovery_state
@@ -173,22 +235,17 @@ impl WorkspaceSession {
                 .is_some_and(|row| self.available(&row.key))
     }
     pub fn available(&self, key: &str) -> bool {
-        self.installations().iter().any(|row| row.key == key)
+        !self.unavailable.contains(key) && self.installations().iter().any(|row| row.key == key)
     }
     pub fn active(&self) -> Option<&JobRequest> {
         self.active.as_ref()
     }
-    pub fn finish_assessment(&mut self, token: AttemptToken, key: &str) -> bool {
-        if self.active.as_ref()
-            != Some(&JobRequest::Assess {
-                token,
-                key: key.into(),
-            })
-        {
-            return false;
-        }
-        self.active = None;
-        true
+    pub fn retained_unavailable(&self) -> Vec<InstallationView> {
+        self.reports
+            .values()
+            .filter(|report| !self.available(&report.installation.key))
+            .map(|report| report.installation.clone())
+            .collect()
     }
     pub fn busy(&self) -> bool {
         self.active.is_some()

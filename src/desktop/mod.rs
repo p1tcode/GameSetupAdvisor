@@ -83,6 +83,7 @@ pub struct DesktopController {
     pages: gtk::Stack,
     library: LibraryView,
     identity: gtk::Label,
+    availability: gtk::Label,
     outcome: gtk::Box,
     groups: gtk::Box,
     detail: gtk::Box,
@@ -96,7 +97,6 @@ pub struct DesktopController {
     progress: RefCell<Option<AttemptProgress>>,
     service: RefCell<Option<WorkspaceService>>,
     session: RefCell<WorkspaceSession>,
-    report_view: RefCell<Option<ReportView>>,
     source: RefCell<Option<glib::SourceId>>,
 }
 impl DesktopController {
@@ -168,6 +168,8 @@ impl DesktopController {
         let workspace = column();
         let identity = label("", "display");
         workspace.append(&identity);
+        let availability = label("", "body");
+        workspace.append(&availability);
         let outcome = gtk::Box::new(gtk::Orientation::Vertical, 8);
         workspace.append(&outcome);
         let groups = gtk::Box::new(gtk::Orientation::Vertical, 24);
@@ -183,6 +185,7 @@ impl DesktopController {
             pages,
             library,
             identity,
+            availability,
             outcome,
             groups,
             detail,
@@ -196,7 +199,6 @@ impl DesktopController {
             progress: RefCell::new(None),
             service: RefCell::new(WorkspaceService::spawn().ok()),
             session: RefCell::new(WorkspaceSession::default()),
-            report_view: RefCell::new(None),
             source: RefCell::new(None),
         });
         let weak = Rc::downgrade(&controller);
@@ -263,26 +265,41 @@ impl DesktopController {
         controller.submit(true);
         controller
     }
-    fn prepare(&self, installation: InstallationView) {
+    fn prepare(self: &Rc<Self>, installation: InstallationView) {
         self.identity.set_label(&installation.label());
         self.assess
             .update_property(&[Property::Description(&installation.assess_description())]);
-        self.report_view.take();
         clear(&self.outcome);
         clear(&self.detail);
         clear(&self.groups);
-        self.outcome.append(&label("Ready to assess", "heading"));
-        self.outcome.append(&label("Read the available setup evidence without changing game, launcher or system settings. Choose Assess to begin.", "body"));
+        let retained = self.session.borrow().report(&installation.key);
+        if let Some(report) = retained {
+            self.report(&report);
+        } else {
+            self.outcome.append(&label("Ready to assess", "heading"));
+            self.outcome.append(&label("Read the available setup evidence without changing game, launcher or system settings. Choose Assess to begin.", "body"));
+        }
         self.pages.set_visible_child_name("workspace");
         self.identity.set_focusable(true);
         self.identity.grab_focus();
         self.sensitivity();
     }
     fn sensitivity(&self) {
-        let session = self.session.borrow();
+        let session = self.session.borrow().clone();
         let idle = !session.busy() && self.service.borrow().is_some();
         self.assess.set_sensitive(idle && session.can_assess());
-        self.refresh.set_sensitive(idle);
+        self.refresh.set_sensitive(!session.busy());
+        let unavailable = session
+            .selected()
+            .is_some_and(|row| !session.available(&row.key));
+        self.availability.set_visible(unavailable);
+        self.availability.set_label(if unavailable { "Installation unavailable\nChoose Refresh library and select the installation again. Your earlier result, if shown, is unchanged." } else { "" });
+    }
+    fn render_library(&self) {
+        // GTK may synchronously emit focus signals while rows are reconciled.
+        // Never hold the reducer's RefCell borrow across widget mutations.
+        let snapshot = self.session.borrow().clone();
+        self.library.render(&snapshot);
     }
     fn submit(&self, discover: bool) {
         let Some(request) = self.session.borrow_mut().intent(if discover {
@@ -304,20 +321,8 @@ impl DesktopController {
             .ok_or(ServiceError::Failed)
             .and_then(|s| s.try_submit(request));
         if let Err(error) = result {
-            let event = if let Some(key) = key {
-                JobEvent::Finished {
-                    token,
-                    key,
-                    result: Err(error),
-                }
-            } else {
-                JobEvent::Discovered {
-                    token,
-                    result: Err(error),
-                }
-            };
-            self.session.borrow_mut().apply(event);
-            self.library.render(&self.session.borrow());
+            self.session.borrow_mut().fail_active(error);
+            self.render_library();
             self.sensitivity();
             return;
         }
@@ -344,7 +349,7 @@ impl DesktopController {
         self.attempt_panel.set_visible(true);
         self.sensitivity();
         if discover {
-            self.library.render(&self.session.borrow());
+            self.render_library();
         } else {
             clear(&self.outcome);
         }
@@ -394,27 +399,22 @@ impl DesktopController {
                 return;
             }
             Some(Err(error)) => {
-                self.finish_progress("Assessment failed");
                 let active = self.session.borrow().active().cloned();
-                if let Some(request) = active {
-                    let event = match request {
-                        JobRequest::Discover { token } => JobEvent::Discovered {
-                            token,
-                            result: Err(error),
-                        },
-                        JobRequest::Assess { token, key } => JobEvent::Finished {
-                            token,
-                            key,
-                            result: Err(error),
-                        },
-                    };
-                    self.session.borrow_mut().apply(event);
-                    self.library.render(&self.session.borrow());
+                let discovery = matches!(active, Some(JobRequest::Discover { .. }));
+                if active.is_some() {
+                    self.session.borrow_mut().fail_active(error);
+                    self.render_library();
                 }
                 self.service.take();
-                clear(&self.outcome);
-                self.outcome.append(&label("Assessment failed", "heading"));
-                self.outcome.append(&label(error.message(), "body"));
+                if discovery {
+                    let heading = self.session.borrow().heading();
+                    self.finish_progress(&heading);
+                } else {
+                    self.finish_progress("Assessment failed");
+                    clear(&self.outcome);
+                    self.outcome.append(&label("Assessment failed", "heading"));
+                    self.outcome.append(&label(error.message(), "body"));
+                }
                 self.sensitivity();
                 return;
             }
@@ -424,15 +424,24 @@ impl DesktopController {
                 if self.session.borrow().active() != Some(&JobRequest::Discover { token }) {
                     return;
                 }
-                self.finish_progress(if result.is_ok() {
-                    "Library discovery finished"
-                } else {
-                    "Could not load the game library"
-                });
+                let initial = self.session.borrow().discovery().is_none();
+                let library_had_focus = gtk::prelude::GtkWindowExt::focus(&self.window)
+                    .is_some_and(|focus| focus.is_ancestor(&self.library.root));
+                let succeeded = result.is_ok();
                 self.session
                     .borrow_mut()
                     .apply(JobEvent::Discovered { token, result });
-                self.library.render(&self.session.borrow());
+                let heading = self.session.borrow().heading();
+                self.finish_progress(if succeeded {
+                    "Library discovery finished"
+                } else {
+                    &heading
+                });
+                self.render_library();
+                if self.session.borrow().library_visible() && (initial || library_had_focus) {
+                    let anchor = self.session.borrow().library_anchor();
+                    self.library.restore(&anchor);
+                }
             }
             JobEvent::Finished { token, key, result } => {
                 if self.session.borrow().active()
@@ -448,7 +457,12 @@ impl DesktopController {
                         .as_ref()
                         .map_or("Assessment failed", |view| view.status),
                 );
-                self.session.borrow_mut().finish_assessment(token, &key);
+                let error = result.as_ref().err().copied();
+                self.session.borrow_mut().apply(JobEvent::Finished {
+                    token,
+                    key: key.clone(),
+                    result,
+                });
                 if self
                     .session
                     .borrow()
@@ -456,9 +470,14 @@ impl DesktopController {
                     .is_some_and(|i| i.key == key)
                 {
                     clear(&self.outcome);
-                    match result {
-                        Ok(view) => self.report(*view),
-                        Err(error) => {
+                    match error {
+                        None => {
+                            let report = self.session.borrow().report(&key);
+                            if let Some(report) = report {
+                                self.report(&report);
+                            }
+                        }
+                        Some(error) => {
                             self.outcome.append(&label("Assessment failed", "heading"));
                             self.outcome.append(&label(error.message(), "body"));
                         }
@@ -468,7 +487,7 @@ impl DesktopController {
         }
         self.sensitivity();
     }
-    fn report(self: &Rc<Self>, view: ReportView) {
+    fn report(self: &Rc<Self>, view: &ReportView) {
         self.identity.set_label(&view.installation.label());
         self.outcome.append(&label(view.status, "heading"));
         self.outcome.append(&label(view.explanation, "body"));
@@ -536,7 +555,6 @@ impl DesktopController {
             "Open an item from the overview to read its explanation and available evidence.",
             "body",
         ));
-        self.report_view.replace(Some(view));
     }
     fn append_row(self: &Rc<Self>, list: &gtk::ListBox, evidence: EvidenceRow) {
         let row = gtk::ListBoxRow::new();

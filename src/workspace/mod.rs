@@ -1,21 +1,21 @@
 //! Toolkit-independent, single-operation desktop service and safe display projection.
 //! Private game handles never leave the worker; captured reports are not widget text.
+mod jobs;
 mod session;
 use crate::{
     collection::{
-        self, AnalysisStage, Area, AutomaticReport, CollectionIssue, Game, GameSummary,
-        InstallationKind, Instance, Launcher,
+        self, AnalysisStage, Area, AutomaticReport, CollectionIssue, GameSummary, InstallationKind,
+        Instance, Launcher,
     },
     guard::{GuardReason, GuardState},
     inspection::PeFormat,
     model::{AnalysisStatus, Origin, ReviewStatus, SettingId, SettingValue},
     reports::code,
 };
+pub use jobs::{Backend, JobEvent, JobRequest, ProductionBackend, ServiceError, WorkspaceService};
 pub use session::{DiscoveryState, SessionIntent, ViewAnchor, WorkspaceSession};
 use std::{
-    panic::AssertUnwindSafe,
-    sync::{Arc, Mutex, mpsc},
-    thread,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -121,42 +121,6 @@ fn elapsed_text(elapsed: Duration) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum JobRequest {
-    Discover { token: AttemptToken },
-    Assess { token: AttemptToken, key: String },
-}
-pub enum JobEvent {
-    Discovered {
-        token: AttemptToken,
-        result: Result<DiscoveryView, ServiceError>,
-    },
-    Finished {
-        token: AttemptToken,
-        key: String,
-        result: Result<Box<ReportView>, ServiceError>,
-    },
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ServiceError {
-    Busy,
-    Unavailable,
-    Failed,
-}
-impl ServiceError {
-    pub fn message(self) -> &'static str {
-        match self {
-            Self::Busy => "Wait for this operation to finish before starting another.",
-            Self::Unavailable => {
-                "Installation unavailable. Choose Refresh library and select the installation again."
-            }
-            Self::Failed => {
-                "The assessment could not finish. Try again. If it fails again, restart the application."
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstallationView {
     pub key: String,
     pub title: String,
@@ -165,19 +129,8 @@ pub struct InstallationView {
 }
 impl InstallationView {
     pub fn from_summary(game: &GameSummary, instance: &Instance) -> Option<Self> {
-        let prefix = match (instance.launcher, instance.installation) {
-            (Launcher::Steam, InstallationKind::Native) => "steam-native",
-            (Launcher::Steam, InstallationKind::Flatpak) => "steam-flatpak",
-            (Launcher::Faugus, InstallationKind::Native) => "faugus-native",
-            (Launcher::Faugus, InstallationKind::Flatpak) => "faugus-flatpak",
-            (Launcher::Lutris, InstallationKind::Native) => "lutris-native",
-            (Launcher::Lutris, InstallationKind::Flatpak) => "lutris-flatpak",
-            (Launcher::Heroic, InstallationKind::Native) => "heroic-native",
-            (Launcher::Heroic, InstallationKind::Flatpak) => "heroic-flatpak",
-            (Launcher::Manual, InstallationKind::Manual) => "manual",
-            _ => return None,
-        };
-        if instance.id != prefix || game.instance != instance.id {
+        let prefix = instance_prefix(instance)?;
+        if game.instance != instance.id {
             return None;
         }
         let tail = game.key.strip_prefix(&format!("{prefix}-"))?;
@@ -201,18 +154,8 @@ impl InstallationView {
         Some(Self {
             key: game.key.clone(),
             title,
-            launcher: match instance.launcher {
-                Launcher::Steam => "Steam",
-                Launcher::Faugus => "Faugus",
-                Launcher::Lutris => "Lutris",
-                Launcher::Heroic => "Heroic",
-                Launcher::Manual => "Manual",
-            },
-            kind: match instance.installation {
-                InstallationKind::Native => "Native",
-                InstallationKind::Flatpak => "Flatpak",
-                InstallationKind::Manual => "Manual",
-            },
+            launcher: launcher_label(instance.launcher),
+            kind: installation_label(instance.installation),
         })
     }
     pub fn label(&self) -> String {
@@ -228,9 +171,40 @@ impl InstallationView {
         )
     }
 }
+fn instance_prefix(instance: &Instance) -> Option<&'static str> {
+    let prefix = match (instance.launcher, instance.installation) {
+        (Launcher::Steam, InstallationKind::Native) => "steam-native",
+        (Launcher::Steam, InstallationKind::Flatpak) => "steam-flatpak",
+        (Launcher::Faugus, InstallationKind::Native) => "faugus-native",
+        (Launcher::Faugus, InstallationKind::Flatpak) => "faugus-flatpak",
+        (Launcher::Lutris, InstallationKind::Native) => "lutris-native",
+        (Launcher::Lutris, InstallationKind::Flatpak) => "lutris-flatpak",
+        (Launcher::Heroic, InstallationKind::Native) => "heroic-native",
+        (Launcher::Heroic, InstallationKind::Flatpak) => "heroic-flatpak",
+        (Launcher::Manual, InstallationKind::Manual) => "manual",
+        _ => return None,
+    };
+    (instance.id == prefix).then_some(prefix)
+}
+fn launcher_label(launcher: Launcher) -> &'static str {
+    match launcher {
+        Launcher::Steam => "Steam",
+        Launcher::Faugus => "Faugus",
+        Launcher::Lutris => "Lutris",
+        Launcher::Heroic => "Heroic",
+        Launcher::Manual => "Manual",
+    }
+}
+fn installation_label(kind: InstallationKind) -> &'static str {
+    match kind {
+        InstallationKind::Native => "Native",
+        InstallationKind::Flatpak => "Flatpak",
+        InstallationKind::Manual => "Manual",
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiscoveryView {
     pub installations: Vec<InstallationView>,
-    pub limits: Vec<String>,
     pub gaps: Vec<GapView>,
     pub integrations: Vec<IntegrationView>,
     pub excluded_support_tools: usize,
@@ -241,6 +215,24 @@ pub struct IntegrationView {
     pub label: String,
     pub policy: collection::IntegrationPolicy,
     pub detected: bool,
+}
+impl IntegrationView {
+    pub fn policy_label(&self) -> &'static str {
+        match self.policy {
+            collection::IntegrationPolicy::Auto => "Auto",
+            collection::IntegrationPolicy::Enabled => "Enabled",
+            collection::IntegrationPolicy::Disabled => "Disabled",
+        }
+    }
+    pub fn detection_label(&self) -> &'static str {
+        if self.policy == collection::IntegrationPolicy::Disabled {
+            "Not checked (disabled)"
+        } else if self.detected {
+            "Detected"
+        } else {
+            "Not detected"
+        }
+    }
 }
 impl DiscoveryView {
     pub fn project(report: &collection::DiscoveryReport) -> Self {
@@ -258,20 +250,65 @@ impl DiscoveryView {
         installations.sort_by(|a, b| {
             (&a.title, a.launcher, a.kind, &a.key).cmp(&(&b.title, b.launcher, b.kind, &b.key))
         });
-        let limits = report
+        let gaps = report
             .coverage
             .iter()
-            .map(|gap| format!("{:?}: {}", gap.area, issue_text(gap.issue)))
+            .enumerate()
+            .map(|(index, gap)| GapView {
+                index,
+                area: gap.area,
+                issue: gap.issue,
+                source: discovery_source(&gap.source)
+                    .unwrap_or("Unmapped source (private label withheld)")
+                    .into(),
+            })
             .collect();
+        let integrations = report
+            .instances
+            .iter()
+            .map(|instance| {
+                let label = if instance_prefix(instance).is_some() {
+                    format!(
+                        "{} · {}",
+                        launcher_label(instance.launcher),
+                        installation_label(instance.installation)
+                    )
+                } else {
+                    "Unmapped integration (private label withheld)".into()
+                };
+                IntegrationView {
+                    label,
+                    policy: instance.policy,
+                    detected: instance.detected,
+                }
+            })
+            .collect();
+        let withheld_installations = report.games.len() - installations.len();
         Self {
             installations,
-            limits,
-            gaps: Vec::new(),
-            integrations: Vec::new(),
-            excluded_support_tools: 0,
-            withheld_installations: 0,
+            gaps,
+            integrations,
+            excluded_support_tools: report.support_tools.len(),
+            withheld_installations,
         }
     }
+}
+fn discovery_source(source: &str) -> Option<&'static str> {
+    const SOURCES: &[&str] = &[
+        "game_index",
+        "steam.library",
+        "steam.libraries",
+        "steam.manifests",
+        "steam.application_types",
+        "lutris.library_index_unavailable_config_fallback",
+        "lutris.library_game_configuration",
+    ];
+    collection::INSTANCE_IDS
+        .iter()
+        .copied()
+        .chain(SOURCES.iter().copied())
+        .find(|known| *known == source)
+        .or_else(|| known_source(source))
 }
 #[derive(Clone, Debug)]
 pub struct EvidenceRow {
@@ -313,7 +350,7 @@ pub struct GroupView {
     pub evidence: Vec<EvidenceRow>,
     pub gaps: Vec<GapView>,
 }
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GapView {
     pub index: usize,
     pub area: Area,
@@ -356,6 +393,9 @@ pub struct ReportView {
     _captured: Box<AutomaticReport>,
 }
 impl ReportView {
+    fn installation_unavailable(&self) -> bool {
+        self._captured.guard.reason == Some(GuardReason::InvalidTarget)
+    }
     pub fn project(report: AutomaticReport, token: AttemptToken) -> Result<Self, ServiceError> {
         let installation = InstallationView::from_summary(&report.game, &report.integration)
             .ok_or(ServiceError::Unavailable)?;
@@ -789,140 +829,11 @@ pub fn issue_text(issue: CollectionIssue) -> &'static str {
     }
 }
 
-/// Admission stays occupied until terminal delivery, not just until queue removal.
-pub struct WorkspaceService {
-    requests: mpsc::SyncSender<JobRequest>,
-    events: mpsc::Receiver<JobEvent>,
-    progress: ProgressSlot,
-    busy: bool,
-}
-pub trait Backend: Send {
-    fn discover(
-        &mut self,
-        observer: &mut collection::AnalysisObserver<'_>,
-    ) -> Result<collection::DiscoveryReport, ServiceError>;
-    fn assess(
-        &mut self,
-        key: &str,
-        observer: &mut collection::AnalysisObserver<'_>,
-    ) -> Result<AutomaticReport, ServiceError>;
-}
-impl WorkspaceService {
-    pub fn with_backend(_backend: impl Backend + 'static) -> Result<Self, ServiceError> {
-        Err(ServiceError::Failed)
-    }
-    pub fn spawn() -> Result<Self, ServiceError> {
-        let (requests, receiver) = mpsc::sync_channel(1);
-        let (sender, events) = mpsc::sync_channel(1);
-        let progress = ProgressSlot::default();
-        let publisher = progress.clone();
-        thread::Builder::new()
-            .name("workspace".into())
-            .spawn(move || {
-                let mut games: Vec<Game> = Vec::new();
-                while let Ok(request) = receiver.recv() {
-                    let event = match request {
-                        JobRequest::Discover { token } => {
-                            let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                                let (found, report) =
-                                    collection::discover_with_observer(&mut |stage| {
-                                        publisher.publish(JobProgress {
-                                            token,
-                                            key: None,
-                                            stage,
-                                        });
-                                    })
-                                    .map_err(|_| ServiceError::Failed)?;
-                                let view = DiscoveryView::project(&report);
-                                games = found;
-                                Ok(view)
-                            }))
-                            .unwrap_or(Err(ServiceError::Failed));
-                            JobEvent::Discovered { token, result }
-                        }
-                        JobRequest::Assess { token, key } => {
-                            let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                                let game = games
-                                    .iter()
-                                    .find(|game| game.key == key)
-                                    .ok_or(ServiceError::Unavailable)?;
-                                let report =
-                                    collection::analyze_with_observer(game, &mut |stage| {
-                                        publisher.publish(JobProgress {
-                                            token,
-                                            key: Some(key.clone()),
-                                            stage,
-                                        });
-                                    })
-                                    .map_err(|error| {
-                                        match error {
-                                            "selected installation is unavailable"
-                                            | "invalid installation root" => {
-                                                ServiceError::Unavailable
-                                            }
-                                            _ => ServiceError::Failed,
-                                        }
-                                    })?;
-                                if report.game.key != key {
-                                    return Err(ServiceError::Failed);
-                                }
-                                ReportView::project(report, token).map(Box::new)
-                            }))
-                            .unwrap_or(Err(ServiceError::Failed));
-                            JobEvent::Finished { token, key, result }
-                        }
-                    };
-                    // Separate bounded reliable channel: progress cannot occupy it.
-                    // There is at most one admitted job until its terminal is drained.
-                    if sender.send(event).is_err() {
-                        break;
-                    }
-                }
-            })
-            .map_err(|_| ServiceError::Failed)?;
-        Ok(Self {
-            requests,
-            events,
-            progress,
-            busy: false,
-        })
-    }
-    pub fn try_submit(&mut self, request: JobRequest) -> Result<(), ServiceError> {
-        if self.busy {
-            return Err(ServiceError::Busy);
-        }
-        let _ = self.progress.take();
-        self.requests
-            .try_send(request)
-            .map_err(|_| ServiceError::Failed)?;
-        self.busy = true;
-        Ok(())
-    }
-    pub fn try_recv(&mut self) -> Result<Option<JobEvent>, ServiceError> {
-        match self.events.try_recv() {
-            Ok(event) => {
-                self.busy = false;
-                let _ = self.progress.take();
-                Ok(Some(event))
-            }
-            Err(mpsc::TryRecvError::Empty) => Ok(None),
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.busy = false;
-                Err(ServiceError::Failed)
-            }
-        }
-    }
-    /// Coalesced work events only; stale ownership must still be checked by the view.
-    pub fn take_progress(&self) -> Option<JobProgress> {
-        let progress = self.progress.take();
-        if self.busy { progress } else { None }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{collection::*, guard::GuardSummary, model::*};
+    use std::sync::mpsc;
 
     fn capture() -> AutomaticReport {
         AutomaticReport {
@@ -975,6 +886,7 @@ mod tests {
             events,
             progress: ProgressSlot::default(),
             busy: false,
+            available: Default::default(),
         };
         service
             .try_submit(JobRequest::Discover {
@@ -1104,6 +1016,7 @@ mod tests {
 #[cfg(test)]
 mod progress_tests {
     use super::*;
+    use std::{sync::mpsc, thread};
 
     fn event(stage: AnalysisStage) -> JobProgress {
         JobProgress {
@@ -1238,6 +1151,7 @@ mod progress_tests {
             events,
             progress: slot.clone(),
             busy: false,
+            available: [event(AnalysisStage::CheckingGame).key.unwrap()].into(),
         };
         service
             .try_submit(JobRequest::Assess {

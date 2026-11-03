@@ -6,9 +6,10 @@ use gtk::{
     accessible::{Property, State},
     glib,
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 type IntentHandler = Rc<RefCell<Option<Box<dyn Fn(SessionIntent)>>>>;
+type RowButtons = Rc<RefCell<BTreeMap<String, glib::WeakRef<gtk::Button>>>>;
 
 pub struct LibraryView {
     pub root: gtk::ScrolledWindow,
@@ -19,6 +20,7 @@ pub struct LibraryView {
     count: gtk::Label,
     coverage: gtk::Box,
     handler: IntentHandler,
+    buttons: RowButtons,
 }
 impl Default for LibraryView {
     fn default() -> Self {
@@ -47,6 +49,7 @@ impl LibraryView {
             .can_unselect(true)
             .build();
         let handler: IntentHandler = Rc::default();
+        let buttons: RowButtons = Rc::default();
         let factory = gtk::SignalListItemFactory::new();
         let focus_handler = handler.clone();
         factory.connect_setup(move |_, item| {
@@ -73,7 +76,8 @@ impl LibraryView {
             button.add_controller(focus);
             item.set_child(Some(&button));
         });
-        factory.connect_bind(|_, item| {
+        let bound_buttons = buttons.clone();
+        factory.connect_bind(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
             let object = item
                 .item()
@@ -93,6 +97,18 @@ impl LibraryView {
             button.update_property(&[Property::Label(&text)]);
             button.set_tooltip_text(Some(&text));
             button.set_action_target_value(Some(&item.position().to_variant()));
+            bound_buttons
+                .borrow_mut()
+                .insert(installation.key.clone(), button.downgrade());
+        });
+        let unbound_buttons = buttons.clone();
+        factory.connect_unbind(move |_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
+            if let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>() {
+                unbound_buttons
+                    .borrow_mut()
+                    .remove(&object.borrow::<InstallationView>().key);
+            }
         });
         let list = gtk::ListView::new(Some(selection), Some(factory));
         list.set_single_click_activate(true);
@@ -129,6 +145,7 @@ impl LibraryView {
             count,
             coverage,
             handler,
+            buttons,
         }
     }
     pub fn connect_intent(&self, handler: impl Fn(SessionIntent) + 'static) {
@@ -168,13 +185,73 @@ impl LibraryView {
         self.coverage
             .append(&label("Discovery coverage", "heading"));
         if let Some(view) = session.discovery() {
-            if view.limits.is_empty() {
+            let generation = session
+                .discovery_generation()
+                .expect("discovery generation")
+                .0;
+            self.coverage.append(&label(
+                &format!(
+                    "Discovery result {generation}{}",
+                    if matches!(
+                        session.discovery_state(),
+                        DiscoveryState::Refreshing | DiscoveryState::RefreshFailed
+                    ) {
+                        " · Previous discovery"
+                    } else {
+                        ""
+                    }
+                ),
+                "metadata",
+            ));
+            self.coverage.append(&label(
+                &format!("{} recorded discovery gaps", view.gaps.len()),
+                "metadata",
+            ));
+            if view.gaps.is_empty() {
                 self.coverage.append(&label(EMPTY_GAPS, "body"));
             }
-            for limit in &view.limits {
-                self.coverage.append(&label(limit, "metadata"));
+            for gap in &view.gaps {
+                self.coverage.append(&label(
+                    &format!(
+                        "Gap {} · {:?} · {} — {}",
+                        gap.index + 1,
+                        gap.area,
+                        gap.source,
+                        issue_text(gap.issue)
+                    ),
+                    "metadata",
+                ));
             }
             self.coverage.append(&label(GAP_LIMIT, "body"));
+            self.coverage
+                .append(&label("Launcher integrations", "heading"));
+            for integration in &view.integrations {
+                self.coverage.append(&label(
+                    &format!(
+                        "{} · {} · Policy: {}",
+                        integration.label,
+                        integration.detection_label(),
+                        integration.policy_label()
+                    ),
+                    "metadata",
+                ));
+            }
+            self.coverage.append(&label(
+                &format!(
+                    "{} support tools excluded from the game library",
+                    view.excluded_support_tools
+                ),
+                "metadata",
+            ));
+            if view.withheld_installations != 0 {
+                self.coverage.append(&label(
+                    &format!(
+                        "{} installation identities could not be safely displayed or selected.",
+                        view.withheld_installations
+                    ),
+                    "metadata",
+                ));
+            }
         } else {
             self.coverage.append(&label(
                 if session.discovery_state() == DiscoveryState::Pending {
@@ -184,6 +261,26 @@ impl LibraryView {
                 },
                 "body",
             ));
+        }
+        let retained = session.retained_unavailable();
+        if !retained.is_empty() {
+            self.coverage
+                .append(&label("Retained session results", "heading"));
+            self.coverage.append(&label("These installations are unavailable. Earlier results are unchanged and can still be read. This session only.", "body"));
+            for row in retained {
+                let button = gtk::Button::new();
+                let text = row.label();
+                button.set_child(Some(&label(&text, "body")));
+                button.update_property(&[Property::Label(&text)]);
+                button.set_tooltip_text(Some(&text));
+                let handler = self.handler.clone();
+                button.connect_clicked(move |_| {
+                    if let Some(handler) = handler.borrow().as_ref() {
+                        handler(SessionIntent::Activate(row.key.clone()));
+                    }
+                });
+                self.coverage.append(&button);
+            }
         }
     }
     pub fn restore(&self, anchor: &ViewAnchor) {
@@ -207,6 +304,18 @@ impl LibraryView {
         }
         let adjustment = self.root.vadjustment();
         let value = anchor.scroll_y;
-        glib::idle_add_local_once(move || adjustment.set_value(value));
+        let buttons = self.buttons.clone();
+        let key = anchor.focused_key.clone();
+        glib::idle_add_local_once(move || {
+            // ListItem itself is deliberately non-focusable; restore the real
+            // focusable action child after page visibility and row binding settle.
+            let button = key
+                .as_ref()
+                .and_then(|key| buttons.borrow().get(key).and_then(glib::WeakRef::upgrade));
+            if let Some(button) = button {
+                button.grab_focus();
+            }
+            adjustment.set_value(value);
+        });
     }
 }

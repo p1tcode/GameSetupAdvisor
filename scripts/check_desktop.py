@@ -415,6 +415,9 @@ def observe(args):
                 rows = observer.wait(lambda rs: any(name == identity for _, name, _, _ in rs), 'library row')
                 require(not any(name == 'Partial result' for _, name, _, _ in rows), 'Assessment before selection')
                 require(not watch.opened(), 'Discovery opened game content')
+                require(any(name == 'Discovery coverage' for _, name, _, _ in rows), 'Discovery coverage absent')
+                initial_generation = {name for _, name, _, _ in rows if name.startswith('Discovery result ')}
+                require(len(initial_generation) == 1, 'Discovery generation absent')
                 observer.activate(rows, identity, (observer.api.Role.PUSH_BUTTON,))
                 rows = observer.wait(lambda rs: any(name == 'Ready to assess' for _, name, _, _ in rs), 'prepared workspace')
                 require(any(name == 'Assess' and description == f'Assess {TITLE}, Steam, installation {key}'
@@ -426,6 +429,15 @@ def observe(args):
                     require(not watch.opened(), 'Selection started game-content collection')
                     require(not any(name == 'Partial result' for _, name, _, _ in rows), 'Selection started assessment')
                     time.sleep(0.05)
+                observer.activate(rows, 'Library', (observer.api.Role.PUSH_BUTTON,))
+                rows = observer.wait(lambda rs: any(name == identity and role == observer.api.Role.PUSH_BUTTON
+                                                   for _, name, _, role in rs), 'restored library identity')
+                # AT-SPI FOCUSED requires global input focus, not only GTK's logical
+                # focus widget. Never activate a host window to manufacture that
+                # precondition; native keyboard/focus acceptance remains separate.
+                require(not watch.opened(), 'Library navigation started game-content collection')
+                observer.activate(rows, identity, (observer.api.Role.PUSH_BUTTON,))
+                rows = observer.wait(lambda rs: any(name == 'Ready to assess' for _, name, _, _ in rs), 'prepared again without assessment')
                 observer.activate(rows, 'Assess', (observer.api.Role.PUSH_BUTTON,))
                 rows = observer.wait(lambda rs: any(name in ('Partial result', 'Assessment blocked', 'Assessment failed',
                                                             'Assessment aborted') for _, name, _, _ in rs), 'terminal report')
@@ -461,6 +473,23 @@ def observe(args):
                                              'Collecting evidence…', 'Assessing results…') for name in names),
                             'Terminal outcome was overwritten by progress')
                     time.sleep(0.05)
+                # Explicit refresh must keep the same full key and its in-session report.
+                # No fixture edits, clipboard or new assessment; production discovery only.
+                watch.opened()
+                observer.activate(rows, 'Library', (observer.api.Role.PUSH_BUTTON,))
+                rows = observer.wait(lambda rs: any(name == 'Discovery coverage' for _, name, _, _ in rs), 'library coverage after report')
+                observer.activate(rows, 'Refresh library', (observer.api.Role.PUSH_BUTTON,))
+                rows = observer.wait(lambda rs: any(name.startswith('Discovery result ') and name not in initial_generation
+                                                   for _, name, _, _ in rs), 'refreshed discovery generation')
+                require(any(name == identity for _, name, _, _ in rows), 'Refresh lost installation identity')
+                require(any('support tools excluded from the game library' in name for _, name, _, _ in rows), 'Support-tool accounting absent')
+                require(any('Policy:' in name for _, name, _, _ in rows), 'Integration policy accounting absent')
+                require(not watch.opened(), 'Refresh started game-content collection')
+                observer.activate(rows, identity, (observer.api.Role.PUSH_BUTTON,))
+                rows = observer.wait(lambda rs: any(name == 'Partial result' for _, name, _, _ in rs), 'retained report after refresh')
+                observer.activate(rows, binary_title, (observer.api.Role.PUSH_BUTTON,))
+                observer.wait(lambda rs: any(name == f'SHA-256: {digest}' for _, name, _, _ in rs), 'unchanged retained PE evidence')
+                require(not watch.opened(), 'Reading retained report started collection')
                 counts = observer.counts
                 require(all(counts[name] > 0 for name in counts), 'Zero actual accessibility reads')
                 actual = args.backend
