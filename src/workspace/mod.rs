@@ -1,5 +1,6 @@
 //! Toolkit-independent, single-operation desktop service and safe display projection.
 //! Private game handles never leave the worker; captured reports are not widget text.
+mod session;
 use crate::{
     collection::{
         self, AnalysisStage, Area, AutomaticReport, CollectionIssue, Game, GameSummary,
@@ -10,6 +11,7 @@ use crate::{
     model::{AnalysisStatus, Origin, ReviewStatus, SettingId, SettingValue},
     reports::code,
 };
+pub use session::{DiscoveryState, SessionIntent, ViewAnchor, WorkspaceSession};
 use std::{
     panic::AssertUnwindSafe,
     sync::{Arc, Mutex, mpsc},
@@ -118,6 +120,7 @@ fn elapsed_text(elapsed: Duration) -> String {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JobRequest {
     Discover { token: AttemptToken },
     Assess { token: AttemptToken, key: String },
@@ -231,6 +234,14 @@ impl InstallationView {
 pub struct DiscoveryView {
     pub installations: Vec<InstallationView>,
     pub limits: Vec<String>,
+}
+impl DiscoveryView {
+    pub fn project(_report: &collection::DiscoveryReport) -> Self {
+        Self {
+            installations: Vec::new(),
+            limits: Vec::new(),
+        }
+    }
 }
 #[derive(Clone, Debug)]
 pub struct EvidenceRow {
