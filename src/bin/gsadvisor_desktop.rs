@@ -159,6 +159,20 @@ mod workspace {
         pub title: String,
         pub facts: Vec<String>,
     }
+    #[derive(Debug)]
+    pub struct GroupView {
+        pub title: &'static str,
+        pub findings: Vec<EvidenceRow>,
+        pub evidence: Vec<EvidenceRow>,
+        pub gaps: Vec<GapView>,
+    }
+    #[derive(Debug)]
+    pub struct GapView {
+        pub index: usize,
+        pub area: collection::Area,
+        pub source: String,
+        pub issue: CollectionIssue,
+    }
     pub struct ReportView {
         pub installation: InstallationView,
         pub status: &'static str,
@@ -167,6 +181,8 @@ mod workspace {
         pub recovery: Option<&'static str>,
         pub limits: Vec<String>,
         pub binaries: Vec<EvidenceRow>,
+        pub groups: Vec<GroupView>,
+        pub report_wide: Vec<GapView>,
         // Captured typed result stays private to workspace, never widget input.
         _captured: Box<AutomaticReport>,
     }
@@ -259,6 +275,8 @@ mod workspace {
                     .map(|gap| format!("{:?}: {}", gap.area, issue_text(gap.issue)))
                     .collect(),
                 binaries,
+                groups: Vec::new(),
+                report_wide: Vec::new(),
                 _captured: Box::new(report),
             })
         }
@@ -398,6 +416,153 @@ mod workspace {
                     Err(ServiceError::Failed)
                 }
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use gamesetupadvisor::{collection::*, guard::GuardSummary, model::*};
+
+        fn capture() -> AutomaticReport {
+            AutomaticReport {
+                schema_version: AutomaticSchemaVersion::V2,
+                envelope: AutomaticEnvelope::AutomaticAssessment,
+                tool: Tool::Gamesetupadvisor,
+                tool_version: gamesetupadvisor::VERSION.into(),
+                status: AnalysisStatus::Partial,
+                game: GameSummary { key: "steam-native-900000001-0123456789ab".into(), title: "Synthetic Observatory Ω".into(), instance: "steam-native".into(), build: None },
+                integration: Instance { id: "steam-native".into(), launcher: Launcher::Steam, installation: InstallationKind::Native, policy: IntegrationPolicy::Auto, detected: true, format: "keyvalues".into() },
+                level1_while_running: RunningPolicy::Block,
+                guard: GuardSummary { state: GuardState::Completed, reason: None, transitions: Vec::new(), partial_insight_processes: 0, poll_ms: 100, stale_ms: 250, maximum_scan_ms: 1 },
+                facts: LaunchProfile::default(),
+                launch_chain: LaunchChain::default(),
+                runner_selection: None,
+                execution: None,
+                setting_sources: Default::default(),
+                system: System::default(),
+                configured_tools: Default::default(),
+                game_declarations: Default::default(),
+                observations: Vec::new(),
+                binaries: Vec::new(),
+                nvapi: serde_json::from_value(serde_json::json!({
+                    "catalog_version":"synthetic", "catalog_sha256":"0".repeat(64),
+                    "reference_release":"0.9.3", "copies":[], "declarations":{}, "features":[],
+                    "effective_copy":"unknown", "runtime_use":"unknown", "recommendation":"insufficient_basis"
+                })).unwrap(),
+                coverage: Vec::new(), settings: Vec::new(), sources: Vec::new(),
+                knowledge_version: "synthetic".into(), knowledge_sha256: "0".repeat(64),
+                advice_context: None, advice: None,
+            }
+        }
+
+        #[test]
+        fn five_groups_remain_ordered_without_findings() {
+            let view = ReportView::project(capture(), AttemptToken(7)).unwrap();
+            assert_eq!(
+                view.groups.iter().map(|g| g.title).collect::<Vec<_>>(),
+                [
+                    "Game settings",
+                    "Launcher",
+                    "Runner / compatibility",
+                    "Graphics components",
+                    "System / display"
+                ],
+                "five setup areas must exist even with zero findings"
+            );
+            assert!(view.groups.iter().all(|g| g.findings.is_empty()));
+            assert_eq!(view.status, "Partial result");
+            assert_eq!(view.guard, "Guard: Monitoring completed");
+        }
+
+        #[test]
+        fn every_gap_has_exactly_one_visible_owner() {
+            let mut report = capture();
+            let sources = [
+                (Area::Game, "game_settings"),
+                (Area::Launcher, "real_launch_chains"),
+                (Area::Runner, "runner.version"),
+                (Area::Prefix, "prefix"),
+                (Area::Game, "binary_search"),
+                (Area::System, "runtime_display"),
+                (Area::Tools, "dxvk"),
+                (Area::Discovery, "manual.registry"),
+                (Area::Game, "unmapped.future.source"),
+            ];
+            report.coverage = sources
+                .iter()
+                .map(|(area, source)| Gap {
+                    area: *area,
+                    source: (*source).into(),
+                    issue: CollectionIssue::NotCollected,
+                })
+                .collect();
+            let view = ReportView::project(report, AttemptToken(7)).unwrap();
+            let gaps: Vec<_> = view
+                .groups
+                .iter()
+                .flat_map(|g| &g.gaps)
+                .chain(&view.report_wide)
+                .collect();
+            assert_eq!(
+                gaps.len(),
+                sources.len(),
+                "every original gap must be visible exactly once"
+            );
+            for (index, (area, _)) in sources.iter().enumerate() {
+                let matches: Vec<_> = gaps.iter().filter(|g| g.index == index).collect();
+                assert_eq!(matches.len(), 1);
+                assert_eq!(matches[0].area, *area);
+                assert_eq!(matches[0].issue, CollectionIssue::NotCollected);
+                assert!(!matches[0].source.is_empty());
+            }
+            assert!(
+                view.report_wide
+                    .iter()
+                    .any(|g| g.index == 8 && g.source.contains("Unmapped source"))
+            );
+            assert!(
+                view.groups
+                    .iter()
+                    .find(|g| g.title == "Graphics components")
+                    .unwrap()
+                    .gaps
+                    .iter()
+                    .any(|g| g.index == 4)
+            );
+        }
+
+        #[test]
+        fn display_omits_private_labels_and_projection_preserves_capture() {
+            let secret = "/PRIVATE-INSTALL/SYNTHETIC_SECRET_DO_NOT_EXPORT";
+            let mut report = capture();
+            report.game.title = secret.into();
+            report.integration.format = secret.into();
+            report.coverage.push(Gap {
+                area: Area::Game,
+                source: secret.into(),
+                issue: CollectionIssue::Unreadable,
+            });
+            report.facts.runner.version =
+                gamesetupadvisor::versions::VersionLabel::new(secret).unwrap();
+            report
+                .configured_tools
+                .insert(secret.into(), SettingValue::Boolean(true));
+            report.system.session = Some(secret.into());
+            let before = serde_json::to_vec(&report).unwrap();
+            let view = ReportView::project(report, AttemptToken(8)).unwrap();
+            assert_eq!(serde_json::to_vec(&view._captured).unwrap(), before);
+            assert_eq!(view.installation.title, "Unnamed game");
+            let visible = format!(
+                "{:?}{:?}{:?}{:?}",
+                view.installation, view.groups, view.report_wide, view.binaries
+            );
+            assert!(!visible.contains("PRIVATE-INSTALL") && !visible.contains("SYNTHETIC_SECRET"));
+            assert_eq!(
+                view.report_wide.len(),
+                1,
+                "unknown private source must remain a visible safe diagnostic"
+            );
         }
     }
 }
