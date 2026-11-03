@@ -30,9 +30,9 @@
     }
   ],
   "next": {
-    "command": "/gsd-progress --next",
-    "label": "Advance to the next step",
-    "reason": "Phase 1 of 5 · 0% · executing"
+    "command": "/gsd-execute-phase 01",
+    "label": "Execute plan 01-03",
+    "reason": "01-02 verified and committed; 2/10 phase plans complete; six phase requirements remain pending"
   },
-  "updated_at": "2026-11-02T23:56:01.212Z"
+  "updated_at": "2026-11-03T17:53:34.062Z"
 }
