@@ -19,6 +19,10 @@ allow = [
   "Zlib",
   "Unicode-3.0",
 ]
+# Exact human-approved build-dependency scope; see docs/desktop-dependencies.md.
+exceptions = [
+  { name = "target-lexicon", version = "=0.13.5", allow = ["Apache-2.0 WITH LLVM-exception"] },
+]
 
 [bans]
 multiple-versions = "warn"

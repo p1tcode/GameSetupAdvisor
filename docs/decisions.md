@@ -455,4 +455,26 @@ and useful-recommendation acceptance claims are no longer current.
 - Weight applicability, impact, evidence, interactions and goal-dependent
   tradeoffs without inventing gains or overriding conflict/applicability gates.
   These are design requirements; the current narrow implementation does not yet
-  satisfy them.
+   satisfy them.
+
+## 2026-11-03 — Native desktop tracer and supported activation
+
+- Adopt the exact optional GTK/Adwaita graph and scoped target-lexicon exception
+  approved in [the dependency record](desktop-dependencies.md). Both CLI targets,
+  report schemas, collector and cleared-environment inspection worker stay intact.
+- Dispatch the self-worker before graphical initialization. Prefer Wayland, respect
+  GDK_BACKEND, and identify the opened GDK type rather than infer it from the session.
+- Use GTK ListView/SingleSelection with a visible native button per installation;
+  the button's documented `list.activate-item` action opens the full-key workspace.
+  Native button Enter/Space/click never submits assessment; only Assess does.
+  The private-bus observer resolves button role plus `click`, not a title label's
+  unrelated text actions or an assumed ListBoxRow Action interface.
+- This synthetic tracer passed default/strict host Wayland and separate Xvfb-X11
+  positives, strict unavailable-Wayland rejection, accepted PE evidence, privacy and
+  unchanged fixtures. It is not installed-menu, human keyboard/screen-reader,
+  whole-setup or source/recommendation acceptance.
+- API references checked 2026-11-03: [GTK ListView](https://docs.gtk.org/gtk4/class.ListView.html),
+  [Button activation](https://docs.gtk.org/gtk4/signal.Button.activate.html),
+  [AT-SPI Action](https://gnome.pages.gitlab.gnome.org/at-spi2-core/libatspi/method.Action.do_action.html).
+  Bindings remain pinned to gtk4 0.11.5/v4_12 and libadwaita 0.9.2/v1_5;
+  no upstream implementation was copied or additional package installed.

@@ -215,7 +215,9 @@ class ReadWatch:
 
 
 def private_environment(sandbox, endpoint):
-    env = {'PATH': '', 'LANG': 'C.UTF-8', 'GSETTINGS_BACKEND': 'memory', 'GSK_RENDERER': 'cairo'}
+    env = {'PATH': '', 'LANG': 'C.UTF-8', 'GSETTINGS_BACKEND': 'memory', 'GSK_RENDERER': 'cairo',
+           # Documented AT-SPI selection: a private bus has no systemd user manager.
+           'ATSPI_DBUS_IMPLEMENTATION': 'dbus-daemon'}
     for name, directory in [('HOME', 'home'), ('XDG_CONFIG_HOME', 'config'),
                             ('XDG_DATA_HOME', 'data'), ('XDG_STATE_HOME', 'state'),
                             ('XDG_CACHE_HOME', 'cache'), ('XDG_RUNTIME_DIR', 'runtime')]:
@@ -227,11 +229,28 @@ def private_environment(sandbox, endpoint):
     return env
 
 
+def private_bus_config(sandbox):
+    """Only activate accessibility, not desktop portals or user autostart services."""
+    services = sandbox / 'runtime/services'
+    services.mkdir(mode=0o700)
+    (services / 'org.a11y.Bus.service').write_text(
+        '[D-BUS Service]\nName=org.a11y.Bus\nExec=/usr/lib/at-spi-bus-launcher\n')
+    config = sandbox / 'runtime/session.conf'
+    config.write_text('<busconfig><type>session</type><auth>EXTERNAL</auth>'
+                      f'<listen>unix:path={sandbox}/runtime/session-bus</listen>'
+                      f'<servicedir>{services}</servicedir>'
+                      '<policy context="default"><allow send_destination="*"/>'
+                      '<allow receive_sender="*"/><allow own="*"/></policy></busconfig>')
+    return config
+
+
 def launch_case(binary, backend, case, endpoint, suite='tracer'):
     with tempfile.TemporaryDirectory(prefix='gsa-desktop-', dir='/tmp/opencode') as directory:
         sandbox = Path(directory)
         env = private_environment(sandbox, endpoint)
-        args = [tool('dbus-run-session'), '--', str(PYTHON), str(SCRIPT),
+        env['TMPDIR'] = str(sandbox / 'runtime')
+        args = [tool('dbus-run-session'), '--dbus-daemon=' + tool('dbus-daemon'),
+                '--config-file=' + str(private_bus_config(sandbox)), '--', str(PYTHON), str(SCRIPT),
                 '--internal', 'session', '--binary', str(binary), '--case', case,
                 '--backend', backend, '--suite', suite]
         if backend == 'x11':
@@ -343,11 +362,24 @@ class Observer:
         raise AssertionError('Required native state absent: ' + label)
 
     def activate(self, rows, name, roles):
-        matches = [(node, text) for node, text, _, role in rows if text == name and role in roles]
+        # Labels may share a control's name and even expose unrelated text actions.
+        # Resolve the real actionable control by role AND supported action name;
+        # never invoke action 0 on an arbitrary title label or assume rows have Action.
+        matches = []
+        for node, text, _, role in rows:
+            if text != name or role not in roles:
+                continue
+            action = node.get_action_iface()
+            if action is None:
+                continue
+            count = action.get_n_actions()
+            require(0 <= count <= 32, 'Native action count bound exceeded')
+            for index in range(count):
+                if action.get_action_name(index) == 'click':
+                    matches.append((action, index))
         require(len(matches) == 1, 'Missing or ambiguous native action: ' + name)
-        action = matches[0][0].get_action_iface()
-        require(action is not None and action.get_n_actions() > 0, 'Native action interface unavailable')
-        require(action.do_action(0), 'Native action was rejected')
+        action, index = matches[0]
+        require(action.do_action(index), 'Native action was rejected')
 
 
 def observe(args):
@@ -382,7 +414,7 @@ def observe(args):
                 rows = observer.wait(lambda rs: any(name == identity for _, name, _, _ in rs), 'library row')
                 require(not any(name == 'Partial result' for _, name, _, _ in rows), 'Assessment before selection')
                 require(not watch.opened(), 'Discovery opened game content')
-                observer.activate(rows, identity, (observer.api.Role.LIST_ITEM,))
+                observer.activate(rows, identity, (observer.api.Role.PUSH_BUTTON,))
                 rows = observer.wait(lambda rs: any(name == 'Ready to assess' for _, name, _, _ in rs), 'prepared workspace')
                 require(any(name == 'Assess' and description == f'Assess {TITLE}, Steam, installation {key}'
                             for _, name, description, _ in rows), 'Exact accessible Assess description absent')
@@ -401,7 +433,7 @@ def observe(args):
                 require('Guard: Monitoring completed' in names, 'Independent completed guard status absent')
                 require(watch.opened(), 'Explicit Assess did not read synthetic content')
                 binary_title = 'Static binary · file 1'
-                observer.activate(rows, binary_title, (observer.api.Role.LIST_ITEM,))
+                observer.activate(rows, binary_title, (observer.api.Role.PUSH_BUTTON,))
                 rows = observer.wait(lambda rs: any(name == f'SHA-256: {digest}' for _, name, _, _ in rs), 'accepted PE detail')
                 names = [name for _, name, _, _ in rows]
                 for expected in ('Format: PE32+', 'Evidence: Included · Origin: Binary inspection',
