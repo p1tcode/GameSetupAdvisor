@@ -156,7 +156,7 @@ impl ServiceError {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstallationView {
     pub key: String,
     pub title: String,
@@ -165,14 +165,21 @@ pub struct InstallationView {
 }
 impl InstallationView {
     pub fn from_summary(game: &GameSummary, instance: &Instance) -> Option<Self> {
-        let prefix = if instance.launcher == Launcher::Manual {
-            "manual"
-        } else {
-            collection::INSTANCE_IDS
-                .iter()
-                .copied()
-                .find(|id| *id == instance.id)?
+        let prefix = match (instance.launcher, instance.installation) {
+            (Launcher::Steam, InstallationKind::Native) => "steam-native",
+            (Launcher::Steam, InstallationKind::Flatpak) => "steam-flatpak",
+            (Launcher::Faugus, InstallationKind::Native) => "faugus-native",
+            (Launcher::Faugus, InstallationKind::Flatpak) => "faugus-flatpak",
+            (Launcher::Lutris, InstallationKind::Native) => "lutris-native",
+            (Launcher::Lutris, InstallationKind::Flatpak) => "lutris-flatpak",
+            (Launcher::Heroic, InstallationKind::Native) => "heroic-native",
+            (Launcher::Heroic, InstallationKind::Flatpak) => "heroic-flatpak",
+            (Launcher::Manual, InstallationKind::Manual) => "manual",
+            _ => return None,
         };
+        if instance.id != prefix || game.instance != instance.id {
+            return None;
+        }
         let tail = game.key.strip_prefix(&format!("{prefix}-"))?;
         let hash = if instance.launcher == Launcher::Steam {
             let (id, hash) = tail.split_once('-')?;
@@ -190,17 +197,7 @@ impl InstallationView {
         {
             return None;
         }
-        let title = if game.title.is_empty()
-            || game.title.len() > 160
-            || game
-                .title
-                .chars()
-                .any(|c| c.is_control() || "/\\@$=".contains(c))
-        {
-            "Unnamed game".into()
-        } else {
-            game.title.clone()
-        };
+        let title = collection::title(&game.title);
         Some(Self {
             key: game.key.clone(),
             title,
@@ -236,10 +233,29 @@ pub struct DiscoveryView {
     pub limits: Vec<String>,
 }
 impl DiscoveryView {
-    pub fn project(_report: &collection::DiscoveryReport) -> Self {
+    pub fn project(report: &collection::DiscoveryReport) -> Self {
+        let mut installations: Vec<_> = report
+            .games
+            .iter()
+            .filter_map(|game| {
+                let instance = report
+                    .instances
+                    .iter()
+                    .find(|instance| instance.id == game.instance)?;
+                InstallationView::from_summary(game, instance)
+            })
+            .collect();
+        installations.sort_by(|a, b| {
+            (&a.title, a.launcher, a.kind, &a.key).cmp(&(&b.title, b.launcher, b.kind, &b.key))
+        });
+        let limits = report
+            .coverage
+            .iter()
+            .map(|gap| format!("{:?}: {}", gap.area, issue_text(gap.issue)))
+            .collect();
         Self {
-            installations: Vec::new(),
-            limits: Vec::new(),
+            installations,
+            limits,
         }
     }
 }
@@ -789,32 +805,9 @@ impl WorkspaceService {
                                         });
                                     })
                                     .map_err(|_| ServiceError::Failed)?;
-                                let mut installations: Vec<_> = report
-                                    .games
-                                    .iter()
-                                    .filter_map(|game| {
-                                        report
-                                            .instances
-                                            .iter()
-                                            .find(|instance| instance.id == game.instance)
-                                            .and_then(|instance| {
-                                                InstallationView::from_summary(game, instance)
-                                            })
-                                    })
-                                    .collect();
-                                installations.sort_by_key(|i| {
-                                    (i.title.clone(), i.launcher, i.kind, i.key.clone())
-                                });
-                                let limits = report
-                                    .coverage
-                                    .iter()
-                                    .map(|gap| format!("{:?}: {}", gap.area, issue_text(gap.issue)))
-                                    .collect();
+                                let view = DiscoveryView::project(&report);
                                 games = found;
-                                Ok(DiscoveryView {
-                                    installations,
-                                    limits,
-                                })
+                                Ok(view)
                             }))
                             .unwrap_or(Err(ServiceError::Failed));
                             JobEvent::Discovered { token, result }

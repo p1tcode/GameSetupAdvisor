@@ -1,10 +1,12 @@
 //! Native presentation. Only owned workspace projections cross into widget properties.
+mod library_view;
 use crate::workspace::*;
 use adw::prelude::*;
 use gtk::{
     accessible::{Property, State},
     glib,
 };
+pub use library_view::LibraryView;
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -79,10 +81,7 @@ fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
 pub struct DesktopController {
     window: adw::ApplicationWindow,
     pages: gtk::Stack,
-    library: gtk::ListView,
-    library_model: gtk::gio::ListStore,
-    library_status: gtk::Label,
-    library_limits: gtk::Box,
+    library: LibraryView,
     identity: gtk::Label,
     outcome: gtk::Box,
     groups: gtk::Box,
@@ -96,10 +95,8 @@ pub struct DesktopController {
     spinner: gtk::Spinner,
     progress: RefCell<Option<AttemptProgress>>,
     service: RefCell<Option<WorkspaceService>>,
-    selected: RefCell<Option<InstallationView>>,
-    active: RefCell<Option<(AttemptToken, Option<String>)>>,
+    session: RefCell<WorkspaceSession>,
     report_view: RefCell<Option<ReportView>>,
-    next: RefCell<u64>,
     source: RefCell<Option<glib::SourceId>>,
 }
 impl DesktopController {
@@ -166,55 +163,8 @@ impl DesktopController {
         shell.append(&attempt_panel);
         let pages = gtk::Stack::new();
         pages.set_vexpand(true);
-        let library_page = column();
-        library_page.append(&label("Game library", "display"));
-        let library_status = label("Starting discovery…", "heading");
-        library_page.append(&library_status);
-        let library_model = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
-        let selection = gtk::SingleSelection::builder()
-            .model(&library_model)
-            .autoselect(false)
-            .can_unselect(true)
-            .build();
-        let factory = gtk::SignalListItemFactory::new();
-        factory.connect_setup(|_, item| {
-            let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
-            // Native Space/Enter and AT-SPI click, with arrow traversal owned by ListView.
-            item.set_focusable(false);
-            let button = gtk::Button::new();
-            button.set_has_frame(false);
-            button.set_child(Some(&label("", "body")));
-            button.set_action_name(Some("list.activate-item"));
-            item.set_child(Some(&button));
-        });
-        factory.connect_bind(|_, item| {
-            let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
-            let object = item
-                .item()
-                .and_downcast::<glib::BoxedAnyObject>()
-                .expect("installation");
-            let installation = object.borrow::<InstallationView>();
-            let button = item
-                .child()
-                .and_downcast::<gtk::Button>()
-                .expect("row button");
-            let text = installation.label();
-            button
-                .child()
-                .and_downcast::<gtk::Label>()
-                .expect("row label")
-                .set_label(&text);
-            button.update_property(&[Property::Label(&text)]);
-            button.set_action_target_value(Some(&item.position().to_variant()));
-        });
-        let library = gtk::ListView::new(Some(selection), Some(factory));
-        library.set_single_click_activate(true);
-        library.set_show_separators(true);
-        library.add_css_class("installations");
-        library_page.append(&library);
-        let library_limits = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        library_page.append(&library_limits);
-        pages.add_named(&scroll(&library_page), Some("library"));
+        let library = LibraryView::new();
+        pages.add_named(&library.root, Some("library"));
         let workspace = column();
         let identity = label("", "display");
         workspace.append(&identity);
@@ -232,9 +182,6 @@ impl DesktopController {
             window,
             pages,
             library,
-            library_model,
-            library_status,
-            library_limits,
             identity,
             outcome,
             groups,
@@ -248,23 +195,21 @@ impl DesktopController {
             spinner,
             progress: RefCell::new(None),
             service: RefCell::new(WorkspaceService::spawn().ok()),
-            selected: RefCell::new(None),
-            active: RefCell::new(None),
+            session: RefCell::new(WorkspaceSession::default()),
             report_view: RefCell::new(None),
-            next: RefCell::new(0),
             source: RefCell::new(None),
         });
         let weak = Rc::downgrade(&controller);
-        controller.library.connect_activate(move |_, position| {
-            if let Some(c) = weak.upgrade()
-                && let Some(object) = c
-                    .library_model
-                    .item(position)
-                    .and_downcast::<glib::BoxedAnyObject>()
-            {
-                // Position is only a lookup; selection and job ownership use the full key.
-                let installation = object.borrow::<InstallationView>().clone();
-                c.prepare(installation);
+        controller.library.connect_intent(move |intent| {
+            if let Some(c) = weak.upgrade() {
+                let activate = matches!(intent, SessionIntent::Activate(_));
+                c.session.borrow_mut().intent(intent);
+                if activate {
+                    let installation = c.session.borrow().selected().cloned();
+                    if let Some(installation) = installation {
+                        c.prepare(installation);
+                    }
+                }
             }
         });
         let weak = Rc::downgrade(&controller);
@@ -283,12 +228,15 @@ impl DesktopController {
         back.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.pages.set_visible_child_name("library");
+                c.session.borrow_mut().intent(SessionIntent::Library);
+                let anchor = c.session.borrow().library_anchor();
+                c.library.restore(&anchor);
             }
         });
         let weak = Rc::downgrade(&controller);
         controller.window.connect_close_request(move |window| {
             let Some(c) = weak.upgrade() else { return glib::Propagation::Proceed; };
-            if c.active.borrow().is_some() {
+            if c.session.borrow().busy() {
                 let dialog = adw::AlertDialog::builder().heading("Quit during assessment?")
                     .body("Quitting discards the active attempt and clears results kept only in this session. Game and launcher settings are not changed.")
                     .default_response("keep").close_response("keep").build();
@@ -319,7 +267,6 @@ impl DesktopController {
         self.identity.set_label(&installation.label());
         self.assess
             .update_property(&[Property::Description(&installation.assess_description())]);
-        self.selected.replace(Some(installation));
         self.report_view.take();
         clear(&self.outcome);
         clear(&self.detail);
@@ -332,34 +279,22 @@ impl DesktopController {
         self.sensitivity();
     }
     fn sensitivity(&self) {
-        let idle = self.active.borrow().is_none() && self.service.borrow().is_some();
-        self.assess
-            .set_sensitive(idle && self.selected.borrow().is_some());
+        let session = self.session.borrow();
+        let idle = !session.busy() && self.service.borrow().is_some();
+        self.assess.set_sensitive(idle && session.can_assess());
         self.refresh.set_sensitive(idle);
     }
     fn submit(&self, discover: bool) {
-        if self.active.borrow().is_some() {
-            return;
-        }
-        let Some(next) = self.next.borrow().checked_add(1) else {
+        let Some(request) = self.session.borrow_mut().intent(if discover {
+            SessionIntent::Refresh
+        } else {
+            SessionIntent::Assess
+        }) else {
             return;
         };
-        self.next.replace(next);
-        let token = AttemptToken(next);
-        let key = if discover {
-            None
-        } else {
-            self.selected.borrow().as_ref().map(|i| i.key.clone())
-        };
-        let request = if discover {
-            JobRequest::Discover { token }
-        } else if let Some(key) = &key {
-            JobRequest::Assess {
-                token,
-                key: key.clone(),
-            }
-        } else {
-            return;
+        let (token, key) = match &request {
+            JobRequest::Discover { token } => (*token, None),
+            JobRequest::Assess { token, key } => (*token, Some(key.clone())),
         };
         let started = Instant::now();
         let result = self
@@ -369,7 +304,21 @@ impl DesktopController {
             .ok_or(ServiceError::Failed)
             .and_then(|s| s.try_submit(request));
         if let Err(error) = result {
-            self.library_status.set_label(error.message());
+            let event = if let Some(key) = key {
+                JobEvent::Finished {
+                    token,
+                    key,
+                    result: Err(error),
+                }
+            } else {
+                JobEvent::Discovered {
+                    token,
+                    result: Err(error),
+                }
+            };
+            self.session.borrow_mut().apply(event);
+            self.library.render(&self.session.borrow());
+            self.sensitivity();
             return;
         }
         self.progress
@@ -377,9 +326,9 @@ impl DesktopController {
         self.attempt_owner.set_label(&if discover {
             "Library discovery".into()
         } else {
-            self.selected
+            self.session
                 .borrow()
-                .as_ref()
+                .selected()
                 .expect("submitted installation")
                 .label()
         });
@@ -393,10 +342,9 @@ impl DesktopController {
         self.spinner.start();
         self.spinner.update_state(&[State::Busy(true)]);
         self.attempt_panel.set_visible(true);
-        self.active.replace(Some((token, key)));
         self.sensitivity();
         if discover {
-            self.library_status.set_label("Starting discovery…");
+            self.library.render(&self.session.borrow());
         } else {
             clear(&self.outcome);
         }
@@ -417,14 +365,6 @@ impl DesktopController {
                 && progress.apply(event)
             {
                 self.stage_label(progress.stage_label());
-                if self
-                    .active
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|(_, key)| key.is_none())
-                {
-                    self.library_status.set_label(progress.stage_label());
-                }
             }
             if let Some(elapsed) = progress.tick(Instant::now()) {
                 self.elapsed.set_label(&elapsed);
@@ -455,7 +395,22 @@ impl DesktopController {
             }
             Some(Err(error)) => {
                 self.finish_progress("Assessment failed");
-                self.active.take();
+                let active = self.session.borrow().active().cloned();
+                if let Some(request) = active {
+                    let event = match request {
+                        JobRequest::Discover { token } => JobEvent::Discovered {
+                            token,
+                            result: Err(error),
+                        },
+                        JobRequest::Assess { token, key } => JobEvent::Finished {
+                            token,
+                            key,
+                            result: Err(error),
+                        },
+                    };
+                    self.session.borrow_mut().apply(event);
+                    self.library.render(&self.session.borrow());
+                }
                 self.service.take();
                 clear(&self.outcome);
                 self.outcome.append(&label("Assessment failed", "heading"));
@@ -466,7 +421,7 @@ impl DesktopController {
         };
         match event {
             JobEvent::Discovered { token, result } => {
-                if self.active.borrow().as_ref() != Some(&(token, None)) {
+                if self.session.borrow().active() != Some(&JobRequest::Discover { token }) {
                     return;
                 }
                 self.finish_progress(if result.is_ok() {
@@ -474,32 +429,18 @@ impl DesktopController {
                 } else {
                     "Could not load the game library"
                 });
-                self.active.take();
-                match result {
-                    Ok(view) => {
-                        self.library_model.remove_all();
-                        for installation in &view.installations {
-                            self.library_model
-                                .append(&glib::BoxedAnyObject::new(installation.clone()));
-                        }
-                        self.library_status
-                            .set_label(&match view.installations.len() {
-                                0 => "No games discovered".into(),
-                                1 => "1 installation".into(),
-                                n => format!("{n} installations"),
-                            });
-                        clear(&self.library_limits);
-                        for limit in view.limits {
-                            self.library_limits.append(&label(&limit, "metadata"));
-                        }
-                    }
-                    Err(_) => self.library_status.set_label(
-                        "Could not load the game library. Choose Refresh library to try again.",
-                    ),
-                }
+                self.session
+                    .borrow_mut()
+                    .apply(JobEvent::Discovered { token, result });
+                self.library.render(&self.session.borrow());
             }
             JobEvent::Finished { token, key, result } => {
-                if self.active.borrow().as_ref() != Some(&(token, Some(key.clone()))) {
+                if self.session.borrow().active()
+                    != Some(&JobRequest::Assess {
+                        token,
+                        key: key.clone(),
+                    })
+                {
                     return;
                 }
                 self.finish_progress(
@@ -507,11 +448,11 @@ impl DesktopController {
                         .as_ref()
                         .map_or("Assessment failed", |view| view.status),
                 );
-                self.active.take();
+                self.session.borrow_mut().finish_assessment(token, &key);
                 if self
-                    .selected
+                    .session
                     .borrow()
-                    .as_ref()
+                    .selected()
                     .is_some_and(|i| i.key == key)
                 {
                     clear(&self.outcome);

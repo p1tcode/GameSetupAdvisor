@@ -526,3 +526,21 @@ and useful-recommendation acceptance claims are no longer current.
   Host-Wayland and separate X11 synthetic tracers additionally check frozen
   terminal time while navigating accepted PE evidence. Human/Orca usability,
   installed delivery and later session/detail/layout plans remain unaccepted.
+
+## 2026-11-03 — Explicit installation-keyed library navigation
+
+- Extract `LibraryView` without replacing the proven native ListView/button
+  activation path. Its signals carry complete public keys; list positions only
+  resolve an object. A toolkit-independent `WorkspaceSession` handles focus,
+  activation, Library restoration and explicit submissions. Startup selects none,
+  including a one-installation library; only Assess emits an assessment request.
+- Join summaries to their typed discovery instances, validate the complete key
+  and instance/launcher/type combination, and reuse the collector's title filter.
+  Sort by safe title, launcher/type and full key, never title/store-ID deduplication.
+  Wrapping plain-text rows, tooltips and accessible labels share that identity.
+- Keep the native list and its full-key focus/scroll anchor across navigation;
+  pending, empty and failed discovery have separate fixed copy. No mandatory
+  settings form, private-path disambiguation, schema change or new package.
+  Current gtk-rs docs and the pinned v4_12 APIs were checked. The post-extraction
+  host-Wayland default/strict tracer passes real explicit assessment and accepted
+  PE evidence; all-state native layout and human/Orca acceptance remain separate.
