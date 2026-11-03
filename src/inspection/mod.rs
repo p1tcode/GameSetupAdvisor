@@ -12,7 +12,7 @@ use crate::{
 };
 use std::path::PathBuf;
 
-/// Dispatch arguments excluding argv[0], before backend setup, GTK/GIO or CLI parsing.
+/// Dispatch arguments excluding `argv[0]`, before backend setup, GTK/GIO or CLI parsing.
 /// A recognized worker invocation always returns an exit code, even for invalid
 /// Unicode or malformed arguments. Ordinary OS arguments remain untouched.
 pub fn dispatch_worker(arguments: &[std::ffi::OsString]) -> Option<i32> {

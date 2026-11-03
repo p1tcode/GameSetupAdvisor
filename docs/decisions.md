@@ -503,3 +503,26 @@ and useful-recommendation acceptance claims are no longer current.
 - These contracts supplement the production native collection tracer, not replace
   host-Wayland or installed/human acceptance. No dependency/schema change or new
   collection capability is introduced.
+
+## 2026-11-03 — Collector-owned progress and independent terminal delivery
+
+- Add nonserialized `AnalysisStage` observers; existing `discover`/`analyze` and
+  private test callers delegate with no-op observers. Emit at discovery entry,
+  before installation resolution and guard start, at admitted evidence work,
+  and after guard finish before evaluation. Blocked/changed identity paths never
+  claim evidence collection. Guard admission, Partial fallback and interrupted
+  action withholding remain authoritative.
+- Workspace progress uses a coalesced try-lock slot carrying full owner key and
+  attempt token. Contention drops a stage rather than waiting; terminal outcomes
+  use their own bounded reliable channel and are drained first. No callback can
+  grant permission or replace the guard. Observer API callers must return promptly.
+- Show exact work labels, one neutral native spinner and a separate monotonic
+  elapsed label. Clock sampling is at most once per second, including terminal
+  delivery; the most recent eligible sample freezes at delivery. No stage timer,
+  percentage or ETA is used. Native status-role label changes and busy state use
+  the existing API floor; elapsed ticks are outside the accessible status node.
+- Share existing collection citation metadata crate-privately, with a pinned
+  pre-plan serialization digest and order test. No citation/schema values change.
+  Host-Wayland and separate X11 synthetic tracers additionally check frozen
+  terminal time while navigating accepted PE evidence. Human/Orca usability,
+  installed delivery and later session/detail/layout plans remain unaccepted.

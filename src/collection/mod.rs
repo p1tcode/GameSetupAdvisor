@@ -39,32 +39,15 @@ use io::{Host, ReadOnly};
 pub use presentation::{discovery_text, text};
 use std::path::PathBuf;
 
-pub fn discover_with_observer(
-    _observer: &mut AnalysisObserver<'_>,
-) -> Result<(Vec<Game>, DiscoveryReport), &'static str> {
-    discover()
-}
-
-pub fn analyze_with_observer(
-    game: &Game,
-    _observer: &mut AnalysisObserver<'_>,
-) -> Result<AutomaticReport, &'static str> {
-    analyze(game)
-}
-
-#[cfg(test)]
-fn analyze_guarded_observed(
-    game: &Game,
-    paths: &Paths,
-    root: &std::path::Path,
-    guard: &Guard,
-    _host: &impl Host,
-    _observer: &mut AnalysisObserver<'_>,
-) -> Result<AutomaticReport, &'static str> {
-    analyze_guarded(game, paths, root, guard)
-}
-
 pub fn discover() -> Result<(Vec<Game>, DiscoveryReport), &'static str> {
+    discover_with_observer(&mut |_| {})
+}
+
+/// Discover identities with best-effort, synchronous work notifications.
+pub fn discover_with_observer(
+    observer: &mut AnalysisObserver<'_>,
+) -> Result<(Vec<Game>, DiscoveryReport), &'static str> {
+    observer(AnalysisStage::DiscoveringGames);
     let paths = Paths::environment()?;
     let policies = policy::load()?;
     let host = ReadOnly::new(None);
@@ -134,6 +117,15 @@ pub fn discover() -> Result<(Vec<Game>, DiscoveryReport), &'static str> {
 }
 
 pub fn analyze(game: &Game) -> Result<AutomaticReport, &'static str> {
+    analyze_with_observer(game, &mut |_| {})
+}
+
+/// Observe actual work without changing collection ownership or report semantics.
+pub fn analyze_with_observer(
+    game: &Game,
+    observer: &mut AnalysisObserver<'_>,
+) -> Result<AutomaticReport, &'static str> {
+    observer(AnalysisStage::CheckingInstallation);
     let paths = Paths::environment()?;
     // Root resolution is identity discovery, before any settings or binary reads.
     let root = ReadOnly::new(None)
@@ -142,18 +134,44 @@ pub fn analyze(game: &Game) -> Result<AutomaticReport, &'static str> {
     if root == std::path::Path::new("/") {
         return Err("invalid installation root");
     }
+    observer(AnalysisStage::CheckingGame);
     let guard = Guard::start(&root);
-    analyze_guarded(game, &paths, &root, &guard)
+    analyze_guarded_observed(
+        game,
+        &paths,
+        &root,
+        &guard,
+        &ReadOnly::new(Some(&guard)),
+        observer,
+    )
 }
 
+#[cfg(test)]
 fn analyze_guarded(
     game: &Game,
     paths: &Paths,
     root: &std::path::Path,
     guard: &Guard,
 ) -> Result<AutomaticReport, &'static str> {
-    let host = ReadOnly::new(Some(guard));
-    let mut c = Collector::new(&host);
+    analyze_guarded_observed(
+        game,
+        paths,
+        root,
+        guard,
+        &ReadOnly::new(Some(guard)),
+        &mut |_| {},
+    )
+}
+
+fn analyze_guarded_observed(
+    game: &Game,
+    paths: &Paths,
+    root: &std::path::Path,
+    guard: &Guard,
+    host: &impl Host,
+    observer: &mut AnalysisObserver<'_>,
+) -> Result<AutomaticReport, &'static str> {
+    let mut c = Collector::new(host);
     let mut config = adapters::Configuration::default();
     let mut system = System::default();
     let mut binaries = Vec::new();
@@ -166,7 +184,10 @@ fn analyze_guarded(
                 "installation.identity",
                 CollectionIssue::Changed,
             );
-        } else {
+        } else if guard.reason().is_none() {
+            // Root revalidation was admitted; evidence work now actually begins.
+            // Observing this boundary is never a permit for the subsequent reads.
+            observer(AnalysisStage::CollectingEvidence);
             config = adapters::collect(&mut c, paths, game);
             if guard.reason().is_none() && !config.identity_changed {
                 system = system::collect(
@@ -237,6 +258,7 @@ fn analyze_guarded(
             CollectionIssue::NotCollected,
         );
     }
+    observer(AnalysisStage::AssessingResults);
     let mut assessed = crate::rules::assess(&Registration {
         id: GameId::try_from(game.key.clone())?,
         profile_id: GameId::try_from("automatic".to_owned())?,
@@ -290,7 +312,7 @@ fn analyze_guarded(
     Ok(report)
 }
 
-fn collection_sources() -> Vec<Source> {
+pub(crate) fn collection_sources() -> Vec<Source> {
     [
         ("C001","https://github.com/Matoking/protontricks","aa8f1b1337e9c2c1bbd79f1d1d1537d22374036e","src/protontricks/steam.py (1.13.0); Steam build unknown"),
         ("C002","https://github.com/Faugus/faugus-launcher","bc87d336bb76804c1d747e95a33274e67058be23","faugus/{path_manager,runner,config_manager}.py (2.5.4)"),

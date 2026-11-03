@@ -30,9 +30,14 @@ pub struct JobProgress {
 #[derive(Clone, Default)]
 struct ProgressSlot(Arc<Mutex<Option<JobProgress>>>);
 impl ProgressSlot {
-    fn publish(&self, _progress: JobProgress) {}
+    fn publish(&self, progress: JobProgress) {
+        // Best effort: a stalled/poisoned UI slot cannot hold up guarded work.
+        if let Ok(mut latest) = self.0.try_lock() {
+            *latest = Some(progress);
+        }
+    }
     fn take(&self) -> Option<JobProgress> {
-        None
+        self.0.try_lock().ok()?.take()
     }
 }
 
@@ -56,17 +61,60 @@ impl AttemptProgress {
             last_tick: started,
         }
     }
-    pub fn apply(&mut self, _event: JobProgress) -> bool {
-        false
+    pub fn apply(&mut self, event: JobProgress) -> bool {
+        if self.finished.is_some()
+            || self.token != event.token
+            || self.key != event.key
+            || (self.key.is_none() != (event.stage == AnalysisStage::DiscoveringGames))
+            || self.stage == Some(event.stage)
+        {
+            return false;
+        }
+        self.stage = Some(event.stage);
+        true
     }
     pub fn stage_label(&self) -> &'static str {
-        "Starting assessment…"
+        match self.stage {
+            None if self.key.is_none() => "Starting discovery…",
+            None => "Starting assessment…",
+            Some(AnalysisStage::DiscoveringGames) => "Discovering games…",
+            Some(AnalysisStage::CheckingInstallation) => "Checking installation…",
+            Some(AnalysisStage::CheckingGame) => "Checking game…",
+            Some(AnalysisStage::CollectingEvidence) => "Collecting evidence…",
+            Some(AnalysisStage::AssessingResults) => "Assessing results…",
+        }
     }
-    pub fn tick(&mut self, _now: Instant) -> Option<String> {
-        None
+    pub fn tick(&mut self, now: Instant) -> Option<String> {
+        if self.finished.is_some()
+            || now.saturating_duration_since(self.last_tick) < Duration::from_secs(1)
+        {
+            return None;
+        }
+        self.last_tick = now;
+        Some(elapsed_text(now.saturating_duration_since(self.started)))
     }
-    pub fn finish(&mut self, _now: Instant) -> String {
-        "Elapsed 00:00".into()
+    pub fn finish(&mut self, now: Instant) -> String {
+        // Freeze the last eligible clock sample; terminal delivery must not cause
+        // a second display update inside one second. The readout has 1s precision.
+        let _ = self.tick(now);
+        let elapsed = *self
+            .finished
+            .get_or_insert_with(|| self.last_tick.saturating_duration_since(self.started));
+        elapsed_text(elapsed)
+    }
+}
+
+fn elapsed_text(elapsed: Duration) -> String {
+    let seconds = elapsed.as_secs();
+    if seconds >= 3600 {
+        format!(
+            "Elapsed {:02}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    } else {
+        format!("Elapsed {:02}:{:02}", seconds / 60, seconds % 60)
     }
 }
 
@@ -704,12 +752,15 @@ pub fn issue_text(issue: CollectionIssue) -> &'static str {
 pub struct WorkspaceService {
     requests: mpsc::SyncSender<JobRequest>,
     events: mpsc::Receiver<JobEvent>,
+    progress: ProgressSlot,
     busy: bool,
 }
 impl WorkspaceService {
     pub fn spawn() -> Result<Self, ServiceError> {
         let (requests, receiver) = mpsc::sync_channel(1);
         let (sender, events) = mpsc::sync_channel(1);
+        let progress = ProgressSlot::default();
+        let publisher = progress.clone();
         thread::Builder::new()
             .name("workspace".into())
             .spawn(move || {
@@ -719,7 +770,14 @@ impl WorkspaceService {
                         JobRequest::Discover { token } => {
                             let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
                                 let (found, report) =
-                                    collection::discover().map_err(|_| ServiceError::Failed)?;
+                                    collection::discover_with_observer(&mut |stage| {
+                                        publisher.publish(JobProgress {
+                                            token,
+                                            key: None,
+                                            stage,
+                                        });
+                                    })
+                                    .map_err(|_| ServiceError::Failed)?;
                                 let mut installations: Vec<_> = report
                                     .games
                                     .iter()
@@ -757,10 +815,21 @@ impl WorkspaceService {
                                     .find(|game| game.key == key)
                                     .ok_or(ServiceError::Unavailable)?;
                                 let report =
-                                    collection::analyze(game).map_err(|error| match error {
-                                        "selected installation is unavailable"
-                                        | "invalid installation root" => ServiceError::Unavailable,
-                                        _ => ServiceError::Failed,
+                                    collection::analyze_with_observer(game, &mut |stage| {
+                                        publisher.publish(JobProgress {
+                                            token,
+                                            key: Some(key.clone()),
+                                            stage,
+                                        });
+                                    })
+                                    .map_err(|error| {
+                                        match error {
+                                            "selected installation is unavailable"
+                                            | "invalid installation root" => {
+                                                ServiceError::Unavailable
+                                            }
+                                            _ => ServiceError::Failed,
+                                        }
                                     })?;
                                 if report.game.key != key {
                                     return Err(ServiceError::Failed);
@@ -771,7 +840,9 @@ impl WorkspaceService {
                             JobEvent::Finished { token, key, result }
                         }
                     };
-                    if sender.try_send(event).is_err() {
+                    // Separate bounded reliable channel: progress cannot occupy it.
+                    // There is at most one admitted job until its terminal is drained.
+                    if sender.send(event).is_err() {
                         break;
                     }
                 }
@@ -780,6 +851,7 @@ impl WorkspaceService {
         Ok(Self {
             requests,
             events,
+            progress,
             busy: false,
         })
     }
@@ -787,6 +859,7 @@ impl WorkspaceService {
         if self.busy {
             return Err(ServiceError::Busy);
         }
+        let _ = self.progress.take();
         self.requests
             .try_send(request)
             .map_err(|_| ServiceError::Failed)?;
@@ -797,6 +870,7 @@ impl WorkspaceService {
         match self.events.try_recv() {
             Ok(event) => {
                 self.busy = false;
+                let _ = self.progress.take();
                 Ok(Some(event))
             }
             Err(mpsc::TryRecvError::Empty) => Ok(None),
@@ -805,6 +879,11 @@ impl WorkspaceService {
                 Err(ServiceError::Failed)
             }
         }
+    }
+    /// Coalesced work events only; stale ownership must still be checked by the view.
+    pub fn take_progress(&self) -> Option<JobProgress> {
+        let progress = self.progress.take();
+        if self.busy { progress } else { None }
     }
 }
 
@@ -862,6 +941,7 @@ mod tests {
         let mut service = WorkspaceService {
             requests,
             events,
+            progress: ProgressSlot::default(),
             busy: false,
         };
         service
@@ -1077,5 +1157,107 @@ mod progress_tests {
             "Elapsed 01:00:02"
         );
         assert!(!progress.apply(event(AnalysisStage::AssessingResults)));
+    }
+
+    #[test]
+    fn all_stage_labels_and_terminal_clock_rate_are_exact() {
+        let now = Instant::now();
+        let mut progress =
+            AttemptProgress::new(AttemptToken(7), event(AnalysisStage::CheckingGame).key, now);
+        for (stage, text) in [
+            (
+                AnalysisStage::CheckingInstallation,
+                "Checking installation…",
+            ),
+            (AnalysisStage::CheckingGame, "Checking game…"),
+            (AnalysisStage::CollectingEvidence, "Collecting evidence…"),
+            (AnalysisStage::AssessingResults, "Assessing results…"),
+        ] {
+            assert!(progress.apply(event(stage)));
+            assert_eq!(progress.stage_label(), text);
+        }
+        assert_eq!(
+            progress.tick(now + Duration::from_millis(1050)),
+            Some("Elapsed 00:01".into())
+        );
+        assert_eq!(
+            progress.finish(now + Duration::from_millis(2020)),
+            "Elapsed 00:01",
+            "terminal delivery must not bypass the one-second display rate"
+        );
+        assert!(progress.tick(now + Duration::from_secs(3)).is_none());
+        let mut discovery = AttemptProgress::new(AttemptToken(8), None, now);
+        assert_eq!(discovery.stage_label(), "Starting discovery…");
+        assert!(discovery.apply(JobProgress {
+            token: AttemptToken(8),
+            key: None,
+            stage: AnalysisStage::DiscoveringGames
+        }));
+        assert_eq!(discovery.stage_label(), "Discovering games…");
+    }
+
+    #[test]
+    fn service_delivers_terminal_with_full_or_locked_progress_and_discards_late_stage() {
+        let (requests, receiver) = mpsc::sync_channel(1);
+        let (sender, events) = mpsc::sync_channel(1);
+        let slot = ProgressSlot::default();
+        let mut service = WorkspaceService {
+            requests,
+            events,
+            progress: slot.clone(),
+            busy: false,
+        };
+        service
+            .try_submit(JobRequest::Assess {
+                token: AttemptToken(7),
+                key: event(AnalysisStage::CheckingGame).key.unwrap(),
+            })
+            .unwrap();
+        receiver.try_recv().unwrap();
+        slot.publish(event(AnalysisStage::CollectingEvidence));
+        assert_eq!(
+            service.take_progress(),
+            Some(event(AnalysisStage::CollectingEvidence))
+        );
+        slot.publish(event(AnalysisStage::AssessingResults));
+        let held = slot.0.lock().unwrap();
+        let publisher = slot.clone();
+        let worker = thread::spawn(move || {
+            publisher.publish(event(AnalysisStage::AssessingResults));
+            sender
+                .send(JobEvent::Finished {
+                    token: AttemptToken(7),
+                    key: event(AnalysisStage::CheckingGame).key.unwrap(),
+                    result: Err(ServiceError::Failed),
+                })
+                .ok()
+                .unwrap();
+        });
+        let started = Instant::now();
+        loop {
+            if let Some(event) = service.try_recv().unwrap() {
+                assert!(matches!(
+                    event,
+                    JobEvent::Finished {
+                        token: AttemptToken(7),
+                        result: Err(ServiceError::Failed),
+                        ..
+                    }
+                ));
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "terminal held behind progress"
+            );
+            thread::yield_now();
+        }
+        assert!(!service.busy);
+        drop(held);
+        worker.join().unwrap();
+        assert!(
+            service.take_progress().is_none(),
+            "terminal cannot be followed by a stale stage"
+        );
     }
 }

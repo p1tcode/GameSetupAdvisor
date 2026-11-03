@@ -1,8 +1,15 @@
 //! Native presentation. Only owned workspace projections cross into widget properties.
 use crate::workspace::*;
 use adw::prelude::*;
-use gtk::{accessible::Property, glib};
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use gtk::{
+    accessible::{Property, State},
+    glib,
+};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 pub fn run() -> glib::ExitCode {
     gtk::gdk::set_allowed_backends("wayland,x11");
@@ -82,6 +89,12 @@ pub struct DesktopController {
     detail: gtk::Box,
     assess: gtk::Button,
     refresh: gtk::Button,
+    attempt_panel: gtk::Box,
+    attempt_owner: gtk::Label,
+    stage: gtk::Label,
+    elapsed: gtk::Label,
+    spinner: gtk::Spinner,
+    progress: RefCell<Option<AttemptProgress>>,
     service: RefCell<Option<WorkspaceService>>,
     selected: RefCell<Option<InstallationView>>,
     active: RefCell<Option<(AttemptToken, Option<String>)>>,
@@ -127,11 +140,35 @@ impl DesktopController {
             ));
         }
         shell.append(&backend_box);
+        // One shared attempt surface stays attributable even on the library page.
+        let attempt_panel = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        attempt_panel.set_widget_name("attempt-status");
+        attempt_panel.set_margin_start(24);
+        attempt_panel.set_margin_end(24);
+        let attempt_owner = label("", "metadata");
+        attempt_panel.append(&attempt_owner);
+        let stage_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let spinner = gtk::Spinner::new();
+        stage_row.append(&spinner);
+        let stage = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .accessible_role(gtk::AccessibleRole::Status)
+            .build();
+        stage.add_css_class("metadata");
+        stage_row.append(&stage);
+        attempt_panel.append(&stage_row);
+        // A separate ordinary label, outside the status node: ticks are not announcements.
+        let elapsed = label("Elapsed 00:00", "metadata");
+        attempt_panel.append(&elapsed);
+        attempt_panel.set_visible(false);
+        shell.append(&attempt_panel);
         let pages = gtk::Stack::new();
         pages.set_vexpand(true);
         let library_page = column();
         library_page.append(&label("Game library", "display"));
-        let library_status = label("Discovering games…", "heading");
+        let library_status = label("Starting discovery…", "heading");
         library_page.append(&library_status);
         let library_model = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
         let selection = gtk::SingleSelection::builder()
@@ -204,6 +241,12 @@ impl DesktopController {
             detail,
             assess,
             refresh,
+            attempt_panel,
+            attempt_owner,
+            stage,
+            elapsed,
+            spinner,
+            progress: RefCell::new(None),
             service: RefCell::new(WorkspaceService::spawn().ok()),
             selected: RefCell::new(None),
             active: RefCell::new(None),
@@ -318,6 +361,7 @@ impl DesktopController {
         } else {
             return;
         };
+        let started = Instant::now();
         let result = self
             .service
             .borrow_mut()
@@ -328,17 +372,76 @@ impl DesktopController {
             self.library_status.set_label(error.message());
             return;
         }
+        self.progress
+            .replace(Some(AttemptProgress::new(token, key.clone(), started)));
+        self.attempt_owner.set_label(&if discover {
+            "Library discovery".into()
+        } else {
+            self.selected
+                .borrow()
+                .as_ref()
+                .expect("submitted installation")
+                .label()
+        });
+        self.stage_label(if discover {
+            "Starting discovery…"
+        } else {
+            "Starting assessment…"
+        });
+        self.elapsed.set_label("Elapsed 00:00");
+        self.spinner.set_visible(true);
+        self.spinner.start();
+        self.spinner.update_state(&[State::Busy(true)]);
+        self.attempt_panel.set_visible(true);
         self.active.replace(Some((token, key)));
         self.sensitivity();
         if discover {
-            self.library_status.set_label("Discovering games…");
+            self.library_status.set_label("Starting discovery…");
         } else {
             clear(&self.outcome);
-            self.outcome
-                .append(&label("Starting assessment…", "heading"));
         }
     }
+    fn stage_label(&self, text: &str) {
+        self.stage.set_label(text);
+        self.stage.update_property(&[Property::Label(text)]);
+    }
+    fn drain_progress(&self) {
+        let event = self
+            .service
+            .borrow()
+            .as_ref()
+            .and_then(WorkspaceService::take_progress);
+        let mut progress = self.progress.borrow_mut();
+        if let Some(progress) = progress.as_mut() {
+            if let Some(event) = event
+                && progress.apply(event)
+            {
+                self.stage_label(progress.stage_label());
+                if self
+                    .active
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|(_, key)| key.is_none())
+                {
+                    self.library_status.set_label(progress.stage_label());
+                }
+            }
+            if let Some(elapsed) = progress.tick(Instant::now()) {
+                self.elapsed.set_label(&elapsed);
+            }
+        }
+    }
+    fn finish_progress(&self, outcome: &str) {
+        if let Some(progress) = self.progress.borrow_mut().as_mut() {
+            self.elapsed.set_label(&progress.finish(Instant::now()));
+        }
+        self.spinner.stop();
+        self.spinner.update_state(&[State::Busy(false)]);
+        self.spinner.set_visible(false);
+        self.stage_label(outcome);
+    }
     fn drain(self: &Rc<Self>) {
+        // Terminal delivery is checked first, never queued behind stage/timer work.
         let result = self
             .service
             .borrow_mut()
@@ -346,8 +449,12 @@ impl DesktopController {
             .map(WorkspaceService::try_recv);
         let event = match result {
             Some(Ok(Some(event))) => event,
-            Some(Ok(None)) | None => return,
+            Some(Ok(None)) | None => {
+                self.drain_progress();
+                return;
+            }
             Some(Err(error)) => {
+                self.finish_progress("Assessment failed");
                 self.active.take();
                 self.service.take();
                 clear(&self.outcome);
@@ -362,6 +469,11 @@ impl DesktopController {
                 if self.active.borrow().as_ref() != Some(&(token, None)) {
                     return;
                 }
+                self.finish_progress(if result.is_ok() {
+                    "Library discovery finished"
+                } else {
+                    "Could not load the game library"
+                });
                 self.active.take();
                 match result {
                     Ok(view) => {
@@ -390,6 +502,11 @@ impl DesktopController {
                 if self.active.borrow().as_ref() != Some(&(token, Some(key.clone()))) {
                     return;
                 }
+                self.finish_progress(
+                    result
+                        .as_ref()
+                        .map_or("Assessment failed", |view| view.status),
+                );
                 self.active.take();
                 if self
                     .selected

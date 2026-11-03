@@ -10,6 +10,7 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import selectors
 import shutil
@@ -431,6 +432,10 @@ def observe(args):
                 names = [name for _, name, _, _ in rows]
                 require('Partial result' in names, 'Positive guarded assessment unavailable (blocked/aborted/failed)')
                 require('Guard: Monitoring completed' in names, 'Independent completed guard status absent')
+                elapsed = [name for name in names if re.fullmatch(r'Elapsed \d{2,}:\d{2}(?::\d{2})?', name)]
+                require(len(elapsed) == 1, 'One terminal elapsed readout required')
+                frozen_elapsed = elapsed[0]
+                terminal_observed_at = time.monotonic()
                 for area in ('Game settings', 'Launcher', 'Runner / compatibility',
                              'Graphics components', 'System / display', 'Report-wide limits'):
                     require(area in names, 'Required setup area absent: ' + area)
@@ -445,6 +450,17 @@ def observe(args):
                     require(expected in names, 'Required visible evidence absent: ' + expected)
                 if args.case == 'default-x11-fallback':
                     require('Wayland could not be opened; using X11.' in names, 'Default X11 fallback not disclosed')
+                # Keep driving real evidence while checking that terminal time/stage stay frozen.
+                until = terminal_observed_at + 1.2
+                while time.monotonic() < until:
+                    rows = observer.snapshot(time.monotonic() + STATE_SECONDS)
+                    names = [name for _, name, _, _ in rows]
+                    require([name for name in names if name.startswith('Elapsed ')] == [frozen_elapsed],
+                            'Terminal elapsed time did not freeze')
+                    require(not any(name in ('Starting assessment…', 'Checking installation…', 'Checking game…',
+                                             'Collecting evidence…', 'Assessing results…') for name in names),
+                            'Terminal outcome was overwritten by progress')
+                    time.sleep(0.05)
                 counts = observer.counts
                 require(all(counts[name] > 0 for name in counts), 'Zero actual accessibility reads')
                 actual = args.backend
