@@ -1,0 +1,486 @@
+#!/usr/bin/env python3
+"""Actual native desktop tracer. Synthetic inputs; never observe the user's bus.
+
+Host Wayland is deliberately display-connected but session/accessibility-private.
+No host clipboard, URL activation, input injection or alternate worker executable.
+Xvfb is used only by the explicitly selected X11 compatibility lane.
+"""
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import selectors
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = Path(__file__).resolve()
+PYTHON = Path('/usr/bin/python3')  # Distro GI, not the build environment's venv.
+STATE_SECONDS = 15
+SCENARIO_SECONDS = 120
+MAX_OUTPUT = 1024 * 1024
+MAX_NODES = 10_000
+TITLE = 'Synthetic Observatory Ω'
+PRIVATE = ('SYNTHETIC_SECRET_DO_NOT_EXPORT', 'PRIVATE-INSTALL', '76561199999999999')
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def tool(name):
+    result = shutil.which(name)
+    require(result, f'Required development tool unavailable: {name}')
+    return str(Path(result).absolute())
+
+
+def bounded_run(argv, *, env=None, cwd=ROOT, timeout=SCENARIO_SECONDS):
+    """Bound output/time and kill only our unreaped process group, including buses."""
+    child = subprocess.Popen(argv, env=env, cwd=cwd, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, start_new_session=True,
+                             close_fds=True)
+    output = bytearray()
+    deadline = time.monotonic() + timeout
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(child.stdout, selectors.EVENT_READ)
+            os.set_blocking(child.stdout.fileno(), False)
+            while True:
+                require(time.monotonic() < deadline, 'Owned subprocess deadline exceeded')
+                for key, _ in selector.select(0.05):
+                    chunk = os.read(key.fd, 8192)
+                    if chunk:
+                        output.extend(chunk)
+                        require(len(output) <= MAX_OUTPUT, 'Owned subprocess output limit exceeded')
+                    else:
+                        selector.unregister(key.fileobj)
+                ended = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                if ended is not None:
+                    while True:
+                        try:
+                            chunk = os.read(child.stdout.fileno(), 8192)
+                        except BlockingIOError:
+                            break
+                        if not chunk:
+                            break
+                        output.extend(chunk)
+                        require(len(output) <= MAX_OUTPUT, 'Owned subprocess output limit exceeded')
+                    break
+    finally:
+        # The leader has not been reaped, so its process group cannot be reused.
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        child.wait(timeout=5)
+        child.stdout.close()
+    return child.returncode, output.decode('utf-8', errors='replace')
+
+
+def cargo_artifact(target, kind='bin'):
+    """Resolve exact target metadata/artifact, including custom CARGO_TARGET_DIR."""
+    cargo = tool('cargo')
+    metadata = subprocess.run([cargo, 'metadata', '--locked', '--no-deps', '--format-version', '1'],
+                              cwd=ROOT, capture_output=True, text=True, check=True, timeout=30)
+    packages = json.loads(metadata.stdout)['packages']
+    package = next(p for p in packages if Path(p['manifest_path']) == ROOT / 'Cargo.toml')
+    matches = [t for t in package['targets'] if t['name'] == target and kind in t['kind']]
+    require(len(matches) == 1, f'Missing required {kind} target: {target}')
+    args = ([cargo, 'build', '--bin', target] if kind == 'bin'
+            else [cargo, 'test', '--test', target, '--no-run'])
+    code, output = bounded_run(args + ['--locked', '--features', 'desktop', '--message-format=json'],
+                               timeout=600)
+    require(code == 0, 'Native target build failed; run the corresponding Cargo command for diagnostics')
+    executables = set()
+    for line in output.splitlines():
+        if not line.startswith('{'):
+            continue
+        record = json.loads(line)
+        if (record.get('reason') == 'compiler-artifact' and record.get('package_id') == package['id']
+                and record['target']['name'] == target and kind in record['target']['kind']
+                and record.get('executable')):
+            executables.add(record['executable'])
+    require(len(executables) == 1, 'Missing or ambiguous Cargo executable artifact')
+    return Path(executables.pop()).resolve()
+
+
+def resolve_binary(supplied, suite):
+    if supplied is not None:
+        # No metadata/build/substitution on the installed/supplied-binary path.
+        binary = Path(supplied).resolve(strict=True)
+        require(binary.is_file() and os.access(binary, os.X_OK), 'Supplied binary is not executable')
+        return binary
+    return cargo_artifact('gsadvisor-desktop' if suite == 'tracer' else 'desktop_gui',
+                          'bin' if suite == 'tracer' else 'test')
+
+
+def host_wayland_socket():
+    endpoint = Path(os.environ.get('WAYLAND_DISPLAY', 'wayland-0'))
+    if not endpoint.is_absolute():
+        runtime = Path(os.environ.get('XDG_RUNTIME_DIR', ''))
+        require(runtime.is_absolute(), 'Host Wayland needs an absolute original XDG_RUNTIME_DIR')
+        endpoint = runtime / endpoint
+    try:
+        info = endpoint.stat()
+        require(stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid(),
+                'Host Wayland needs a same-user UNIX socket')
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.settimeout(2)
+            connection.connect(str(endpoint))
+    except OSError:
+        raise AssertionError('Host Wayland socket unavailable; supply a reachable pathname, not only an FD') from None
+    return str(endpoint)
+
+
+def preflight(backend, display):
+    require(os.getuid() != 0 and os.geteuid() == os.getuid(), 'Run as an ordinary unprivileged host user')
+    require(display == 'host', 'Headless Wayland is not implemented here; requires the separate CI fixture')
+    for package, floor in [('gtk4', '4.14'), ('libadwaita-1', '1.5')]:
+        subprocess.run([tool('pkg-config'), '--atleast-version=' + floor, package], check=True, timeout=5)
+    tool('dbus-run-session')
+    for service in ('services/org.a11y.Bus.service',
+                    'accessibility-services/org.a11y.atspi.Registry.service'):
+        require((Path('/usr/share/dbus-1') / service).is_file(), 'AT-SPI bus/registry tooling unavailable')
+    result = subprocess.run([str(PYTHON), '-I', '-c',
+                             'import gi; gi.require_version("Atspi", "2.0"); from gi.repository import Atspi, Gio'],
+                            capture_output=True, timeout=5)
+    require(result.returncode == 0, 'Distro Python GI/Atspi unavailable (no objects were enumerated)')
+    if backend == 'x11':
+        for name in ('Xvfb', 'xvfb-run', 'xauth'):
+            tool(name)
+        return None
+    return host_wayland_socket()
+
+
+def fingerprint(root):
+    entries = {}
+    for path in [root, *sorted(root.rglob('*'))]:
+        info = path.lstat()
+        digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+        entries[str(path.relative_to(root))] = (info.st_mode, info.st_size, info.st_mtime_ns,
+                                               info.st_ctime_ns, digest)
+    return entries
+
+
+def fixture(sandbox):
+    steam = sandbox / 'data/Steam'
+    apps = steam / 'steamapps'
+    game = apps / 'common/PRIVATE-INSTALL'
+    game.mkdir(parents=True)
+    (apps / 'libraryfolders.vdf').write_text('"libraryfolders" {}')
+    (apps / 'appmanifest_900000001.acf').write_text(
+        f'"AppState" {{ "appid" "900000001" "name" "{TITLE}" '
+        '"installdir" "PRIVATE-INSTALL" "buildid" "100" }')
+    account = steam / 'userdata/76561199999999999/config'
+    account.mkdir(parents=True)
+    (account / 'localconfig.vdf').write_text(
+        '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { '
+        '"900000001" { "LaunchOptions" "TOKEN=SYNTHETIC_SECRET_DO_NOT_EXPORT %command%" } } } } } }')
+    (game / 'dxvk.conf').write_text('dxgi.maxFrameLatency = 2\nTOKEN=SYNTHETIC_SECRET_DO_NOT_EXPORT\n')
+    pe = (ROOT / 'tests/fixtures/pe/pe64.bin').read_bytes()
+    (game / 'synthetic.exe').write_bytes(pe)
+    key = 'steam-native-900000001-' + hashlib.sha256(b'900000001' + os.fsencode(game)).hexdigest()[:12]
+    return game, key, hashlib.sha256(pe).hexdigest()
+
+
+class ReadWatch:
+    """Observe only fixture file opens; selection must not start content collection."""
+    def __init__(self, game):
+        libc = ctypes.CDLL(None, use_errno=True)
+        self.fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        require(self.fd >= 0, 'Cannot observe fixture read boundary')
+        for path in game.iterdir():
+            require(libc.inotify_add_watch(self.fd, os.fsencode(path), 0x20) >= 0,
+                    'Cannot watch synthetic content')
+
+    def opened(self):
+        try:
+            return bool(os.read(self.fd, 65536))
+        except BlockingIOError:
+            return False
+
+    def close(self):
+        os.close(self.fd)
+
+
+def private_environment(sandbox, endpoint):
+    env = {'PATH': '', 'LANG': 'C.UTF-8', 'GSETTINGS_BACKEND': 'memory', 'GSK_RENDERER': 'cairo'}
+    for name, directory in [('HOME', 'home'), ('XDG_CONFIG_HOME', 'config'),
+                            ('XDG_DATA_HOME', 'data'), ('XDG_STATE_HOME', 'state'),
+                            ('XDG_CACHE_HOME', 'cache'), ('XDG_RUNTIME_DIR', 'runtime')]:
+        path = sandbox / directory
+        path.mkdir(mode=0o700)
+        env[name] = str(path)
+    if endpoint:
+        env['WAYLAND_DISPLAY'] = endpoint
+    return env
+
+
+def launch_case(binary, backend, case, endpoint, suite='tracer'):
+    with tempfile.TemporaryDirectory(prefix='gsa-desktop-', dir='/tmp/opencode') as directory:
+        sandbox = Path(directory)
+        env = private_environment(sandbox, endpoint)
+        args = [tool('dbus-run-session'), '--', str(PYTHON), str(SCRIPT),
+                '--internal', 'session', '--binary', str(binary), '--case', case,
+                '--backend', backend, '--suite', suite]
+        if backend == 'x11':
+            # This wrapper alone gets utility PATH; the app/observer PATH is empty.
+            env['PATH'] = '/usr/bin:/bin'
+            args = [tool('xvfb-run'), '-a', '-s', '-screen 0 1280x900x24 -nolisten tcp', *args]
+        code, output = bounded_run(args, env=env, cwd=sandbox)
+        require(code == 0, f'{case} failed: {safe_diagnostics(output)}')
+        records = [json.loads(line.removeprefix('GSA_TEST_RESULT=')) for line in output.splitlines()
+                   if line.startswith('GSA_TEST_RESULT=')]
+        require(len(records) == 1, f'{case}: missing non-vacuous result')
+        result = records[0]
+        require(result['exercised'] > 0 and result['failed'] == result['unavailable'] == 0,
+                f'{case}: required case did not pass')
+        require(result['actual'] == ('unavailable' if case == 'strict-wayland-unavailable' else backend),
+                f'{case}: actual GDK backend mismatch')
+        print(json.dumps(result, sort_keys=True), flush=True)
+
+
+def safe_diagnostics(output):
+    # Never echo subprocess GTK errors, private fixture paths, buses or sentinels.
+    return '; '.join(line for line in output.splitlines() if line.startswith('GSA_TEST_FAILURE=')) or 'no accepted evidence'
+
+
+def session(args):
+    """Only entered under our new dbus-run-session, before importing Atspi."""
+    import gi
+    gi.require_version('Gio', '2.0')
+    from gi.repository import Gio
+    require(bool(os.environ.get('DBUS_SESSION_BUS_ADDRESS')), 'Private session bus missing')
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    reply = bus.call_sync('org.a11y.Bus', '/org/a11y/bus', 'org.a11y.Bus', 'GetAddress',
+                          None, None, Gio.DBusCallFlags.NONE, 15000, None)
+    address = reply.unpack()[0]
+    require(bool(address), 'Private accessibility bus missing')
+    env = dict(os.environ)
+    env.update(PATH='', AT_SPI_BUS_ADDRESS=address, GTK_A11Y='atspi')
+    env.pop('GDK_BACKEND', None)
+    if args.case in ('strict-wayland', 'strict-wayland-unavailable'):
+        env['GDK_BACKEND'] = 'wayland'
+    elif args.case == 'explicit-x11':
+        env['GDK_BACKEND'] = 'x11'
+    if args.backend == 'x11':
+        env.pop('WAYLAND_DISPLAY', None)
+        env.pop('WAYLAND_SOCKET', None)
+    else:
+        env.pop('DISPLAY', None)
+        env.pop('XAUTHORITY', None)
+    argv = [str(PYTHON), str(SCRIPT), '--internal', 'observer', '--binary', args.binary,
+            '--backend', args.backend, '--case', args.case, '--suite', args.suite]
+    code, output = bounded_run(argv, env=env, cwd=Path.cwd(), timeout=110)
+    print(output, end='', flush=True)
+    return code
+
+
+class Observer:
+    def __init__(self, pid):
+        import gi
+        gi.require_version('Atspi', '2.0')
+        from gi.repository import Atspi
+        self.api = Atspi
+        Atspi.set_timeout(800, 15000)
+        self.pid = pid
+        self.counts = dict(nodes=0, names=0, descriptions=0, nonempty_names=0, nonempty_descriptions=0)
+
+    def snapshot(self, deadline):
+        desktop = self.api.get_desktop(0)
+        desktop.clear_cache()
+        roots = []
+        count = desktop.get_child_count()
+        require(count <= MAX_NODES, 'Private accessibility root bound exceeded')
+        for index in range(count):
+            root = desktop.get_child_at_index(index)
+            # Reject foreign application roots BEFORE any value reads or traversal.
+            require(root.get_process_id() == self.pid, 'Unexpected application on private accessibility bus')
+            roots.append(root)
+        seen, result = set(), []
+        while roots:
+            require(time.monotonic() < deadline, 'Accessibility observation deadline exceeded')
+            node = roots.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            require(len(seen) <= MAX_NODES, 'Accessibility node bound exceeded')
+            node.clear_cache()
+            require(node.get_process_id() == self.pid, 'Unowned accessible node')
+            name, description = node.get_name(), node.get_description()
+            require(isinstance(name, str) and isinstance(description, str), 'Missing accessible value reads')
+            require(not any(marker in name or marker in description for marker in PRIVATE),
+                    'Private sentinel found in accessible values')
+            self.counts['nodes'] += 1
+            self.counts['names'] += 1
+            self.counts['descriptions'] += 1
+            self.counts['nonempty_names'] += bool(name)
+            self.counts['nonempty_descriptions'] += bool(description)
+            result.append((node, name, description, node.get_role()))
+            children = node.get_child_count()
+            require(0 <= children <= MAX_NODES - len(seen), 'Accessibility child bound exceeded')
+            roots.extend(node.get_child_at_index(i) for i in range(children))
+        return result
+
+    def wait(self, predicate, label):
+        deadline = time.monotonic() + STATE_SECONDS
+        while time.monotonic() < deadline:
+            rows = self.snapshot(deadline)
+            if predicate(rows):
+                return rows
+            time.sleep(0.05)
+        raise AssertionError('Required native state absent: ' + label)
+
+    def activate(self, rows, name, roles):
+        matches = [(node, text) for node, text, _, role in rows if text == name and role in roles]
+        require(len(matches) == 1, 'Missing or ambiguous native action: ' + name)
+        action = matches[0][0].get_action_iface()
+        require(action is not None and action.get_n_actions() > 0, 'Native action interface unavailable')
+        require(action.do_action(0), 'Native action was rejected')
+
+
+def observe(args):
+    sandbox = Path.cwd()
+    if args.suite == 'widgets':
+        env = dict(os.environ, GTK_A11Y='test', GSA_TEST_EXPECT_BACKEND=args.backend)
+        code, output = bounded_run([args.binary], env=env, cwd=sandbox, timeout=100)
+        require(code == 0, 'Native widget harness failed')
+        require(f'GSA_DISPLAY_BACKEND={args.backend}' in output, 'Widget backend evidence missing')
+        # Consumer target supplies a non-vacuous case summary when introduced in 01-07.
+        records = [json.loads(line.removeprefix('GSA_TEST_RESULT=')) for line in output.splitlines()
+                   if line.startswith('GSA_TEST_RESULT=')]
+        require(len(records) == 1 and records[0]['exercised'] > 0, 'Widget case summary missing')
+        require(records[0]['failed'] == records[0]['unavailable'] == 0, 'Widget cases incomplete')
+        print(output, end='')
+        return 0
+    game, key, digest = fixture(sandbox)
+    protected = [sandbox / 'data', sandbox / 'config', sandbox / 'state']
+    before = [fingerprint(path) for path in protected]
+    watch = ReadWatch(game)
+    with tempfile.TemporaryFile() as log:
+        child = subprocess.Popen([args.binary], env=dict(os.environ), cwd=sandbox,
+                                 stdout=log, stderr=log, close_fds=True)
+        try:
+            if args.case == 'strict-wayland-unavailable':
+                require(child.wait(timeout=STATE_SECONDS) != 0, 'Strict Wayland unexpectedly opened X11')
+                actual = 'unavailable'
+                counts = {}
+            else:
+                observer = Observer(child.pid)
+                identity = f'{TITLE} · Steam · Native · {key}'
+                rows = observer.wait(lambda rs: any(name == identity for _, name, _, _ in rs), 'library row')
+                require(not any(name == 'Partial result' for _, name, _, _ in rows), 'Assessment before selection')
+                require(not watch.opened(), 'Discovery opened game content')
+                observer.activate(rows, identity, (observer.api.Role.LIST_ITEM,))
+                rows = observer.wait(lambda rs: any(name == 'Ready to assess' for _, name, _, _ in rs), 'prepared workspace')
+                require(any(name == 'Assess' and description == f'Assess {TITLE}, Steam, installation {key}'
+                            for _, name, description, _ in rows), 'Exact accessible Assess description absent')
+                # Check stable state AND content opens, not a timing-only success.
+                until = time.monotonic() + 0.3
+                while time.monotonic() < until:
+                    rows = observer.snapshot(time.monotonic() + STATE_SECONDS)
+                    require(not watch.opened(), 'Selection started game-content collection')
+                    require(not any(name == 'Partial result' for _, name, _, _ in rows), 'Selection started assessment')
+                    time.sleep(0.05)
+                observer.activate(rows, 'Assess', (observer.api.Role.PUSH_BUTTON,))
+                rows = observer.wait(lambda rs: any(name in ('Partial result', 'Assessment blocked', 'Assessment failed',
+                                                            'Assessment aborted') for _, name, _, _ in rs), 'terminal report')
+                names = [name for _, name, _, _ in rows]
+                require('Partial result' in names, 'Positive guarded assessment unavailable (blocked/aborted/failed)')
+                require('Guard: Monitoring completed' in names, 'Independent completed guard status absent')
+                require(watch.opened(), 'Explicit Assess did not read synthetic content')
+                binary_title = 'Static binary · file 1'
+                observer.activate(rows, binary_title, (observer.api.Role.LIST_ITEM,))
+                rows = observer.wait(lambda rs: any(name == f'SHA-256: {digest}' for _, name, _, _ in rs), 'accepted PE detail')
+                names = [name for _, name, _, _ in rows]
+                for expected in ('Format: PE32+', 'Evidence: Included · Origin: Binary inspection',
+                                 'Actual runtime use: Unknown', f'Display backend: {"Wayland" if args.backend == "wayland" else "X11"}'):
+                    require(expected in names, 'Required visible evidence absent: ' + expected)
+                if args.case == 'default-x11-fallback':
+                    require('Wayland could not be opened; using X11.' in names, 'Default X11 fallback not disclosed')
+                counts = observer.counts
+                require(all(counts[name] > 0 for name in counts), 'Zero actual accessibility reads')
+                actual = args.backend
+            log.seek(0, os.SEEK_END)
+            require(log.tell() <= MAX_OUTPUT, 'Application diagnostic output limit exceeded')
+            log.seek(0)
+            output = log.read(MAX_OUTPUT + 1).decode('utf-8', errors='replace')
+            require(not any(marker in output for marker in (*PRIVATE, str(sandbox))), 'Private value in application diagnostics')
+            diagnostics = [line for line in output.splitlines() if line.startswith('GSA_DISPLAY_BACKEND=')]
+            if actual == 'unavailable':
+                require(not diagnostics and 'GSA_DISPLAY_UNAVAILABLE' in output, 'Missing strict-backend rejection evidence')
+            else:
+                require(diagnostics == [f'GSA_DISPLAY_BACKEND={actual}'], 'Missing/mismatched/duplicate actual backend evidence')
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=5)
+            watch.close()
+    require([fingerprint(path) for path in protected] == before, 'Synthetic bytes/modes/mtime/ctime/tree changed')
+    print('GSA_TEST_RESULT=' + json.dumps(dict(case=args.case, requested=args.backend, actual=actual,
+          scope='host-wayland' if args.backend == 'wayland' else 'xvfb-x11',
+          binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest(),
+          exercised=1, failed=0, unavailable=0, accepted_pe=actual != 'unavailable',
+          unchanged_fixture=True, **counts)), flush=True)
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--suite', choices=('tracer', 'widgets'), required=True)
+    parser.add_argument('--backend', choices=('wayland', 'x11'), default='wayland')
+    parser.add_argument('--wayland-display', choices=('host', 'headless'), default='host')
+    parser.add_argument('--binary')
+    parser.add_argument('--internal', choices=('session', 'observer'), help=argparse.SUPPRESS)
+    parser.add_argument('--case', help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.internal:
+        try:
+            return session(args) if args.internal == 'session' else observe(args)
+        except Exception as error:
+            # Fixed assertions are safe; GI/OS exceptions may contain bus/path data.
+            message = str(error) if isinstance(error, AssertionError) else type(error).__name__
+            print('GSA_TEST_FAILURE=' + message, flush=True)
+            return 1
+    require(args.backend != 'x11' or args.wayland_display == 'host', 'X11 does not accept a Wayland display mode')
+    endpoint = preflight(args.backend, args.wayland_display)
+    binary = None
+
+    class NativeTracer(unittest.TestCase):
+        def run_case(self, case):
+            nonlocal binary
+            if binary is None:
+                binary = resolve_binary(args.binary, args.suite)
+            launch_case(binary, args.backend, case, endpoint, args.suite)
+
+    cases = (['default-wayland', 'strict-wayland'] if args.backend == 'wayland'
+             else ['explicit-x11', 'default-x11-fallback', 'strict-wayland-unavailable'])
+    if args.suite == 'widgets':
+        cases = ['strict-wayland' if args.backend == 'wayland' else 'explicit-x11']
+    for case in cases:
+        setattr(NativeTracer, 'test_' + case.replace('-', '_'), lambda self, name=case: self.run_case(name))
+    result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(NativeTracer))
+    print(json.dumps(dict(suite=args.suite, requested=args.backend,
+                         scope='host-wayland' if args.backend == 'wayland' else 'xvfb-x11',
+                         exercised=result.testsRun, failed=len(result.failures) + len(result.errors),
+                         unavailable=len(result.skipped))), flush=True)
+    return 0 if result.testsRun == len(cases) and result.wasSuccessful() and not result.skipped else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
