@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 0
+open_count: 2
 waived_count: 0
-fixed_count: 16
-total_count: 16
-last_updated: 2026-11-03T18:17:27.708Z
+fixed_count: 19
+total_count: 21
+last_updated: 2026-11-03T18:51:10.352Z
 ---
 
 # Broken Windows Ledger
@@ -31,6 +31,11 @@ last_updated: 2026-11-03T18:17:27.708Z
 | 14 | 01 | deviation | scripts/check_desktop.py |  | 01-03 strengthened both native tracer lanes with frozen-terminal elapsed assertions and recorded contributor-required implementation decisions. | fixed |  | 2026-11-03T18:17:09.655Z | 2026-11-03T18:17:27.604Z |
 | 15 | 01 | deviation | src/collection/tests.rs |  | 01-03 corrected the new denied-permit test closure with an explicit unit result type; strict lint and collection tests pass. | fixed |  | 2026-11-03T18:17:09.704Z | 2026-11-03T18:17:27.657Z |
 | 16 | 01 | deviation | src/inspection/mod.rs |  | 01-03 escaped argv[0] as Rustdoc code after the strict documentation gate caught an unintended link; full validation passes. | fixed |  | 2026-11-03T18:17:09.751Z | 2026-11-03T18:17:27.708Z |
+| 17 | 01 | deviation | tests/test_workspace_contract.py |  | 01-04 added a unittest reporter adapter preserving actual Rust assertions for the RED classifier; both classified RED records and final adapter runs pass. | fixed |  | 2026-11-03T18:50:06.403Z | 2026-11-03T18:50:59.626Z |
+| 18 | 01 | deviation | scripts/check_desktop.py |  | 01-04 strengthened native tracer navigation/refresh/retained-evidence checks and recorded contributor-required decisions outside the narrow task file lists; final X11 passes, host replay tracked separately. | fixed |  | 2026-11-03T18:50:06.453Z | 2026-11-03T18:51:10.303Z |
+| 19 | 01 | deviation | scripts/check_desktop.py |  | 01-04 removed a newly added invalid global-focus assertion after owned-process evidence showed an inactive host toplevel; original required tracer checks remain, no host activation or keyboard-focus pass claimed. | fixed |  | 2026-11-03T18:50:06.502Z | 2026-11-03T18:51:10.352Z |
+| 20 | 01 | unrun-verify | scripts/check_desktop.py |  | Final 01-04 host-Wayland default/strict tracer after service/refresh changes is deferred for a coordinated testing window under the user nonintrusion constraint; earlier task-1 Wayland and final X11 are not final Wayland evidence. | open |  | 2026-11-03T18:50:06.549Z |  |
+| 21 | 01 | deviation | src/collection/tests.rs | 1883 | 01-04 default shared gate failed in unchanged public_observer_entry_boundaries_use_only_isolated_fixture_environment (135/136 library tests passed); focused case passes but cause is unestablished and default gate remains unpassed. | open |  | 2026-11-03T18:50:06.597Z |  |
 
 ````json
 [
@@ -240,6 +245,71 @@ last_updated: 2026-11-03T18:17:27.708Z
     "reason": "",
     "recorded_at": "2026-11-03T18:17:09.751Z",
     "resolved_at": "2026-11-03T18:17:27.708Z",
+    "milestone": null
+  },
+  {
+    "id": 17,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "tests/test_workspace_contract.py",
+    "line": null,
+    "description": "01-04 added a unittest reporter adapter preserving actual Rust assertions for the RED classifier; both classified RED records and final adapter runs pass.",
+    "status": "fixed",
+    "reason": "",
+    "recorded_at": "2026-11-03T18:50:06.403Z",
+    "resolved_at": "2026-11-03T18:50:59.626Z",
+    "milestone": null
+  },
+  {
+    "id": 18,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "scripts/check_desktop.py",
+    "line": null,
+    "description": "01-04 strengthened native tracer navigation/refresh/retained-evidence checks and recorded contributor-required decisions outside the narrow task file lists; final X11 passes, host replay tracked separately.",
+    "status": "fixed",
+    "reason": "",
+    "recorded_at": "2026-11-03T18:50:06.453Z",
+    "resolved_at": "2026-11-03T18:51:10.303Z",
+    "milestone": null
+  },
+  {
+    "id": 19,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "scripts/check_desktop.py",
+    "line": null,
+    "description": "01-04 removed a newly added invalid global-focus assertion after owned-process evidence showed an inactive host toplevel; original required tracer checks remain, no host activation or keyboard-focus pass claimed.",
+    "status": "fixed",
+    "reason": "",
+    "recorded_at": "2026-11-03T18:50:06.502Z",
+    "resolved_at": "2026-11-03T18:51:10.352Z",
+    "milestone": null
+  },
+  {
+    "id": 20,
+    "kind": "unrun-verify",
+    "phase": "01",
+    "file": "scripts/check_desktop.py",
+    "line": null,
+    "description": "Final 01-04 host-Wayland default/strict tracer after service/refresh changes is deferred for a coordinated testing window under the user nonintrusion constraint; earlier task-1 Wayland and final X11 are not final Wayland evidence.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-11-03T18:50:06.549Z",
+    "resolved_at": null,
+    "milestone": null
+  },
+  {
+    "id": 21,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "src/collection/tests.rs",
+    "line": 1883,
+    "description": "01-04 default shared gate failed in unchanged public_observer_entry_boundaries_use_only_isolated_fixture_environment (135/136 library tests passed); focused case passes but cause is unestablished and default gate remains unpassed.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-11-03T18:50:06.597Z",
+    "resolved_at": null,
     "milestone": null
   }
 ]
