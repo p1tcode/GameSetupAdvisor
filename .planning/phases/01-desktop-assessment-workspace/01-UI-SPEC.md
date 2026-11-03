@@ -16,7 +16,7 @@ Native Linux visual and interaction contract for UI-01, UI-02, UI-03, CORE-01, S
 
 ## Authority and Scope
 
-- Preserve all 16 decisions in `01-CONTEXT.md`. The toolkit recommendation comes from `01-RESEARCH.md`, not an earlier user toolkit selection. Visual details below are decisions made within the expressly delegated discretion in auto mode; no new appearance questions are required.
+- Preserve D-01–D-16 and the 2026-11-03 backend clarification D-17 in `01-CONTEXT.md`. The toolkit recommendation comes from `01-RESEARCH.md`, not an earlier user toolkit selection. Visual details below are decisions made within the expressly delegated discretion in auto mode; no new appearance questions are required. The operational backend amendment below does not revise the 72 explicit UI truths or four backstops.
 - Use structured Rust results, never parsed CLI text or a frontend evaluator. Keep both CLI entry points and their existing text/JSON semantics intact.
 - **Conditional adoption prerequisite:** GTK dependencies must not enter the project until the research checkpoint concerning `target-lexicon` **0.13.5**, licensed `Apache-2.0 WITH LLVM-exception`, is resolved by the authorized human reviewer. Preserve `cargo-deny`; do not relabel the license or broaden the allowlist. The native dynamic-library licensing boundary also requires the research checkpoint. Writing this contract does not approve either. If adoption is rejected, revise toolkit-specific details before implementation, retaining the interaction contract.
 - No knowledge inventory, new evaluator, priority engine, report filtering suite, draft-preview switch, batch assessment, automatic settings changes, persistent desktop report history, telemetry or automatic source fetching in this phase. Current-session report continuity is included. Appearance changes affect this application only.
@@ -39,6 +39,7 @@ Native Linux visual and interaction contract for UI-01, UI-02, UI-03, CORE-01, S
 | D-14 | One unified installation list, not launcher tabs or sections |
 | D-15 | Separate entries and full identity for independently discovered installations |
 | D-16 | Selection prepares a workspace; only explicit Assess starts assessment |
+| D-17 | Native Wayland preferred; actual-backend proof and explicit Wayland acceptance; Xvfb only for separately labeled X11 validation |
 
 ## Design System
 
@@ -383,6 +384,22 @@ These are display labels for existing issues, not new coverage states. Preserve 
 
 ## Privacy and Safety Presentation
 
+### Operational backend/testing amendment — 2026-11-03
+
+This narrow amendment implements D-17; the original appearance approval remains intact. The dated RESEARCH addendum B1–B6 and synchronized VALIDATION supersede earlier X11-only operational commands. The completed dependency approval in `docs/desktop-dependencies.md` remains a separate historical authorization, not native acceptance.
+
+- Normal launch uses safe pre-display `gtk::gdk::set_allowed_backends("wayland,x11")`, only **after** early inspection-worker dispatch. Respect supported explicit `GDK_BACKEND` ordering; strict Wayland failure must not silently fall back. No unsafe/environment mutation or forced X11 launcher. A genuinely unavailable Wayland connection may default to X11 with a truthful diagnostic. Xvfb/xauth are never product install/startup requirements.
+- Show a noninteractive safe `Display backend: Wayland` / `Display backend: X11` diagnostic, retained in Appearance without adding a fourth appearance choice. It comes from the actual opened GDK display type, also emitted as a bounded fixed-vocabulary startup diagnostic. Do not infer it from session variables, expose socket/bus/private paths, or treat it as game display/GPU evidence. Xwayland counts as X11.
+- The first production tracer and primary widgets/lifecycle/exposed-accessibility/installed-worker checks must run on actual host Wayland, with distinct X11 runs. Test scripts default to `--backend wayland --wayland-display host`; explicit X11 uses Xvfb. Headless CI explicitly selects provisioned headless Wayland as well as X11. Wrong/missing backend evidence, zero cases or missing required positives fail; headless Wayland never replaces installed host-Wayland menu/keyboard/appearance acceptance.
+- **CI fixture correction, 2026-11-03:** Corrected RESEARCH B5 replaces plain no-input Weston-headless with official Noble Sway/wlroots headless/Pixman, a retained wtype virtual keyboard and independent wl-clipboard peers. Each owned private config/runtime/socket/IPC/bus session must pass real seat/input/focus, normal autohiding Appearance open/choice/dismissal and external clipboard transfer checks before its native suites. Preserve floating-window resize and 200% text coverage. Do not alter autohide, remove Appearance observations, use GTK_A11Y=test to satisfy external observations, substitute X11 or put Xvfb below Wayland. This CI fixture changes no product framework or local prerequisites; the host tracer remains independent.
+- Synthetic host-Wayland tests may explicitly connect to the existing compositor's absolute socket while using private HOME/XDG/runtime and a fresh private D-Bus/AT-SPI session. Changing XDG_RUNTIME_DIR alone does not require a new local compositor. Clear inherited bus addresses/socket FDs; observe only the launched fixture PID with finite traversal/timeouts, actual nonempty name/description expectations and both deliberate leak controls. Never inspect real user apps or use the user's accessibility bus. GTK_A11Y=test role/presence checks remain insufficient for exposed values.
+- Clipboard round-trips need a genuinely isolated display: keep host-connected widgets/accessibility suites free of clipboard read/write and external URL activation. The separate mandatory clipboard-privacy profile runs on Xvfb locally and on both private headless Wayland and Xvfb in CI. Retain actual copied-text assertions, positive values and sentinel checks, with separate scope/counts; no missing case is silently counted as passed. Human screen-reader/menu and all four held-out backstops still require witnessed evidence.
+- Wayland copy proof requires independent `wl-paste` reads of actual native Ctrl+C selections and GTK async reads from a foreground `wl-copy` owner, with fresh nonempty Unicode values, exact byte equality, nonlocal ownership and data-control transfer evidence per B5. A same-process clipboard cache cannot pass. The owned-display-only capability sample in 01-09-01 does not replace 01-09-02's complete sentinel/selected-text matrix; neither profile may access the host clipboard. Setup is source-verified; integration remains unrun until the actual CI gate executes and passes.
+
+The unprivileged read-only collector, private fixtures, unchanged files, worker env_clear/limits and lifecycle cleanup remain binding on every backend. No new local package installation or desktop-session change is authorized by this amendment. No implementation or native acceptance test has passed by writing it.
+
+### Unchanged presentation boundaries
+
 - Build widgets from a typed, allowlisted display projection; keep raw `Game` handles and private paths outside the widget tree. Redaction applies to text, tooltips, accessible names/descriptions, navigation titles, errors and diagnostic logs, not just visible report labels.
 - Use sanitized game titles, existing public installation keys, known launcher/type names and public version labels. Unknown raw labels/values remain unknown. Do not expose account identifiers, raw launch commands, private paths or raw file contents through copy operations or detail expanders.
 - Guard reasons and collection diagnostics explain a boundary; they never expose a button to bypass it. A progress spinner does not authorize parallel collection. Exactly one application collection/discovery operation may be active.
@@ -531,6 +548,7 @@ These are requirements for the executor/auditor, **not checks completed during U
 | Source | Applied decisions / evidence |
 |---|---|
 | `01-CONTEXT.md`, decisions D-01–D-16 | All 16 locked workflow, layout, appearance, continuity and installation choices |
+| `01-CONTEXT.md`, D-17 (2026-11-03); RESEARCH backend addendum B1–B6 | Wayland-preferred runtime and backend-proven testing; Xvfb is X11-test-only; operational amendment, not a new appearance questionnaire |
 | `01-RESEARCH.md`, Standard Stack and Architecture Patterns | Conditional GTK/libadwaita stack; direct library/worker integration; actual progress; session-only continuity/theme override; native installation and API floor |
 | `.planning/REQUIREMENTS.md`, UI-01–03, CORE-01, SAFE-01–02; `.planning/ROADMAP.md` Phase 1 | Required states/navigation, shared semantics, privacy, read-only boundaries and later-phase exclusions |
 | `Cargo.toml`, `Cargo.lock`; cached package manifests/exports | No in-project UI system; candidate version/inventory facts recorded above |

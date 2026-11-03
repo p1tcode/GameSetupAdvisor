@@ -1,7 +1,7 @@
 # Phase 1: Desktop Assessment Workspace - Context
 
 **Gathered:** 2026-11-02
-**Status:** Ready for planning
+**Status:** Execution in progress; display-backend clarification added 2026-11-03
 
 <domain>
 ## Phase Boundary
@@ -38,6 +38,10 @@ This phase owns UI-01, UI-02, UI-03, CORE-01, SAFE-01 and SAFE-02 in `.planning/
 - **D-14:** Present one unified list of discovered games, with clear launcher and installation identity labels, rather than separate launcher sections or tabs.
 - **D-15:** Keep multiple discovered installations independently selectable as separate labeled entries. Do not implicitly collapse installations by game title.
 - **D-16:** Selecting a game prepares its workspace; assessment starts through an explicit Assess button. Changing the selection alone does not start collection.
+
+### Display backend — execution clarification, 2026-11-03
+- **D-17:** Native Wayland is the preferred way of driving the application. Keeping Xvfb is acceptable for validating X11 support only. Wayland behavior must be exercised explicitly; an Xvfb/X11 pass does not establish native Wayland acceptance. Xvfb is test infrastructure, not a requirement for using the desktop application.
+- **User's clarification:** “it is fine to have if it is only for validating x11 support, but wayland is the prefered way of driving the application.”
 
 ### Agent's Discretion and Open Technical Choices
 

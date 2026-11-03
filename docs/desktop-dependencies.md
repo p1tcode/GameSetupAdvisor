@@ -315,6 +315,73 @@ their text/JSON behavior remain intact. This disposition completes only the
 **UI-01, UI-02, UI-03, CORE-01, SAFE-01 and SAFE-02 remain incomplete** until their
 full implementation and verification exist.
 
+## Backend/test provisioning clarification — 2026-11-03
+
+This is an execution-time clarification after the completed `01-01` approval,
+not a rewrite of that approval or of the 2026-11-02 prerequisite observations.
+The project user separately authorized `xorg-server-xvfb`; the orchestrator
+records successful installation of **21.1.25-2.1**. The user then clarified:
+“it is fine to have if it is only for validating x11 support, but wayland is the
+prefered way of driving the application.” This is D-17 in the phase context.
+
+- **Keep the installed Xvfb package.** Xvfb/`xvfb-run`/`xauth` are only X11
+  validation prerequisites. They must not be required or started merely to
+  install, launch, run or test the Wayland path. No package removal is proposed.
+- The product prefers native Wayland, honors supported explicit `GDK_BACKEND`
+  selection and discloses genuine X11 fallback. Tests must verify the opened
+  GDK display type; requested variables or a Wayland desktop running Xwayland
+  do not establish a native Wayland pass.
+- The earlier “isolated D-Bus/display environment” test wording is refined,
+  not weakened: synthetic tests may explicitly connect to the existing host
+  Wayland compositor socket with a **fresh private D-Bus/AT-SPI session** and
+  private HOME/XDG/runtime. Resolve the absolute socket before replacing
+  XDG_RUNTIME_DIR; do not copy the host runtime directory or inherit a live
+  WAYLAND_SOCKET FD. Never observe the user's accessibility bus or other apps.
+  A new local compositor is not required just because the runtime directory
+  changes. Clipboard round-trips remain confined to genuinely owned isolated
+  displays, not the host compositor; all actual-value/privacy controls remain.
+- Additional **CI-only** display provisioning is explicitly planned for
+  Ubuntu 24.04: official [`sway` 1.9-1build2](https://packages.ubuntu.com/noble/sway),
+  [`wtype` 0.4-3](https://packages.ubuntu.com/noble/wtype) and
+  [`wl-clipboard` 2.2.1-1build1](https://packages.ubuntu.com/noble/wl-clipboard),
+  with normal distro dependencies including
+  [`libwlroots12t64` 0.17.1-2.1build1](https://packages.ubuntu.com/noble/libwlroots12t64).
+  Corrected research B5 replaces the insufficient plain no-input Weston-headless
+  recipe with private headless/Pixman Sway, a retained virtual keyboard, owned
+  focus/input and independent clipboard peers. Xvfb remains a separate X11 run,
+  never underneath Wayland. This adds no application crate/runtime requirement
+  and authorizes **no local administrator installation**. The host-Wayland
+  tracer neither requires nor launches these CI tools.
+- CI uses private config/runtime/socket/IPC/session/accessibility resources,
+  disables Xwayland and host config/autostart, and bounds startup/cleanup. Before
+  each headless session's tests, require observed keyboard-seat capability,
+  delivered input to the owned client, the unchanged autohiding Appearance
+  popover, and byte-exact external-to-GTK and GTK-copy-to-external selection
+  transfers. A display-type or same-process clipboard pass is insufficient.
+  The full clipboard-privacy matrix remains separately required. No host
+  clipboard access, private-application inspection or coverage reduction.
+- CI executable licensing stays separate: Sway 1.9 and wtype 0.4 publish MIT
+  licenses; wl-clipboard 2.2.1 publishes GPLv3 COPYING. Use distro executables
+  with their notices, not copied/linked/bundled implementation. This does not
+  extend the approved Cargo exception, application license or native-linkage
+  authorization. Record actual CI package versions/origins; tagged upstream
+  sources and official package pages establish support, not runtime success.
+- Existing GTK/libadwaita versions, scoped target-lexicon allowance, native
+  dynamic-library obligations and development-only GI/AT-SPI approval are
+  unchanged. No approval is extended to bundling, unsafe code, weakened worker
+  limits, a guard bypass or private-data inspection. Missing local/CI tools are
+  explicit unmet lane prerequisites, not permission to install or skip them.
+- Host-native **actual Wayland** tracer and installed acceptance remain required
+  even if headless CI succeeds. X11 compatibility, synthetic accessible-value
+  privacy, copied-text privacy, screen-reader usability and actual installed
+  menu acceptance remain separately labeled evidence. No new tests or native
+  acceptance were performed in this planning clarification.
+
+See `.planning/phases/01-desktop-assessment-workspace/01-RESEARCH.md`, backend
+addendum B1–B6, and `01-VALIDATION.md` for the superseding operational contract.
+Historical statements below and above describe the review at the time recorded;
+the completed approval record itself is unchanged.
+
 ## Source register
 
 External records below were checked on 2026-11-02. Pinned source revisions and

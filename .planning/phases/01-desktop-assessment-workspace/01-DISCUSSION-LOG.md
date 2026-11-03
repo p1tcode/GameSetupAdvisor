@@ -279,3 +279,11 @@ No specific UI toolkit, IPC mechanism or package format was selected. The user a
 ## Deferred Ideas
 
 None. No new out-of-phase feature was requested during this discussion.
+
+## Execution Clarification — 2026-11-03
+
+After the explicitly authorized Xvfb installation, the user paused execution to question its necessity and alignment with Wayland. The assistant explained that Xvfb provides a virtual X11 display for tests, while GTK supports native Wayland; no desktop application implementation had started.
+
+**User's clarification:** “it is fine to have if it is only for validating x11 support, but wayland is the prefered way of driving the application.”
+
+**Captured decision:** D-17 in `01-CONTEXT.md`: prefer native Wayland for the application and its primary verification path; retain Xvfb for separately identified X11 validation. X11 results cannot establish Wayland acceptance, and Xvfb is not an application runtime requirement. The existing dependency approvals remain valid.
