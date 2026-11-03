@@ -4,11 +4,11 @@ current_phase: 01
 current_phase_name: Desktop Assessment Workspace
 current_plan: 2
 status: executing
-stopped_at: 01-02 awaiting Xvfb provisioning; installation authorized, pkexec attempt timed out with no package/process/lock remaining
-last_updated: "2026-11-03T00:43:34.841Z"
+stopped_at: Xvfb provisioning complete; resume 01-02-01 with fresh native precondition check
+last_updated: "2026-11-03T15:52:22.609Z"
 last_activity: 2026-11-03
 last_activity_desc: Completed 01-01 dependency approval; 01-02 ready for separate dispatch
-state_head: 96c3ba8a9a84294db5a0ff4fb8f02ab028772a40
+state_head: 5f3d5c38dee9b7cdac21bc5ce6083beef8c7df7e
 progress:
   total_phases: 5
   completed_phases: 0
@@ -77,6 +77,7 @@ Decisions and pending design choices are logged in PROJECT.md.
 - [Phase 01]: The project user explicitly approved only target-lexicon =0.13.5 / Apache-2.0 WITH LLVM-exception in the proposed gtk4 =0.11.5 / libadwaita =0.9.2 graph; the global allowlist and both dependency audits remain intact.
 - [Phase 01]: The project user explicitly approved distro-managed dynamic GTK >=4.14 / libadwaita >=1.5, binding features v4_12/v1_5, applicable LGPL/MIT obligations and development-only GI/AT-SPI tooling; no bundling, static linking or native-product acceptance is authorized.
 - [Phase 01]: Project user explicitly authorized installation of system development package xorg-server-xvfb. The pkexec pacman attempt timed out after 120 seconds; read-only reconciliation confirmed the package is absent, no matching installer remains, and no pacman lock exists. Local administrator authentication/provisioning is still required.
+- [Phase 01]: After explicit user authorization and local administrator authentication, pacman installed only xorg-server-xvfb 21.1.25-2.1 from cachyos-extra-znver4. /usr/bin/Xvfb and /usr/bin/xvfb-run are now present. Resume 01-02 as the ordinary unprivileged user, rechecking the complete native precondition before task writes.
 
 ### Pending Todos
 
@@ -89,7 +90,6 @@ None captured as standalone todos. Next workflow: the orchestrator separately di
 - Phase 2 must confirm provider/release coverage, all-installed inventory guard and retrieval/offline/cache/pack design; proposed 24-hour caching is not approved.
 - Useful multi-category decisions still require actual per-rule source/applicability review; tests, architecture approval and experience marks cannot substitute.
 - Consult codebase concerns for provenance/storage boundaries, slow guarded I/O and canonical snapshot compatibility. Real launcher early-start coverage remains unverified.
-- 01-02-01 precondition unmet: Xvfb and xvfb-run are absent. Separate administrator authorization/provisioning of xorg-server-xvfb is required before native execution; existing dependency approval remains valid. No 01-02 task changes or commits exist.
 
 ## Deferred Items
 
@@ -101,6 +101,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-03T00:43:34.828Z
-Stopped at: 01-02 awaiting Xvfb provisioning; installation authorized, pkexec attempt timed out with no package/process/lock remaining
+Last session: 2026-11-03T15:52:22.596Z
+Stopped at: Xvfb provisioning complete; resume 01-02-01 with fresh native precondition check
 Resume file: .planning/phases/01-desktop-assessment-workspace/01-02-PLAN.md
