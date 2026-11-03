@@ -15,6 +15,8 @@ pub use nvapi::{
 };
 pub mod policy;
 mod presentation;
+mod progress;
+pub use progress::{AnalysisObserver, AnalysisStage};
 mod runner;
 mod selection;
 mod space_marine_2;
@@ -36,6 +38,31 @@ use discovery::Paths;
 use io::{Host, ReadOnly};
 pub use presentation::{discovery_text, text};
 use std::path::PathBuf;
+
+pub fn discover_with_observer(
+    _observer: &mut AnalysisObserver<'_>,
+) -> Result<(Vec<Game>, DiscoveryReport), &'static str> {
+    discover()
+}
+
+pub fn analyze_with_observer(
+    game: &Game,
+    _observer: &mut AnalysisObserver<'_>,
+) -> Result<AutomaticReport, &'static str> {
+    analyze(game)
+}
+
+#[cfg(test)]
+fn analyze_guarded_observed(
+    game: &Game,
+    paths: &Paths,
+    root: &std::path::Path,
+    guard: &Guard,
+    _host: &impl Host,
+    _observer: &mut AnalysisObserver<'_>,
+) -> Result<AutomaticReport, &'static str> {
+    analyze_guarded(game, paths, root, guard)
+}
 
 pub fn discover() -> Result<(Vec<Game>, DiscoveryReport), &'static str> {
     let paths = Paths::environment()?;

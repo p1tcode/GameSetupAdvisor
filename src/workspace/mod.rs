@@ -2,18 +2,73 @@
 //! Private game handles never leave the worker; captured reports are not widget text.
 use crate::{
     collection::{
-        self, Area, AutomaticReport, CollectionIssue, Game, GameSummary, InstallationKind,
-        Instance, Launcher,
+        self, AnalysisStage, Area, AutomaticReport, CollectionIssue, Game, GameSummary,
+        InstallationKind, Instance, Launcher,
     },
     guard::{GuardReason, GuardState},
     inspection::PeFormat,
     model::{AnalysisStatus, Origin, ReviewStatus, SettingId, SettingValue},
     reports::code,
 };
-use std::{panic::AssertUnwindSafe, sync::mpsc, thread};
+use std::{
+    panic::AssertUnwindSafe,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttemptToken(pub u64);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobProgress {
+    pub token: AttemptToken,
+    pub key: Option<String>,
+    pub stage: AnalysisStage,
+}
+
+#[derive(Clone, Default)]
+struct ProgressSlot(Arc<Mutex<Option<JobProgress>>>);
+impl ProgressSlot {
+    fn publish(&self, _progress: JobProgress) {}
+    fn take(&self) -> Option<JobProgress> {
+        None
+    }
+}
+
+/// Session-only progress/clock state. No report fields or inferred stages.
+pub struct AttemptProgress {
+    token: AttemptToken,
+    key: Option<String>,
+    stage: Option<AnalysisStage>,
+    started: Instant,
+    finished: Option<Duration>,
+    last_tick: Instant,
+}
+impl AttemptProgress {
+    pub fn new(token: AttemptToken, key: Option<String>, started: Instant) -> Self {
+        Self {
+            token,
+            key,
+            stage: None,
+            started,
+            finished: None,
+            last_tick: started,
+        }
+    }
+    pub fn apply(&mut self, _event: JobProgress) -> bool {
+        false
+    }
+    pub fn stage_label(&self) -> &'static str {
+        "Starting assessment…"
+    }
+    pub fn tick(&mut self, _now: Instant) -> Option<String> {
+        None
+    }
+    pub fn finish(&mut self, _now: Instant) -> String {
+        "Elapsed 00:00".into()
+    }
+}
 
 pub enum JobRequest {
     Discover { token: AttemptToken },
@@ -931,5 +986,96 @@ mod tests {
             "Unknown — unsupported value"
         );
         assert_eq!(setting_value(Some(&SettingValue::Boolean(false))), "false");
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    fn event(stage: AnalysisStage) -> JobProgress {
+        JobProgress {
+            token: AttemptToken(7),
+            key: Some("steam-native-900000001-0123456789ab".into()),
+            stage,
+        }
+    }
+
+    #[test]
+    fn progress_is_coalesced_nonblocking_and_terminal_is_independent() {
+        let slot = ProgressSlot::default();
+        for _ in 0..1000 {
+            slot.publish(event(AnalysisStage::CollectingEvidence));
+        }
+        slot.publish(event(AnalysisStage::AssessingResults));
+        assert_eq!(slot.take(), Some(event(AnalysisStage::AssessingResults)));
+        assert!(slot.take().is_none());
+
+        let held = slot.0.lock().unwrap();
+        assert!(slot.take().is_none(), "UI drain must also be nonblocking");
+        let publisher = slot.clone();
+        let (terminal, receiver) = mpsc::sync_channel(1);
+        let worker = thread::spawn(move || {
+            publisher.publish(event(AnalysisStage::CollectingEvidence));
+            terminal
+                .send(JobEvent::Finished {
+                    token: AttemptToken(7),
+                    key: event(AnalysisStage::CheckingGame).key.unwrap(),
+                    result: Err(ServiceError::Failed),
+                })
+                .ok()
+                .unwrap();
+        });
+        assert!(matches!(
+            receiver.recv_timeout(Duration::from_secs(1)),
+            Ok(JobEvent::Finished {
+                token: AttemptToken(7),
+                ..
+            })
+        ));
+        drop(held);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn elapsed_and_stage_are_event_driven_and_freeze_on_terminal_delivery() {
+        let now = Instant::now();
+        let mut progress =
+            AttemptProgress::new(AttemptToken(7), event(AnalysisStage::CheckingGame).key, now);
+        assert_eq!(progress.stage_label(), "Starting assessment…");
+        assert!(progress.tick(now + Duration::from_millis(999)).is_none());
+        assert_eq!(
+            progress.tick(now + Duration::from_secs(1)),
+            Some("Elapsed 00:01".into())
+        );
+        assert!(progress.tick(now + Duration::from_millis(1999)).is_none());
+        assert_eq!(
+            progress.stage_label(),
+            "Starting assessment…",
+            "a clock cannot invent a stage"
+        );
+        let mut stale = event(AnalysisStage::CollectingEvidence);
+        stale.token = AttemptToken(6);
+        assert!(!progress.apply(stale));
+        let mut foreign = event(AnalysisStage::CollectingEvidence);
+        foreign.key = Some("another-full-key".into());
+        assert!(!progress.apply(foreign));
+        assert!(progress.apply(event(AnalysisStage::CheckingGame)));
+        assert_eq!(progress.stage_label(), "Checking game…");
+        assert_eq!(
+            progress.tick(now + Duration::from_secs(3601)),
+            Some("Elapsed 01:00:01".into())
+        );
+        assert_eq!(progress.stage_label(), "Checking game…");
+        assert_eq!(
+            progress.finish(now + Duration::from_secs(3602)),
+            "Elapsed 01:00:02"
+        );
+        assert!(progress.tick(now + Duration::from_secs(4000)).is_none());
+        assert_eq!(
+            progress.finish(now + Duration::from_secs(5000)),
+            "Elapsed 01:00:02"
+        );
+        assert!(!progress.apply(event(AnalysisStage::AssessingResults)));
     }
 }

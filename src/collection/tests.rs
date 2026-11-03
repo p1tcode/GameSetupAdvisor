@@ -1604,3 +1604,124 @@ fn lutris_hidden_library_entries_are_excluded_and_visibility_is_revalidated() {
     assert!(config.identity_changed);
     assert!(!host.opened.borrow().contains(&game.index));
 }
+
+#[test]
+fn observer_records_real_guarded_work_and_preserves_report() {
+    let mut host = Memory::default();
+    steam(&mut host);
+    let game = selected(&host, "steam-native");
+    host.put(game.installation.join("sentinel"), b"data only");
+    host.opened.borrow_mut().clear();
+    let guard = crate::guard::test_guard(None);
+    let mut stages = Vec::new();
+    let report = analyze_guarded_observed(
+        &game,
+        &paths(),
+        &game.installation,
+        &guard,
+        &host,
+        &mut |stage| {
+            match stage {
+                AnalysisStage::CollectingEvidence => {
+                    assert!(guard.reason().is_none());
+                    assert_eq!(*host.opened.borrow(), vec![game.installation.clone()]);
+                }
+                AnalysisStage::AssessingResults => {
+                    assert_eq!(guard.summary().state, GuardState::Completed);
+                    assert!(host.opened.borrow().contains(&game.index));
+                    assert!(
+                        guard
+                            .permit(crate::guard::CollectionLevel::Files, || Ok(()))
+                            .is_err()
+                    );
+                }
+                _ => panic!("unexpected guarded stage"),
+            }
+            stages.push(stage);
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        stages,
+        [
+            AnalysisStage::CollectingEvidence,
+            AnalysisStage::AssessingResults
+        ]
+    );
+    assert_eq!(report.status, AnalysisStatus::Partial);
+    assert!(!report.observations.is_empty());
+    let quiet = analyze_guarded_observed(
+        &game,
+        &paths(),
+        &game.installation,
+        &crate::guard::test_guard(None),
+        &host,
+        &mut |_| {},
+    )
+    .unwrap();
+    let normalize = |report| {
+        let mut value = serde_json::to_value(report).unwrap();
+        // Distinct live monotonic guard measurements, not semantic report fields.
+        for transition in value["guard"]["transitions"].as_array_mut().unwrap() {
+            transition["elapsed_ms"] = json!(0);
+        }
+        value["guard"]["maximum_scan_ms"] = json!(0);
+        value
+    };
+    assert_eq!(normalize(report), normalize(quiet));
+}
+
+#[test]
+fn blocked_observer_never_claims_evidence_work() {
+    let mut host = Memory::default();
+    steam(&mut host);
+    let game = selected(&host, "steam-native");
+    host.opened.borrow_mut().clear();
+    let guard = crate::guard::test_guard(Some(Duration::ZERO));
+    let mut stages = Vec::new();
+    let observed = analyze_guarded_observed(
+        &game,
+        &paths(),
+        &game.installation,
+        &guard,
+        &host,
+        &mut |stage| {
+            assert_eq!(guard.summary().state, GuardState::Blocked);
+            stages.push(stage);
+        },
+    )
+    .unwrap();
+    assert_eq!(stages, [AnalysisStage::AssessingResults]);
+    assert!(host.opened.borrow().is_empty());
+    assert!(observed.binaries.is_empty() && observed.observations.is_empty());
+    assert!(
+        observed
+            .settings
+            .iter()
+            .all(|s| s.recommendation == Recommendation::InsufficientBasis)
+    );
+    assert!(
+        observed
+            .advice
+            .as_ref()
+            .unwrap()
+            .findings
+            .iter()
+            .all(|f| f.action.is_none() && f.proposed_action.is_none())
+    );
+    let quiet = analyze_guarded(
+        &game,
+        &paths(),
+        &game.installation,
+        &crate::guard::test_guard(Some(Duration::ZERO)),
+    )
+    .unwrap();
+    let mut a = serde_json::to_value(observed).unwrap();
+    let mut b = serde_json::to_value(quiet).unwrap();
+    // Compare full serialized contracts apart from independently measured timing.
+    a["guard"]["transitions"] = json!([]);
+    b["guard"]["transitions"] = json!([]);
+    a["guard"]["maximum_scan_ms"] = json!(0);
+    b["guard"]["maximum_scan_ms"] = json!(0);
+    assert_eq!(a, b);
+}
