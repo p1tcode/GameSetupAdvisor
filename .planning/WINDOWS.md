@@ -2,9 +2,9 @@
 schema_version: 1
 open_count: 0
 waived_count: 0
-fixed_count: 11
-total_count: 11
-last_updated: 2026-11-03T17:48:26.085Z
+fixed_count: 16
+total_count: 16
+last_updated: 2026-11-03T18:17:27.708Z
 ---
 
 # Broken Windows Ledger
@@ -26,6 +26,11 @@ last_updated: 2026-11-03T17:48:26.085Z
 | 9 | 01 | deviation | src/desktop/mod.rs |  | Resolved native activation: real ListView and visible button click instead of assuming LIST_ITEM has AT-SPI Action. | fixed |  | 2026-11-03T17:47:39.354Z | 2026-11-03T17:48:25.984Z |
 | 10 | 01 | deviation | tests/test_workspace_projection.py |  | Added unittest reporter adapter for real Rust projection assertions because the RED classifier has no Rust-console adapter. | fixed |  | 2026-11-03T17:47:39.402Z | 2026-11-03T17:48:26.036Z |
 | 11 | 01 | deviation | src/workspace/mod.rs |  | Resolved introduced strict large-enum lint by boxing the owned terminal report projection. | fixed |  | 2026-11-03T17:47:39.450Z | 2026-11-03T17:48:26.085Z |
+| 12 | 01 | deviation | tests/test_collection_progress.py |  | 01-03 added unittest evidence adapters preserving real compiled Rust assertions because the RED classifier has no Rust-console adapter. | fixed |  | 2026-11-03T18:17:09.554Z | 2026-11-03T18:17:27.502Z |
+| 13 | 01 | deviation | tests/desktop_worker_contract.rs |  | 01-03 serialized live procfs cases against short-lived test workers and kept process-global worker panic hooks out of the test runner. | fixed |  | 2026-11-03T18:17:09.604Z | 2026-11-03T18:17:27.553Z |
+| 14 | 01 | deviation | scripts/check_desktop.py |  | 01-03 strengthened both native tracer lanes with frozen-terminal elapsed assertions and recorded contributor-required implementation decisions. | fixed |  | 2026-11-03T18:17:09.655Z | 2026-11-03T18:17:27.604Z |
+| 15 | 01 | deviation | src/collection/tests.rs |  | 01-03 corrected the new denied-permit test closure with an explicit unit result type; strict lint and collection tests pass. | fixed |  | 2026-11-03T18:17:09.704Z | 2026-11-03T18:17:27.657Z |
+| 16 | 01 | deviation | src/inspection/mod.rs |  | 01-03 escaped argv[0] as Rustdoc code after the strict documentation gate caught an unintended link; full validation passes. | fixed |  | 2026-11-03T18:17:09.751Z | 2026-11-03T18:17:27.708Z |
 
 ````json
 [
@@ -170,6 +175,71 @@ last_updated: 2026-11-03T17:48:26.085Z
     "reason": "",
     "recorded_at": "2026-11-03T17:47:39.450Z",
     "resolved_at": "2026-11-03T17:48:26.085Z",
+    "milestone": null
+  },
+  {
+    "id": 12,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "tests/test_collection_progress.py",
+    "line": null,
+    "description": "01-03 added unittest evidence adapters preserving real compiled Rust assertions because the RED classifier has no Rust-console adapter.",
+    "status": "fixed",
+    "reason": "",
+    "recorded_at": "2026-11-03T18:17:09.554Z",
+    "resolved_at": "2026-11-03T18:17:27.502Z",
+    "milestone": null
+  },
+  {
+    "id": 13,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "tests/desktop_worker_contract.rs",
+    "line": null,
+    "description": "01-03 serialized live procfs cases against short-lived test workers and kept process-global worker panic hooks out of the test runner.",
+    "status": "fixed",
+    "reason": "",
+    "recorded_at": "2026-11-03T18:17:09.604Z",
+    "resolved_at": "2026-11-03T18:17:27.553Z",
+    "milestone": null
+  },
+  {
+    "id": 14,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "scripts/check_desktop.py",
+    "line": null,
+    "description": "01-03 strengthened both native tracer lanes with frozen-terminal elapsed assertions and recorded contributor-required implementation decisions.",
+    "status": "fixed",
+    "reason": "",
+    "recorded_at": "2026-11-03T18:17:09.655Z",
+    "resolved_at": "2026-11-03T18:17:27.604Z",
+    "milestone": null
+  },
+  {
+    "id": 15,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "src/collection/tests.rs",
+    "line": null,
+    "description": "01-03 corrected the new denied-permit test closure with an explicit unit result type; strict lint and collection tests pass.",
+    "status": "fixed",
+    "reason": "",
+    "recorded_at": "2026-11-03T18:17:09.704Z",
+    "resolved_at": "2026-11-03T18:17:27.657Z",
+    "milestone": null
+  },
+  {
+    "id": 16,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "src/inspection/mod.rs",
+    "line": null,
+    "description": "01-03 escaped argv[0] as Rustdoc code after the strict documentation gate caught an unintended link; full validation passes.",
+    "status": "fixed",
+    "reason": "",
+    "recorded_at": "2026-11-03T18:17:09.751Z",
+    "resolved_at": "2026-11-03T18:17:27.708Z",
     "milestone": null
   }
 ]
