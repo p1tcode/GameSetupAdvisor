@@ -12,6 +12,11 @@ use crate::{
 };
 use std::path::PathBuf;
 
+/// Dispatch internal worker arguments before any normal application initialization.
+pub fn dispatch_worker(_arguments: &[std::ffi::OsString]) -> Option<i32> {
+    None
+}
+
 pub fn inspect(
     registration: &Registration,
     selections: &[PathBuf],
