@@ -4,16 +4,16 @@ current_phase: 01
 current_phase_name: Desktop Assessment Workspace
 current_plan: 2
 status: blocked
-stopped_at: "01-02-01 GREEN blocked: native row has no AT-SPI action interface; no expansion or positive PE evidence"
-last_updated: "2026-11-03T17:21:55.785Z"
+stopped_at: User authorized bounded native-activation repair; continue 01-02-01 GREEN from dbc774f RED and preserved WIP
+last_updated: "2026-11-03T17:28:35.464Z"
 last_activity: 2026-11-03
 last_activity_desc: 01-02 tracer halted at native row activation; RED committed, GREEN uncommitted
-state_head: a9e1128a5aa086585ad475ec4756b28b8de17706
+state_head: 5417560e28253dea768de6982f6a8d19553a64d2
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 10
-  completed_plans: 1
+  completed_plans: 2
   percent: 0
 ---
 
@@ -81,6 +81,7 @@ Decisions and pending design choices are logged in PROJECT.md.
 - [Phase 01]: After explicit user authorization and local administrator authentication, pacman installed only xorg-server-xvfb 21.1.25-2.1 from cachyos-extra-znver4. /usr/bin/Xvfb and /usr/bin/xvfb-run are now present. Resume 01-02 as the ordinary unprivileged user, rechecking the complete native precondition before task writes.
 - [Phase 01]: D-17: User confirmed native Wayland is the preferred application path; the installed Xvfb package is retained only for separately labeled X11 validation. Revised plans require actual host-Wayland tracer and installed acceptance, private backend-specific tests, and CI-only headless Wayland input/selection capability checks. Independent review found 0 blockers/warnings; no additional local package installation is authorized.
 - [Phase 01]: Do not expand beyond 01-02 tracer while host-Wayland native activation fails; X11 is not substitute evidence. Current 01-02 SUMMARY is halted, not a completed plan.
+- [Phase 01]: User explicitly authorized another bounded 01-02-01 GREEN repair pass for the real GTK game-list activation interface, followed by host-Wayland and separate X11 tracer verification before expansion. Existing WIP and RED commit dbc774f are preserved; no completed-task claim is implied.
 
 ### Pending Todos
 
@@ -105,6 +106,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-03T17:21:55.703Z
-Stopped at: 01-02-01 GREEN blocked: native row has no AT-SPI action interface; no expansion or positive PE evidence
+Last session: 2026-11-03T17:28:35.451Z
+Stopped at: User authorized bounded native-activation repair; continue 01-02-01 GREEN from dbc774f RED and preserved WIP
 Resume file: .planning/phases/01-desktop-assessment-workspace/01-02-PLAN.md
