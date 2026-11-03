@@ -3,12 +3,12 @@ gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Desktop Assessment Workspace
 current_plan: 4
-status: ready
-stopped_at: Completed 01-03-PLAN.md; both tasks verified and summary committed; 01-04 is next
-last_updated: "2026-11-03T18:20:30.065Z"
+status: paused
+stopped_at: 01-04 implementation committed; halted at final host-Wayland/shared verification gates
+last_updated: "2026-11-03T18:54:47.458Z"
 last_activity: 2026-11-03
-last_activity_desc: 01-03 completed; shared worker dispatch, real stages and frozen elapsed time verified on host Wayland and separate X11
-state_head: 58524fb271457fa32741ca5972d75eff9ac9bc70
+last_activity_desc: 01-04 implementations committed; final host-Wayland testing window and unchanged shared-test failure remain open
+state_head: f4fe609f7c3b5aeb34e83e2dd679ec076ebe4855
 progress:
   total_phases: 5
   completed_phases: 0
@@ -33,28 +33,28 @@ Total Phases: 5
 Plan: 4 of 10
 Current Plan: 4
 Total Plans in Phase: 10
-Status: Ready to execute
-Last activity: 2026-11-03 — 01-03 completed; 01-04 is next and has not started
+Status: Paused at verification checkpoint
+Last activity: 2026-11-03 — 01-04 has two committed task implementations; overall verification is halted, not complete
 
 Progress: [░░░░░░░░░░] 0% (0/5 phases complete). Phase 01 plans: 3/10 complete.
 
-This is a new GSD cycle over existing software. Historical source phases 0–4 are not pending roadmap phases. 01-01 through 01-03 are complete, including the authorized 01-02 recovery. 01-03's two RED/GREEN pairs and truthful summary are committed; no product WIP remains. Three-binary positive worker contracts, real observer boundaries, nonblocking progress, frozen elapsed time, host-Wayland and separate X11 tracers, CLI/schema/history and full shared validation pass. All six whole-phase requirements remain incomplete; installed/native-human and later planned behavior are not accepted yet.
+This is a new GSD cycle over existing software. Historical source phases 0–4 are not pending roadmap phases. 01-01 through 01-03 are complete. 01-04 has two RED/GREEN pairs and a committed status: halted summary; no product WIP remains. Its 10 workspace contracts, 27 existing integration contracts, strict lint/build/docs, lifecycle scripts, dependency audits and final separate X11 tracer pass. Task-1 host Wayland passed before final refresh/service edits. Final host replay is deferred under the user's nonintrusion constraint, and default shared validation failed in an unchanged observer-entry test (focused reproduction passed; cause unknown). Do not count 01-04 complete or expand. All six whole-phase requirements remain pending.
 
 ## Performance Metrics
 
 **Velocity:**
 - Total plans completed: 3 (approval prelude, bounded tracer/workspace and shared dispatch/progress slices)
 - Average duration: Not established — earlier active time was not supplied
-- Recorded execution time: 52m 35s through verification (01-01 continuation 3m 39s; 01-02 prior attempt plus continuation 30m 43s; 01-03 18m 13s); excludes unrecorded earlier work, human wait and closeout
+- Recorded execution time: 75m 33s including 01-04's halted 22m 58s implementation episode (52m 35s through 01-03); excludes initial mandatory reading, unrecorded earlier work, human wait and closeout
 
 **By Phase:**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
-| 01 | 3/10 | 52m 35s recorded active time | Not established |
+| 01 | 3/10 | 75m 33s recorded, including halted 01-04 episode | Not established |
 
 **Recent Trend:**
-- Last 5 plans: 01-01 (3m 39s continuation only), 01-02 (30m 43s recorded active, including prior halt), 01-03 (18m 13s)
+- Last plans: 01-01 (3m 39s continuation only), 01-02 (30m 43s recorded active), 01-03 (18m 13s), 01-04 (22m 58s, verification halted)
 - Trend: Not established
 
 **Per-Plan Metrics:**
@@ -64,6 +64,7 @@ This is a new GSD cycle over existing software. Historical source phases 0–4 a
 | Phase 01 P01 | 3m 39s (continuation only) | 2 tasks | 5 files |
 | Phase 01 P02 | 31min recorded active (17min continuation) | 2 tasks | 10 files |
 | Phase 01 P03 | 18m 13s | 2 tasks | 13 files |
+| Phase 01 P04 | 23min (verification halted) | 2 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -89,10 +90,12 @@ Decisions and pending design choices are logged in PROJECT.md.
 - [Phase 01]: Keep original OS arguments and recognize worker mode in one inspection helper before any normal CLI/native initialization; never broaden desktop basename exemptions.
 - [Phase 01]: Drop contended progress updates rather than block collection; keep full owner/token attribution and a separate bounded reliable terminal channel.
 - [Phase 01]: Freeze the last eligible monotonic elapsed sample at terminal delivery, retaining the one-second display-rate limit even at completion; stage changes come only from work events.
+- [Phase 01]: 01-04 keeps full keys authoritative, prior discovery generations on refresh failure, private Game handles in ProductionBackend, and bounded busy rejection until terminal drain.
+- [Phase 01]: 01-04 testing-experience constraint: background/nonintrusive work; coordinate remaining visible host-Wayland runs, never manufacture global-focus evidence by activating host windows or changing compositor/settings.
 
 ### Pending Todos
 
-Next: orchestrator dispatch of `.planning/phases/01-desktop-assessment-workspace/01-04-PLAN.md`. No later plan started. 01-03 has no unrun plan checks; WINDOWS entries 1–16 are fixed against actual passing evidence. Keep UI-01, UI-02, UI-03, CORE-01, SAFE-01 and SAFE-02 pending until all owning plans and phase verification finish. Native synthetic progress checks do not replace independent UI/Orca acceptance.
+Next: coordinate one short final 01-04 host-Wayland tracer window, and owner-scope the unchanged observer-entry shared-test failure. Resume from the committed 01-04-SUMMARY.md; do not redo its four task commits or start 01-05. WINDOWS 20–21 remain open; 1–19 are fixed. No more host windows without coordination: prioritize background code/contracts and isolated Xvfb, never activate host windows to fabricate focus evidence or change compositor/settings. Keep all six whole-phase requirement boxes pending. The halted summary must not increase completion above 3/10; generated filename-based counts were corrected after state mutations.
 
 ### Blockers/Concerns
 
@@ -101,6 +104,8 @@ Next: orchestrator dispatch of `.planning/phases/01-desktop-assessment-workspace
 - Useful multi-category decisions still require actual per-rule source/applicability review; tests, architecture approval and experience marks cannot substitute.
 - Consult codebase concerns for provenance/storage boundaries, slow guarded I/O and canonical snapshot compatibility. Real launcher early-start coverage remains unverified.
 - Native installed-menu, human keyboard/Orca, adaptive layout, appearance and headless CI floor/clipboard acceptance remain pending in their owning plans; synthetic tracer success does not satisfy them.
+- 01-04 final host-Wayland tracer requires a coordinated short testing window; final X11 pass cannot replace it (WINDOWS 20).
+- 01-04 default shared gate failed in unchanged observer-entry test at collection/tests.rs:1883; focused test passed but cause/default gate remain unresolved (WINDOWS 21).
 
 ## Deferred Items
 
@@ -112,6 +117,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-03T18:20:30.051Z
-Stopped at: Completed 01-03-PLAN.md; both tasks verified and summary committed; 01-04 is next
-Resume file: None
+Last session: 2026-11-03T18:54:47.443Z
+Stopped at: 01-04 implementation committed; halted at final host-Wayland/shared verification gates
+Resume file: .planning/phases/01-desktop-assessment-workspace/01-04-SUMMARY.md

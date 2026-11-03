@@ -29,7 +29,7 @@ This is a new GSD cycle beginning at Phase 1. Historical source phases 0–4 are
   3. User can distinguish loading/empty states and partial, blocked, aborted or failed reports; a completed guard does not appear as complete coverage, and safely retained evidence remains distinguishable from missing evidence.
   4. For equivalent captured facts and knowledge, desktop and both CLI entry points expose the same conclusions, while documented text/JSON, status and versioned-contract behavior remains available.
   5. Desktop assessment neither changes game/launcher/runner/system settings nor executes inspected content; guarded/bounded collection, interruption withholding, private-data redaction and evidence-kind distinctions remain observable in results and boundary checks.
-**Plans**: 3/10 plans completed; 01-03 complete (2/2 tasks)
+**Plans**: 3/10 plans completed; 01-04 implementation committed, overall verification halted
 **Wave 1**
 - [x] 01-01-PLAN.md
 
@@ -45,8 +45,10 @@ This is a new GSD cycle beginning at Phase 1. Historical source phases 0–4 are
 
 01-03-SUMMARY.md records both TDD tasks, accepted three-binary PE evidence, real observer/admission boundaries, nonblocking progress and frozen elapsed time. Host-Wayland default/strict tracers, separately labeled X11 compatibility and the full shared gate pass. Whole-phase requirements and native-human acceptance remain pending.
 
-**Wave 4** *(ready; not started)*
+**Wave 4** *(implementation committed; final verification halted)*
 - [ ] 01-04-PLAN.md
+
+01-04-SUMMARY.md has `status: halted`: both task implementations and their named task contracts are committed, but final host-Wayland replay awaits a coordinated nonintrusive testing window and the default shared gate failed in an unchanged observer-entry test. Final Xvfb-X11 and focused contracts pass; neither substitutes for the remaining gates. No later plan has started; do not count this halted summary as completion.
 
 **Wave 5** *(blocked on Wave 4 completion)*
 - [ ] 01-05-PLAN.md
