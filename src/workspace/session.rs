@@ -48,6 +48,12 @@ impl Default for WorkspaceSession {
     }
 }
 impl WorkspaceSession {
+    pub fn report(&self, _key: &str) -> Option<std::sync::Arc<super::ReportView>> {
+        None
+    }
+    pub fn discovery_generation(&self) -> Option<AttemptToken> {
+        None
+    }
     pub fn intent(&mut self, intent: SessionIntent) -> Option<JobRequest> {
         match intent {
             SessionIntent::Focus(key) => {

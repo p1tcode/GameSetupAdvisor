@@ -231,6 +231,16 @@ impl InstallationView {
 pub struct DiscoveryView {
     pub installations: Vec<InstallationView>,
     pub limits: Vec<String>,
+    pub gaps: Vec<GapView>,
+    pub integrations: Vec<IntegrationView>,
+    pub excluded_support_tools: usize,
+    pub withheld_installations: usize,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntegrationView {
+    pub label: String,
+    pub policy: collection::IntegrationPolicy,
+    pub detected: bool,
 }
 impl DiscoveryView {
     pub fn project(report: &collection::DiscoveryReport) -> Self {
@@ -256,6 +266,10 @@ impl DiscoveryView {
         Self {
             installations,
             limits,
+            gaps: Vec::new(),
+            integrations: Vec::new(),
+            excluded_support_tools: 0,
+            withheld_installations: 0,
         }
     }
 }
@@ -782,7 +796,21 @@ pub struct WorkspaceService {
     progress: ProgressSlot,
     busy: bool,
 }
+pub trait Backend: Send {
+    fn discover(
+        &mut self,
+        observer: &mut collection::AnalysisObserver<'_>,
+    ) -> Result<collection::DiscoveryReport, ServiceError>;
+    fn assess(
+        &mut self,
+        key: &str,
+        observer: &mut collection::AnalysisObserver<'_>,
+    ) -> Result<AutomaticReport, ServiceError>;
+}
 impl WorkspaceService {
+    pub fn with_backend(_backend: impl Backend + 'static) -> Result<Self, ServiceError> {
+        Err(ServiceError::Failed)
+    }
     pub fn spawn() -> Result<Self, ServiceError> {
         let (requests, receiver) = mpsc::sync_channel(1);
         let (sender, events) = mpsc::sync_channel(1);
