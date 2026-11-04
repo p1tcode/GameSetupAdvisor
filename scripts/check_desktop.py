@@ -17,6 +17,7 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,11 @@ TITLE = 'Synthetic Observatory Ω'
 PRIVATE = ('SYNTHETIC_SECRET_DO_NOT_EXPORT', 'PRIVATE-INSTALL', '76561199999999999')
 FAILURE_KINDS = ('AssertionError', 'AttributeError', 'ImportError', 'OSError',
                  'RuntimeError', 'TimeoutError', 'TypeError', 'ValueError', 'Exception')
+LIFECYCLE_CASES = ('idle-close', 'discovery-keep-quit', 'assessment-keep',
+                   'assessment-quit', 'assessment-terminate', 'worker-failure-quit')
+GUARD_CASES = ('positive', 'target-running', 'startup-abort', 'hostile-desktop',
+               'hostile-worker', 'invalid-target', 'visibility-incomplete')
+WORKER_FLAG = b'--__inspection-worker-v1'
 
 
 def require(condition, message):
@@ -124,8 +130,9 @@ def resolve_binary(supplied, suite):
         binary = Path(supplied).resolve(strict=True)
         require(binary.is_file() and os.access(binary, os.X_OK), 'Supplied binary is not executable')
         return binary
-    return cargo_artifact('gsadvisor-desktop' if suite == 'tracer' else 'desktop_gui',
-                          'bin' if suite == 'tracer' else 'test')
+    production = suite in ('tracer', 'lifecycle', 'guard')
+    return cargo_artifact('gsadvisor-desktop' if production else 'desktop_gui',
+                          'bin' if production else 'test')
 
 
 def host_wayland_socket():
@@ -170,7 +177,10 @@ def fingerprint(root):
     entries = {}
     for path in [root, *sorted(root.rglob('*'))]:
         info = path.lstat()
-        digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+        digest = None
+        if path.is_file():
+            with path.open('rb') as file:
+                digest = hashlib.file_digest(file, 'sha256').hexdigest()
         entries[str(path.relative_to(root))] = (info.st_mode, info.st_size, info.st_mtime_ns,
                                                info.st_ctime_ns, digest)
     return entries
@@ -199,19 +209,33 @@ def fixture(sandbox):
 
 class ReadWatch:
     """Observe only fixture file opens; selection must not start content collection."""
-    def __init__(self, game):
+    def __init__(self, game=None, *, paths=None):
         libc = ctypes.CDLL(None, use_errno=True)
         self.fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
         require(self.fd >= 0, 'Cannot observe fixture read boundary')
-        for path in game.iterdir():
-            require(libc.inotify_add_watch(self.fd, os.fsencode(path), 0x20) >= 0,
-                    'Cannot watch synthetic content')
+        self.watches = {}
+        for path in (game.iterdir() if paths is None else paths):
+            wd = libc.inotify_add_watch(self.fd, os.fsencode(path), 0x20)
+            if wd < 0:
+                self.close()
+                raise AssertionError('Cannot watch synthetic content')
+            self.watches[wd] = path
 
     def opened(self):
         try:
-            return bool(os.read(self.fd, 65536))
+            events = os.read(self.fd, 65536)
         except BlockingIOError:
             return False
+        offset, opened = 0, False
+        while offset < len(events):
+            require(len(events) - offset >= 16, 'Incomplete inotify evidence')
+            wd, mask, _, size = struct.unpack_from('iIII', events, offset)
+            require(not mask & 0x4000, 'Inotify observation overflow')
+            require(wd in self.watches, 'Unowned inotify event')
+            opened |= bool(mask & 0x20)
+            offset += 16 + size
+        require(offset == len(events), 'Invalid inotify evidence')
+        return opened
 
     def close(self):
         os.close(self.fd)
@@ -313,6 +337,8 @@ def session(args):
         env['GDK_BACKEND'] = 'wayland'
     elif args.case == 'explicit-x11':
         env['GDK_BACKEND'] = 'x11'
+    elif args.suite in ('lifecycle', 'guard'):
+        env['GDK_BACKEND'] = args.backend
     if args.backend == 'x11':
         env.pop('WAYLAND_DISPLAY', None)
         env.pop('WAYLAND_SOCKET', None)
@@ -420,6 +446,349 @@ class Observer:
         require(action.do_action(index), 'Native action was rejected')
 
 
+def process_identity(pid):
+    """Read only a known owned PID; never enumerate unrelated process content."""
+    try:
+        with Path(f'/proc/{pid}/stat').open('rb') as file:
+            data = file.read(65537)
+        require(len(data) <= 65536, 'Owned stat exceeds bound')
+        fields = data[data.rindex(b')') + 2:].split()
+        return dict(state=fields[0], parent=int(fields[1]), group=int(fields[2]), start=int(fields[19]))
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
+
+class OwnedWorker:
+    """A proven self-reexec child and pidfd: signals cannot target a reused PID."""
+    def __init__(self, pid, identity):
+        self.pid, self.identity = pid, identity
+        self.fd = os.pidfd_open(pid)
+        require(self.same_process(), 'Worker changed while opening pidfd')
+
+    def same_process(self):
+        current = process_identity(self.pid)
+        return current if current and current['start'] == self.identity['start'] else None
+
+    def live(self):
+        current = self.same_process()
+        return bool(current and current['state'] != b'Z')
+
+    def send(self, sig):
+        require(self.live(), 'Owned worker is no longer alive')
+        signal.pidfd_send_signal(self.fd, sig)
+
+    def wait_dead(self, *, parent_alive):
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            current = self.same_process()
+            if current is None:
+                return
+            if not parent_alive and current['state'] == b'Z':
+                # This observer is an explicit subreaper, not the exiting app.
+                os.waitpid(self.pid, 0)
+                return
+            time.sleep(0.005)
+        raise AssertionError('Owned worker not dead/reaped within deadline')
+
+    def close(self):
+        try:
+            if self.live():
+                signal.pidfd_send_signal(self.fd, signal.SIGKILL)
+            self.wait_dead(parent_alive=False)
+        finally:
+            os.close(self.fd)
+
+
+def wait_worker(child, binary):
+    """Only inspect children advertised by this application's own task tree."""
+    parent = process_identity(child.pid)
+    require(parent is not None, 'Application exited before worker observation')
+    deadline = time.monotonic() + STATE_SECONDS
+    while time.monotonic() < deadline and child.poll() is None:
+        tasks = list(Path(f'/proc/{child.pid}/task').iterdir())
+        require(len(tasks) <= 256, 'Application task bound exceeded')
+        pids = set()
+        for task in tasks:
+            try:
+                data = (task / 'children').read_bytes()
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            require(len(data) <= 65536, 'Owned child list bound exceeded')
+            pids.update(int(pid) for pid in data.split())
+        require(len(pids) <= 32, 'Owned child count bound exceeded')
+        for pid in pids:
+            current = process_identity(pid)
+            if not current or current['state'] == b'Z':
+                continue
+            try:
+                with Path(f'/proc/{pid}/cmdline').open('rb') as file:
+                    argv = file.read(65537).rstrip(b'\0').split(b'\0')
+                expected = [WORKER_FLAG, str(child.pid).encode(), str(parent['start']).encode()]
+                require(len(argv) == 4 and argv[1:] == expected, 'Unexpected application child')
+                require(current['parent'] == child.pid and current['group'] == pid,
+                        'Inspection parent/process-group ownership mismatch')
+                require(Path(f'/proc/{pid}/exe').samefile(binary), 'Inspection executable mismatch')
+                # Wait until real hardening was installed, not merely fork/exec.
+                hardened = b'NoNewPrivs:\t1' in Path(f'/proc/{pid}/status').read_bytes()
+                if hardened:
+                    return OwnedWorker(pid, current)
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+        time.sleep(0.002)
+    raise AssertionError('Required active production worker unavailable')
+
+
+def stop_worker(child, binary):
+    worker = wait_worker(child, binary)
+    try:
+        worker.send(signal.SIGSTOP)
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            current = worker.same_process()
+            if current and current['state'] == b'T':
+                return worker
+            time.sleep(0.002)
+        raise AssertionError('Owned worker stop not observed')
+    except BaseException:
+        worker.close()
+        raise
+
+
+def terminate_owned(child):
+    if child.poll() is None:
+        child.kill()
+    child.wait(timeout=5)
+
+
+def button_rows(observer, name):
+    return observer.wait(lambda rows: any(text == name and role == observer.api.Role.PUSH_BUTTON
+                                         for _, text, _, role in rows), name)
+
+
+def click(observer, name):
+    observer.activate(button_rows(observer, name), name, (observer.api.Role.PUSH_BUTTON,))
+
+
+def no_later_opens(watch, seconds=0.3):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        require(not watch.opened(), 'Later guarded selection opened')
+        time.sleep(0.01)
+
+
+def slow_discovery_fixture(sandbox):
+    # Real bounded registration parsing, not an application fault/delay switch.
+    # Hardlinks keep disk usage to 64 KiB; all 4096 records are deliberately invalid.
+    directory = sandbox / 'config/gamesetupadvisor/registrations'
+    directory.mkdir(parents=True)
+    first = directory / 'slow.default.json'
+    first.write_bytes(b' ' * 65534 + b'{}')
+    for index in range(4095):
+        os.link(first, directory / f'slow{index}.default.json')
+
+
+def confirm(observer, discovery=False):
+    click(observer, 'Close')
+    heading = 'Quit during discovery?' if discovery else 'Quit during assessment?'
+    keep = 'Keep discovering' if discovery else 'Keep assessing'
+    rows = observer.wait(lambda rows: any(name in ('Quit during discovery?', 'Quit during assessment?')
+                                         for _, name, _, _ in rows), 'quit confirmation')
+    names = [name for _, name, _, _ in rows]
+    require(heading in names, 'Close confirmation must describe the actual active operation')
+    require(keep in names and 'Quit application' in names and 'Cancel' not in names,
+            'Incorrect close responses')
+    return keep
+
+
+def application_diagnostics(log, sandbox, backend):
+    log.seek(0, os.SEEK_END)
+    require(log.tell() <= MAX_OUTPUT, 'Application diagnostic output limit exceeded')
+    log.seek(0)
+    output = log.read(MAX_OUTPUT + 1).decode('utf-8', errors='replace')
+    require(not any(marker in output for marker in (*PRIVATE, str(sandbox))),
+            'Private value in application diagnostics')
+    require([line for line in output.splitlines() if line.startswith('GSA_DISPLAY_BACKEND=')]
+            == [f'GSA_DISPLAY_BACKEND={backend}'], 'Missing/mismatched actual backend evidence')
+
+
+def observe_boundary(args):
+    """Real production process scenarios, never a substitute collector or worker."""
+    sandbox = Path.cwd()
+    # Adopt only this observer's orphaned descendants so exit cleanup is measurable.
+    require(ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0,
+            'Owned child subreaper unavailable')
+    game, key, _ = fixture(sandbox)
+    case = args.case
+    active_worker = case in ('assessment-keep', 'assessment-quit', 'assessment-terminate',
+                             'worker-failure-quit', 'startup-abort')
+    if active_worker:
+        with (game / 'synthetic.exe').open('ab') as file:
+            file.truncate(96 * 1024 * 1024)
+        (game / 'libxess.dll').write_bytes((ROOT / 'tests/fixtures/pe/pe64.bin').read_bytes())
+    if case == 'discovery-keep-quit':
+        slow_discovery_fixture(sandbox)
+    if case in ('target-running', 'hostile-desktop', 'hostile-worker'):
+        basename = {'target-running': 'synthetic-game.exe',
+                    'hostile-desktop': 'gsadvisor-desktop',
+                    'hostile-worker': 'gsadvisor-desktop-worker'}[case]
+        helper_path = game / basename
+        shutil.copyfile('/usr/bin/sleep', helper_path)
+        helper_path.chmod(0o700)
+    protected = [sandbox / 'data', sandbox / 'config', sandbox / 'state']
+    before = [fingerprint(path) for path in protected]
+    watch = ReadWatch(paths=[game / 'dxvk.conf', game / 'synthetic.exe'])
+    later = ReadWatch(paths=[game / 'libxess.dll']) if active_worker else None
+    child = worker = helper = None
+    observed_worker = worker_failed = kept = 0
+    with tempfile.TemporaryFile() as log:
+        try:
+            child = subprocess.Popen([args.binary], env=dict(os.environ), cwd=sandbox,
+                                     stdout=log, stderr=log, close_fds=True)
+            observer = Observer(child.pid)
+            identity = f'{TITLE} · Steam · Native · {key}'
+            if case == 'discovery-keep-quit':
+                observer.wait(lambda rs: any(name == 'Discovering games…' for _, name, _, _ in rs),
+                              'active production discovery')
+            else:
+                button_rows(observer, identity)
+            require(not watch.opened(), 'Discovery opened game content')
+            if case == 'idle-close':
+                click(observer, 'Close')
+                require(child.wait(timeout=5) == 0, 'Idle close failed')
+            elif case == 'discovery-keep-quit':
+                keep = confirm(observer, discovery=True)
+                click(observer, keep)
+                observer.wait(lambda rs: not any(name == 'Quit during discovery?' for _, name, _, _ in rs),
+                              'discovery confirmation dismissed')
+                require(child.poll() is None, 'Keep discovering ended the application')
+                kept = 1
+                confirm(observer, discovery=True)
+                click(observer, 'Quit application')
+                require(child.wait(timeout=5) == 0, 'Discovery quit did not exit')
+                no_later_opens(watch)
+            else:
+                click(observer, identity)
+                button_rows(observer, 'Assess')
+                if case in ('target-running', 'hostile-desktop', 'hostile-worker'):
+                    # Known inert helper; never an inspected game/library executed by the app.
+                    helper = subprocess.Popen([str(helper_path), '60'],
+                                              env={'PATH': ''}, cwd=game, close_fds=True)
+                    require(helper.poll() is None, 'Synthetic target unavailable')
+                elif case == 'visibility-incomplete':
+                    # Exceed the real guard's per-process argv bound with one owned helper.
+                    helper = subprocess.Popen([str(PYTHON), '-I', '-c', 'import time; time.sleep(60)',
+                                               *(['synthetic'] * 1025)], env={'PATH': ''},
+                                              cwd=sandbox, close_fds=True)
+                    require(helper.poll() is None, 'Synthetic visibility helper unavailable')
+                elif case == 'invalid-target':
+                    # Intentional fixture change BEFORE the invariant snapshot, not an app write.
+                    game.rename(game.with_name('removed-installation'))
+                    before = [fingerprint(path) for path in protected]
+                    watch.opened()  # fingerprint reads are test-owned, not collection evidence
+                click(observer, 'Assess')
+                if active_worker:
+                    worker = stop_worker(child, args.binary)
+                    observed_worker = 1
+                    require(watch.opened(), 'Worker observed without admitted content read')
+                    require(not later.opened(), 'Later selection already opened before boundary')
+                if case == 'assessment-keep':
+                    keep = confirm(observer)
+                    click(observer, keep)
+                    observer.wait(lambda rs: not any(name == 'Quit during assessment?'
+                                                    for _, name, _, _ in rs), 'safe dismissal')
+                    require(child.poll() is None and worker.live(), 'Keep detached or ended active work')
+                    worker.send(signal.SIGCONT)
+                    observer.wait(lambda rs: any(name == 'Partial result' for _, name, _, _ in rs),
+                                  'kept assessment terminal delivery')
+                    worker.wait_dead(parent_alive=True)
+                    kept = 1
+                    click(observer, 'Close')
+                    require(child.wait(timeout=5) == 0, 'Idle close after keep failed')
+                elif case in ('assessment-quit', 'worker-failure-quit'):
+                    confirm(observer)
+                    require(worker.live(), 'No active worker at close confirmation')
+                    if case == 'worker-failure-quit':
+                        worker.send(signal.SIGKILL)
+                        worker.wait_dead(parent_alive=True)
+                        worker_failed = 1
+                        # Failure occurs with the confirmation open. A bounded later read
+                        # before explicit quit can legitimately be admitted; do not call
+                        # a per-file failure a guard abort or claim zero in-flight work.
+                    click(observer, 'Quit application')
+                    require(child.wait(timeout=5) == 0, 'Confirmed quit did not terminate application')
+                    worker.wait_dead(parent_alive=False)
+                    if case == 'assessment-quit':
+                        no_later_opens(later)
+                    else:
+                        later.opened()
+                        no_later_opens(later)
+                elif case == 'assessment-terminate':
+                    child.kill()
+                    require(child.wait(timeout=5) == -signal.SIGKILL, 'Direct termination not observed')
+                    worker.wait_dead(parent_alive=False)
+                    no_later_opens(later)
+                elif case == 'startup-abort':
+                    helper = subprocess.Popen([str(game / 'started-game.exe'), '60'],
+                                              executable='/usr/bin/sleep', env={'PATH': ''},
+                                              cwd=game, close_fds=True)
+                    rows = observer.wait(lambda rs: any(name == 'Assessment aborted'
+                                                       for _, name, _, _ in rs), 'startup abort')
+                    worker.wait_dead(parent_alive=True)
+                    require(any('A game process was detected during collection.' in name
+                                for _, name, _, _ in rows), 'Wrong abort reason')
+                    require(any('Advice from this attempt is withheld.' in name
+                                for _, name, _, _ in rows), 'Interrupted withholding absent')
+                    require(not any('Recommendation:' in name and 'withheld' not in name
+                                    for _, name, _, _ in rows), 'Interrupted actions exposed')
+                    no_later_opens(later)
+                    click(observer, 'Close')
+                    require(child.wait(timeout=5) == 0, 'Aborted idle close failed')
+                else:
+                    expected = ('Installation unavailable' if case == 'invalid-target'
+                                else 'Assessment blocked')
+                    rows = observer.wait(lambda rs: any(name == expected for _, name, _, _ in rs), expected)
+                    names = [name for _, name, _, _ in rows]
+                    if case == 'visibility-incomplete':
+                        require(any('Process visibility is incomplete' in name for name in names),
+                                'Visibility must fail closed with its actual reason')
+                    elif case != 'invalid-target':
+                        require('The selected game is running. Close the game, then choose Retry.' in names,
+                                'Actual TargetRunning preflight not observed')
+                    require(not any(name in ('Partial result', 'Guard: Monitoring completed')
+                                    or name.startswith('Static binary ·') for name in names),
+                            'Blocked/unavailable attempt presented successful evidence')
+                    no_later_opens(watch)
+                    if helper is not None:
+                        terminate_owned(helper)
+                        helper = None
+                        # Game exit never retries. The report stays blocked until explicit Retry.
+                        no_later_opens(watch)
+                        observer.wait(lambda rs: any(name == expected for _, name, _, _ in rs),
+                                      'no automatic retry')
+                    click(observer, 'Close')
+                    require(child.wait(timeout=5) == 0, 'Blocked idle close failed')
+            application_diagnostics(log, sandbox, args.backend)
+        finally:
+            if child is not None:
+                terminate_owned(child)
+            if worker is not None:
+                worker.close()
+            if helper is not None:
+                terminate_owned(helper)
+            watch.close()
+            if later is not None:
+                later.close()
+            require([fingerprint(path) for path in protected] == before,
+                    'Protected fixture bytes/mode/time/tree changed')
+    print('GSA_TEST_RESULT=' + json.dumps(dict(case=case, requested=args.backend, actual=args.backend,
+          scope='host-wayland' if args.backend == 'wayland' else 'xvfb-x11',
+          binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest(),
+          exercised=1, failed=0, unavailable=0, active_workers=observed_worker,
+          worker_failures=worker_failed, kept_operations=kept, unchanged_fixture=True,
+          no_live_owned_worker=True, **observer.counts)), flush=True)
+    return 0
+
+
 def observe(args):
     sandbox = Path.cwd()
     if args.suite == 'widgets':
@@ -434,6 +803,8 @@ def observe(args):
         require(records[0]['failed'] == records[0]['unavailable'] == 0, 'Widget cases incomplete')
         print(output, end='')
         return 0
+    if args.suite in ('lifecycle', 'guard') and args.case != 'positive':
+        return observe_boundary(args)
     game, key, digest = fixture(sandbox)
     protected = [sandbox / 'data', sandbox / 'config', sandbox / 'state']
     before = [fingerprint(path) for path in protected]
@@ -569,7 +940,7 @@ def observe(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--suite', choices=('tracer', 'widgets'), required=True)
+    parser.add_argument('--suite', choices=('tracer', 'widgets', 'lifecycle', 'guard'), required=True)
     parser.add_argument('--backend', choices=('wayland', 'x11'), default='wayland')
     parser.add_argument('--wayland-display', choices=('host', 'headless'), default='host')
     parser.add_argument('--binary')
@@ -597,6 +968,13 @@ def main():
              else ['explicit-x11', 'default-x11-fallback', 'strict-wayland-unavailable'])
     if args.suite == 'widgets':
         cases = ['strict-wayland' if args.backend == 'wayland' else 'explicit-x11']
+    elif args.suite == 'lifecycle':
+        cases = list(LIFECYCLE_CASES)
+    elif args.suite == 'guard':
+        cases = list(GUARD_CASES)
+    if args.case:
+        require(args.case in cases, 'Case does not belong to the requested suite')
+        cases = [args.case]
     for case in cases:
         setattr(NativeTracer, 'test_' + case.replace('-', '_'), lambda self, name=case: self.run_case(name))
     result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(NativeTracer))
