@@ -32,6 +32,8 @@ MAX_OUTPUT = 1024 * 1024
 MAX_NODES = 10_000
 TITLE = 'Synthetic Observatory Ω'
 PRIVATE = ('SYNTHETIC_SECRET_DO_NOT_EXPORT', 'PRIVATE-INSTALL', '76561199999999999')
+FAILURE_KINDS = ('AssertionError', 'AttributeError', 'ImportError', 'OSError',
+                 'RuntimeError', 'TimeoutError', 'TypeError', 'ValueError', 'Exception')
 
 
 def require(condition, message):
@@ -271,9 +273,26 @@ def launch_case(binary, backend, case, endpoint, suite='tracer'):
         print(json.dumps(result, sort_keys=True), flush=True)
 
 
+def failure_diagnostic(error):
+    """Fixed kinds and driver line numbers only: no payload, paths or locals."""
+    kind = type(error).__name__
+    if kind not in FAILURE_KINDS:
+        kind = 'Exception'
+    lines = []
+    trace = error.__traceback__
+    while trace is not None:
+        if trace.tb_frame.f_code.co_filename == str(SCRIPT):
+            lines.append(str(trace.tb_lineno))
+        trace = trace.tb_next
+    return f'GSA_TEST_FAILURE={kind};driver_lines={",".join(lines[-6:]) or "none"}'
+
+
 def safe_diagnostics(output):
-    # Never echo subprocess GTK errors, private fixture paths, buses or sentinels.
-    return '; '.join(line for line in output.splitlines() if line.startswith('GSA_TEST_FAILURE=')) or 'no accepted evidence'
+    # Even a prefixed line must not echo GTK errors, paths, buses or payloads.
+    pattern = (r'GSA_TEST_FAILURE=(?:' + '|'.join(FAILURE_KINDS)
+               + r');driver_lines=(?:none|[0-9]{1,6}(?:,[0-9]{1,6}){0,5})')
+    records = [line for line in output.splitlines() if re.fullmatch(pattern, line)]
+    return '; '.join(records[-4:]) or 'no accepted evidence'
 
 
 def session(args):
@@ -318,13 +337,29 @@ class Observer:
         self.counts = dict(nodes=0, names=0, descriptions=0, nonempty_names=0, nonempty_descriptions=0)
 
     def snapshot(self, deadline):
+        # AT-SPI count/child calls are not an atomic tree read. A detached child
+        # may be None without raising an API error. Discard the WHOLE incomplete
+        # sample, never satisfy a predicate with partial rows or retry an action.
+        # Keep the caller's deadline; genuine API exceptions still propagate.
+        while time.monotonic() < deadline:
+            rows = self._snapshot(deadline)
+            if rows is not None:
+                return rows
+            time.sleep(0.05)
+        raise AssertionError('Accessibility observation deadline exceeded')
+
+    def _snapshot(self, deadline):
         desktop = self.api.get_desktop(0)
+        require(desktop is not None, 'Private accessibility desktop unavailable')
         desktop.clear_cache()
         roots = []
         count = desktop.get_child_count()
-        require(count <= MAX_NODES, 'Private accessibility root bound exceeded')
+        require(0 <= count <= MAX_NODES, 'Private accessibility root bound exceeded')
         for index in range(count):
+            require(time.monotonic() < deadline, 'Accessibility observation deadline exceeded')
             root = desktop.get_child_at_index(index)
+            if root is None:
+                return None
             # Reject foreign application roots BEFORE any value reads or traversal.
             require(root.get_process_id() == self.pid, 'Unexpected application on private accessibility bus')
             roots.append(root)
@@ -332,6 +367,8 @@ class Observer:
         while roots:
             require(time.monotonic() < deadline, 'Accessibility observation deadline exceeded')
             node = roots.pop()
+            if node is None:
+                return None
             if node in seen:
                 continue
             seen.add(node)
@@ -534,9 +571,7 @@ def main():
         try:
             return session(args) if args.internal == 'session' else observe(args)
         except Exception as error:
-            # Fixed assertions are safe; GI/OS exceptions may contain bus/path data.
-            message = str(error) if isinstance(error, AssertionError) else type(error).__name__
-            print('GSA_TEST_FAILURE=' + message, flush=True)
+            print(failure_diagnostic(error), flush=True)
             return 1
     require(args.backend != 'x11' or args.wayland_display == 'host', 'X11 does not accept a Wayland display mode')
     endpoint = preflight(args.backend, args.wayland_display)
