@@ -656,3 +656,98 @@ fn production_backend_retains_handles_on_failure_and_drops_them_only_on_success(
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
 }
+
+#[test]
+fn continuity_finalization_matrix_preserves_previous_report_identity() {
+    use gamesetupadvisor::{
+        guard::{GuardReason, GuardState},
+        model::AnalysisStatus,
+    };
+    let mut mismatches = Vec::new();
+    for status in [
+        AnalysisStatus::Completed,
+        AnalysisStatus::Partial,
+        AnalysisStatus::Blocked,
+        AnalysisStatus::Aborted,
+        AnalysisStatus::Failed,
+    ] {
+        for guard in [
+            GuardState::Ready,
+            GuardState::Preflight,
+            GuardState::Monitoring,
+            GuardState::Inspecting,
+            GuardState::Completed,
+            GuardState::Blocked,
+            GuardState::Aborted,
+            GuardState::Failed,
+        ] {
+            for reason in [
+                None,
+                Some(GuardReason::TargetRunning),
+                Some(GuardReason::MissingInsight),
+                Some(GuardReason::HostVisibility),
+                Some(GuardReason::MonitorStale),
+                Some(GuardReason::InvalidTarget),
+            ] {
+                let mut session = loaded(&[A, B]);
+                session.intent(SessionIntent::Activate(A.into()));
+                session.intent(SessionIntent::Assess);
+                session.apply(JobEvent::Finished {
+                    token: AttemptToken(2),
+                    key: A.into(),
+                    result: Ok(Box::new(
+                        ReportView::project(automatic_report(A), AttemptToken(2)).unwrap(),
+                    )),
+                });
+                let prior = session.report(A).unwrap();
+                let Some(JobRequest::Assess { token, key }) = session.intent(SessionIntent::Assess)
+                else {
+                    panic!("explicit retry")
+                };
+                let mut report = automatic_report(A);
+                report.status = status;
+                report.guard.state = guard;
+                report.guard.reason = reason;
+                session.intent(SessionIntent::Activate(B.into()));
+                assert!(session.apply(JobEvent::Finished {
+                    token,
+                    key,
+                    result: Ok(Box::new(ReportView::project(report, token).unwrap()))
+                }));
+                let finalizable =
+                    matches!(status, AnalysisStatus::Partial | AnalysisStatus::Completed)
+                        && guard == GuardState::Completed
+                        && reason.is_none();
+                if std::sync::Arc::ptr_eq(&prior, &session.report(A).unwrap()) == finalizable {
+                    mismatches.push((status, guard, reason));
+                }
+                assert_eq!(session.selected().unwrap().key, B);
+                assert!(
+                    session.report(B).is_none(),
+                    "equal title is not report ownership"
+                );
+            }
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "nonfinalizable reports replaced the previous immutable payload: {mismatches:?}"
+    );
+}
+
+#[test]
+fn continuity_progress_rejects_repeated_and_regressive_delivery() {
+    let mut progress = AttemptProgress::new(AttemptToken(12), Some(A.into()), Instant::now());
+    let event = |stage| JobProgress {
+        token: AttemptToken(12),
+        key: Some(A.into()),
+        stage,
+    };
+    assert!(progress.apply(event(AnalysisStage::CollectingEvidence)));
+    assert!(!progress.apply(event(AnalysisStage::CollectingEvidence)));
+    assert!(
+        !progress.apply(event(AnalysisStage::CheckingGame)),
+        "late progress must not move an attempt backwards"
+    );
+    assert_eq!(progress.stage_label(), "Collecting evidence…");
+}
