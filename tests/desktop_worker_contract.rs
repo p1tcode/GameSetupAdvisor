@@ -8,6 +8,11 @@ use gamesetupadvisor::{
     guard::{Guard, GuardReason, GuardState},
     inspection::{dispatch_worker, worker::WORKER_FLAG},
 };
+use rustix::{
+    fd::{AsFd, OwnedFd},
+    io::Errno,
+    process::{self, Pid, PidfdFlags, Signal, WaitId, WaitIdOptions},
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -205,6 +210,93 @@ impl Drop for OwnedProcess {
     }
 }
 
+// Only PROCESS_CASE-serialized tests use this process-wide observer setting.
+struct Subreaper(Option<Pid>);
+impl Subreaper {
+    fn enter() -> Self {
+        let previous = process::child_subreaper().unwrap();
+        process::set_child_subreaper(Some(process::getpid())).unwrap();
+        Self(previous)
+    }
+}
+impl Drop for Subreaper {
+    fn drop(&mut self) {
+        process::set_child_subreaper(self.0).expect("restore observer subreaper");
+    }
+}
+
+// Before the pidfd handoff, EOF lets the helper's finally reap its own child.
+// Killing the helper immediately on a readiness assertion would bypass finally.
+struct WorkerParent(Child);
+impl Drop for WorkerParent {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(self.0.try_wait(), Ok(None)) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct OwnedDescendant(OwnedFd);
+impl OwnedDescendant {
+    fn claim(pid: u32, start: &str, parent: u32) -> Self {
+        let fd = process::pidfd_open(Pid::from_raw(pid as i32).unwrap(), PidfdFlags::empty())
+            .expect("owned worker pidfd");
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let fields: Vec<_> = stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .split_whitespace()
+            .collect();
+        assert_eq!(fields[19], start, "worker identity changed during handoff");
+        assert_eq!(
+            fields[1],
+            parent.to_string(),
+            "worker parent changed during handoff"
+        );
+        assert_eq!(
+            fields[0], "T",
+            "handoff requires the observed stopped worker"
+        );
+        Self(fd)
+    }
+    fn cleanup(&self) {
+        // Never signal a numeric PID after reaping; the fd pins the original identity.
+        if let Err(error) = process::pidfd_send_signal(&self.0, Signal::KILL)
+            && error != Errno::SRCH
+        {
+            eprintln!("owned descendant cleanup signal failed");
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match process::waitid(
+                WaitId::PidFd(self.0.as_fd()),
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG,
+            ) {
+                Ok(Some(_)) | Err(Errno::CHILD) => break,
+                Ok(None) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                _ => {
+                    // Do not mask the assertion being unwound or hang the test runner.
+                    eprintln!("owned descendant cleanup did not reap within deadline");
+                    break;
+                }
+            }
+        }
+        // ECHILD while the helper is alive means its finally still owns reaping.
+    }
+}
+impl Drop for OwnedDescendant {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
 #[test]
 fn desktop_named_hostile_lookalikes_are_not_exempt_from_the_real_guard() {
     let _serial = PROCESS_CASE.lock().unwrap();
@@ -308,6 +400,7 @@ fn idle_shutdown_joins_resources_but_busy_shutdown_retains_receiver_and_operatio
 fn real_desktop_worker_parent_death_terminates_a_hardened_suspended_child() {
     use std::io::{BufRead, BufReader};
     let _serial = PROCESS_CASE.lock().unwrap();
+    let _subreaper = Subreaper::enter();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("synthetic-never-executed.exe");
     fs::write(&path, PE).unwrap();
@@ -339,7 +432,7 @@ finally:
     child.kill()
     child.wait()
 "#;
-    let mut parent = OwnedProcess(
+    let mut parent = WorkerParent(
         Command::new("/usr/bin/python3")
             .args([
                 "-I",
@@ -371,6 +464,7 @@ finally:
     assert_eq!(fields.len(), 2, "required live worker was not observed");
     let pid: u32 = fields[0].parse().unwrap();
     let start = fields[1];
+    let worker = OwnedDescendant::claim(pid, start, parent.0.id());
     parent.0.kill().unwrap();
     parent.0.wait().unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -409,5 +503,68 @@ finally:
             after.ctime_nsec()
         )
     );
-    // Dead/zombie is termination evidence, not a claim the killed parent ran Drop/reaped.
+    // The external observer reaps after independently observing production death.
+    drop(worker);
+    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+}
+
+#[test]
+fn parent_death_assertion_unwind_reaps_only_the_owned_surviving_descendant() {
+    use std::io::{BufRead, BufReader};
+    let _serial = PROCESS_CASE.lock().unwrap();
+    let _subreaper = Subreaper::enter();
+    let mut unrelated = OwnedProcess(Command::new("/usr/bin/sleep").arg("30").spawn().unwrap());
+    // An inert helper intentionally has no PDEATH boundary. No product mutation,
+    // worker override or GUI initialization is needed to exercise failed cleanup.
+    let script = r"import os,signal,subprocess,sys
+from pathlib import Path
+child=subprocess.Popen(['/usr/bin/sleep','30'],env={})
+try:
+    os.kill(child.pid,signal.SIGSTOP)
+    os.waitid(os.P_PID,child.pid,os.WSTOPPED)
+    start=Path(f'/proc/{child.pid}/stat').read_bytes().rsplit(b')',1)[1].split()[19]
+    print(child.pid,start.decode(),flush=True)
+    sys.stdin.buffer.read(1)
+finally:
+    child.kill()
+    child.wait()
+";
+    let mut parent = WorkerParent(
+        Command::new("/usr/bin/python3")
+            .args(["-I", "-B", "-c", script])
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let output = parent.0.stdout.take().unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut line = String::new();
+        let _ = BufReader::new(output).read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    let line = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let fields: Vec<_> = line.split_whitespace().collect();
+    assert_eq!(fields.len(), 2);
+    let pid: u32 = fields[0].parse().unwrap();
+    let worker = OwnedDescendant::claim(pid, fields[1], parent.0.id());
+    // Emergency guard makes the fail-direction/mutation test safe too. Its cleanup
+    // runs AFTER the oracle below, so it cannot manufacture a passing observation.
+    let emergency = OwnedDescendant(worker.0.try_clone().unwrap());
+    parent.0.kill().unwrap();
+    parent.0.wait().unwrap();
+    assert!(process::pidfd_send_signal(&worker.0, Signal::STOP).is_ok());
+    let failure = std::panic::catch_unwind(move || {
+        let _worker = worker;
+        panic!("intentional parent-death assertion failure");
+    });
+    let gone = process::pidfd_send_signal(&emergency.0, Signal::STOP) == Err(Errno::SRCH);
+    let reaped = !std::path::Path::new(&format!("/proc/{pid}")).exists();
+    emergency.cleanup(); // Explicit fallback also survives a broken Drop mutant.
+    assert!(failure.is_err());
+    assert!(gone, "failed assertion left its owned stopped helper alive");
+    assert!(reaped, "failed assertion left its adopted helper unreaped");
+    assert!(unrelated.0.try_wait().unwrap().is_none());
 }
