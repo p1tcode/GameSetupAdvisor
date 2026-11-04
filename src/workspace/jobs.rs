@@ -33,7 +33,7 @@ impl ServiceError {
                 "Installation unavailable. Choose Refresh library and select the installation again. Your earlier result, if shown, is unchanged."
             }
             Self::Failed => {
-                "The assessment could not finish. Try again. If it fails again, restart the application."
+                "The assessment could not finish. Choose Retry. If it fails again, restart the application."
             }
         }
     }

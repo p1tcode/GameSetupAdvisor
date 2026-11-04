@@ -1,11 +1,10 @@
 //! Native presentation. Only owned workspace projections cross into widget properties.
+mod attempt_view;
 mod library_view;
 use crate::workspace::*;
 use adw::prelude::*;
-use gtk::{
-    accessible::{Property, State},
-    glib,
-};
+use attempt_view::AttemptView;
+use gtk::{accessible::Property, glib};
 pub use library_view::LibraryView;
 use std::{
     cell::RefCell,
@@ -78,6 +77,61 @@ fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
         .build()
 }
 
+fn appearance() -> gtk::MenuButton {
+    let menu = gtk::MenuButton::builder().label("Appearance").build();
+    let popover = gtk::Popover::new();
+    let content = column();
+    content.append(&label(
+        "Appearance changes apply to this session only.",
+        "metadata",
+    ));
+    let manager = adw::StyleManager::default();
+    manager.set_color_scheme(adw::ColorScheme::Default);
+    let system = gtk::CheckButton::with_label("System");
+    system.set_active(true);
+    let light = gtk::CheckButton::with_label("Light");
+    let dark = gtk::CheckButton::with_label("Dark");
+    light.set_group(Some(&system));
+    dark.set_group(Some(&system));
+    for (choice, scheme) in [
+        (&system, adw::ColorScheme::Default),
+        (&light, adw::ColorScheme::ForceLight),
+        (&dark, adw::ColorScheme::ForceDark),
+    ] {
+        content.append(choice);
+        let manager = manager.clone();
+        choice.connect_toggled(move |choice| {
+            if choice.is_active() {
+                manager.set_color_scheme(scheme);
+            }
+        });
+    }
+    let fallback = label(
+        "System preference unavailable\nSystem is using the light fallback. Choose Light or Dark to override it.",
+        "body",
+    );
+    fallback.set_visible(!manager.system_supports_color_schemes());
+    let weak = fallback.downgrade();
+    let system_choice = system.downgrade();
+    manager.connect_system_supports_color_schemes_notify(move |manager| {
+        if let (Some(fallback), Some(system)) = (weak.upgrade(), system_choice.upgrade()) {
+            fallback.set_visible(system.is_active() && !manager.system_supports_color_schemes());
+        }
+    });
+    let weak = fallback.downgrade();
+    system.connect_toggled(move |system| {
+        if let Some(fallback) = weak.upgrade() {
+            fallback.set_visible(
+                system.is_active() && !adw::StyleManager::default().system_supports_color_schemes(),
+            );
+        }
+    });
+    content.append(&fallback);
+    popover.set_child(Some(&content));
+    menu.set_popover(Some(&popover));
+    menu
+}
+
 pub struct DesktopController {
     window: adw::ApplicationWindow,
     pages: gtk::Stack,
@@ -89,12 +143,12 @@ pub struct DesktopController {
     detail: gtk::Box,
     assess: gtk::Button,
     refresh: gtk::Button,
-    attempt_panel: gtk::Box,
-    attempt_owner: gtk::Label,
-    stage: gtk::Label,
-    elapsed: gtk::Label,
-    spinner: gtk::Spinner,
-    progress: RefCell<Option<AttemptProgress>>,
+    attempt: AttemptView,
+    library_attempt: AttemptView,
+    workspace_scroll: gtk::ScrolledWindow,
+    rendered: RefCell<Option<(String, AttemptToken)>>,
+    summary: RefCell<String>,
+    selected_item: RefCell<Option<String>>,
     service: RefCell<Option<WorkspaceService>>,
     session: RefCell<WorkspaceSession>,
     source: RefCell<Option<glib::SourceId>>,
@@ -123,9 +177,14 @@ impl DesktopController {
         assess.add_css_class("suggested-action");
         assess.set_sensitive(false);
         header.pack_start(&back);
-        header.pack_end(&assess);
-        header.pack_end(&refresh);
+        header.pack_end(&appearance());
         shell.append(&header);
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        actions.set_margin_start(16);
+        actions.set_margin_end(16);
+        actions.append(&assess);
+        actions.append(&refresh);
+        shell.append(&actions);
         let backend_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
         backend_box.set_margin_start(24);
         backend_box.set_margin_end(24);
@@ -137,46 +196,29 @@ impl DesktopController {
             ));
         }
         shell.append(&backend_box);
-        // One shared attempt surface stays attributable even on the library page.
-        let attempt_panel = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        attempt_panel.set_widget_name("attempt-status");
-        attempt_panel.set_margin_start(24);
-        attempt_panel.set_margin_end(24);
-        let attempt_owner = label("", "metadata");
-        attempt_panel.append(&attempt_owner);
-        let stage_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let spinner = gtk::Spinner::new();
-        stage_row.append(&spinner);
-        let stage = gtk::Label::builder()
-            .xalign(0.0)
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .accessible_role(gtk::AccessibleRole::Status)
-            .build();
-        stage.add_css_class("metadata");
-        stage_row.append(&stage);
-        attempt_panel.append(&stage_row);
-        // A separate ordinary label, outside the status node: ticks are not announcements.
-        let elapsed = label("Elapsed 00:00", "metadata");
-        attempt_panel.append(&elapsed);
-        attempt_panel.set_visible(false);
-        shell.append(&attempt_panel);
         let pages = gtk::Stack::new();
         pages.set_vexpand(true);
         let library = LibraryView::new();
+        // Status is inside each reading scroller, never a tall pinned banner.
+        let library_attempt = AttemptView::new();
+        library.prepend_status(&library_attempt.root);
         pages.add_named(&library.root, Some("library"));
         let workspace = column();
         let identity = label("", "display");
         workspace.append(&identity);
         let availability = label("", "body");
         workspace.append(&availability);
+        let attempt = AttemptView::new();
+        workspace.append(&attempt.root);
         let outcome = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        outcome.set_widget_name("report-summary");
         workspace.append(&outcome);
         let groups = gtk::Box::new(gtk::Orientation::Vertical, 24);
         workspace.append(&groups);
         let detail = gtk::Box::new(gtk::Orientation::Vertical, 8);
         workspace.append(&detail);
-        pages.add_named(&scroll(&workspace), Some("workspace"));
+        let workspace_scroll = scroll(&workspace);
+        pages.add_named(&workspace_scroll, Some("workspace"));
         pages.set_visible_child_name("library");
         shell.append(&pages);
         window.set_content(Some(&shell));
@@ -191,12 +233,12 @@ impl DesktopController {
             detail,
             assess,
             refresh,
-            attempt_panel,
-            attempt_owner,
-            stage,
-            elapsed,
-            spinner,
-            progress: RefCell::new(None),
+            attempt,
+            library_attempt,
+            workspace_scroll,
+            rendered: RefCell::new(None),
+            summary: RefCell::new(String::new()),
+            selected_item: RefCell::new(None),
             service: RefCell::new(WorkspaceService::spawn().ok()),
             session: RefCell::new(WorkspaceSession::default()),
             source: RefCell::new(None),
@@ -205,6 +247,9 @@ impl DesktopController {
         controller.library.connect_intent(move |intent| {
             if let Some(c) = weak.upgrade() {
                 let activate = matches!(intent, SessionIntent::Activate(_));
+                if activate {
+                    c.remember_reading();
+                }
                 c.session.borrow_mut().intent(intent);
                 if activate {
                     let installation = c.session.borrow().selected().cloned();
@@ -214,6 +259,19 @@ impl DesktopController {
                 }
             }
         });
+        for view in [&controller.attempt, &controller.library_attempt] {
+            let weak = Rc::downgrade(&controller);
+            view.connect_intent(move |intent| {
+                if let Some(c) = weak.upgrade() {
+                    c.remember_reading();
+                    c.session.borrow_mut().intent(intent);
+                    c.render_workspace();
+                    c.render_attempts();
+                    c.sensitivity();
+                    c.pages.set_visible_child_name("workspace");
+                }
+            });
+        }
         let weak = Rc::downgrade(&controller);
         controller.assess.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
@@ -229,8 +287,10 @@ impl DesktopController {
         let weak = Rc::downgrade(&controller);
         back.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
+                c.remember_reading();
                 c.pages.set_visible_child_name("library");
                 c.session.borrow_mut().intent(SessionIntent::Library);
+                c.render_attempts();
                 let anchor = c.session.borrow().library_anchor();
                 c.library.restore(&anchor);
             }
@@ -267,18 +327,8 @@ impl DesktopController {
     }
     fn prepare(self: &Rc<Self>, installation: InstallationView) {
         self.identity.set_label(&installation.label());
-        self.assess
-            .update_property(&[Property::Description(&installation.assess_description())]);
-        clear(&self.outcome);
-        clear(&self.detail);
-        clear(&self.groups);
-        let retained = self.session.borrow().report(&installation.key);
-        if let Some(report) = retained {
-            self.report(&report);
-        } else {
-            self.outcome.append(&label("Ready to assess", "heading"));
-            self.outcome.append(&label("Read the available setup evidence without changing game, launcher or system settings. Choose Assess to begin.", "body"));
-        }
+        self.render_workspace();
+        self.render_attempts();
         self.pages.set_visible_child_name("workspace");
         self.identity.set_focusable(true);
         self.identity.grab_focus();
@@ -286,8 +336,19 @@ impl DesktopController {
     }
     fn sensitivity(&self) {
         let session = self.session.borrow().clone();
-        let idle = !session.busy() && self.service.borrow().is_some();
+        let idle = !session.busy();
         self.assess.set_sensitive(idle && session.can_assess());
+        let retry = session.retryable();
+        self.assess
+            .set_label(if retry { "Retry" } else { "Assess" });
+        if let Some(installation) = session.selected() {
+            self.assess
+                .update_property(&[Property::Description(&if retry {
+                    installation.retry_description()
+                } else {
+                    installation.assess_description()
+                })]);
+        }
         self.refresh.set_sensitive(!session.busy());
         let unavailable = session
             .selected()
@@ -301,19 +362,22 @@ impl DesktopController {
         let snapshot = self.session.borrow().clone();
         self.library.render(&snapshot);
     }
-    fn submit(&self, discover: bool) {
+    fn submit(self: &Rc<Self>, discover: bool) {
+        self.remember_reading();
+        let retry = self.session.borrow().retryable();
         let Some(request) = self.session.borrow_mut().intent(if discover {
             SessionIntent::Refresh
+        } else if retry {
+            SessionIntent::Retry
         } else {
             SessionIntent::Assess
         }) else {
             return;
         };
-        let (token, key) = match &request {
-            JobRequest::Discover { token } => (*token, None),
-            JobRequest::Assess { token, key } => (*token, Some(key.clone())),
-        };
-        let started = Instant::now();
+        // Spawn/disconnection recovery is explicit, never an automatic retry.
+        if self.service.borrow().is_none() {
+            self.service.replace(WorkspaceService::spawn().ok());
+        }
         let result = self
             .service
             .borrow_mut()
@@ -323,40 +387,13 @@ impl DesktopController {
         if let Err(error) = result {
             self.session.borrow_mut().fail_active(error);
             self.render_library();
-            self.sensitivity();
-            return;
         }
-        self.progress
-            .replace(Some(AttemptProgress::new(token, key.clone(), started)));
-        self.attempt_owner.set_label(&if discover {
-            "Library discovery".into()
-        } else {
-            self.session
-                .borrow()
-                .selected()
-                .expect("submitted installation")
-                .label()
-        });
-        self.stage_label(if discover {
-            "Starting discovery…"
-        } else {
-            "Starting assessment…"
-        });
-        self.elapsed.set_label("Elapsed 00:00");
-        self.spinner.set_visible(true);
-        self.spinner.start();
-        self.spinner.update_state(&[State::Busy(true)]);
-        self.attempt_panel.set_visible(true);
+        self.render_attempts();
+        self.render_workspace();
         self.sensitivity();
         if discover {
             self.render_library();
-        } else {
-            clear(&self.outcome);
         }
-    }
-    fn stage_label(&self, text: &str) {
-        self.stage.set_label(text);
-        self.stage.update_property(&[Property::Label(text)]);
     }
     fn drain_progress(&self) {
         let event = self
@@ -364,26 +401,11 @@ impl DesktopController {
             .borrow()
             .as_ref()
             .and_then(WorkspaceService::take_progress);
-        let mut progress = self.progress.borrow_mut();
-        if let Some(progress) = progress.as_mut() {
-            if let Some(event) = event
-                && progress.apply(event)
-            {
-                self.stage_label(progress.stage_label());
-            }
-            if let Some(elapsed) = progress.tick(Instant::now()) {
-                self.elapsed.set_label(&elapsed);
-            }
+        let changed = event.is_some_and(|event| self.session.borrow_mut().apply_progress(event));
+        let ticked = self.session.borrow_mut().tick(Instant::now()).is_some();
+        if changed || ticked {
+            self.render_attempts();
         }
-    }
-    fn finish_progress(&self, outcome: &str) {
-        if let Some(progress) = self.progress.borrow_mut().as_mut() {
-            self.elapsed.set_label(&progress.finish(Instant::now()));
-        }
-        self.spinner.stop();
-        self.spinner.update_state(&[State::Busy(false)]);
-        self.spinner.set_visible(false);
-        self.stage_label(outcome);
     }
     fn drain(self: &Rc<Self>) {
         // Terminal delivery is checked first, never queued behind stage/timer work.
@@ -399,22 +421,13 @@ impl DesktopController {
                 return;
             }
             Some(Err(error)) => {
-                let active = self.session.borrow().active().cloned();
-                let discovery = matches!(active, Some(JobRequest::Discover { .. }));
-                if active.is_some() {
+                if self.session.borrow().busy() {
                     self.session.borrow_mut().fail_active(error);
                     self.render_library();
                 }
                 self.service.take();
-                if discovery {
-                    let heading = self.session.borrow().heading();
-                    self.finish_progress(&heading);
-                } else {
-                    self.finish_progress("Assessment failed");
-                    clear(&self.outcome);
-                    self.outcome.append(&label("Assessment failed", "heading"));
-                    self.outcome.append(&label(error.message(), "body"));
-                }
+                self.render_workspace();
+                self.render_attempts();
                 self.sensitivity();
                 return;
             }
@@ -427,16 +440,9 @@ impl DesktopController {
                 let initial = self.session.borrow().discovery().is_none();
                 let library_had_focus = gtk::prelude::GtkWindowExt::focus(&self.window)
                     .is_some_and(|focus| focus.is_ancestor(&self.library.root));
-                let succeeded = result.is_ok();
                 self.session
                     .borrow_mut()
                     .apply(JobEvent::Discovered { token, result });
-                let heading = self.session.borrow().heading();
-                self.finish_progress(if succeeded {
-                    "Library discovery finished"
-                } else {
-                    &heading
-                });
                 self.render_library();
                 if self.session.borrow().library_visible() && (initial || library_had_focus) {
                     let anchor = self.session.borrow().library_anchor();
@@ -452,54 +458,101 @@ impl DesktopController {
                 {
                     return;
                 }
-                self.finish_progress(
-                    result
-                        .as_ref()
-                        .map_or("Assessment failed", |view| view.status),
-                );
-                let error = result.as_ref().err().copied();
                 self.session.borrow_mut().apply(JobEvent::Finished {
                     token,
                     key: key.clone(),
                     result,
                 });
-                if self
-                    .session
-                    .borrow()
-                    .selected()
-                    .is_some_and(|i| i.key == key)
-                {
-                    clear(&self.outcome);
-                    match error {
-                        None => {
-                            let report = self.session.borrow().report(&key);
-                            if let Some(report) = report {
-                                self.report(&report);
-                            }
+            }
+        }
+        self.render_workspace();
+        self.render_attempts();
+        self.sensitivity();
+    }
+    fn render_attempts(&self) {
+        let session = self.session.borrow().clone();
+        self.attempt.render(&session, false);
+        self.library_attempt.render(&session, true);
+    }
+    fn remember_reading(&self) {
+        if self.session.borrow().library_visible() {
+            return;
+        }
+        let rendered = self.rendered.borrow().clone();
+        if let Some((_, token)) = rendered {
+            self.session
+                .borrow_mut()
+                .intent(SessionIntent::RememberResult {
+                    token,
+                    anchor: ResultAnchor {
+                        item: self.selected_item.borrow().clone(),
+                        scroll_y: self.workspace_scroll.vadjustment().value(),
+                    },
+                });
+        }
+    }
+    fn render_workspace(self: &Rc<Self>) {
+        let session = self.session.borrow().clone();
+        let Some(installation) = session.selected() else {
+            return;
+        };
+        self.identity.set_label(&installation.label());
+        let state = session.installation(&installation.key);
+        let summary = attempt_view::summary_text(state);
+        if *self.summary.borrow() != summary {
+            attempt_view::render_summary(&self.outcome, &summary);
+            self.summary.replace(summary);
+        }
+        let viewed = state.and_then(|state| state.viewed_result.as_ref());
+        let next = viewed.map(|view| (installation.key.clone(), view.attempt().token));
+        if *self.rendered.borrow() == next {
+            return;
+        }
+        self.rendered.replace(next);
+        self.selected_item.take();
+        clear(&self.groups);
+        clear(&self.detail);
+        if let Some(view) = viewed {
+            let report = view.attempt().report().expect("viewed report");
+            self.report(report);
+            self.groups
+                .set_widget_name(if matches!(view, ViewedResult::AttemptEvidence(_)) {
+                    "attempt-evidence"
+                } else {
+                    "setup-groups"
+                });
+            if let Some(state) = state {
+                if let Some(item) = &state.view_anchor.item {
+                    for row in report
+                        .groups
+                        .iter()
+                        .flat_map(|group| group.findings.iter().chain(&group.evidence))
+                    {
+                        if &row.id == item {
+                            self.show_evidence(row);
+                            break;
                         }
-                        Some(error) => {
-                            self.outcome.append(&label("Assessment failed", "heading"));
-                            self.outcome.append(&label(error.message(), "body"));
+                    }
+                    for gap in report
+                        .groups
+                        .iter()
+                        .flat_map(|group| &group.gaps)
+                        .chain(&report.report_wide)
+                    {
+                        let row = gap.row(&report.installation, report.token);
+                        if &row.id == item {
+                            self.show_evidence(&row);
+                            break;
                         }
                     }
                 }
+                self.workspace_scroll
+                    .vadjustment()
+                    .set_value(state.view_anchor.scroll_y);
             }
         }
-        self.sensitivity();
     }
     fn report(self: &Rc<Self>, view: &ReportView) {
-        self.identity.set_label(&view.installation.label());
-        self.outcome.append(&label(view.status, "heading"));
-        self.outcome.append(&label(view.explanation, "body"));
-        self.outcome.append(&label(view.guard, "metadata"));
-        self.outcome.append(&label(
-            "Monitoring completion does not establish complete assessment coverage.",
-            "metadata",
-        ));
-        self.outcome.append(&label("This view shows existing assessment data only. Whole-setup assessment is not yet available.", "body"));
-        if let Some(recovery) = view.recovery {
-            self.outcome.append(&label(recovery, "body"));
-        }
         clear(&self.groups);
         clear(&self.detail);
         for group in &view.groups {
@@ -581,6 +634,7 @@ impl DesktopController {
         list.append(&row);
     }
     fn show_evidence(&self, evidence: &EvidenceRow) {
+        self.selected_item.replace(Some(evidence.id.clone()));
         clear(&self.detail);
         self.detail.append(&label(&evidence.title, "heading"));
         for fact in &evidence.facts {

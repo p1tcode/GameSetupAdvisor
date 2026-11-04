@@ -13,6 +13,7 @@ type RowButtons = Rc<RefCell<BTreeMap<String, glib::WeakRef<gtk::Button>>>>;
 
 pub struct LibraryView {
     pub root: gtk::ScrolledWindow,
+    content: gtk::Box,
     list: gtk::ListView,
     model: gtk::gio::ListStore,
     heading: gtk::Label,
@@ -138,6 +139,7 @@ impl LibraryView {
         });
         Self {
             root,
+            content: page,
             list,
             model,
             heading,
@@ -147,6 +149,10 @@ impl LibraryView {
             handler,
             buttons,
         }
+    }
+    pub(super) fn prepend_status(&self, status: &gtk::Box) {
+        // ScrolledWindow may insert a Viewport; retain our content explicitly.
+        self.content.prepend(status);
     }
     pub fn connect_intent(&self, handler: impl Fn(SessionIntent) + 'static) {
         self.handler.replace(Some(Box::new(handler)));

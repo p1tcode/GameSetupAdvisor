@@ -751,3 +751,543 @@ fn continuity_progress_rejects_repeated_and_regressive_delivery() {
     );
     assert_eq!(progress.stage_label(), "Collecting evidence…");
 }
+
+fn assess_at(session: &mut WorkspaceSession, key: &str, now: Instant) -> AttemptToken {
+    session.intent(SessionIntent::Activate(key.into()));
+    let Some(JobRequest::Assess { token, .. }) = session.intent_at(
+        SessionIntent::Assess,
+        std::time::UNIX_EPOCH + Duration::from_secs(45_296),
+        now,
+    ) else {
+        panic!("explicit assessment must submit")
+    };
+    token
+}
+fn deliver(
+    session: &mut WorkspaceSession,
+    key: &str,
+    token: AttemptToken,
+    report: AutomaticReport,
+    now: Instant,
+) {
+    assert!(session.apply_at(
+        JobEvent::Finished {
+            token,
+            key: key.into(),
+            result: Ok(Box::new(ReportView::project(report, token).unwrap()))
+        },
+        now
+    ));
+}
+
+#[test]
+fn continuity_retry_outcomes_keep_payloads_and_navigation_separate() {
+    use gamesetupadvisor::{
+        guard::{GuardReason, GuardState},
+        model::AnalysisStatus,
+    };
+    for prior in [false, true] {
+        for payload in [false, true] {
+            for (status, guard) in [
+                (AnalysisStatus::Blocked, GuardState::Blocked),
+                (AnalysisStatus::Aborted, GuardState::Aborted),
+                (AnalysisStatus::Failed, GuardState::Failed),
+            ] {
+                for facts in [0, 1, 24] {
+                    let mut session = loaded(&[A, B]);
+                    let now = Instant::now();
+                    let mut earlier = None;
+                    if prior {
+                        let token = assess_at(&mut session, A, now);
+                        deliver(
+                            &mut session,
+                            A,
+                            token,
+                            automatic_report(A),
+                            now + Duration::from_secs(3),
+                        );
+                        earlier = session.report(A);
+                    }
+                    let token = assess_at(&mut session, A, now + Duration::from_secs(5));
+                    assert!(session.intent(SessionIntent::Retry).is_none());
+                    assert!(session.intent(SessionIntent::Refresh).is_none());
+                    assert_eq!(session.installation(A).unwrap().can_view_previous(), prior);
+                    if payload {
+                        let mut report = automatic_report(A);
+                        report.status = status;
+                        report.guard.state = guard;
+                        report.guard.reason = Some(GuardReason::TargetRunning);
+                        for _ in 0..facts {
+                            report.coverage.push(Gap {
+                                area: Area::Game,
+                                source: "game_settings".into(),
+                                issue: CollectionIssue::Cancelled,
+                            });
+                        }
+                        deliver(&mut session, A, token, report, now + Duration::from_secs(9));
+                    } else {
+                        assert!(session.apply_at(
+                            JobEvent::Finished {
+                                token,
+                                key: A.into(),
+                                result: Err(ServiceError::Failed)
+                            },
+                            now + Duration::from_secs(9)
+                        ));
+                    }
+                    assert!(!session.busy());
+                    assert!(session.retryable());
+                    let state = session.installation(A).unwrap();
+                    let attempt = state.latest_attempt.as_ref().unwrap();
+                    assert_eq!(attempt.owner_key, A);
+                    assert_eq!(attempt.token, token);
+                    assert_eq!(
+                        attempt.number,
+                        if prior { 2 } else { 1 },
+                        "discovery is not an assessment attempt"
+                    );
+                    assert_eq!(
+                        attempt.started_wall,
+                        std::time::UNIX_EPOCH + Duration::from_secs(45_296)
+                    );
+                    assert_eq!(attempt.duration, Some(Duration::from_secs(4)));
+                    assert_eq!(
+                        attempt.report().is_some(),
+                        payload,
+                        "no payload is not empty evidence"
+                    );
+                    assert_eq!(state.can_view_evidence(), payload);
+                    if let Some(earlier) = &earlier {
+                        assert!(std::sync::Arc::ptr_eq(earlier, &session.report(A).unwrap()));
+                        assert!(
+                            matches!(&state.viewed_result, Some(ViewedResult::Finalized(view)) if view.token == earlier.token)
+                        );
+                    } else {
+                        assert!(session.report(A).is_none());
+                        assert_eq!(state.viewed_result.is_some(), payload);
+                    }
+                    assert!(session.intent(SessionIntent::ViewAttemptEvidence).is_none());
+                    let state = session.installation(A).unwrap();
+                    if payload {
+                        let Some(ViewedResult::AttemptEvidence(view)) = &state.viewed_result else {
+                            panic!("distinct retained evidence")
+                        };
+                        assert_eq!(view.token, token);
+                        assert_eq!(
+                            view.report()
+                                .unwrap()
+                                .groups
+                                .iter()
+                                .map(|g| g.gaps.len())
+                                .sum::<usize>(),
+                            facts
+                        );
+                        assert_eq!(view.report().unwrap().analysis_status(), status);
+                    }
+                    session.intent(SessionIntent::ViewPreviousResult);
+                    if prior {
+                        assert!(matches!(
+                            &session.installation(A).unwrap().viewed_result,
+                            Some(ViewedResult::Finalized(_))
+                        ));
+                    }
+                    session.intent(SessionIntent::Activate(B.into()));
+                    for intent in [
+                        SessionIntent::ViewPreviousResult,
+                        SessionIntent::ViewAttemptEvidence,
+                        SessionIntent::ViewNewResult,
+                        SessionIntent::Retry,
+                    ] {
+                        assert!(session.intent(intent).is_none());
+                    }
+                    assert!(session.installation(B).is_none(), "no same-title borrowing");
+                    assert!(!session.busy(), "view navigation must not retry");
+                    session.intent(SessionIntent::Activate(A.into()));
+                    assert!(
+                        matches!(session.intent(SessionIntent::Retry), Some(JobRequest::Assess { key, .. }) if key == A)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn continuity_new_results_do_not_steal_existing_reading_context() {
+    let now = Instant::now();
+    for destination in ["previous", "other", "library", "following"] {
+        let mut session = loaded(&[A, B]);
+        let old = assess_at(&mut session, A, now);
+        deliver(&mut session, A, old, automatic_report(A), now);
+        let new = assess_at(&mut session, A, now);
+        let anchor = ResultAnchor {
+            item: Some(format!("{A}:{}:installation", old.0)),
+            scroll_y: 625.5,
+        };
+        session.intent(SessionIntent::RememberResult {
+            token: old,
+            anchor: anchor.clone(),
+        });
+        match destination {
+            "other" => {
+                session.intent(SessionIntent::Activate(B.into()));
+            }
+            "library" => {
+                session.intent(SessionIntent::Library);
+            }
+            "following" => {
+                session.intent(SessionIntent::ViewAttempt);
+            }
+            _ => {}
+        }
+        deliver(
+            &mut session,
+            A,
+            new,
+            automatic_report(A),
+            now + Duration::from_secs(5),
+        );
+        let state = session.installation(A).unwrap();
+        assert_eq!(state.last_finalized.as_ref().unwrap().token, new);
+        assert_eq!(
+            state.viewed_result.as_ref().unwrap().attempt().token,
+            if destination == "following" { new } else { old }
+        );
+        if destination != "following" {
+            assert_eq!(state.view_anchor, anchor);
+        }
+        assert_eq!(
+            session.selected().unwrap().key,
+            if destination == "other" { B } else { A }
+        );
+        assert_eq!(session.library_visible(), destination == "library");
+        session.intent(SessionIntent::Activate(A.into()));
+        session.intent(SessionIntent::ViewNewResult);
+        let state = session.installation(A).unwrap();
+        assert_eq!(state.viewed_result.as_ref().unwrap().attempt().token, new);
+        assert!(!state.can_view_new());
+        assert!(
+            !state.can_view_previous(),
+            "no browsable archive after switching to new result"
+        );
+    }
+}
+
+#[test]
+fn continuity_stale_foreign_and_duplicate_events_cannot_finish_or_relabel_work() {
+    let mut session = loaded(&[A, B]);
+    let now = Instant::now();
+    let token = assess_at(&mut session, A, now);
+    for (event_token, key) in [(AttemptToken(999), A), (token, B)] {
+        assert!(!session.apply_progress(JobProgress {
+            token: event_token,
+            key: Some(key.into()),
+            stage: AnalysisStage::CheckingGame
+        }));
+        assert!(!session.apply(JobEvent::Finished {
+            token: event_token,
+            key: key.into(),
+            result: Err(ServiceError::Failed)
+        }));
+        assert!(session.busy());
+    }
+    for (payload_token, key) in [(AttemptToken(999), A), (token, B)] {
+        assert!(!session.apply(JobEvent::Finished {
+            token,
+            key: A.into(),
+            result: Ok(Box::new(
+                ReportView::project(automatic_report(key), payload_token).unwrap()
+            ))
+        }));
+        assert!(session.busy());
+    }
+    assert!(session.apply_progress(JobProgress {
+        token,
+        key: Some(A.into()),
+        stage: AnalysisStage::CollectingEvidence
+    }));
+    assert!(!session.apply_progress(JobProgress {
+        token,
+        key: Some(A.into()),
+        stage: AnalysisStage::CheckingGame
+    }));
+    deliver(
+        &mut session,
+        A,
+        token,
+        automatic_report(A),
+        now + Duration::from_secs(5),
+    );
+    let first = session.report(A).unwrap();
+    assert!(!session.apply(JobEvent::Finished {
+        token,
+        key: A.into(),
+        result: Err(ServiceError::Failed)
+    }));
+    assert!(!session.apply_progress(JobProgress {
+        token,
+        key: Some(A.into()),
+        stage: AnalysisStage::AssessingResults
+    }));
+    assert!(std::sync::Arc::ptr_eq(&first, &session.report(A).unwrap()));
+    let next = assess_at(&mut session, B, now + Duration::from_secs(6));
+    assert!(!session.apply(JobEvent::Finished {
+        token,
+        key: A.into(),
+        result: Err(ServiceError::Unavailable)
+    }));
+    assert_eq!(
+        session.active(),
+        Some(&JobRequest::Assess {
+            token: next,
+            key: B.into()
+        })
+    );
+    assert!(session.available(A));
+}
+
+#[test]
+fn continuity_typed_copy_withholds_interrupted_recommendations_without_mutating_capture() {
+    use gamesetupadvisor::{
+        guard::{GuardReason, GuardState},
+        model::*,
+    };
+    for (reason, expected) in [
+        (
+            GuardReason::TargetRunning,
+            "A game process was detected during collection. Close the game, then choose Retry. Advice from this attempt is withheld.",
+        ),
+        (
+            GuardReason::MissingInsight,
+            "Process visibility is incomplete, so collection cannot safely continue. Check that the application can inspect processes for your user, then choose Retry.",
+        ),
+        (
+            GuardReason::HostVisibility,
+            "Collection is unavailable in this launch environment. Open the installed application directly as your normal user, outside a container, then choose Retry.",
+        ),
+        (
+            GuardReason::MonitorStale,
+            "Game monitoring stopped updating, so collection stopped. Choose Retry to start a new guarded attempt. Advice from this attempt is withheld.",
+        ),
+        (
+            GuardReason::InvalidTarget,
+            "The selected installation could not be validated. Choose Refresh library and select it again.",
+        ),
+    ] {
+        for status in [
+            AnalysisStatus::Partial,
+            AnalysisStatus::Completed,
+            AnalysisStatus::Blocked,
+            AnalysisStatus::Aborted,
+            AnalysisStatus::Failed,
+        ] {
+            let mut report = automatic_report(A);
+            report.status = status;
+            report.guard.state = GuardState::Aborted;
+            report.guard.reason = Some(reason);
+            report.settings.push(SettingReport {
+                setting: SettingId::ProtonUseWined3d,
+                valid_values: ValueDomain::Boolean,
+                prerequisites: vec![],
+                rule_id: "/PRIVATE/raw".into(),
+                rule_version: 1,
+                review_status: ReviewStatus::SourceVerified,
+                review: None,
+                availability: Availability::Available,
+                configured: Fact::manual(Some(SettingValue::Boolean(true)), FactKind::Configured),
+                documented_default: None,
+                assessment: Assessment::Suitable,
+                reasons: vec![],
+                recommendation: Recommendation::ReviewManualDisable,
+                sources: vec![],
+                resolution: None,
+            });
+            let bytes = serde_json::to_vec(&report).unwrap();
+            let view = ReportView::project(report.clone(), AttemptToken(4)).unwrap();
+            assert_eq!(view.recovery, Some(expected));
+            assert_eq!(view.analysis_status(), status);
+            assert!(!view.finalizable());
+            assert_eq!(view.consistent(), status == AnalysisStatus::Aborted);
+            let facts = &view.groups[SetupArea::Runner as usize].findings[0].facts;
+            assert!(
+                facts
+                    .iter()
+                    .any(|fact| fact == "Advice from this attempt is withheld.")
+            );
+            assert!(
+                !facts
+                    .iter()
+                    .any(|fact| fact.contains("review_manual_disable") || fact.contains("PRIVATE"))
+            );
+            assert_eq!(serde_json::to_vec(&report).unwrap(), bytes);
+        }
+    }
+    let mut blocked = automatic_report(A);
+    blocked.status = AnalysisStatus::Blocked;
+    blocked.guard.state = GuardState::Blocked;
+    blocked.guard.reason = Some(GuardReason::TargetRunning);
+    assert_eq!(
+        ReportView::project(blocked, AttemptToken(1))
+            .unwrap()
+            .recovery,
+        Some("The selected game is running. Close the game, then choose Retry.")
+    );
+    assert_eq!(
+        ServiceError::Failed.message(),
+        "The assessment could not finish. Choose Retry. If it fails again, restart the application."
+    );
+}
+
+#[test]
+fn continuity_navigation_retains_independent_anchors_and_never_calls_old_results_new() {
+    use gamesetupadvisor::{guard::GuardState, model::AnalysisStatus};
+    let mut session = loaded(&[A]);
+    let now = Instant::now();
+    let prior = assess_at(&mut session, A, now);
+    deliver(&mut session, A, prior, automatic_report(A), now);
+    let old_anchor = ResultAnchor {
+        item: Some("old-safe-item".into()),
+        scroll_y: 100.0,
+    };
+    session.intent(SessionIntent::RememberResult {
+        token: prior,
+        anchor: old_anchor.clone(),
+    });
+    let current = assess_at(&mut session, A, now);
+    session.intent(SessionIntent::ViewAttempt);
+    assert!(
+        !session.installation(A).unwrap().can_view_new(),
+        "prior result is not a new result"
+    );
+    session.intent(SessionIntent::ViewPreviousResult);
+    assert_eq!(session.installation(A).unwrap().view_anchor, old_anchor);
+    let mut report = automatic_report(A);
+    report.status = AnalysisStatus::Aborted;
+    report.guard.state = GuardState::Aborted;
+    deliver(&mut session, A, current, report, now);
+    session.intent(SessionIntent::ViewAttemptEvidence);
+    let new_anchor = ResultAnchor {
+        item: Some("new-safe-item".into()),
+        scroll_y: 200.0,
+    };
+    session.intent(SessionIntent::RememberResult {
+        token: current,
+        anchor: new_anchor.clone(),
+    });
+    session.intent(SessionIntent::ViewPreviousResult);
+    assert_eq!(session.installation(A).unwrap().view_anchor, old_anchor);
+    session.intent(SessionIntent::ViewAttemptEvidence);
+    assert_eq!(session.installation(A).unwrap().view_anchor, new_anchor);
+}
+
+#[test]
+fn continuity_service_and_reducer_never_persist_or_automatically_retry() {
+    if std::env::var_os("GSA_TEST_CONTINUITY_PRIVATE").is_none() {
+        let sandbox = tempfile::TempDir::new().unwrap();
+        for path in ["home", "config", "data", "state"] {
+            std::fs::create_dir(sandbox.path().join(path)).unwrap();
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "continuity_service_and_reducer_never_persist_or_automatically_retry",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("GSA_TEST_CONTINUITY_PRIVATE", "1")
+            .env("HOME", sandbox.path().join("home"))
+            .env("XDG_CONFIG_HOME", sandbox.path().join("config"))
+            .env("XDG_DATA_HOME", sandbox.path().join("data"))
+            .env("XDG_STATE_HOME", sandbox.path().join("state"))
+            .env("PATH", "")
+            .current_dir(sandbox.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        for path in ["home", "config", "data", "state"] {
+            assert_eq!(
+                std::fs::read_dir(sandbox.path().join(path))
+                    .unwrap()
+                    .count(),
+                0,
+                "no persistence"
+            );
+        }
+        return;
+    }
+    let (backend, control) = FakeBackend::new();
+    let mut service = WorkspaceService::with_backend(backend).unwrap();
+    let mut session = WorkspaceSession::default();
+    service
+        .try_submit(session.intent(SessionIntent::Refresh).unwrap())
+        .unwrap();
+    assert_eq!(control.next_call(), BackendCall::Discover);
+    control.respond(BackendReply::Discovery(Ok(discovery(&[A, B]))));
+    session.apply(receive(&mut service));
+    for failed in [false, true] {
+        session.intent(SessionIntent::Activate(A.into()));
+        service
+            .try_submit(session.intent(SessionIntent::Assess).unwrap())
+            .unwrap();
+        assert_eq!(control.next_call(), BackendCall::Assess(A.into()));
+        session.intent(SessionIntent::Activate(B.into()));
+        control.respond(BackendReply::Assessment(if failed {
+            Err(ServiceError::Failed)
+        } else {
+            Ok(Box::new(automatic_report(A)))
+        }));
+        session.apply(receive(&mut service));
+        for _ in 0..32 {
+            session.intent(SessionIntent::Library);
+            session.intent(SessionIntent::Activate(A.into()));
+            session.intent(SessionIntent::ViewNewResult);
+            session.intent(SessionIntent::ViewPreviousResult);
+            session.intent(SessionIntent::ViewAttemptEvidence);
+            session.tick(Instant::now() + Duration::from_secs(60));
+        }
+        assert!(service.try_recv().unwrap().is_none());
+        assert!(
+            !control.has_call(),
+            "view changes or time cannot retry or watch for game exit"
+        );
+    }
+}
+
+#[test]
+fn continuity_unavailable_interrupted_evidence_stays_reachable_without_a_finalized_report() {
+    use gamesetupadvisor::{guard::GuardState, model::AnalysisStatus};
+    let mut session = loaded(&[A, B]);
+    let now = Instant::now();
+    let token = assess_at(&mut session, A, now);
+    let mut report = automatic_report(A);
+    report.status = AnalysisStatus::Aborted;
+    report.guard.state = GuardState::Aborted;
+    deliver(&mut session, A, token, report, now);
+    let Some(JobRequest::Discover { token }) = session.intent(SessionIntent::Refresh) else {
+        panic!("refresh")
+    };
+    session.apply(JobEvent::Discovered {
+        token,
+        result: Ok(DiscoveryView::project(&discovery(&[B]))),
+    });
+    assert!(session.report(A).is_none());
+    assert_eq!(
+        session
+            .retained_unavailable()
+            .iter()
+            .map(|row| row.key.as_str())
+            .collect::<Vec<_>>(),
+        [A]
+    );
+    session.intent(SessionIntent::Activate(B.into()));
+    session.intent(SessionIntent::Activate(A.into()));
+    assert_eq!(session.selected().unwrap().key, A);
+    assert!(!session.can_assess());
+    assert!(session.installation(A).unwrap().can_view_evidence());
+}

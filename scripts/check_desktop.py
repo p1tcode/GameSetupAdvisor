@@ -481,6 +481,15 @@ def observe(args):
                 names = [name for _, name, _, _ in rows]
                 require('Partial result' in names, 'Positive guarded assessment unavailable (blocked/aborted/failed)')
                 require('Guard: Monitoring completed' in names, 'Independent completed guard status absent')
+                require('Some evidence or assessment coverage is unavailable. Review the gaps in each setup area.' in names,
+                        'Exact Partial recovery/limits copy absent')
+                require('Monitoring completion does not establish complete assessment coverage.' in names,
+                        'Monitoring was confused with assessment coverage')
+                require(any(re.fullmatch(r'Attempt 1 · Started \d{2}:\d{2}:\d{2} · Duration \d{2,}:\d{2}(?::\d{2})?', name)
+                            for name in names), 'Session attempt/start/duration metadata absent')
+                require('This session only' in names, 'Session-only notice absent')
+                require(not any(name.startswith('Previous result —') for name in names), 'First result mislabeled as previous')
+                require('Appearance' in names, 'Appearance navigation absent')
                 elapsed = [name for name in names if re.fullmatch(r'Elapsed \d{2,}:\d{2}(?::\d{2})?', name)]
                 require(len(elapsed) == 1, 'One terminal elapsed readout required')
                 frozen_elapsed = elapsed[0]

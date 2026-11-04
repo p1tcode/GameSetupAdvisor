@@ -1,10 +1,13 @@
 //! Pure library navigation; no collection or toolkit calls.
 use super::{
-    AttemptToken, DiscoveryView, InstallationView, JobEvent, JobRequest, ReportView, ServiceError,
+    AttemptProgress, AttemptToken, DiscoveryView, InstallationView, JobEvent, JobProgress,
+    JobRequest, ReportView, ServiceError,
 };
+use crate::collection::AnalysisStage;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +25,148 @@ pub struct ViewAnchor {
     pub scroll_y: f64,
 }
 
+/// Reading context is local to an immutable result, never the selected title.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResultAnchor {
+    pub item: Option<String>,
+    pub scroll_y: f64,
+}
+
+#[derive(Clone)]
+pub enum AttemptOutcome {
+    Returned(Arc<ReportView>),
+    ServiceFailure(ServiceError),
+}
+
+#[derive(Clone)]
+pub struct AttemptRecord {
+    pub token: AttemptToken,
+    pub number: u64,
+    pub owner_key: String,
+    pub installation: InstallationView,
+    pub started_wall: SystemTime,
+    pub started_monotonic: Instant,
+    pub stage: Option<AnalysisStage>,
+    pub duration: Option<Duration>,
+    pub elapsed: String,
+    pub outcome: Option<AttemptOutcome>,
+}
+impl AttemptRecord {
+    pub fn report(&self) -> Option<&Arc<ReportView>> {
+        match &self.outcome {
+            Some(AttemptOutcome::Returned(report)) => Some(report),
+            _ => None,
+        }
+    }
+    pub fn heading(&self) -> &'static str {
+        match &self.outcome {
+            Some(AttemptOutcome::Returned(report)) => report.status,
+            Some(AttemptOutcome::ServiceFailure(ServiceError::Unavailable)) => {
+                "Installation unavailable"
+            }
+            Some(AttemptOutcome::ServiceFailure(_)) => "Assessment failed",
+            None => "Starting assessment…",
+        }
+    }
+    pub fn explanation(&self) -> &'static str {
+        match &self.outcome {
+            Some(AttemptOutcome::Returned(report)) => report.recovery.unwrap_or(report.explanation),
+            Some(AttemptOutcome::ServiceFailure(ServiceError::Unavailable)) => {
+                "Choose Refresh library and select the installation again. Your earlier result, if shown, is unchanged."
+            }
+            Some(AttemptOutcome::ServiceFailure(_)) => ServiceError::Failed.message(),
+            None => "",
+        }
+    }
+}
+
+/// At most one reading reference plus the latest finalized slot, not an archive.
+/// An older reference is retained only while the user is actually reading it.
+#[derive(Clone)]
+pub enum ViewedResult {
+    Finalized(Arc<AttemptRecord>),
+    AttemptEvidence(Arc<AttemptRecord>),
+}
+impl ViewedResult {
+    pub fn attempt(&self) -> &Arc<AttemptRecord> {
+        match self {
+            Self::Finalized(attempt) | Self::AttemptEvidence(attempt) => attempt,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct InstallationSession {
+    pub latest_attempt: Option<AttemptRecord>,
+    pub last_finalized: Option<Arc<AttemptRecord>>,
+    pub viewed_result: Option<ViewedResult>,
+    pub view_anchor: ResultAnchor,
+    following: Option<AttemptToken>,
+    anchors: BTreeMap<AttemptToken, ResultAnchor>,
+}
+impl InstallationSession {
+    pub fn can_view_previous(&self) -> bool {
+        self.last_finalized.as_ref().is_some_and(|prior| {
+            self.latest_attempt
+                .as_ref()
+                .is_some_and(|latest| latest.token != prior.token)
+        })
+    }
+    pub fn can_view_new(&self) -> bool {
+        self.last_finalized.as_ref().is_some_and(|new| {
+            self.latest_attempt
+                .as_ref()
+                .is_some_and(|latest| latest.token == new.token)
+                && self
+                    .viewed_result
+                    .as_ref()
+                    .is_none_or(|view| view.attempt().token != new.token)
+        })
+    }
+    pub fn can_view_evidence(&self) -> bool {
+        self.latest_attempt
+            .as_ref()
+            .and_then(AttemptRecord::report)
+            .is_some_and(|report| !report.finalizable())
+    }
+    fn view(&mut self, result: ViewedResult) {
+        if self
+            .viewed_result
+            .as_ref()
+            .is_none_or(|view| view.attempt().token != result.attempt().token)
+        {
+            if let Some(viewed) = &self.viewed_result {
+                self.anchors
+                    .insert(viewed.attempt().token, self.view_anchor.clone());
+            }
+            self.view_anchor = self
+                .anchors
+                .get(&result.attempt().token)
+                .cloned()
+                .unwrap_or_default();
+        }
+        self.following = None;
+        self.viewed_result = Some(result);
+        self.prune_anchors();
+    }
+    fn prune_anchors(&mut self) {
+        self.anchors.retain(|token, _| {
+            self.latest_attempt
+                .as_ref()
+                .is_some_and(|a| a.token == *token)
+                || self
+                    .last_finalized
+                    .as_ref()
+                    .is_some_and(|a| a.token == *token)
+                || self
+                    .viewed_result
+                    .as_ref()
+                    .is_some_and(|v| v.attempt().token == *token)
+        });
+    }
+}
+
+#[derive(Clone)]
 pub enum SessionIntent {
     Refresh,
     Focus(String),
@@ -29,6 +174,15 @@ pub enum SessionIntent {
     RememberLibrary(ViewAnchor),
     Library,
     Assess,
+    Retry,
+    ViewAttempt,
+    ViewPreviousResult,
+    ViewAttemptEvidence,
+    ViewNewResult,
+    RememberResult {
+        token: AttemptToken,
+        anchor: ResultAnchor,
+    },
 }
 
 #[derive(Clone)]
@@ -41,7 +195,9 @@ pub struct WorkspaceSession {
     active: Option<JobRequest>,
     next: u64,
     discovery_generation: Option<AttemptToken>,
-    reports: BTreeMap<String, Arc<ReportView>>,
+    installations: BTreeMap<String, InstallationSession>,
+    attempts: u64,
+    progress: Option<AttemptProgress>,
     unavailable: BTreeSet<String>,
 }
 impl Default for WorkspaceSession {
@@ -55,19 +211,69 @@ impl Default for WorkspaceSession {
             active: None,
             next: 0,
             discovery_generation: None,
-            reports: BTreeMap::new(),
+            installations: BTreeMap::new(),
+            attempts: 0,
+            progress: None,
             unavailable: BTreeSet::new(),
         }
     }
 }
 impl WorkspaceSession {
     pub fn report(&self, key: &str) -> Option<Arc<ReportView>> {
-        self.reports.get(key).cloned()
+        self.installation(key)?
+            .last_finalized
+            .as_ref()?
+            .report()
+            .cloned()
+    }
+    pub fn installation(&self, key: &str) -> Option<&InstallationSession> {
+        self.installations.get(key)
+    }
+    pub fn progress(&self) -> Option<&AttemptProgress> {
+        self.progress.as_ref()
+    }
+    pub fn tick(&mut self, now: Instant) -> Option<String> {
+        let elapsed = self.progress.as_mut()?.tick(now)?;
+        if let Some(JobRequest::Assess { key, .. }) = &self.active
+            && let Some(attempt) = self
+                .installations
+                .get_mut(key)
+                .and_then(|state| state.latest_attempt.as_mut())
+        {
+            attempt.elapsed = elapsed.clone();
+        }
+        Some(elapsed)
+    }
+    pub fn apply_progress(&mut self, event: JobProgress) -> bool {
+        if !self
+            .progress
+            .as_mut()
+            .is_some_and(|progress| progress.apply(event.clone()))
+        {
+            return false;
+        }
+        if let Some(key) = event.key
+            && let Some(attempt) = self
+                .installations
+                .get_mut(&key)
+                .and_then(|state| state.latest_attempt.as_mut())
+        {
+            attempt.stage = Some(event.stage);
+        }
+        true
     }
     pub fn discovery_generation(&self) -> Option<AttemptToken> {
         self.discovery_generation
     }
     pub fn intent(&mut self, intent: SessionIntent) -> Option<JobRequest> {
+        self.intent_at(intent, SystemTime::now(), Instant::now())
+    }
+    pub fn intent_at(
+        &mut self,
+        intent: SessionIntent,
+        wall: SystemTime,
+        now: Instant,
+    ) -> Option<JobRequest> {
         match intent {
             SessionIntent::Focus(key) => {
                 if self.available(&key) {
@@ -81,9 +287,10 @@ impl WorkspaceSession {
                     .find(|row| row.key == key)
                     .cloned()
                     .or_else(|| {
-                        self.reports
-                            .get(&key)
-                            .map(|report| report.installation.clone())
+                        self.installation(&key)?
+                            .latest_attempt
+                            .as_ref()
+                            .map(|attempt| attempt.installation.clone())
                     })
                 {
                     self.selected = Some(row);
@@ -104,12 +311,67 @@ impl WorkspaceSession {
                 }
             }
             SessionIntent::Library => self.library_visible = true,
-            SessionIntent::Refresh | SessionIntent::Assess => {
+            SessionIntent::ViewAttempt => {
+                if let Some(JobRequest::Assess { token, key }) = &self.active
+                    && let Some(state) = self.installations.get_mut(key)
+                    && let Some(attempt) = &state.latest_attempt
+                {
+                    self.selected = Some(attempt.installation.clone());
+                    self.library_visible = false;
+                    state.following = Some(*token);
+                    if let Some(viewed) = &state.viewed_result {
+                        state
+                            .anchors
+                            .insert(viewed.attempt().token, state.view_anchor.clone());
+                    }
+                    state.viewed_result = None;
+                    state.view_anchor = ResultAnchor::default();
+                    state.prune_anchors();
+                }
+            }
+            SessionIntent::ViewPreviousResult
+            | SessionIntent::ViewNewResult
+            | SessionIntent::ViewAttemptEvidence => {
+                let key = &self.selected.as_ref()?.key;
+                let state = self.installations.get_mut(key)?;
+                match intent {
+                    SessionIntent::ViewPreviousResult if state.can_view_previous() => {
+                        state.view(ViewedResult::Finalized(state.last_finalized.clone()?))
+                    }
+                    SessionIntent::ViewNewResult if state.can_view_new() => {
+                        state.view(ViewedResult::Finalized(state.last_finalized.clone()?))
+                    }
+                    SessionIntent::ViewAttemptEvidence if state.can_view_evidence() => state.view(
+                        ViewedResult::AttemptEvidence(Arc::new(state.latest_attempt.clone()?)),
+                    ),
+                    _ => {}
+                }
+            }
+            SessionIntent::RememberResult { token, mut anchor } => {
+                let state = self.installations.get_mut(&self.selected.as_ref()?.key)?;
+                if state
+                    .viewed_result
+                    .as_ref()
+                    .is_some_and(|view| view.attempt().token == token)
+                {
+                    anchor.scroll_y = if anchor.scroll_y.is_finite() {
+                        anchor.scroll_y.max(0.0)
+                    } else {
+                        0.0
+                    };
+                    state.view_anchor = anchor;
+                    state.following = None;
+                }
+            }
+            SessionIntent::Refresh | SessionIntent::Assess | SessionIntent::Retry => {
                 if self.busy() {
                     return None;
                 }
-                let key = if matches!(intent, SessionIntent::Assess) {
+                let key = if matches!(intent, SessionIntent::Assess | SessionIntent::Retry) {
                     if !self.can_assess() {
+                        return None;
+                    }
+                    if matches!(intent, SessionIntent::Retry) && !self.retryable() {
                         return None;
                     }
                     Some(self.selected.as_ref()?.key.clone())
@@ -119,6 +381,29 @@ impl WorkspaceSession {
                 self.next = self.next.checked_add(1)?;
                 let token = AttemptToken(self.next);
                 let request = if let Some(key) = key {
+                    self.attempts = self.attempts.checked_add(1)?;
+                    let state = self.installations.entry(key.clone()).or_default();
+                    state.latest_attempt = Some(AttemptRecord {
+                        token,
+                        number: self.attempts,
+                        owner_key: key.clone(),
+                        installation: self.selected.clone()?,
+                        started_wall: wall,
+                        started_monotonic: now,
+                        stage: None,
+                        duration: None,
+                        elapsed: "Elapsed 00:00".into(),
+                        outcome: None,
+                    });
+                    // Previous report remains the default; no automatic jump at retry.
+                    if let Some(prior) = &state.last_finalized {
+                        state.view(ViewedResult::Finalized(prior.clone()));
+                    } else {
+                        state.viewed_result = None;
+                        state.view_anchor = ResultAnchor::default();
+                        state.following = Some(token);
+                    }
+                    self.progress = Some(AttemptProgress::new(token, Some(key.clone()), now));
                     JobRequest::Assess { token, key }
                 } else {
                     self.discovery_state = if self.discovery.is_some() {
@@ -126,6 +411,7 @@ impl WorkspaceSession {
                     } else {
                         DiscoveryState::Pending
                     };
+                    self.progress = Some(AttemptProgress::new(token, None, now));
                     JobRequest::Discover { token }
                 };
                 self.active = Some(request.clone());
@@ -135,6 +421,9 @@ impl WorkspaceSession {
         None
     }
     pub fn apply(&mut self, event: JobEvent) -> bool {
+        self.apply_at(event, Instant::now())
+    }
+    pub fn apply_at(&mut self, event: JobEvent, now: Instant) -> bool {
         match event {
             JobEvent::Discovered { token, result } => {
                 if self.active != Some(JobRequest::Discover { token }) {
@@ -174,19 +463,59 @@ impl WorkspaceSession {
                 {
                     return false;
                 }
-                match result {
-                    Ok(view) if view.installation.key == key && view.token == token => {
+                if result
+                    .as_ref()
+                    .is_ok_and(|view| view.installation.key != key || view.token != token)
+                {
+                    return false;
+                }
+                let elapsed = self
+                    .progress
+                    .as_mut()
+                    .expect("admitted progress")
+                    .finish(now);
+                let state = self
+                    .installations
+                    .get_mut(&key)
+                    .expect("admitted attempt owner");
+                let attempt = state.latest_attempt.as_mut().expect("admitted attempt");
+                attempt.duration = Some(now.saturating_duration_since(attempt.started_monotonic));
+                attempt.elapsed = elapsed;
+                attempt.outcome = Some(match result {
+                    Ok(view) => {
                         if view.installation_unavailable() {
                             self.unavailable.insert(key.clone());
                         }
-                        self.reports.insert(key, Arc::from(view));
+                        AttemptOutcome::Returned(Arc::from(view))
                     }
-                    Err(ServiceError::Unavailable) => {
-                        self.unavailable.insert(key);
+                    Err(error) => {
+                        if error == ServiceError::Unavailable {
+                            self.unavailable.insert(key.clone());
+                        }
+                        AttemptOutcome::ServiceFailure(error)
                     }
-                    _ => {}
+                });
+                let record = Arc::new(attempt.clone());
+                let finalized = record.report().is_some_and(|report| report.finalizable());
+                if finalized {
+                    state.last_finalized = Some(record.clone());
+                }
+                let following = state.following == Some(token)
+                    && !self.library_visible
+                    && self.selected.as_ref().is_some_and(|row| row.key == key);
+                if following {
+                    if finalized {
+                        state.view(ViewedResult::Finalized(record));
+                    } else if let Some(prior) = &state.last_finalized {
+                        state.view(ViewedResult::Finalized(prior.clone()));
+                    } else if record.report().is_some() {
+                        state.view(ViewedResult::AttemptEvidence(record));
+                    }
                 }
             }
+        }
+        if let Some(progress) = &mut self.progress {
+            progress.finish(now);
         }
         self.active = None;
         true
@@ -234,6 +563,16 @@ impl WorkspaceSession {
                 .as_ref()
                 .is_some_and(|row| self.available(&row.key))
     }
+    pub fn retryable(&self) -> bool {
+        self.selected
+            .as_ref()
+            .and_then(|row| self.installation(&row.key))
+            .and_then(|state| state.latest_attempt.as_ref())
+            .is_some_and(|attempt| {
+                attempt.outcome.is_some()
+                    && attempt.report().is_none_or(|report| !report.finalizable())
+            })
+    }
     pub fn available(&self, key: &str) -> bool {
         !self.unavailable.contains(key) && self.installations().iter().any(|row| row.key == key)
     }
@@ -241,10 +580,18 @@ impl WorkspaceSession {
         self.active.as_ref()
     }
     pub fn retained_unavailable(&self) -> Vec<InstallationView> {
-        self.reports
+        self.installations
             .values()
-            .filter(|report| !self.available(&report.installation.key))
-            .map(|report| report.installation.clone())
+            .filter_map(|state| {
+                state.last_finalized.as_deref().or_else(|| {
+                    state
+                        .latest_attempt
+                        .as_ref()
+                        .filter(|attempt| attempt.report().is_some())
+                })
+            })
+            .filter(|attempt| !self.available(&attempt.owner_key))
+            .map(|attempt| attempt.installation.clone())
             .collect()
     }
     pub fn busy(&self) -> bool {

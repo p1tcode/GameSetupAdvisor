@@ -13,13 +13,16 @@ use crate::{
     reports::code,
 };
 pub use jobs::{Backend, JobEvent, JobRequest, ProductionBackend, ServiceError, WorkspaceService};
-pub use session::{DiscoveryState, SessionIntent, ViewAnchor, WorkspaceSession};
+pub use session::{
+    AttemptOutcome, AttemptRecord, DiscoveryState, InstallationSession, ResultAnchor,
+    SessionIntent, ViewAnchor, ViewedResult, WorkspaceSession,
+};
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AttemptToken(pub u64);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +47,7 @@ impl ProgressSlot {
 }
 
 /// Session-only progress/clock state. No report fields or inferred stages.
+#[derive(Clone)]
 pub struct AttemptProgress {
     token: AttemptToken,
     key: Option<String>,
@@ -68,7 +72,9 @@ impl AttemptProgress {
             || self.token != event.token
             || self.key != event.key
             || (self.key.is_none() != (event.stage == AnalysisStage::DiscoveringGames))
-            || self.stage == Some(event.stage)
+            || self
+                .stage
+                .is_some_and(|stage| stage_order(event.stage) <= stage_order(stage))
         {
             return false;
         }
@@ -85,6 +91,15 @@ impl AttemptProgress {
             Some(AnalysisStage::CollectingEvidence) => "Collecting evidence…",
             Some(AnalysisStage::AssessingResults) => "Assessing results…",
         }
+    }
+    pub fn stage(&self) -> Option<AnalysisStage> {
+        self.stage
+    }
+    pub fn elapsed_label(&self) -> String {
+        elapsed_text(
+            self.finished
+                .unwrap_or_else(|| self.last_tick.saturating_duration_since(self.started)),
+        )
     }
     pub fn tick(&mut self, now: Instant) -> Option<String> {
         if self.finished.is_some()
@@ -103,6 +118,16 @@ impl AttemptProgress {
             .finished
             .get_or_insert_with(|| self.last_tick.saturating_duration_since(self.started));
         elapsed_text(elapsed)
+    }
+}
+
+fn stage_order(stage: AnalysisStage) -> u8 {
+    match stage {
+        AnalysisStage::DiscoveringGames => 0,
+        AnalysisStage::CheckingInstallation => 1,
+        AnalysisStage::CheckingGame => 2,
+        AnalysisStage::CollectingEvidence => 3,
+        AnalysisStage::AssessingResults => 4,
     }
 }
 
@@ -168,6 +193,12 @@ impl InstallationView {
         format!(
             "Assess {}, {}, installation {}",
             self.title, self.launcher, self.key
+        )
+    }
+    pub fn retry_description(&self) -> String {
+        format!(
+            "Retry assessment for {}, installation {}",
+            self.title, self.key
         )
     }
 }
@@ -393,6 +424,28 @@ pub struct ReportView {
     _captured: Box<AutomaticReport>,
 }
 impl ReportView {
+    /// A usable envelope is a successfully projected full-key report, not a count
+    /// of findings or gaps. Contradictory terminal guard reasons cannot finalize.
+    pub fn finalizable(&self) -> bool {
+        finalizable(&self._captured)
+    }
+    pub fn analysis_status(&self) -> AnalysisStatus {
+        self._captured.status
+    }
+    pub fn guard_state(&self) -> GuardState {
+        self._captured.guard.state
+    }
+    pub fn guard_reason(&self) -> Option<GuardReason> {
+        self._captured.guard.reason
+    }
+    pub fn consistent(&self) -> bool {
+        match self.analysis_status() {
+            AnalysisStatus::Completed | AnalysisStatus::Partial => self.finalizable(),
+            AnalysisStatus::Blocked => self.guard_state() == GuardState::Blocked,
+            AnalysisStatus::Aborted => self.guard_state() == GuardState::Aborted,
+            AnalysisStatus::Failed => self.guard_state() == GuardState::Failed,
+        }
+    }
     fn installation_unavailable(&self) -> bool {
         self._captured.guard.reason == Some(GuardReason::InvalidTarget)
     }
@@ -411,11 +464,11 @@ impl ReportView {
             AnalysisStatus::Blocked => ("Assessment blocked", "Collection could not start safely."),
             AnalysisStatus::Aborted => (
                 "Assessment aborted",
-                "Collection stopped before it could finish safely. Advice from this attempt is withheld.",
+                "Collection stopped before it could finish safely. Advice from this attempt is withheld. Review the available evidence, then choose Retry.",
             ),
             AnalysisStatus::Failed => (
                 "Assessment failed",
-                "The assessment could not finish. Try again. If it fails again, restart the application.",
+                "The assessment could not finish. Choose Retry. If it fails again, restart the application.",
             ),
         };
         let guard = match report.guard.state {
@@ -429,10 +482,11 @@ impl ReportView {
             GuardState::Failed => "Guard: Failed",
         };
         let recovery = report.guard.reason.map(|reason| match reason {
-            GuardReason::TargetRunning => "The selected game is running. Close the game, then try again.",
-            GuardReason::MissingInsight => "Process visibility is incomplete, so collection cannot safely continue. Check that the application can inspect processes for your user, then try again.",
-            GuardReason::HostVisibility => "Collection is unavailable in this launch environment. Open the installed application directly as your normal user, outside a container, then try again.",
-            GuardReason::MonitorStale => "Game monitoring stopped updating, so collection stopped. Start a new guarded attempt. Advice from this attempt is withheld.",
+            GuardReason::TargetRunning if report.status == AnalysisStatus::Blocked && report.guard.state == GuardState::Blocked => "The selected game is running. Close the game, then choose Retry.",
+            GuardReason::TargetRunning => "A game process was detected during collection. Close the game, then choose Retry. Advice from this attempt is withheld.",
+            GuardReason::MissingInsight => "Process visibility is incomplete, so collection cannot safely continue. Check that the application can inspect processes for your user, then choose Retry.",
+            GuardReason::HostVisibility => "Collection is unavailable in this launch environment. Open the installed application directly as your normal user, outside a container, then choose Retry.",
+            GuardReason::MonitorStale => "Game monitoring stopped updating, so collection stopped. Choose Retry to start a new guarded attempt. Advice from this attempt is withheld.",
             GuardReason::InvalidTarget => "The selected installation could not be validated. Choose Refresh library and select it again.",
         });
         let binaries: Vec<_> = report
@@ -598,7 +652,11 @@ impl ReportView {
                     code(&setting.configured.origin),
                     code(&setting.configured.kind)
                 ),
-                format!("Recommendation: {}", code(&setting.recommendation)),
+                if finalizable(&report) {
+                    format!("Recommendation: {}", code(&setting.recommendation))
+                } else {
+                    "Advice from this attempt is withheld.".into()
+                },
             ];
             facts.extend(
                 setting
@@ -678,6 +736,14 @@ impl ReportView {
             _captured: Box::new(report),
         })
     }
+}
+
+fn finalizable(report: &AutomaticReport) -> bool {
+    matches!(
+        report.status,
+        AnalysisStatus::Partial | AnalysisStatus::Completed
+    ) && report.guard.state == GuardState::Completed
+        && report.guard.reason.is_none()
 }
 
 fn setting_value(value: Option<&SettingValue>) -> String {

@@ -572,3 +572,34 @@ and useful-recommendation acceptance claims are no longer current.
   AT-SPI global FOCUSED is not GTK's logical focus inside an inactive toplevel:
   tests must not activate host windows to manufacture that precondition. Human
   keyboard/Orca acceptance remains separate from synthetic action driving.
+
+## 2026-11-04 — Attempt outcomes and in-session result continuity
+
+- Separate discovery, serialized operation, latest attempt, last finalized report
+  and viewed result. Tokens and full keys route progress and terminal delivery;
+  mismatches, repeats and regressive stages cannot relabel or finish other work.
+  A successfully projected envelope is usable independent of its finding/gap
+  count. Only Partial/Completed with Completed monitoring and no contradictory
+  guard reason replaces the finalized slot. Inconsistent combinations retain
+  both typed statuses and diagnostic copy, never a successful-result inference.
+- Preserve the original report behind an immutable Arc through blocked, aborted
+  and failed retries. Retained interrupted payloads and no-payload service failures
+  are distinct. Withhold interrupted recommendation text even for an inconsistent
+  injected envelope; do not mutate captured report bytes or merge previous facts.
+  The UI uses exact reason-specific recovery and explicit Retry, not exit watching.
+- Keep one reading reference and bounded anchors alongside latest/finalized slots,
+  not a browsable attempt archive. An arriving result opens only while following
+  its attempt; otherwise existing detail widgets, selection and reading context
+  remain, with a same-key View new result action. Start/wall time, monotonic duration
+  and assessment numbering are local session metadata, not serialized timestamps.
+  Discovery does not increment the assessment number. No persistence is added.
+- Put attempt/status/navigation inside the reading scrollers, retaining reachable
+  header actions and Library while collection is busy. Add the minimal native
+  System/Light/Dark popover needed to keep Appearance usable during work; it only
+  changes application StyleManager state and has truthful unsupported-System copy.
+  Full adaptive/theme/focus/Orca acceptance remains owned by the later UI plan.
+- This is Task 1 implementation, not native acceptance: required host-Wayland
+  verification needs a newly coordinated visible batch. X11/fake contracts cannot
+  replace it. Safe-close/worker-lifecycle work is Task 2 and must not start before
+  the Task 1 gate passes. Existing worker dispatch, limits, process visibility and
+  collection protections remain unchanged; no package or schema change is made.
