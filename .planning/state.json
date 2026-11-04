@@ -30,9 +30,9 @@
     }
   ],
   "next": {
-    "command": "/gsd-execute-phase 01",
-    "label": "Execute plan 01-05",
-    "reason": "01-04 complete after verified shared and final host-Wayland gates; 4/10 phase plans complete; all six phase-wide requirements remain pending; 01-05 not started"
+    "command": "/gsd-manager",
+    "label": "Decide scoped Wayland publication investigation",
+    "reason": "01-05 Task2 blocked after debug hard cap3/3; missing accessible responses classified, cause unconfirmed. Separate explicit diagnostic decision required; no automatic further run. 4/10 plans complete, Task1 verified, all six phase-wide requirements pending."
   },
-  "updated_at": "2026-11-04T15:27:14Z"
+  "updated_at": "2026-11-04T21:28:11Z"
 }
