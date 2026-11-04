@@ -672,3 +672,33 @@ and useful-recommendation acceptance claims are no longer current.
   Library refresh. The shared non-GUI gate and cleanup controls pass. This is a
   new retained local blocker, not permission to swallow child-count exceptions,
   rerun until green, or schedule the host batch. Task 2 remains WIP.
+
+## 2026-11-04 — Coordinate observation with native library refresh
+
+- The retained guard failure's committed line maps to `get_role`, not child count.
+  A controlled real refresh reproduces its `atspi_error/1` signature on an owned
+  generation label after its responsive parent has replaced it. Allowlisted
+  diagnostics classify that reproduction as object-not-exists; a separate owned
+  live-node timeout has the same domain/code but its parent still lists the node.
+  Neither the typed code nor DEFUNCT alone identifies the cause. Historical
+  payloads omitted from logs cannot be reconstructed retroactively.
+- Avoid reading disposable coverage during this explicit transition. Capture the
+  existing owned generation, parent and stable Refresh control before activation;
+  observe positive old-generation removal, then native Refresh sensitivity, before
+  a new full privacy-checked tree read. Production submit disables Refresh before
+  replacing coverage; terminal delivery renders coverage before enabling it.
+  Require one new completed numeric generation, not the old generation with a
+  Previous discovery suffix. Use one existing state deadline for the whole wait.
+- No API exception is caught or retried, and no production renderer, guard,
+  worker, cleanup budget or action is changed. Controlled reversion reproduces
+  the removed-object failure; reapplication passes; a real pidfd-owned live-app
+  timeout remains fatal. Preserve all prior worker/accounting/identity controls.
+  Final artifact-bound local evidence and remaining host/manual limits are kept
+  in the debug session; this does not mark Task 2 or the phase complete.
+- Actual final normal-build X11 batch: repaired guard-positive passes, but lifecycle
+  is **6 exercised / 1 failed / 0 unavailable** (strict worker argv admission) and
+  guard is **7 / 1 / 0** (visibility-recovery text assertion). These newly retained
+  triggers are not yet classified. Do not combine earlier passing cases into a
+  claimed full pass, relax worker/guard checks, rerun unchanged, or request host
+  windows. Aggregate acceptance remains rejected while preserving the independently
+  demonstrated refresh repair.

@@ -375,6 +375,135 @@ class DismissalContracts(unittest.TestCase):
                 driver.confirm(observer, discovery=False)
 
 
+class RefreshContracts(unittest.TestCase):
+    setUp = SnapshotContracts.setUp
+    advance = SnapshotContracts.advance
+
+    def setup_refresh(self):
+        observer = Mock(pid=PID)
+        observer.api.Role.PUSH_BUTTON = 'button'
+        observer.api.StateType.SENSITIVE = 'sensitive'
+        generation, parent, refresh = Accessible(), Accessible(), Accessible()
+        generation.get_parent = Mock(return_value=parent)
+        refresh.get_state_set = Mock()
+        refresh.get_state_set.return_value.contains.return_value = True
+        before = [(parent, '', '', 'panel'), (generation, 'Discovery result 1', '', 'label'),
+                  (refresh, 'Refresh library', '', 'button')]
+        after = [(Accessible(), 'Discovery result 2', '', 'label')]
+        observer.snapshot.return_value = after
+        return observer, generation, parent, refresh, before, after
+
+    def test_refresh_waits_for_removal_and_native_completion_before_any_recursive_read(self):
+        observer, generation, parent, refresh, before, after = self.setup_refresh()
+        order = []
+        observer.activate.side_effect = lambda *args: order.append('activate')
+        def removed(actual_parent, actual_branch, *, deadline):
+            self.assertIs(actual_parent, parent)
+            self.assertIs(actual_branch, generation)
+            self.assertEqual(deadline, driver.STATE_SECONDS)
+            order.append('removed')
+        observer.wait_removed.side_effect = removed
+        observer.wait.side_effect = AssertionError('Recursive traversal during disposable coverage replacement')
+        refresh.get_state_set.return_value.contains.side_effect = [False, True]
+        def snapshot(deadline):
+            self.assertEqual(order, ['activate', 'removed'])
+            self.assertEqual(self.sleeps, [0.05])
+            self.assertEqual(deadline, driver.STATE_SECONDS)
+            return after
+        observer.snapshot.side_effect = snapshot
+        self.assertIs(driver.refresh_library(observer, before, {'Discovery result 1'}), after)
+        observer.activate.assert_called_once_with(before, 'Refresh library', ('button',))
+        observer.wait_removed.assert_called_once()
+        observer.snapshot.assert_called_once()
+        observer.wait.assert_not_called()
+        self.assertEqual(generation.value_reads, 0)  # Never query the disposed child again.
+
+    def test_refresh_requires_one_new_completed_generation_not_previous_or_partial_rows(self):
+        observer, _, _, _, before, after = self.setup_refresh()
+        for names in ([], ['Discovery result 1'], ['Discovery result 1 · Previous discovery'],
+                      ['Discovery result 2 · Previous discovery'], ['Discovery result invalid'],
+                      ['Discovery result 2', 'Discovery result 3']):
+            with self.subTest(names=names):
+                self.now = 0.0
+                partial = [(Accessible(), name, '', 'label') for name in names]
+                observer.snapshot.side_effect = [partial, after]
+                self.assertIs(driver.refresh_library(observer, before, {'Discovery result 1'}), after)
+                self.assertAlmostEqual(self.now, 0.05)
+
+    def test_busy_refresh_never_traverses_and_does_not_restart_the_removal_deadline(self):
+        observer, _, _, refresh, before, _ = self.setup_refresh()
+        refresh.get_state_set.return_value.contains.return_value = False
+        observer.wait_removed.side_effect = lambda *args, **kw: self.advance(0.05)
+        with patch.object(driver, 'STATE_SECONDS', 0.1), self.assertRaisesRegex(AssertionError, 'deadline'):
+            driver.refresh_library(observer, before, {'Discovery result 1'})
+        self.assertAlmostEqual(self.now, 0.1)
+        observer.snapshot.assert_not_called()
+        observer.activate.assert_called_once()
+
+    def test_persistent_old_generation_is_failure_not_vacuous_refresh_success(self):
+        observer, _, _, _, before, _ = self.setup_refresh()
+        observer.snapshot.return_value = before
+        with patch.object(driver, 'STATE_SECONDS', 0.1), self.assertRaisesRegex(AssertionError, 'deadline'):
+            driver.refresh_library(observer, before, {'Discovery result 1'})
+        self.assertEqual(observer.snapshot.call_count, 2)
+        self.assertAlmostEqual(self.now, 0.1)
+
+    def test_missing_ambiguous_and_foreign_baselines_fail_before_action(self):
+        for change in ('empty', 'no-generation', 'no-control', 'two-generations', 'two-controls',
+                       'foreign-generation', 'foreign-control', 'foreign-parent', 'missing-parent',
+                       'unknown-parent'):
+            with self.subTest(change=change):
+                observer, generation, parent, refresh, before, _ = self.setup_refresh()
+                if change == 'empty':
+                    before = []
+                elif change == 'no-generation':
+                    before = [row for row in before if row[0] is not generation]
+                elif change == 'no-control':
+                    before = [row for row in before if row[0] is not refresh]
+                elif change == 'two-generations':
+                    before += [before[1]]
+                elif change == 'two-controls':
+                    before += [before[2]]
+                elif change == 'missing-parent':
+                    generation.get_parent.return_value = None
+                elif change == 'unknown-parent':
+                    generation.get_parent.return_value = Accessible()
+                else:
+                    {'foreign-generation': generation, 'foreign-control': refresh,
+                     'foreign-parent': parent}[change].pid = PID + 1
+                with self.assertRaises(AssertionError):
+                    driver.refresh_library(observer, before, {'Discovery result 1'})
+                observer.activate.assert_not_called()
+                observer.snapshot.assert_not_called()
+
+    def test_api_errors_at_removal_state_or_fresh_snapshot_stay_fatal_without_retries(self):
+        for location in ('removal', 'state', 'snapshot'):
+            for error in (RuntimeError(SECRET), TimeoutError(SECRET), AttributeError(SECRET)):
+                with self.subTest(location=location, kind=type(error).__name__):
+                    observer, _, _, refresh, before, _ = self.setup_refresh()
+                    call = {'removal': observer.wait_removed, 'state': refresh.get_state_set,
+                            'snapshot': observer.snapshot}[location]
+                    call.side_effect = error
+                    with self.assertRaises(type(error)) as raised:
+                        driver.refresh_library(observer, before, {'Discovery result 1'})
+                    self.assertIs(raised.exception, error)
+                    call.assert_called_once()
+                    self.assertFalse(self.sleeps)
+                    observer.activate.assert_called_once()
+
+    def test_targeted_removal_obeys_supplied_deadline_without_refreshing_its_budget(self):
+        branch = Accessible()
+        observer = observer_for(None)
+        with self.assertRaisesRegex(AssertionError, 'did not leave'):
+            observer.wait_removed(Accessible(children=[branch]), branch, deadline=0.1)
+        self.assertAlmostEqual(self.now, 0.1)
+        parent = Accessible()
+        parent.get_child_count = Mock(side_effect=RuntimeError('expired must not query'))
+        with self.assertRaises(AssertionError):
+            observer.wait_removed(parent, branch, deadline=0.1)
+        parent.get_child_count.assert_not_called()
+
+
 class AccountingContracts(unittest.TestCase):
     def run_main(self, *, suite='lifecycle', case=None, preflight=None, outcomes=None, empty=False):
         output, errors = io.StringIO(), io.StringIO()

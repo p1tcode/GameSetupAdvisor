@@ -460,13 +460,14 @@ class Observer:
         error = RequiredUnavailable if required_positive else AssertionError
         raise error('Required native state absent: ' + label)
 
-    def wait_removed(self, parent, branch):
-        """Observe a confirmed branch leave its pre-existing, owned parent.
+    def wait_removed(self, parent, branch, *, deadline=None):
+        """Observe a known branch leave its pre-existing, owned parent.
 
-        Do not walk the closing dialog: its descendants may lose their backing
+        Do not walk the departing branch: its descendants may lose their backing
         widgets between two RPCs. Errors still fail, and holes discard the sample.
         """
-        deadline = time.monotonic() + STATE_SECONDS
+        if deadline is None:
+            deadline = time.monotonic() + STATE_SECONDS
         while time.monotonic() < deadline:
             parent.clear_cache()
             require(parent.get_process_id() == self.pid, 'Unowned dismissal parent')
@@ -695,6 +696,38 @@ def keep_working(observer, confirmation):
     keep, parent, branch = confirmation
     click(observer, keep)
     observer.wait_removed(parent, branch)
+
+
+def refresh_library(observer, rows, initial_generation):
+    """Wait outside disposable coverage until this explicit refresh has completed."""
+    generations = [node for node, name, _, _ in rows if name in initial_generation]
+    controls = [node for node, name, _, role in rows
+                if name == 'Refresh library' and role == observer.api.Role.PUSH_BUTTON]
+    require(len(generations) == len(controls) == 1, 'Missing or ambiguous refresh baseline')
+    generation, control = generations[0], controls[0]
+    require(generation.get_process_id() == control.get_process_id() == observer.pid,
+            'Unowned refresh baseline')
+    parent = generation.get_parent()
+    require(parent is not None and parent in {node for node, *_ in rows}
+            and parent.get_process_id() == observer.pid, 'Unowned refresh parent')
+    deadline = time.monotonic() + STATE_SECONDS
+    observer.activate(rows, 'Refresh library', (observer.api.Role.PUSH_BUTTON,))
+    observer.wait_removed(parent, generation, deadline=deadline)
+    # submit makes this stable control insensitive BEFORE replacing old coverage;
+    # terminal drain renders all new coverage BEFORE making it sensitive again.
+    # Positive old-child removal prevents accepting the pre-action sensitive state.
+    # Never catch API errors or query the disposed generation/its descendants.
+    while time.monotonic() < deadline:
+        control.clear_cache()
+        require(control.get_process_id() == observer.pid, 'Unowned refresh control')
+        if control.get_state_set().contains(observer.api.StateType.SENSITIVE):
+            current = observer.snapshot(deadline)
+            names = [name for _, name, _, _ in current if name.startswith('Discovery result ')]
+            if (len(names) == 1 and re.fullmatch(r'Discovery result [0-9]+', names[0])
+                    and names[0] not in initial_generation):
+                return current
+        time.sleep(0.05)
+    raise AssertionError('Refreshed discovery generation absent before deadline')
 
 
 def application_diagnostics(log, sandbox, backend):
@@ -998,9 +1031,7 @@ def observe(args):
                 watch.opened()
                 observer.activate(rows, 'Library', (observer.api.Role.PUSH_BUTTON,))
                 rows = observer.wait(lambda rs: any(name == 'Discovery coverage' for _, name, _, _ in rs), 'library coverage after report')
-                observer.activate(rows, 'Refresh library', (observer.api.Role.PUSH_BUTTON,))
-                rows = observer.wait(lambda rs: any(name.startswith('Discovery result ') and name not in initial_generation
-                                                   for _, name, _, _ in rs), 'refreshed discovery generation')
+                rows = refresh_library(observer, rows, initial_generation)
                 require(any(name == identity for _, name, _, _ in rows), 'Refresh lost installation identity')
                 require(any('support tools excluded from the game library' in name for _, name, _, _ in rows), 'Support-tool accounting absent')
                 require(any('Policy:' in name for _, name, _, _ in rows), 'Integration policy accounting absent')
