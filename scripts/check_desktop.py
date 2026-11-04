@@ -561,8 +561,11 @@ def terminate_owned(child):
 
 
 def button_rows(observer, name):
+    # Action delivery is asynchronous. Presence alone can still be the insensitive
+    # pre-selection Assess; wait for the native sensitive state before invoking it.
     return observer.wait(lambda rows: any(text == name and role == observer.api.Role.PUSH_BUTTON
-                                         for _, text, _, role in rows), name)
+                                         and node.get_state_set().contains(observer.api.StateType.SENSITIVE)
+                                         for node, text, _, role in rows), name)
 
 
 def click(observer, name):

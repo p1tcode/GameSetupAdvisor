@@ -1,6 +1,10 @@
 #![cfg(feature = "desktop")]
 
 use gamesetupadvisor::{
+    collection::{AnalysisObserver, AutomaticReport, DiscoveryReport},
+    workspace::{AttemptToken, Backend, JobEvent, JobRequest, ServiceError, WorkspaceService},
+};
+use gamesetupadvisor::{
     guard::{Guard, GuardReason, GuardState},
     inspection::{dispatch_worker, worker::WORKER_FLAG},
 };
@@ -11,7 +15,11 @@ use std::{
     fs::{self, File},
     os::unix::{ffi::OsStringExt, fs::MetadataExt},
     process::{Child, Command, Output, Stdio},
-    sync::Mutex,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -222,4 +230,184 @@ fn desktop_named_hostile_lookalikes_are_not_exempt_from_the_real_guard() {
         );
         assert_eq!(guard.summary().state, GuardState::Blocked);
     }
+}
+
+#[test]
+fn idle_shutdown_joins_resources_but_busy_shutdown_retains_receiver_and_operation() {
+    struct Controlled {
+        started: mpsc::SyncSender<()>,
+        release: mpsc::Receiver<()>,
+        dropped: Arc<AtomicBool>,
+    }
+    impl Drop for Controlled {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::Release);
+        }
+    }
+    impl Backend for Controlled {
+        fn discover(
+            &mut self,
+            _: &mut AnalysisObserver<'_>,
+        ) -> Result<DiscoveryReport, ServiceError> {
+            self.started.send(()).unwrap();
+            self.release.recv_timeout(Duration::from_secs(5)).unwrap();
+            Err(ServiceError::Failed)
+        }
+        fn assess(
+            &mut self,
+            _: &str,
+            _: &mut AnalysisObserver<'_>,
+        ) -> Result<AutomaticReport, ServiceError> {
+            panic!("shutdown must not submit an assessment")
+        }
+    }
+    let (started, entered) = mpsc::sync_channel(1);
+    let (release, blocked) = mpsc::sync_channel(1);
+    let dropped = Arc::new(AtomicBool::new(false));
+    let mut service = WorkspaceService::with_backend(Controlled {
+        started,
+        release: blocked,
+        dropped: dropped.clone(),
+    })
+    .unwrap();
+    service
+        .try_submit(JobRequest::Discover {
+            token: AttemptToken(1),
+        })
+        .unwrap();
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    let before = Instant::now();
+    let mut service = match service.finish_idle() {
+        Ok(()) => panic!("active shutdown must retain ownership, not detach/cancel"),
+        Err(service) => service,
+    };
+    assert!(before.elapsed() < Duration::from_millis(100));
+    assert!(!dropped.load(Ordering::Acquire));
+    release.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match service.try_recv().unwrap() {
+            Some(JobEvent::Discovered { token, result }) => {
+                assert_eq!(token, AttemptToken(1));
+                assert!(matches!(result, Err(ServiceError::Failed)));
+                break;
+            }
+            Some(_) => panic!("wrong operation after safe keep"),
+            None => assert!(Instant::now() < deadline, "receiver lost terminal delivery"),
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(service.finish_idle().is_ok());
+    assert!(
+        dropped.load(Ordering::Acquire),
+        "idle join must finish backend destruction"
+    );
+}
+
+#[test]
+fn real_desktop_worker_parent_death_terminates_a_hardened_suspended_child() {
+    use std::io::{BufRead, BufReader};
+    let _serial = PROCESS_CASE.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("synthetic-never-executed.exe");
+    fs::write(&path, PE).unwrap();
+    File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(96 * 1024 * 1024)
+        .unwrap();
+    let before = fs::metadata(&path).unwrap();
+    let script = r#"import os,sys,subprocess,time,signal
+from pathlib import Path
+def identity(pid):
+    return Path(f'/proc/{pid}/stat').read_bytes().rsplit(b')',1)[1].split()
+with open(sys.argv[2],'rb') as file:
+    child = subprocess.Popen([sys.argv[1], '--__inspection-worker-v1', str(os.getpid()), identity(os.getpid())[19].decode()], stdin=file, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={}, close_fds=True)
+try:
+    end=time.monotonic()+3
+    while time.monotonic()<end and child.poll() is None:
+        if b'NoNewPrivs:\t1' in Path(f'/proc/{child.pid}/status').read_bytes():
+            os.kill(child.pid,signal.SIGSTOP)
+            while identity(child.pid)[0] != b'T':
+                assert time.monotonic()<end
+            print(child.pid, identity(child.pid)[19].decode(), flush=True)
+            sys.stdin.buffer.read(1)
+            break
+        time.sleep(.002)
+finally:
+    child.kill()
+    child.wait()
+"#;
+    let mut parent = OwnedProcess(
+        Command::new("/usr/bin/python3")
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                script,
+                BINARIES[2],
+                path.to_str().unwrap(),
+            ])
+            .env_clear()
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let output = parent.0.stdout.take().unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut line = String::new();
+        let _ = BufReader::new(output).read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    let line = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("real hardened worker readiness");
+    let fields: Vec<_> = line.split_whitespace().collect();
+    assert_eq!(fields.len(), 2, "required live worker was not observed");
+    let pid: u32 = fields[0].parse().unwrap();
+    let start = fields[1];
+    parent.0.kill().unwrap();
+    parent.0.wait().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) {
+        let values: Vec<_> = stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .split_whitespace()
+            .collect();
+        if values[19] != start || values[0] == "Z" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "worker survived its actual parent's death"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    let after = fs::metadata(&path).unwrap();
+    assert_eq!(
+        (
+            before.len(),
+            before.mode(),
+            before.mtime(),
+            before.mtime_nsec(),
+            before.ctime(),
+            before.ctime_nsec()
+        ),
+        (
+            after.len(),
+            after.mode(),
+            after.mtime(),
+            after.mtime_nsec(),
+            after.ctime(),
+            after.ctime_nsec()
+        )
+    );
+    // Dead/zombie is termination evidence, not a claim the killed parent ran Drop/reaped.
 }

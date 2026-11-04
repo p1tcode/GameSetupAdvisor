@@ -96,6 +96,7 @@ pub struct WorkspaceService {
     pub(super) progress: ProgressSlot,
     pub(super) busy: bool,
     pub(super) available: BTreeSet<String>,
+    pub(super) worker: Option<thread::JoinHandle<()>>,
 }
 impl WorkspaceService {
     pub fn spawn() -> Result<Self, ServiceError> {
@@ -107,7 +108,7 @@ impl WorkspaceService {
         let (sender, events) = mpsc::sync_channel(1);
         let progress = ProgressSlot::default();
         let publisher = progress.clone();
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("workspace".into())
             .spawn(move || {
                 while let Ok(request) = receiver.recv() {
@@ -157,7 +158,23 @@ impl WorkspaceService {
             progress,
             busy: false,
             available: BTreeSet::new(),
+            worker: Some(worker),
         })
+    }
+    /// Release idle resources normally, ONLY after leaving the native main loop.
+    /// Active ownership is returned unchanged: dropping a receiver is not cancellation.
+    pub fn finish_idle(self) -> Result<(), Self> {
+        if self.busy {
+            return Err(self);
+        }
+        drop(self.requests);
+        drop(self.events);
+        if let Some(worker) = self.worker {
+            // Idle means no queued/in-flight operation; closing the request channel
+            // lets the worker release its backend and return without more work.
+            let _ = worker.join();
+        }
+        Ok(())
     }
     pub fn try_submit(&mut self, request: JobRequest) -> Result<(), ServiceError> {
         if self.busy {

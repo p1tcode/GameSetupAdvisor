@@ -953,6 +953,7 @@ mod tests {
             progress: ProgressSlot::default(),
             busy: false,
             available: Default::default(),
+            worker: None,
         };
         service
             .try_submit(JobRequest::Discover {
@@ -1218,6 +1219,7 @@ mod progress_tests {
             progress: slot.clone(),
             busy: false,
             available: [event(AnalysisStage::CheckingGame).key.unwrap()].into(),
+            worker: None,
         };
         service
             .try_submit(JobRequest::Assess {

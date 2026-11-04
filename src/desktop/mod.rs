@@ -35,14 +35,27 @@ pub fn run() -> glib::ExitCode {
         .application_id("io.github.p1tcode.GameSetupAdvisor")
         .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
         .build();
+    // Retain the idle service until after the main loop, where joining is safe.
+    let owner = Rc::new(RefCell::new(None::<Rc<DesktopController>>));
+    let activated_owner = owner.clone();
     app.connect_activate(move |app| {
         if let Some(window) = app.active_window() {
             window.present();
             return;
         }
-        DesktopController::new(app, label, fallback);
+        activated_owner.replace(Some(DesktopController::new(app, label, fallback)));
     });
-    app.run_with_args::<&str>(&[])
+    let result = app.run_with_args::<&str>(&[]);
+    if let Some(controller) = owner.take() {
+        controller.remove_source();
+        if let Some(service) = controller.service.take() {
+            // External application shutdown must not leave active collection detached.
+            if let Err(_active_service) = service.finish_idle() {
+                std::process::exit(i32::from(result));
+            }
+        }
+    }
+    result
 }
 
 fn label(text: &str, class: &str) -> gtk::Label {
@@ -152,6 +165,7 @@ pub struct DesktopController {
     service: RefCell<Option<WorkspaceService>>,
     session: RefCell<WorkspaceSession>,
     source: RefCell<Option<glib::SourceId>>,
+    quit_dialog: RefCell<Option<adw::AlertDialog>>,
 }
 impl DesktopController {
     pub fn new(app: &adw::Application, backend: &str, fallback: bool) -> Rc<Self> {
@@ -242,6 +256,7 @@ impl DesktopController {
             service: RefCell::new(WorkspaceService::spawn().ok()),
             session: RefCell::new(WorkspaceSession::default()),
             source: RefCell::new(None),
+            quit_dialog: RefCell::new(None),
         });
         let weak = Rc::downgrade(&controller);
         controller.library.connect_intent(move |intent| {
@@ -296,23 +311,19 @@ impl DesktopController {
             }
         });
         let weak = Rc::downgrade(&controller);
-        controller.window.connect_close_request(move |window| {
-            let Some(c) = weak.upgrade() else { return glib::Propagation::Proceed; };
-            if c.session.borrow().busy() {
-                let dialog = adw::AlertDialog::builder().heading("Quit during assessment?")
-                    .body("Quitting discards the active attempt and clears results kept only in this session. Game and launcher settings are not changed.")
-                    .default_response("keep").close_response("keep").build();
-                dialog.add_responses(&[("keep", "Keep assessing"), ("quit", "Quit application")]);
-                dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
-                let app = window.application();
-                dialog.connect_response(None, move |_, response| { if response == "quit" && let Some(app) = &app { app.quit(); } });
-                dialog.present(Some(window));
-                glib::Propagation::Stop
-            } else {
-                if let Some(source) = c.source.borrow_mut().take() { source.remove(); }
-                glib::Propagation::Proceed
+        controller.window.connect_close_request(move |_| {
+            weak.upgrade()
+                .map_or(glib::Propagation::Proceed, |c| c.request_close())
+        });
+        let quit = gtk::gio::SimpleAction::new("quit", None);
+        let weak = Rc::downgrade(&controller);
+        quit.connect_activate(move |_, _| {
+            if let Some(c) = weak.upgrade() {
+                c.window.close();
             }
         });
+        app.add_action(&quit);
+        app.set_accels_for_action("app.quit", &["<Control>q"]);
         let c = controller.clone();
         controller.source.replace(Some(glib::timeout_add_local(
             Duration::from_millis(30),
@@ -324,6 +335,53 @@ impl DesktopController {
         controller.window.present();
         controller.submit(true);
         controller
+    }
+    fn remove_source(&self) {
+        if let Some(source) = self.source.take() {
+            source.remove();
+        }
+    }
+    fn request_close(self: &Rc<Self>) -> glib::Propagation {
+        if self.quit_dialog.borrow().is_some() {
+            // Repeated close/Ctrl+Q cannot stack confirmations or bypass the first.
+            return glib::Propagation::Stop;
+        }
+        let active = self.session.borrow().active().cloned();
+        let Some(active) = active else {
+            self.remove_source();
+            return glib::Propagation::Proceed;
+        };
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window).map(|w| w.downgrade());
+        let dialog = attempt_view::quit_confirmation(matches!(active, JobRequest::Discover { .. }));
+        let weak = Rc::downgrade(self);
+        dialog.connect_response(None, move |_, response| {
+            if response == "quit" {
+                if let Some(c) = weak.upgrade() {
+                    c.remove_source();
+                }
+                // End the PROCESS, not just GTK or a receiver. Rust Drop does not
+                // run here. The existing child PDEATHSIG/parent-identity boundary
+                // terminates inspection; the exiting parent does not reap it.
+                std::process::exit(0);
+            }
+            // Safe dismissal deliberately leaves service, guard and receiver intact.
+        });
+        let weak = Rc::downgrade(self);
+        dialog.connect_closed(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.quit_dialog.take();
+                if let Some(focus) = focus.as_ref().and_then(glib::WeakRef::upgrade)
+                    && focus.is_visible()
+                    && focus.is_sensitive()
+                    && focus.is_ancestor(&c.window)
+                {
+                    focus.grab_focus();
+                }
+            }
+        });
+        self.quit_dialog.replace(Some(dialog.clone()));
+        dialog.present(Some(&self.window));
+        glib::Propagation::Stop
     }
     fn prepare(self: &Rc<Self>, installation: InstallationView) {
         self.identity.set_label(&installation.label());

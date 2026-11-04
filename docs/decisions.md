@@ -603,3 +603,36 @@ and useful-recommendation acceptance claims are no longer current.
   replace it. Safe-close/worker-lifecycle work is Task 2 and must not start before
   the Task 1 gate passes. Existing worker dispatch, limits, process visibility and
   collection protections remain unchanged; no package or schema change is made.
+
+## 2026-11-04 — Verified continuity and safe-close work in progress
+
+- The separately authorized Task 1 host-Wayland default/strict tracer actually
+  passed both cases (accepted PE, unchanged fixtures). Its implementation remains
+  the original checkpoint commit; the evidence record establishes GREEN without
+  rewriting history. That authorization is consumed, not reusable for Task 2.
+- Route close and Ctrl+Q through one native close handler. While busy use the
+  actual operation's AdwAlertDialog (1.5): Keep assessing / Keep discovering is
+  both default and Escape response, with Quit application the sole destructive
+  response. Do not stack dialogs. Safe dismissal leaves the service, receiver
+  and guard alive, restoring an eligible initiating control when the dialog closes.
+- Explicit active quit removes the native polling source and exits the process.
+  It is not cancellation by receiver detachment. Rust Drop does not execute on
+  this path, and the exiting parent does not reap its child: the unchanged
+  inspection parent-death signal and parent-identity checks are the boundary.
+  Idle close retains the service until after the native main loop, then closes
+  its channels and joins its idle thread to release resources normally. Active
+  finish_idle returns ownership unchanged; no thread join blocks a widget signal.
+- The new lifecycle/guard profiles run the real production executable, private
+  D-Bus/AT-SPI and synthetic stores, with explicit actual-backend proof. Observe
+  only its task-tree children; verify worker PID/start, parent/group and executable
+  identity before using pidfd signals. The observer is a child subreaper, so its
+  reaping after app death is not misattributed to the app. Only owned synthetic
+  helpers/workers are stopped or terminated. Source fingerprints and inotify
+  watches protect the bounded fixture selections, not arbitrary in-flight kernel
+  I/O or unverified launcher startup chains.
+- Task 2 is **not GREEN**. X11 guard passed 7/7, but the latest X11 lifecycle run
+  passed 5/6 with discovery-dismissal AT-SPI traversal failing after an earlier
+  pass. The repair-attempt limit stops further fixes in this execution. Host
+  Wayland lifecycle/guard, actual keyboard/default/Escape/focus/overflow usability,
+  and the quit-error backstop remain pending. Do not authorize a visible batch
+  until the remaining local fixture issue is resolved; X11 cannot replace Wayland.

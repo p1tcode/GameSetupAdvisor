@@ -8,6 +8,35 @@ use gtk::{
 };
 use std::{rc::Rc, time::UNIX_EPOCH};
 
+/// Native 1.5 dialog: both the default activation and Escape keep the operation.
+pub(super) fn quit_confirmation(discovery: bool) -> adw::AlertDialog {
+    let (heading, body, keep) = if discovery {
+        (
+            "Quit during discovery?",
+            "Quitting stops this session and clears its in-memory results.",
+            "Keep discovering",
+        )
+    } else {
+        (
+            "Quit during assessment?",
+            "Quitting discards the active attempt and clears results kept only in this session. Game and launcher settings are not changed.",
+            "Keep assessing",
+        )
+    };
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .body(body)
+        .build();
+    dialog.set_widget_name("quit-confirmation");
+    dialog.add_responses(&[("keep", keep), ("quit", "Quit application")]);
+    dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("keep"));
+    dialog.set_close_response("keep");
+    // The destructive response is deliberately never initially focused.
+    dialog.set_focus(dialog.default_widget().as_ref());
+    dialog
+}
+
 pub(super) struct AttemptView {
     pub root: gtk::Box,
     busy: gtk::Label,

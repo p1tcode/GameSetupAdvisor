@@ -6,6 +6,9 @@ No GI initialization or native application launch is performed here.
 from contextlib import ExitStack, redirect_stdout
 import importlib.util
 import io
+import os
+import signal
+import struct
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
@@ -262,6 +265,52 @@ class DiagnosticContracts(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertEqual(driver.safe_diagnostics(bad), 'no accepted evidence')
         self.assertEqual(driver.safe_diagnostics('\n'.join([good] * 100)), '; '.join([good] * 4))
+
+
+class LifecycleContracts(unittest.TestCase):
+    def test_all_production_suites_resolve_the_real_binary_not_a_widget_harness(self):
+        for suite in ('tracer', 'lifecycle', 'guard'):
+            with self.subTest(suite=suite), patch.object(driver, 'cargo_artifact', return_value=SOURCE) as build:
+                self.assertEqual(driver.resolve_binary(None, suite), SOURCE)
+                build.assert_called_once_with('gsadvisor-desktop', 'bin')
+
+    def test_inotify_overflow_and_unowned_events_cannot_pass_as_no_reads(self):
+        watch = driver.ReadWatch.__new__(driver.ReadWatch)
+        watch.fd, watch.watches = 1234, {1: 'owned-synthetic-file'}
+        for wd, mask, expected in [(1, 0x20, True), (1, 0x800, False), (-1, 0x4000, None), (2, 0x20, None)]:
+            with self.subTest(wd=wd, mask=mask), patch.object(driver.os, 'read', return_value=struct.pack('iIII', wd, mask, 0, 0)):
+                if expected is None:
+                    with self.assertRaises(AssertionError):
+                        watch.opened()
+                else:
+                    self.assertEqual(watch.opened(), expected)
+
+    def test_pid_reuse_or_dead_worker_is_never_signalled(self):
+        worker = driver.OwnedWorker.__new__(driver.OwnedWorker)
+        worker.pid, worker.fd, worker.identity = 1234, 5678, {'start': 10}
+        for current in (None, {'start': 11, 'state': b'S'}, {'start': 10, 'state': b'Z'}):
+            with self.subTest(current=current), patch.object(driver, 'process_identity', return_value=current), \
+                    patch.object(driver.signal, 'pidfd_send_signal') as send:
+                with self.assertRaises(AssertionError):
+                    worker.send(signal.SIGSTOP)
+                send.assert_not_called()
+        with patch.object(driver, 'process_identity', return_value={'start': 10, 'state': b'T'}), \
+                patch.object(driver.signal, 'pidfd_send_signal') as send:
+            worker.send(signal.SIGKILL)
+            send.assert_called_once_with(5678, signal.SIGKILL)
+
+    def test_button_presence_never_activates_an_insensitive_control(self):
+        node = Mock()
+        node.get_state_set.return_value.contains.return_value = False
+        observer = Mock()
+        observer.api.Role.PUSH_BUTTON = 'button'
+        def wait(predicate, label):
+            self.assertFalse(predicate([(node, 'Assess', '', 'button')]))
+            node.get_state_set.return_value.contains.return_value = True
+            self.assertTrue(predicate([(node, 'Assess', '', 'button')]))
+            return []
+        observer.wait.side_effect = wait
+        driver.button_rows(observer, 'Assess')
 
 
 if __name__ == '__main__':
