@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 1
+open_count: 7
 waived_count: 0
 fixed_count: 25
-total_count: 26
-last_updated: 2026-11-04T17:45:17.376Z
+total_count: 32
+last_updated: 2026-11-04T18:04:00.060Z
 ---
 
 # Broken Windows Ledger
@@ -41,6 +41,12 @@ last_updated: 2026-11-04T17:45:17.376Z
 | 24 | 01 | deviation | src/workspace/mod.rs |  | 01-05 Task 1 requires shared projection/progress exports, minimal busy-safe Appearance, native tracer assertions and contributor decision notes outside the narrow task file list; no later-plan acceptance is inferred. | fixed |  | 2026-11-04T16:02:58.217Z | 2026-11-04T16:03:36.603Z |
 | 25 | 01 | deviation | src/desktop/library_view.rs |  | 01-05 isolated X11 caught an introduced startup panic from assuming ScrolledWindow child was the content Box; retain the explicit content reference instead of downcasting through the automatic Viewport. | fixed |  | 2026-11-04T16:02:58.268Z | 2026-11-04T16:03:36.650Z |
 | 26 | 01 | deviation | src/workspace/session.rs |  | 01-05 added regression and fixed vanished installations with interrupted evidence but no finalized report disappearing from retained Library navigation. | fixed |  | 2026-11-04T16:02:58.319Z | 2026-11-04T16:03:36.703Z |
+| 27 | 01 | unrun-verify | scripts/check_desktop.py |  | 01-05 Task 2 host-Wayland lifecycle (6 cases/windows) remains unrun; fresh authorization only after local discovery lifecycle repair. | open |  | 2026-11-04T18:03:59.805Z |  |
+| 28 | 01 | unrun-verify | scripts/check_desktop.py |  | 01-05 Task 2 host-Wayland guard (7 cases/windows) remains unrun; X11 7/7 is not Wayland evidence. | open |  | 2026-11-04T18:03:59.857Z |  |
+| 29 | 01 | unmet-truth | scripts/check_desktop.py | 413 | 01-05 latest isolated X11 lifecycle failed discovery dismissal AT-SPI traversal (5/6 pass); cause unestablished and repair budget exhausted. | open |  | 2026-11-04T18:03:59.909Z |  |
+| 30 | 01 | unmet-truth | src/desktop/attempt_view.rs |  | 01-05 actual keyboard/default/Escape/focus/overflow acceptance and host quit-error backstop remain human_needed; native keep actions are narrower evidence. | open |  | 2026-11-04T18:03:59.961Z |  |
+| 31 | 01 | deviation | scripts/check_desktop.py |  | 01-05 missing-positive/preflight errors fail nonzero but need distinct unavailable-case accounting before lifecycle acceptance. | open |  | 2026-11-04T18:04:00.009Z |  |
+| 32 | 01 | deviation | tests/desktop_worker_contract.rs |  | 01-05 standalone parent-death regression needs surviving-worker cleanup on a failing PDEATH assertion; actual passing run observed worker death. | open |  | 2026-11-04T18:04:00.060Z |  |
 
 ````json
 [
@@ -380,6 +386,84 @@ last_updated: 2026-11-04T17:45:17.376Z
     "reason": "",
     "recorded_at": "2026-11-04T16:02:58.319Z",
     "resolved_at": "2026-11-04T16:03:36.703Z",
+    "milestone": null
+  },
+  {
+    "id": 27,
+    "kind": "unrun-verify",
+    "phase": "01",
+    "file": "scripts/check_desktop.py",
+    "line": null,
+    "description": "01-05 Task 2 host-Wayland lifecycle (6 cases/windows) remains unrun; fresh authorization only after local discovery lifecycle repair.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-11-04T18:03:59.805Z",
+    "resolved_at": null,
+    "milestone": null
+  },
+  {
+    "id": 28,
+    "kind": "unrun-verify",
+    "phase": "01",
+    "file": "scripts/check_desktop.py",
+    "line": null,
+    "description": "01-05 Task 2 host-Wayland guard (7 cases/windows) remains unrun; X11 7/7 is not Wayland evidence.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-11-04T18:03:59.857Z",
+    "resolved_at": null,
+    "milestone": null
+  },
+  {
+    "id": 29,
+    "kind": "unmet-truth",
+    "phase": "01",
+    "file": "scripts/check_desktop.py",
+    "line": 413,
+    "description": "01-05 latest isolated X11 lifecycle failed discovery dismissal AT-SPI traversal (5/6 pass); cause unestablished and repair budget exhausted.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-11-04T18:03:59.909Z",
+    "resolved_at": null,
+    "milestone": null
+  },
+  {
+    "id": 30,
+    "kind": "unmet-truth",
+    "phase": "01",
+    "file": "src/desktop/attempt_view.rs",
+    "line": null,
+    "description": "01-05 actual keyboard/default/Escape/focus/overflow acceptance and host quit-error backstop remain human_needed; native keep actions are narrower evidence.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-11-04T18:03:59.961Z",
+    "resolved_at": null,
+    "milestone": null
+  },
+  {
+    "id": 31,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "scripts/check_desktop.py",
+    "line": null,
+    "description": "01-05 missing-positive/preflight errors fail nonzero but need distinct unavailable-case accounting before lifecycle acceptance.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-11-04T18:04:00.009Z",
+    "resolved_at": null,
+    "milestone": null
+  },
+  {
+    "id": 32,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "tests/desktop_worker_contract.rs",
+    "line": null,
+    "description": "01-05 standalone parent-death regression needs surviving-worker cleanup on a failing PDEATH assertion; actual passing run observed worker death.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-11-04T18:04:00.060Z",
+    "resolved_at": null,
     "milestone": null
   }
 ]
