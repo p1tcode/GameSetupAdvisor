@@ -7,16 +7,16 @@ requires:
   - phase: 01-04
     provides: Full-key library reducer, private backend handles and serialized service
 provides:
-  - Task 1 implementation and validated RED preserved pending required host-Wayland verification
+  - Task 1 verified after actual authorized host-Wayland default/strict tracer
   - Independent latest attempt, finalized result, viewed result and bounded reading anchors
   - Typed recovery, explicit retry, immutable ownership and interrupted recommendation withholding
 affects: [01-05-continuation, 01-06, 01-07, desktop-verification]
 actuals:
-  tokens: 24094
-  tasks: 0
-  commits: 2
+  tokens: 33417
+  tasks: 1
+  commits: 4
 plan_head_before: 65a4185a75b321f7e67796f5566b0b1ee0f11ef4
-plan_head_after: 9720ae6b5800d5de4841bec4272db6e834f18849
+plan_head_after: b034041c9671ac9e06fdb47a3b53d0ed14597e46
 tech-stack:
   added: []
   patterns: [Immutable result references, explicit same-key navigation, typed finalization, local attempt clocks]
@@ -34,7 +34,7 @@ key-files:
 key-decisions:
   - "A usable envelope is successfully projected by full identity, not inferred from finding/gap counts; only Partial/Completed plus Completed monitoring with no contradictory reason can finalize."
   - "Keep one pinned reading reference and bounded per-result anchors alongside latest/finalized slots, without persistence or an attempt archive."
-  - "Preserve Task 1 as checkpoint WIP, not GREEN, until its actual host-Wayland tracer passes; do not expand into Task 2."
+  - "Task 1 GREEN is established by the actual authorized Wayland gate, associated with unchanged implementation 9720ae6; no synthetic source commit or history rewrite."
 requirements-completed: []
 requirements-referenced: [UI-01, UI-03, SAFE-01, SAFE-02]
 coverage:
@@ -46,46 +46,45 @@ coverage:
         status: pass
     human_judgment: false
   - id: native-task1
-    description: Native Task 1 wiring requires actual host-Wayland proof
+    description: Native Task 1 wiring verified on actual host Wayland and separate isolated X11
     verification:
       - kind: automated_ui
         ref: "python3 scripts/check_desktop.py --suite tracer --backend x11"
         status: pass
       - kind: automated_ui
         ref: "python3 scripts/check_desktop.py --suite tracer --backend wayland --wayland-display host"
-        status: unknown
-    human_judgment: true
-    rationale: "Fresh authorization for two visible host-Wayland scenarios is required; no host window was opened by this executor. X11 cannot replace that gate."
+        status: pass
+    human_judgment: false
   - id: lifecycle-task2
     description: Safe close and actual worker-failure lifecycle evidence remain unimplemented
     verification: []
     human_judgment: true
-    rationale: "Task 2 is not started; its precondition and new lifecycle/guard suites have not been evaluated. Quit-error backstop remains human_needed."
+    rationale: "Task 2 not yet started at this reconciliation snapshot. Its host-Wayland batch needs separate authorization; quit-error backstop remains human_needed."
 duration: "26m 57s to implementation checkpoint commit"
 started_at: "2026-11-04T15:36:39Z"
 paused_at: "2026-11-04T16:03:36Z"
 completed: null
 status: halted
 task_progress:
-  completed: 0
+  completed: 1
   total: 2
-  task_1: implemented_pending_host_wayland_gate
+  task_1: verified_green
   task_2: not_started
 ---
 
 # Phase 01 Plan 05: Truthful Outcomes and Session Continuity Summary
 
-**Task 1 now separates attempts from immutable finalized/retained results, but remains halted before required host-Wayland verification; safe-close Task 2 has not started.**
+**Task 1 separates attempts from immutable finalized/retained results, verified by 19 contracts and actual Wayland/X11 tracers; Task 2 safe close remains unfinished.**
 
 ## Status and Accounting
 
-- **0/2 tasks complete. No Task 1 GREEN commit.** `9b00eaa` preserves validated RED; `9720ae6` preserves implementation explicitly as checkpoint WIP. Passing contracts/X11 do not advance the required task gate.
+- **1/2 tasks complete. Task 1 is verified/GREEN.** `9b00eaa` preserves validated RED; `9720ae6` remains the original checkpoint-WIP implementation commit. The actual authorized Wayland pass below validates that implementation; this evidence commit records the transition without inventing a source diff or rewriting history. Historical halted summary `577e76a` and tracking `b034041` correctly recorded 0/2 before the pass.
 - **Phase remains 4/10 complete**, current plan 5. This halted summary must not be counted by filename alone. UI-01/UI-02/UI-03/CORE-01/SAFE-01/SAFE-02 all remain pending.
-- Task 2's precondition was not evaluated, implementation was not started, and no lifecycle/guard suite was added. The existing close callback is not accepted as the planned safe process-exit boundary. No 01-06 work was started.
+- At this reconciliation snapshot Task 2 has not started. Its existing close callback is not accepted as the planned safe process-exit boundary. Nonintrusive Task 2 development may follow this record; no new host-window authorization or 01-06 work is implied.
 - Recorded duration is **26m 57s**, initialization timestamp through WIP commit; initial mandatory reading and metadata closeout excluded.
-- Persisted ledger `.git/gsd-plan-head-before-01-05` yields **2 commits** through the fixed `plan_head_after` above, **9 product/test/documentation paths**, and **96,376 diff characters / 4 = 24,094 tokens**. This is realized-diff scale, not harness tokens. Metadata commits are outside that fixed snapshot.
+- Persisted original ledger `.git/gsd-plan-head-before-01-05` yields **4 commits** through the fixed `plan_head_after` above and **133,667 diff characters / 4, rounded up = 33,417 tokens**. This includes original code and intervening halted-summary/tracking commits, not four engineering tasks. Original implementation-only snapshot through `9720ae6` measured 2 commits, 9 product/test/documentation paths and 96,376 characters / 24,094 tokens. This reconciliation commit is outside the fixed snapshot.
 
-## Implemented Task 1 Work (Verification Incomplete)
+## Verified Task 1 Work
 
 - `WorkspaceSession` retains independent discovery, globally serialized operation, selected installation, latest attempt, last finalized slot and viewed result. Every event checks immutable full key/token; mismatched payload identity is rejected without consuming the active operation. Duplicate/stale terminals and repeated/regressive progress are idempotent.
 - `AttemptRecord` stores local assessment number, owner identity, wall/monotonic start, real stage, frozen elapsed sample, actual monotonic duration and typed outcome. Discovery tokens do not inflate assessment numbering; no timestamp or UI state enters serialized reports.
@@ -114,12 +113,12 @@ task_progress:
 | Work | Commit | Status |
 |---|---|---|
 | Task 1 RED | `9b00eaa` | Validated intended compiled assertion failures |
-| Task 1 implementation checkpoint | `9720ae6` | WIP, **not GREEN**; required host-Wayland command unrun |
-| Task 2 | None | Not started; no expansion past gate |
+| Task 1 implementation checkpoint | `9720ae6` | Committed as WIP; now validated GREEN by the actual host-Wayland pass below |
+| Task 2 | None | Not started at reconciliation; mandatory gate now permits nonintrusive expansion |
 
 RED evidence is preserved at `target/01-05-01-RED.json`. The existing standard-library unittest adapter invoked the actual Rust `continuity_` tests and preserved their complete output. `gsd_run check tdd-red-evidence ... --raw` returned **RED_EVIDENCE_OK** before implementation. Semantic inspection: both named Rust tests compiled and executed; 238/240 combinations wrongly replaced the prior Arc, and late CheckingGame after CollectingEvidence was accepted. These were planned assertions, not fixture/build/import/zero-test failures. No new reporter package was installed.
 
-Global TDD/MVP modes were disabled as dispatched; task-level TDD was honored. GREEN/REFACTOR are intentionally absent while the mandatory native gate is open. Continuation must record actual gate evidence before completing Task 1, not reinterpret the WIP commit as a passed task.
+Global TDD/MVP modes were disabled as dispatched; task-level TDD was honored. A conventionally named `feat` GREEN commit is absent because implementation was already preserved as WIP before the native gate. The later actual pass, not its old commit label, establishes Task 1 GREEN; this documentary transition records the exception explicitly. No refactor or duplicate source commit was needed.
 
 ## Verification Actually Performed
 
@@ -135,7 +134,7 @@ Global TDD/MVP modes were disabled as dispatched; task-level TDD was honored. GR
 | `nice -n 10 env CARGO_BUILD_JOBS=2 python3 -B scripts/validate.py` | **PASS before final narrow retained-navigation fix:** 136 library + 45 integration tests, strict docs/build, settings/PE/unprivileged/inspection/collection lifecycle checks, both dependency gates |
 | `cargo build --locked --no-default-features --bin gamesetupadvisor --bin gsadvisor` | PASS before final pure retained-navigation fix; final default-feature workspace test rebuild also passed |
 | Final isolated X11 tracer | **PASS: 3 exercised / 0 failed / 0 unavailable**, 19.388s; two positive actual X11 cases and strict unavailable-Wayland rejection |
-| Required host-Wayland Task 1 tracer | **UNRUN: fresh visible-batch authorization required**; no prior plan's authorization reused |
+| Required host-Wayland Task 1 tracer | **PASS: 2 exercised / 0 failed / 0 unavailable**, 8.801s, exit 0; orchestrator's actual authorized run below |
 | New Task 2 lifecycle/guard/worker acceptance | **NOT STARTED**; existing shared worker tests are regression evidence only |
 
 The shared gate was not rerun merely to reproduce already-passing unrelated checks after the final small reducer query fix. That exact change gained its failing-then-passing regression, the entire 19-test workspace target, all-feature lint and rebuilt production X11 tracer. The earlier full-gate snapshot had 18 workspace tests; it is not silently described as a full 19-test shared-gate run. One earlier combined Cargo invocation applied the `workspace::` filter to the integration target and ran zero integration tests; it supplied **no integration evidence**. The dedicated nonzero runs above establish that coverage.
@@ -160,30 +159,35 @@ Retained logs: `target/01-05-task1-validation.log`, `target/01-05-task1-x11.log`
 
 Two task-local bug fixes were needed; no unrelated existing warning/error was repaired. Existing dependency duplication/unused fuzz-exception warnings are unchanged. No authentication gate occurred.
 
-## Remaining Gate and Lifecycle Evidence
+## Actual Task 1 Host-Wayland Gate — 2026-11-04
 
-**Blocking-human checkpoint, Task 01-05-01:** coordinate a fresh batch through the orchestrator, then run:
+After the user authorized this specific two-case batch with **Run it now**, the orchestrator actually ran:
 
 `nice -n 10 env CARGO_BUILD_JOBS=2 python3 -B scripts/check_desktop.py --suite tracer --backend wayland --wayland-display host`
 
-- Exactly **2 scenarios / 2 brief synthetic application windows**: default Wayland and strict Wayland. Each does Library → explicit Assess → accepted PE/Partial + independent monitoring semantics → retained result after refresh. No automatic retry, clipboard I/O or external link activation.
-- Uses the existing private D-Bus/AT-SPI and synthetic HOME/XDG/PID-only observer; no desktop activation request or compositor/settings change. Normal mapping may nevertheless cause compositor focus, hence fresh scheduling/authorization is required.
-- Require both actual `GdkWaylandDisplay`-derived diagnostics, positive accepted PE, immutable fixtures, all native assertions and zero failed/unavailable cases. Authorization alone is not a pass. Do not start Task 2 until the actual command passes.
+| Case | Requested / actual | Scope | Accepted PE / unchanged fixture | Exercised / failed / unavailable | Name / description reads | Nonempty names / descriptions |
+|---|---|---|---|---|---|---|
+| test_default_wayland | wayland / wayland | host-wayland | true / true | 1 / 0 / 0 | 5142 / 5142 | 3502 / 255 |
+| test_strict_wayland | wayland / wayland | host-wayland | true / true | 1 / 0 / 0 | 5189 / 5189 | 3518 / 260 |
 
-Task 2 lifecycle/guard counts are **not measured**: 0 scenarios attempted, not a zero-case pass. No newly implemented active-worker-close, confirmed quit, failure-race or no-later-open evidence exists. Its four backend/suite commands and added worker contracts remain future blocked work. The structured **UI-quit-confirmation-error backstop remains human_needed**. Ordinary existing worker tests or happy tracer cleanup cannot discharge it. Never claim Rust Drop/reaping occurs inside `process::exit`.
+Both tests **OK**, 2 tests in **8.801s**, overall **2 / 0 / 0**, **exit 0**, clean checkout afterward. Both binaries have SHA-256 `6f5ce3042fc8b3412deff4c98e10c560948b4bfbee4eaf11e533064057cfa28e`, matching the final isolated X11 binary. This is supplied actual orchestrator evidence, not a rerun by this continuation. The command exercises private synthetic Library → explicit Assess → accepted PE/Partial with independent monitoring → retained result after refresh. No keyboard/Orca/visual acceptance is inferred. **Authorization is consumed and does not authorize Task 2 host windows.**
 
-WINDOWS **22 and 23 remain open** for the required native gate and blocked Task 2 work; 24–26 are verified fixed. No goal-blocking Task 1 placeholder or skipped test was found. Empty widget strings are intentional hidden states wired by the reducer, not fake data. Task 2 is unfinished work, not an implemented cancellation stub.
+## Remaining Task 2 Lifecycle Evidence
+
+At reconciliation Task 2 lifecycle/guard counts are **not measured**: 0 scenarios attempted, not a zero-case pass. Its four backend/suite commands and new worker contracts remain unfinished. The structured **UI-quit-confirmation-error backstop remains human_needed**. Ordinary existing worker tests or happy tracer cleanup cannot discharge it. Never claim Rust Drop/reaping occurs inside `process::exit`.
+
+WINDOWS **22 is fixed** from the actual Wayland pass; **23 remains open** for unfinished Task 2; 24–26 remain verified fixed. No goal-blocking Task 1 placeholder or skipped test was found. Empty widget strings are intentional hidden states wired by the reducer, not fake data.
 
 ## Safety and Next-Step Boundary
 
-No new dependency, serialized field, collection read path, guard exception, worker budget/environment change, network endpoint or auth surface was introduced. Protected collector/guard/inspection/CLI/schema/golden/manifests are unchanged against the ledger base; prior observer and incomplete-snapshot fixes remain intact. All native runs used isolated Xvfb-X11, owned private buses, launched-process observation and synthetic stores. Debugger replay was owned-X11-only and established no acceptance verdict. No host window, host clipboard, host accessibility tree, external link, compositor setting, package install or privileged action was used.
+No new dependency, serialized field, collection read path, guard exception, worker budget/environment change, network endpoint or auth surface was introduced. Protected collector/guard/inspection/CLI/schema/golden/manifests remain unchanged against the ledger base. Original implementation runs used isolated X11; the separately authorized orchestrator batch now adds actual host-Wayland evidence. Every run used owned private buses, launched-PID observation and synthetic stores. No host clipboard, unrelated accessibility tree, external link, compositor setting, package install or privileged action was used.
 
-Continue **Task 1 verification**, not Task 2 implementation or 01-06. Preserve RED/WIP commits, this halted summary and explicit 4/10 completed-plan count. Native-human/adaptive/appearance/installed/Orca and whole-phase requirements remain pending with their owners.
+Continue **Task 2 only**, using non-GUI checks and explicit isolated X11. Stop for separate coordinated host-Wayland lifecycle/guard authorization. Preserve history, the original ledger and **4/10 completed-plan count**. No 01-06. Native-human/adaptive/appearance/installed/Orca and all six whole-phase requirements remain pending.
 
 ## Self-Check: PASSED
 
 - All nine created/modified key paths exist; RED `9b00eaa` and WIP `9720ae6` are ancestors of HEAD.
-- Parsed YAML confirms `status: halted`, zero completed tasks/requirements, Task 2 not started, and string-valued verification references (including quoted `::` references where used).
-- Persisted ledger and fixed snapshot reproduce 2 commits, 96,376 diff characters and 24,094 tokens. RED record retains its real nonzero report and semantic assessment.
-- WINDOWS has 2 open / 24 fixed / 0 waived entries. Protected-surface diff and stub/skipped-test scans are clean; no unearned host-Wayland/lifecycle acceptance is recorded.
+- Parsed YAML confirms `status: halted`, one completed task, no completed requirements, Task 2 not started, and string-valued verification references.
+- Persisted original ledger and fixed snapshot reproduce 4 commits, 133,667 diff characters and 33,417 tokens. Original RED record and history remain intact.
+- WINDOWS has 1 open / 25 fixed / 0 waived entries. Task 1 Wayland evidence is actual; Task 2 acceptance is unclaimed. Reconciliation changes planning metadata only.
 - This self-check validates checkpoint artifacts and accounting, **not plan completion**.
