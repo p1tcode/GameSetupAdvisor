@@ -1,24 +1,51 @@
 ---
 status: investigating
-execution_status: running
+execution_status: checkpoint
 paused_at: "2026-11-04T19:27:11.113Z"
 resumed_at: "2026-11-04T20:36:47.688Z"
-auto_resume_completed: 1
+auto_resume_completed: 2
 auto_resume_maximum: 3
-auto_resume_in_progress: 2
+auto_resume_in_progress: null
 trigger: "01-05 Task 2 latest isolated X11 lifecycle fails discovery-dismissal traversal; unavailable accounting and standalone regression failure cleanup also remain incomplete."
 created: "2026-11-04"
-updated: "2026-11-04T20:36:47.688Z"
+updated: "2026-11-04T21:06:47Z"
 ---
 
 ## Current Focus
 
-resume_notice: User explicitly resumed the recorded repair continuation2/3 and subsequently authorized necessary owned desktop tests while away in the current session. Follow the recorded local-first diagnosis; host-Wayland tests may run only after local acceptance, batched with owned cleanup. Preserve all privacy/identity/acceptance boundaries. The consumed pause HANDOFF.json is in commit71c241f; current instructions are in the phase .continue-here.md and CONTEXT execution preferences. Dispatch directly, not through a nested manager.
+resume_notice: Continuation2/3 completed at a rejected guardrail checkpoint. The user-authorized away-window host batch was actually run only after full local acceptance, with owned cleanup; its lifecycle failures are retained below. No further native run is scheduled, and this session's away authorization is not permission for a later session. Preserve all privacy/identity/acceptance boundaries. Historical pause HANDOFF.json remains in commit71c241f. The primary debug next_action supersedes the older technical .continue-here snapshot; dispatch directly, never through a nested manager.
 bug_class: concurrency (native observation); bohrbug (accounting and failure cleanup)
-hypothesis: Refresh ordering repair is causally supported and guard-positive now passes on the final artifact. Aggregate acceptance still fails at two newly retained observations: worker argv admission (596) and visibility-incomplete expected recovery text (886). Their exact triggers are unclassified; do not infer empty argv or the actual guard reason from opaque assertions.
-test: Preserve exact failed suites and safe diagnostics. Next diagnosis must distinguish worker exec-transition data from an unexpected child and incomplete native reason publication from a different real fail-closed guard reason, with controlled negative cases before any fix.
-expecting: Only trusted classification/ownership evidence can justify a new narrow transition rule. Unexpected argv, API faults and actual guard reasons must remain visible failures; no automatic retry, hardening bypass, reason weakening or deadline increase.
-next_action: Add a bounded payload-safe diagnostic wrapper at wait_worker argv read/assert (scripts/check_desktop.py586-601) for one private-X11 assessment-quit probe: emit only empty/exact-parent/exact-worker/other argv category, length bucket, before/after start-equality, owned parent/group/executable booleans and allowlisted process state; keep unexpected argv fatal and existing cleanup. Reproduce the observed shape under controlled fork/exec before choosing a fix. Then diagnose visibility-incomplete at883-887 with only allowlisted reason-presence flags and owned helper over-limit readiness, distinguishing incomplete native publication from a different actual fail-closed reason. No unchanged full-suite reruns, rebuilds for Python-only probes, or host windows.
+hypothesis: Worker empty-exec and visibility-recovery repairs pass complete final X11 suites, and actual host guard7/7 passes. Host lifecycle is newly rejected at confirm's heading+response readiness:3 snapshot-deadline failures and1 missing-state deadline. No payload-safe per-snapshot readiness flags were retained, so missing publication/action-role readiness versus slow native observation remains unclassified; do not infer focus, IPC or worker failure.
+test: Preserve actual host6/4/0 and guard7/0/0 plus green local pair. Stop native launches and commit only the causally justified driver/contracts and debug checkpoint. Next continuation must diagnose confirmation readiness, not rerun the known-failing host batch.
+expecting: A bounded owner-scoped confirmation trace must distinguish absent/wrong heading, absent response text, role/action readiness, incomplete snapshots and slow calls while preserving the15s deadline, privacy checks, live-worker identity and cleanup. No forced final focus, timeout inflation or expected-role weakening.
+next_action: In continuation3/3, add display-free contracts for payload-safe confirmation telemetry at confirm.ready/Observer.wait/_snapshot. Then, only with valid current-session host coordination, run ONE pinned assessment-quit Wayland probe reporting allowlisted heading/keep/quit presence and button-role/action flags, complete/incomplete snapshot counts and timing buckets, actual backend and identity-verified worker liveness/cleanup; no raw labels, process payloads or unrelated nodes. Keep original deadlines/assertions fatal. Use its observed branch for a controlled X11/synthetic counterexample before choosing any fix; do not repeat either full suite unchanged or rebuild for Python-only probes. Current away-window authorization ends with this session; orchestrator must recheck coordination if continuing later.
+local_guardrail_verdict: accepted (56 contracts,15 mutants, deterministic reversion/reapplication, no-op audit, full X11 lifecycle6/0/0 and guard7/0/0 on one final unchanged artifact)
+reasoning_checkpoint:
+  hypothesis: Heading-only outcome readiness accepts a partial native publication before the typed recovery is exported; the immediate recovery assertion therefore fails despite actual MissingInsight.
+  confirming_evidence:
+    - Actual private-X11 visibility probe fails at original recovery assertion (now900); heading snapshot has all7 trusted recovery-presence flags false. One fresh full privacy-checked snapshot has MissingInsight true, no other typed reason true.
+    - Before Assess and at terminal observation the launched helper is alive, same start, owned parent, expected Python executable, bounded bytes and over1024 argv splits. Native renderer updates heading before explanation; AT-SPI reads are non-atomic.
+  falsification_test: A fully published TargetRunning/HostVisibility/MonitorStale/InvalidTarget outcome must fail the exact MissingInsight assertion immediately, not wait for a preferred answer; persistent missing explanation and API errors must still fail within the original state deadline.
+  fix_rationale: Await a complete heading plus any actual allowlisted recovery, then assert the exact required typed reason. This changes readiness, not accepted outcomes, guard behavior or selected-game safety.
+  blind_spots: Historical log omitted reason flags; newly reproduced same assertion is classified, not every past failure. Host/native-human acceptance remains unrun; later final suites can expose independent issues.
+  candidate_causes:
+    - code: heading alone is used as completion oracle while explanation publishes separately.
+    - environment: native UI/D-Bus scheduling interleaves renderer updates and observer calls.
+    - data: different real guard reason or unavailable helper; ruled out in this run by trusted flags and live over-limit readiness.
+  and_gate: Yes; separate native heading/recovery publication AND observer samples their intermediate state. Helper lifetime/configuration is not an additional demonstrated cause.
+worker_reasoning_checkpoint:
+  hypothesis: wait_worker rejects a legitimate zero-byte self-exec observation because it applies complete worker argv assertions to every non-parent argv sample; procfs reads span the kernel image transition.
+  confirming_evidence:
+    - Pipe-coordinated synthetic self-exec64 trials directly observed70 zero-byte samples,47 exact-parent and64 exact-worker samples; every empty sample had matching before/after start, owned parent/group/executable and R state.
+    - Current read transforms zero bytes into [b''] and deterministically rejects it at596 before hardening/pidfd. Native probe observed only exact-worker, so the old opaque payload is NOT proven to be this shape.
+  falsification_test: Empty data with mismatched start/parent/group/executable must fail before pidfd; empty followed by unexpected argv must still fail; persistent empty must exhaust the original deadline without ownership/signals. Exact worker without NoNewPrivs must not be handed off.
+  fix_rationale: Treat only a positively identity-bracketed empty exec sample as pending, like the known fork image; require a fresh exact worker sample, correct group and hardening before ownership. This repairs a directly reproduced transition defect, not a guessed historical payload.
+  blind_spots: Historical argv payload is unrecoverable; one native diagnostic did not reproduce it. Synthetic self-exec proves the kernel phase but final native suites may reveal another shape. No host acceptance yet.
+  candidate_causes:
+    - code: complete-argv assertion has no empty transition state; stat/cmdline/exec/status are separate observations.
+    - environment: scheduler can expose the owned child between old and new argument memory publication.
+    - data: malformed nonempty argv or wrong identity remains a separate fatal alternative, not covered by the pending transition.
+  and_gate: Yes; real fork/exec transient AND observer sampling within that transient. Neither empty data alone nor a claimed parent identity alone is sufficient to admit a worker.
 last_verified_refresh_reasoning_checkpoint:
   hypothesis: Non-atomic full-tree reads overlap LibraryView's deliberate coverage replacement; holding a child across that replacement makes get_role fail with object-not-exists atspi_error/1.
   confirming_evidence:
@@ -46,10 +73,10 @@ last_verified_reasoning_checkpoint:
     - environment: scheduler permits procfs observation between fork and exec.
   and_gate: Yes; observer timing and the unhandled known pre-exec phase.
 candidate_causes:
-  - code: strict worker observation may read inconsistent argv/stat across exec; guard-heading readiness may publish before complete recovery text is observed.
-  - environment: a genuinely different child image or guard MonitorStale/other actual fail-closed reason may explain either assertion instead.
-  - data: empty/partial procfs argv or another nonmatching shape is possible but not yet observed; the visibility helper's exact over-limit readiness is not synchronized beyond Popen/poll.
-and_gate: Pending for the two remaining failures; classify actual evidence first. Refresh's proven native-replacement/observer-overlap AND-gate is repaired independently.
+  - code: strict worker observation lacked the directly observed empty exec phase; heading-only readiness accepted an incomplete actual native publication.
+  - environment: exec/UI scheduling permits both observation interleavings; unexpected identity/API/reason branches remain fatal and separately tested.
+  - data: zero bytes observed in controlled self-exec, not recovered from historical payload; visibility helper directly proved live/owned/over-limit and actual follow-up reason MissingInsight.
+and_gate: Confirmed for each defect: legitimate transient AND observer sampling within it. No need to weaken guard/worker limits or infer another data/environment cause.
 
 ## Authorization
 
@@ -78,6 +105,16 @@ reproduction: Retained target/01-05-task2-lifecycle-x11-final.log is authoritati
 - Plan 01-05 remains halted at 1/2 tasks; phase stays 4/10. Do not start 01-06. Repaired X11 evidence is not host-Wayland acceptance.
 
 ## Evidence
+
+- timestamp: 2026-11-04T20:49:10Z
+  checked: Full current driver/contracts, owning native renderer, worker launch/hardening, guard procfs, required phase/contributor context; first bounded private-X11 worker classification probe.
+  found: Probe assessment-quit passes1/0/0 in4.976s with only exact-worker/small argv, matching pre/post start, owned parent/group/executable and running state; no unexpected shape reproduced. SHA remains ebabec90. No MemPalace/KB or project skills available. Historical scratch probes have disappeared from /tmp/opencode, retained logs remain. Official Linux cmdline docs describe mutable argv and zero-byte zombie data; Python docs confirm buffered read may issue multiple raw reads. No API evidence yet proves an empty exec phase caused the old failure.
+  implication: This diagnostic pass is not repair/acceptance. Concurrency checklist: stat/cmdline/exe/status are separate reads across fork/exec; no deadlock found. Use controlled owned transitions, not an assumed empty-argv allowance. SBFL skipped (no per-test coverage and timing spectrum). No source edit or hardening bypass justified yet.
+
+- timestamp: 2026-11-04T20:45:22Z
+  checked: Continuation2/3 initialization and full primary debug session.
+  found: Exact root/branch asserted; initial checkout clean. Serena instructions loaded; no local skills or configured debugger skills. Existing auto_resume_in_progress=2 retained (not reset); prior failures and repair evidence preserved. Temporary away-window permits owned host tests only after local acceptance.
+  implication: Resume saved classification probes rather than a new investigation loop; only debug/source/test owners may change and Task2/phase status remain untouched.
 
 Timestamp correction (2026-11-04T18:51:24Z): Earlier agent-entered event timestamps after the initial 18:17:21Z preflight were incorrect. They are not measured timings. The authoritative retained-log mtimes listed in the final evidence below supersede them; command durations inside logs remain actual measured results. No total implementation-duration claim is made.
 
@@ -228,7 +265,76 @@ Timestamp correction (2026-11-04T18:51:24Z): Earlier agent-entered event timesta
   found: git status --porcelain and staged paths are empty at a6fb83e76d456ff0d0602d005aaf7b53d5501f87. commit_docs=true. No test/build/diagnosis is in flight, no nested agent was spawned, no known owned helper remains and no asynchronous-job manifests exist. All earlier owned runs had returned through cleanup; failing assessment-quit still has no claimed successful worker-handoff/disappearance oracle. Pause ran no development checks or new process-boundary experiments.
   implication: Preserve hypothesis, eliminated alternatives, failed/unrun gates and exact technical next_action; current auto-resume1/3 remains consumed. Create both pause handoffs and update STATE to paused/4-of10; metadata only, no task/phase completion or host authorization.
 
+- timestamp: 2026-11-04T20:48:33Z
+  checked: Fixed64-trial pipe-coordinated self-exec experiment, target/01-05-c2-controlled-exec.log.
+  found:70 empty,47 exact-parent and64 exact-worker samples; no other argv. Empty samples are running, same start before/after, owned parent/group and same executable. All64 helpers exit/reap normally. Scratch C fixture uses no GTK, product binary, private data or package; production SHA remains unchanged.
+  implication: Empty data is directly observed during legitimate exec, not only zombie exit. Add derived identity/admission contracts before a narrow pending-state repair; do not claim the historical opaque argv was recovered. Prior latest-entry20:49:10 was agent-entered ahead of the measured clock; this actual command timestamp supersedes it (not a duration claim).
+
+- timestamp: 2026-11-04T20:51:01Z
+  checked: New derived worker identity/admission contracts before implementation, target/01-05-c2-worker-contract-red.log.
+  found: Original46 contracts remain passing;51 total with11 expected failing subcases in new tests. Empty-phase positive and persistent-empty timeout fail at original596; nonempty-negative follow-up never reaches second sample; start/parent/group changes after complete argv are not rechecked before mocked handoff.
+  implication: RED establishes strict transition defect independently of historical payload. Fix must preserve all unknown-data failures and forbid pending-phase pidfd/status handoff. No shrinking framework configured; manually minimized empty versus one-NUL/partial/excess/foreign payload boundaries used.
+
+- timestamp: 2026-11-04T20:52:13Z
+  checked: Narrow worker pending-state implementation and display-free GREEN, target/01-05-c2-worker-contract-green.log.
+  found:51/51 contracts pass. Zero-byte sample is pending only after same start/parent, allowed before/after group, exact executable and post-exec group checks; no status/pidfd on that path. Fresh complete argv now includes exact argv0 and terminating NUL/byte bound; worker group and NoNewPrivs remain required. Persistent empty/unhardened, changed identity and malformed nonempty controls retain failure/unavailable distinctions. No Rust/binary change.
+  implication: Driving tests pass, but this is not aggregate acceptance. Preserve historical payload uncertainty and require controlled fail-direction plus both adjacent full suites after visibility diagnosis.
+
+- timestamp: 2026-11-04T20:53:20Z
+  checked: Actual visibility-incomplete classification probe, target/01-05-c2-visibility-probe.log.
+  found:1 exercised/1 failed/0 unavailable in3.990s. Original heading snapshot has no allowlisted explanation; next full snapshot has MissingInsight and generic report summary, none of the other typed reasons. Over-limit helper is owned/live/same start/executable/over1024/bounded at both pre-Assess and terminal. Original assertion intentionally still receives first rows and fails at900; follow-up is diagnosis only. Existing finally closes/reaps app/helper and preserves fixtures. Duplicate probe lines are the two private launcher forwards, not two runs.
+  implication: Directly demonstrates incomplete native publication, not actual MonitorStale/HostVisibility or missing-helper setup in this run. Preserve exact typed recovery and make complete-outcome readiness causal, with negative alternate-reason controls.
+
+- timestamp: 2026-11-04T20:55:17Z
+  checked: Behavior-preserving heading-only helper extraction plus new guard readiness RED, target/01-05-c2-guard-contract-red.log.
+  found:55 tests,6 expected failing subcases: heading-only samples wrongly reach exact recovery assertion; persistent incomplete/unknown/generic-only publication fails prematurely rather than exhausting original state deadline. All51 prior tests and complete-wrong-reason/API fault negatives pass. Required recovery copy is exact for each reason; unavailable installation now also asserts full C26.
+  implication: Use a complete-outcome readiness predicate, never an expected-reason-only polling predicate. Different actual reasons must immediately reach and fail the exact reason assertion, so no guard reason can be laundered into success.
+
+- timestamp: 2026-11-04T20:55:38Z
+  checked: Guard complete-outcome implementation and all contracts, target/01-05-c2-contract-green.log.
+  found:55/55 pass before adding one extra worker hardening/group-transition neighbor (56 total now). Guard observer waits heading plus any complete fixed recovery, then demands the exact expected one; every alternative typed reason is rejected on the first complete sample. Prior selected-game safety, no-later-opens, interruption withholding, fingerprints and source API failure behavior remain. No generic reason or arbitrary blocked outcome is accepted.
+  implication: Driving checks green; next perform independent fix-site mutations, reversion/reapplication and actual artifact-bound local compatibility gates. Stryker is not configured/available; explicitly scoped hand-seeded Python controls substitute, not a Stryker claim.
+
+- timestamp: 2026-11-04T20:57:02Z
+  checked: First fix-site mutation run and native in-memory legacy visibility reversion.
+  found: Baseline56 tests pass, first6 mutants killed but empty-group-unchecked survives: test only required eventual AssertionError, and the following worker sample also had the wrong group, masking the missed immediate empty-phase rejection. Native legacy heading observer passes1/0/0 in5.088s with already-complete MissingInsight; this does not reconfirm the timing bug. Both results retained in target/01-05-c2-mutations.log and visibility-revert.log.
+  implication: Guardrail remains rejected; no acceptance or host batch. Refine the admission oracle to assert exact first-sample rejection, and use deterministic replay of the actual observed heading-only then complete-recovery sequence for signal5. Do not rerun unchanged native legacy hoping for RED.
+
+- timestamp: 2026-11-04T20:58:01Z
+  checked: Strengthened first-sample rejection oracle and all scoped mutants, target/01-05-c2-mutations-strengthened.log.
+  found:56/56 baseline/restored pass;15/15 new Python fix-site mutants killed including formerly surviving empty-group check.100 fixed display-free repetitions of10 new contracts produce1000 passes/0 failures. Invalid identity now must fail on the first sample, so later rejections cannot mask the missing boundary.
+  implication: Mutation signal now passes after a justified test-oracle repair, not a production weakening or unchanged rerun. Original23 mutation controls remain historical; do not combine counts into a newly run38-mutant claim. Explicit original-function reversion and final local suites still required.
+
+- timestamp: 2026-11-04T20:58:47Z
+  checked: Original-function deterministic reversion/reapplication, fixed native visibility, final scoped diff audit.
+  found: Original785a099 wait_worker fails the empty-to-exact-hardened test; current function passes before/after restoration. Heading-only guard predicate fails the actual-observed-sequence replay for blocked/aborted/unavailable; current helper passes before/after. target/01-05-c2-reconfirm.log records both. Native fixed visibility passes1/0/0 in5.052s with exact MissingInsight, helper still owned/live/over-limit, normal cleanup and unchanged fixture. git diff --check passes; only driver, driver contracts and debug evidence changed. SHA remains ebabec90; no rebuild.
+  implication: Signals1,2,3,5 now pass with documented limitations: native legacy reversion did not reproduce spontaneously, deterministic replay did. Exact reason checks are strengthened, not deleted; all privacy/read/guard/worker cleanup assertions retained. Final adjacent full suites remain the only local acceptance blocker.
+
+- timestamp: 2026-11-04T21:00:35Z
+  checked: Final isolated-X11 acceptance pair after causal fixes, target/01-05-c2-final-{lifecycle,guard}-x11.log and final-artifact.sha256.
+  found: Lifecycle6 exercised/0 failed/0 unavailable in33.188s; guard7/0/0 in36.811s, both exit0. Same explicitly pinned normal binary SHA256 ebabec90bcf0311efc1b576fe7b16ca992ec755c9ea30ee16fb1578b929f4c96 verified before/after each, no rebuild. All13 cases actual X11/unchanged fixture. Lifecycle observes4 active workers,2 kept operations and1 actual worker failure with confirmation open; guard observes1 startup-abort worker plus accepted-PE positive with retained evidence/new completed refresh generation. All boundary cases report no live owned worker and complete existing cleanup.
+  implication: Full local acceptance now genuinely green; no historical case aggregation. Current away-window permission authorizes necessary actual host-Wayland13-case batch next. Historical136+49 shared gate and7 worker tests remain preserved, not rerun for Python-only edits. Keyboard/Orca/visual/backstop acceptance is still separately pending.
+
+- timestamp: 2026-11-04T21:03:08Z
+  checked: Actual authorized host-Wayland pair, target/01-05-c2-final-{lifecycle,guard}-wayland.log and host-artifact.sha256; failure callsite mapping and cleanup path.
+  found: Lifecycle6 exercised/4 failed/0 unavailable in66.168s (exit1); guard7/0/0 in15.850s (exit0). Four lifecycle failures all occur at confirm's heading+response wait711: assessment-keep, discovery-keep-quit and worker-failure-quit exhaust snapshot deadline437; assessment-quit exhausts wait deadline470. Direct termination and idle close pass with actual Wayland. All7 guard cases pass actual Wayland, including accepted PE/retained evidence/new completed refresh, exact MissingInsight, hostile names, TargetRunning, invalid installation and startup abort. All9 passing cases assert unchanged fixtures. Failing4 cases reach finally, retain original confirmation failure rather than cleanup/fingerprint failure, but never reach application_diagnostics/per-case result, so no successful backend/result oracle is claimed for them. Three failed assessment cases had already passed stop_worker ownership/hardening/handoff; no host Keep, confirmed Quit or worker-failure injection succeeded in those cases. Hash remains ebabec90 before/after both; no rebuild or source edits during either final pair.
+  implication: Aggregate guardrail REJECTED by required host lifecycle, despite complete local acceptance and host guard success. Stop native runs; no unchanged retry or phase/manual closeout. Existing finally terminates/reaps owned app/worker/helpers; no cleanup error or known helper remains, but failed cases are not passing lifecycle evidence. This consumes continuation2/3 and produces a genuinely new confirmation-readiness next_action.
+
+- timestamp: 2026-11-04T21:04:45Z
+  checked: Scoped source/test commit and post-commit artifact/ownership checks.
+  found:82a3f3a8f3ceaf464711cbda15c88e3a987d20a1 (fix(01-05): verify exec and guard outcome observation transitions) commits only scripts/check_desktop.py and tests/test_desktop_driver.py, with explicit staging and normal hooks on the exact authorized root/branch. No active custom hooks. Only this debug file remains dirty. Artifact SHA still ebabec90; no Cargo build or broad Rust test rerun occurred. No native job remains in flight; both final batches returned through existing owned cleanup. Phase contracts/status files, product Rust, manifests, WINDOWS and01-05-SUMMARY are unchanged.
+  implication: Preserve independently demonstrated local repairs without calling the required host lifecycle successful. Metadata-only final checkpoint will retain all failed/unrun gates, continuation2 consumed and exact new next_action; no archive/KB resolution or new host batch.
+
+- timestamp: 2026-11-04T21:06:47Z
+  checked: Final evidence-record audit, scope/ledger/continuation counters and artifact after source commit.
+  found: Parsed all four final logs:6 and7 successful X11 records;2 and7 successful host records; exact summaries6/0/0,7/0/0,6/4/0,7/0/0. Every successful record has correct actual backend/hash/unchanged_fixture, and both guard positives have accepted_pe=true. Only debug/driver/contracts differ from49af6fe; original01-05 ledger unchanged. Continuation2 consumed, none in progress, maximum3 retained. Binary SHA still ebabec90. No new native/process-boundary run or rebuilt artifact.
+  implication: Metadata checkpoint can be committed without touching phase closeout or claiming failed-case actual-backend success. Aggregate rejection and all manual limits remain explicit;47 timestamped evidence entries and6 eliminated hypotheses are retained for resumption.
+
 ## Eliminated
+
+- hypothesis: The newly reproduced visibility assertion reflects a different real fail-closed reason or a dead/not-over-limit helper.
+  evidence: All alternative reason flags are false; fresh snapshot contains MissingInsight. Same owned helper is live, correct executable, stable start and over-limit before/after assessment.
+  timestamp: 2026-11-04T20:53:20Z
 
 - hypothesis: The retained guard-positive IPC failure was located in get_child_count at line447.
   evidence: Committed 453a380 line447 is get_role; count is448. Controlled count yields -1, while controlled role yields the exact retained GLibError signature.
@@ -249,23 +355,24 @@ Timestamp correction (2026-11-04T18:51:24Z): Earlier agent-entered event timesta
 
 ## Resolution
 
-root_cause: Confirmed harness defects are non-atomic recursive dismissal observation, heading-only confirmation readiness, post-exec worker assertions applied to the known fork image, missing distinct unavailable accounting/preflight summaries, and missing owned orphan cleanup on assertion unwind. Refresh additionally traverses disposable coverage children across native replacement; controlled owned-child removal recreates the retained get_role atspi_error/1 signature and classifies it as object-not-exists. The old-generation string predicate also accepts Previous discovery. Historical opaque payloads are not retroactively recovered. Refresh is repaired locally; newly retained worker-argv and visibility-recovery assertion triggers remain unclassified and block aggregate acceptance.
-fix: Preserve prior targeted owned ancestor removal, response readiness, continued discovery, strict pre-exec handoff, unavailable accounting, safe diagnostics and pidfd cleanup. Add refresh-specific old-generation removal then stable-control completion ordering under one original state deadline, followed by complete privacy-checked snapshot and new completed numeric generation. No API exception suppression or production changes.
+root_cause: Confirmed harness defects are non-atomic recursive dismissal observation, heading-only confirmation readiness, post-exec worker assertions applied to the known fork image, missing distinct unavailable accounting/preflight summaries, and missing owned orphan cleanup on assertion unwind. Refresh traversed disposable coverage children across native replacement and accepted Previous discovery as a new generation; prior repair preserved. Continuation2 directly observes zero-byte self-exec argv with stable owned start/parent/group/executable, a legitimate phase previously rejected before hardening. It also reproduces visibility recovery failure: heading-only native sample has no recovery, next full snapshot has exact MissingInsight while helper remains live/owned/over-limit. Both require a legitimate transition plus observer interleaving. Historical omitted worker argv remains unknown, not retroactively proven empty. New actual host lifecycle confirmation-readiness deadlines are unclassified and block aggregate acceptance; these are not argv/recovery failures.
+fix: Preserve all prior dismissal/confirmation/refresh/accounting/pidfd cleanup repairs. Worker observation now brackets argv with identity checks, treats only owned zero-byte exec samples as pending within the original deadline, and requires a fresh exact complete worker argv including argv0, proper process group and NoNewPrivs before pidfd ownership. Guard cases wait heading plus any complete allowlisted recovery, then assert the exact expected reason; alternate reasons fail immediately. No production source, hardening/resource/environment limits or APIs are weakened; no generic exception catch.
 verification:
-  target_test: {result: pass, scope: "46/46 driver contracts; controlled native refresh1/0/0 and final guard-positive1/0/0 on ebabec90; original accounting/cleanup evidence preserved"}
-  mutation_check: {result: pass, method: "23/23 hand-seeded Python mutants (14 prior +9 refresh), 46/46 restored; prior missing Rust Drop killed. Stryker unavailable/unconfigured, equivalent manual controls explicitly used"}
-  no_op_deletion: {result: pass, deletion_justified_by_rca: true, detail: "unsafe transient recursive refresh replaced by positive removal plus completion ordering; all full-tree/privacy/result/guard assertions retained; no API-error catch or product deletion"}
-  adjacent_tests: {result: fail, suites_run: ["46 Python contracts pass", "X11 lifecycle6/1/0 in40.499s", "X11 guard7/1/0 in37.402s; positive passes"], preserved_prior_evidence: ["7 worker contracts", "shared gate136 library+49 integration; not rerun for Python-only changes"]}
-  revert_and_reconfirm: {result: pass, bug_returned_on_revert: true, fixed_on_reapply: true, detail: "actual refresh replacement: legacy1/1/0 in7.211s, fixed1/0/0 in7.601s; live timeout remains fatal1/1/0 in19.127s. Prior dismissal/accounting/cleanup controls preserved; historical omitted payloads not reconstructed"}
+  target_test: {result: pass, scope: "56/56 driver contracts; controlled64-trial self-exec observes70 owned empty samples; actual visibility RED1/1/0 then fixed1/0/0 on ebabec90; original accounting/cleanup/refresh evidence preserved"}
+  mutation_check: {result: pass, method: "15/15 new hand-seeded Python mutants,56/56 restored; initial empty-group survivor led to stronger first-sample rejection oracle, then killed.100x10 new contracts pass/0 failures. Prior23 mutants and Rust missing-Drop remain historical. Stryker unavailable/unconfigured; manual controls explicit"}
+  no_op_deletion: {result: pass, deletion_justified_by_rca: true, detail: "complete guard recovery replaces premature heading-only assertions but strengthens exact reason copy; empty phase only pending with bracketed ownership, exact argv0/NUL/bound/worker group/NoNewPrivs required before handoff; no API-error catch, product deletion or guard/worker weakening"}
+  adjacent_tests: {result: fail, suites_run: ["56 Python contracts pass", "X11 lifecycle6/0/0 in33.188s", "X11 guard7/0/0 in36.811s", "host-Wayland lifecycle6/4/0 in66.168s", "host-Wayland guard7/0/0 in15.850s"], preserved_prior_evidence: ["7 worker contracts", "shared gate136 library+49 integration; not rerun for Python-only changes"]}
+  revert_and_reconfirm: {result: pass, bug_returned_on_revert: true, fixed_on_reapply: true, detail: "in-memory original785a099 wait_worker and heading-only predicate each fail their deterministic observed-transition replay; fixed functions pass before/after. Spontaneous native legacy visibility replay passed and is NOT causal reconfirmation; classified native initial failure remains direct evidence. Prior refresh dead-node/live-timeout and dismissal/cleanup controls preserved"}
   guardrail_verdict: rejected
-  rejected_signal: "4 adjacent tests: lifecycle assessment-quit strict worker argv at596; guard visibility-incomplete expected recovery text at886"
-  independent_refresh: "causal local repair supported: removed-object versus live-timeout controls, strict new completed generation,46 contracts,23 Python mutants and actual final guard-positive pass; not aggregate acceptance"
+  rejected_signal: "4 adjacent/required environment tests: actual host-Wayland confirmation readiness fails assessment-keep, assessment-quit, discovery-keep-quit, worker-failure-quit; three snapshot deadline437 and one wait deadline470 via confirm711"
+  independent_refresh: "causal repair preserved; final positive guard passes accepted PE/new completed generation/retained evidence on BOTH final X11 and actual host Wayland, same ebabec90; not aggregate lifecycle acceptance"
   independent_cleanup: "accepted locally: real hardened worker death, inert surviving orphan unwind/reaping, unrelated helper unaffected, missing-Drop fail direction, 7/7 contracts and shared gate"
 oracle_type: specified (Task2 native lifecycle; truthful required-case counters; owned cleanup on every exit), derived (pidfd identity, native submit/drain transition ordering, new completed generation and bounded observer contracts).
 files_changed: [scripts/check_desktop.py, tests/test_desktop_driver.py, tests/desktop_worker_contract.rs, docs/decisions.md]
-commits: ["ffc2346: owned standalone cleanup", "453a380: lifecycle observer and unavailable accounting", "3bbeb8a: prior guardrail checkpoint", "785a099: owned refresh completion observation and contracts"]
+commits: ["ffc2346: owned standalone cleanup", "453a380: lifecycle observer and unavailable accounting", "3bbeb8a: prior guardrail checkpoint", "785a099: owned refresh completion observation and contracts", "82a3f3a: owned empty exec and complete typed guard recovery observation"]
+continuation_2_files_changed: [scripts/check_desktop.py, tests/test_desktop_driver.py, .planning/debug/lifecycle-discovery-dismissal.md]
 
-## Current Verification and Handoff
+## Historical Auto-resume1 Verification and Handoff (superseded by continuation2 below)
 
 - **Auto-resume1 actual final pair:** one explicit normal build, then supported --binary in both suites; SHA-256 `ebabec90bcf0311efc1b576fe7b16ca992ec755c9ea30ee16fb1578b929f4c96` verified before/after each, no later rebuild. Lifecycle **6/1/0**, **40.499s** (assessment-quit argv); guard **7/1/0**, **37.402s** (visibility recovery). Repaired guard-positive passes. Combined **77.901s**,13 isolated application launches; this failed batch is not host scheduling approval.
 - Prior native pair on Cargo-test-built SHA `b7a05d96068e6cfb164b2c7a22ba0e8497b5a6af06336a8af52ea71e657ec839` remains historical: lifecycle6/0/0,45.263s; guard7/1/0,37.992s. Do not merge historical passing cases with this final pair to claim acceptance.
@@ -278,3 +385,24 @@ commits: ["ffc2346: owned standalone cleanup", "453a380: lifecycle observer and 
 Authoritative retained logs: `target/01-05-debug-lifecycle-x11-verified.log`, `target/01-05-debug-guard-x11-verified.log`, `target/01-05-debug-validation.log`, `target/01-05-debug-driver-contracts-final.log`, `target/01-05-debug-driver-mutations.log`, `target/01-05-debug-driver-stability.log`, `target/01-05-debug-cleanup-red.log`, `target/01-05-debug-worker-green.log`, `target/01-05-debug-discovery-revert-red.log`, `target/01-05-debug-discovery-reapply-green.log`, `target/01-05-debug-confirm-red.log`, `target/01-05-debug-worker-observation-red.log`, `target/01-05-debug-unavailable-preflight.log`, `target/01-05-debug-negative-accounting.log`. Diagnostic-only scripts remain under `/tmp/opencode/gsa-discovery-probe.py` and `/tmp/opencode/gsa-driver-fail-controls.py`; neither changes production behavior or is an acceptance substitute.
 
 Auto-resume1 authoritative logs: `target/01-05-refresh-probe-{red,selected,transport,role}.log`, `target/01-05-refresh-contract-{red,green}.log`, `target/01-05-refresh-revert-red.log`, `target/01-05-refresh-reapply-green.log`, `target/01-05-refresh-live-timeout.log`, `target/01-05-refresh-mutations.log`, `target/01-05-refresh-final-build.log`, `target/01-05-refresh-final-artifact.sha256`, `target/01-05-refresh-final-lifecycle-x11.log`, `target/01-05-refresh-final-guard-x11.log`. Scratch `/tmp/opencode/gsa-refresh-probe.py` has fixed, --legacy-refresh and --live-timeout modes; it uses the existing private launcher, never host windows, and does not replace real acceptance suites.
+
+## Current Verification and Handoff — Continuation2/3
+
+**Continuation2 is consumed, no continuation in progress.** Do not reset the loop. Primary next_action is the bounded confirmation-readiness diagnostic above; this is substantively different from worker argv/visibility recovery. No nested agent or auto-dispatch occurred. Task2 remains WIP, phase4/10; orchestrator owns reconciliation, including the now-historical .continue-here snapshot. No01-06 or whole-phase completion.
+
+| Final suite (same pinned artifact; no rebuild) | Exercised / failed / unavailable | Duration | Result |
+|---|---|---|---|
+| Isolated X11 lifecycle |6 /0 /0|33.188s|Pass, four active workers/two Keep operations/one actual worker failure with dialog open |
+| Isolated X11 guard |7 /0 /0|36.811s|Pass, accepted PE and all required typed negative/abort cases |
+| Actual host-Wayland lifecycle |6 /4 /0|66.168s|**Fail** at confirmation observation; only direct termination and idle close pass |
+| Actual host-Wayland guard |7 /0 /0|15.850s|Pass, accepted PE/refresh retention plus all six guard negatives/abort |
+
+SHA256: `ebabec90bcf0311efc1b576fe7b16ca992ec755c9ea30ee16fb1578b929f4c96`. Every command uses supported `--binary`; before/after each hash and post-code-commit hash match. No Cargo command this continuation. Both positive guard cases prove accepted PE, strict new completed refresh generation, retained evidence and unchanged fixture. Requested backend is explicit in every case; actual GDK backend assertions pass all13 X11 and9 host passing cases. Four failed host cases never reach their final application_diagnostics/result oracle; do not invent actual-backend/per-case success records for them.
+
+All runs use synthetic HOME/XDG, private D-Bus/AT-SPI and launched-PID-only observation. Existing finally cleanup ran for failures; three failed host assessment cases had already acquired hardened, identity-verified workers, then cleanup killed/reaped them after confirmation failure. No cleanup/fingerprint assertion failed and no known owned window/helper remains. Host Keep/confirmed Quit/worker-failure injection remain unverified; the failing worker-failure case never reached its injection. No unrelated application/compositor settings/input/clipboard/private data/package/privilege action occurred. Away-window permission does not carry into a later session automatically.
+
+Display-free56/56 contracts;15/15 new mutation controls after correcting the initially weak first-sample oracle;100x10 stability checks/0 failures. Original23 mutants,7 worker contracts and136+49 shared Rust gate are historical, not rerun or aggregated. Deterministic original-function/predicate revert→RED/reapply→GREEN passes; spontaneous native legacy reversion did not reproduce, retained honestly. No native suite was rerun unchanged after failure.
+
+Commit: `82a3f3a8f3ceaf464711cbda15c88e3a987d20a1` (driver/contracts only). Aggregate fix acceptance remains **rejected, signal4**, not resolved/archived. Manual keyboard/default/Escape/focus, Orca, visual/overflow and quit-error backstop remain separately pending. Do not ask for a manual rubber-stamp for the internal repairs; next continuation must classify the new required host failure before further acceptance.
+
+Authoritative continuation2 logs: `target/01-05-c2-worker-argv-probe.log`, `controlled-exec.log`, `worker-contract-{red,green}.log`, `visibility-probe.log`, `guard-contract-red.log`, `contract-green.log`, `mutations.log` (initial survivor), `mutations-strengthened.log`, `reconfirm.log`, `visibility-{revert,fixed}.log`, `final-{lifecycle,guard}-{x11,wayland}.log`, `final-artifact.sha256`, `host-artifact.sha256` — all basenames after the first share the `target/01-05-c2-` prefix. Scratch diagnostic-only wrappers: `/tmp/opencode/gsa-task2-probe.py`, `gsa-exec-fixture.c`, `gsa-exec-sampling.py`, `gsa-c2-{mutations,reconfirm}.py`. These never replace the real driver acceptance commands.
