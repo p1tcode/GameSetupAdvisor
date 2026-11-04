@@ -2,19 +2,19 @@
 gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Desktop Assessment Workspace
-current_plan: 4
+current_plan: 5
 status: executing
-stopped_at: Session resumed; diagnosing 01-04 native-driver AttributeError without host windows; verified shared-test fix retained
-last_updated: "2026-11-04T12:59:38.251Z"
+stopped_at: Completed 01-04-PLAN.md; final Wayland and shared gates verified; next 01-05 (not started)
+last_updated: "2026-11-04T15:27:14.042Z"
 last_activity: 2026-11-04
-last_activity_desc: Resumed 01-04 native-driver AttributeError diagnosis; shared-test fix verified, final native acceptance still blocked
-state_head: 6da0fa6955b8ed4bcf2aaf1cae7bdae89f4bb21c
+state_head: 9038df10923f2513fcf34b41b73238e6b61aaf30
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 10
-  completed_plans: 3
+  completed_plans: 4
   percent: 0
+last_activity_desc: Completed 01-04 after accepted scoped repairs and actual final Wayland 2/2 pass; 4/10 plans complete, next 01-05 not started
 ---
 
 # Project State
@@ -30,31 +30,31 @@ See: .planning/PROJECT.md (updated 2026-11-02)
 
 Phase: 01 (Desktop Assessment Workspace) — In progress
 Total Phases: 5
-Plan: 4 of 10
-Current Plan: 4
+Plan: 5 of 10
+Current Plan: 5
 Total Plans in Phase: 10
-Status: executing
-Last activity: 2026-11-04 — Resumed nonintrusive diagnosis of the final 01-04 native tracer; implementation committed, verification still halted
+Status: Ready to execute
+Last activity: 2026-11-04
 
-Progress: [░░░░░░░░░░] 0% (0/5 phases complete). Phase 01 plans: 3/10 complete.
+Progress: [░░░░░░░░░░] 0% (0/5 phases complete). Phase 01 plans: 4/10 complete.
 
-This is a new GSD cycle over existing software. Historical source phases 0–4 are not pending roadmap phases. 01-01 through 01-03 are complete. 01-04 has two RED/GREEN pairs and a committed status: halted summary; no product WIP remains. The observer-entry test's live-procfs coupling was fixed in 3be21fd and the full shared gate passed (136 library and 37 integration tests plus remaining checks). The subsequently authorized final host-Wayland replay failed both default and strict cases with GSA_TEST_FAILURE=AttributeError. Its inner cause is being investigated without host windows; a fresh visible replay must be coordinated. Do not count 01-04 complete or expand. All six whole-phase requirements remain pending.
+This is a new GSD cycle over existing software. Historical source phases 0–4 are not pending roadmap phases. 01-01 through 01-04 are complete; next is 01-05, not yet started. 01-04 retains both original RED/GREEN pairs, observer repair 3be21fd and driver repair d2a7b4d. The full shared gate passed (136 library and 37 integration tests plus remaining checks). After the earlier sanitized AttributeError failure, the orchestrator's explicitly authorized 2026-11-04 final host-Wayland default/strict batch passed: 2 exercised/0 failed/0 unavailable, 9.316s, exit 0, accepted PE and unchanged fixtures. The committed complete summary preserves both failure histories and their attribution limits; both debug records are archived under .planning/debug/resolved/. WINDOWS 20 and 21 are fixed. No product WIP or 01-04 verification blocker remains. All six whole-phase requirements and later human/native acceptance remain pending.
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 3 (approval prelude, bounded tracer/workspace and shared dispatch/progress slices)
+- Total plans completed: 4 (approval prelude, bounded tracer/workspace, shared dispatch/progress and installation-keyed library/refresh slices)
 - Average duration: Not established — earlier active time was not supplied
-- Recorded execution time: 75m 33s including 01-04's halted 22m 58s implementation episode (52m 35s through 01-03); excludes initial mandatory reading, unrecorded earlier work, human wait and closeout
+- Recorded execution time: 75m 33s including 01-04's 22m 58s implementation episode (52m 35s through 01-03); excludes initial mandatory reading, unmeasured repair/earlier active work, human waits and metadata closeout
 
 **By Phase:**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
-| 01 | 3/10 | 75m 33s recorded, including halted 01-04 episode | Not established |
+| 01 | 4/10 | 75m 33s recorded implementation; repair/closeout active time unmeasured | Not established |
 
 **Recent Trend:**
-- Last plans: 01-01 (3m 39s continuation only), 01-02 (30m 43s recorded active), 01-03 (18m 13s), 01-04 (22m 58s, verification halted)
+- Last plans: 01-01 (3m 39s continuation only), 01-02 (30m 43s recorded active), 01-03 (18m 13s), 01-04 (22m 58s recorded implementation; final gates now verified)
 - Trend: Not established
 
 **Per-Plan Metrics:**
@@ -64,7 +64,7 @@ This is a new GSD cycle over existing software. Historical source phases 0–4 a
 | Phase 01 P01 | 3m 39s (continuation only) | 2 tasks | 5 files |
 | Phase 01 P02 | 31min recorded active (17min continuation) | 2 tasks | 10 files |
 | Phase 01 P03 | 18m 13s | 2 tasks | 13 files |
-| Phase 01 P04 | 23min (verification halted) | 2 tasks | 10 files |
+| Phase 01 P04 | 22m 58s recorded implementation; later active time unmeasured | 2 tasks | 13 files |
 
 ## Accumulated Context
 
@@ -92,10 +92,12 @@ Decisions and pending design choices are logged in PROJECT.md.
 - [Phase 01]: Freeze the last eligible monotonic elapsed sample at terminal delivery, retaining the one-second display-rate limit even at completion; stage changes come only from work events.
 - [Phase 01]: 01-04 keeps full keys authoritative, prior discovery generations on refresh failure, private Game handles in ProductionBackend, and bounded busy rejection until terminal drain.
 - [Phase 01]: 01-04 testing-experience constraint: background/nonintrusive work; coordinate remaining visible host-Wayland runs, never manufacture global-focus evidence by activating host windows or changing compositor/settings.
+- [Phase 01]: Keep the observer-ordering unit oracle independent of live procfs through private construction only; public analysis always uses Guard::start.
+- [Phase 01]: Discard incomplete AT-SPI snapshots within the original deadline; preserve real API errors and expose only bounded payload-free diagnostic locations.
 
 ### Pending Todos
 
-Next: diagnose the native-driver AttributeError using .planning/debug/wayland-tracer-attribute.md, then coordinate the next final host-Wayland replay after a grounded repair. Preserve the four committed 01-04 task commits; do not start 01-05. WINDOWS 21 is fixed by the verified observer repair; 20 remains open for final native acceptance. Reconcile the historical halted summary/debug closeout when verification completes. No host windows without coordination: prioritize background code/contracts and isolated Xvfb, never activate host windows to fabricate focus evidence or change compositor/settings. Keep all six whole-phase requirement boxes pending and completed-plan count at 3/10 until final checks actually pass.
+Next: the orchestrator may dispatch 01-05 separately; this closeout does not start it. Preserve 01-04's complete summary, task/repair commits and archived causal evidence; do not rerun passing checks without new evidence. The final Wayland launch authorization is consumed. Continue background/nonintrusive work, coordinate future necessary host windows, and never manufacture focus evidence or change compositor/settings. Keep UI-01/UI-02/UI-03/CORE-01/SAFE-01/SAFE-02 pending until their owning implementation and whole-phase verification finish. Count only complete summaries: 4/10 plans, 0/5 phases. Resume from 01-05, not the consumed debug/handoff checkpoints; execution preferences remain in CONTEXT and DISCUSSION-LOG.
 
 ### Blockers/Concerns
 
@@ -104,8 +106,6 @@ Next: diagnose the native-driver AttributeError using .planning/debug/wayland-tr
 - Useful multi-category decisions still require actual per-rule source/applicability review; tests, architecture approval and experience marks cannot substitute.
 - Consult codebase concerns for provenance/storage boundaries, slow guarded I/O and canonical snapshot compatibility. Real launcher early-start coverage remains unverified.
 - Native installed-menu, human keyboard/Orca, adaptive layout, appearance and headless CI floor/clipboard acceptance remain pending in their owning plans; synthetic tracer success does not satisfy them.
-- 01-04 final host-Wayland tracer requires a coordinated short testing window; final X11 pass cannot replace it (WINDOWS 20).
-- 01-04 final host-Wayland default/strict replay failed with sanitized AttributeError (2/2 cases). Nonintrusive diagnosis is active; a new visible replay needs a coordinated testing window. Plan remains halted; do not expand to 01-05.
 
 ## Deferred Items
 
@@ -117,6 +117,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-04T12:59:38.237Z
-Stopped at: Session resumed; diagnosing 01-04 native-driver AttributeError without host windows; verified shared-test fix retained
-Resume file: .planning/debug/wayland-tracer-attribute.md
+Last session: 2026-11-04T15:25:46.161Z
+Stopped at: Completed 01-04-PLAN.md; final Wayland and shared gates verified; next 01-05 (not started)
+Resume file: None

@@ -29,7 +29,7 @@ This is a new GSD cycle beginning at Phase 1. Historical source phases 0–4 are
   3. User can distinguish loading/empty states and partial, blocked, aborted or failed reports; a completed guard does not appear as complete coverage, and safely retained evidence remains distinguishable from missing evidence.
   4. For equivalent captured facts and knowledge, desktop and both CLI entry points expose the same conclusions, while documented text/JSON, status and versioned-contract behavior remains available.
   5. Desktop assessment neither changes game/launcher/runner/system settings nor executes inspected content; guarded/bounded collection, interruption withholding, private-data redaction and evidence-kind distinctions remain observable in results and boundary checks.
-**Plans**: 3/10 plans completed; 01-04 implementation committed, overall verification halted
+**Plans**: 4/10 plans complete; next 01-05 (not started)
 **Wave 1**
 - [x] 01-01-PLAN.md
 
@@ -45,12 +45,12 @@ This is a new GSD cycle beginning at Phase 1. Historical source phases 0–4 are
 
 01-03-SUMMARY.md records both TDD tasks, accepted three-binary PE evidence, real observer/admission boundaries, nonblocking progress and frozen elapsed time. Host-Wayland default/strict tracers, separately labeled X11 compatibility and the full shared gate pass. Whole-phase requirements and native-human acceptance remain pending.
 
-**Wave 4** *(implementation committed; final verification halted)*
-- [ ] 01-04-PLAN.md
+**Wave 4** *(complete: installation-keyed library, safe refresh and final native/shared verification)*
+- [x] 01-04-PLAN.md
 
-01-04-SUMMARY.md has `status: halted`: both task implementations and their named task contracts are committed, but final host-Wayland replay awaits a coordinated nonintrusive testing window and the default shared gate failed in an unchanged observer-entry test. Final Xvfb-X11 and focused contracts pass; neither substitutes for the remaining gates. No later plan has started; do not count this halted summary as completion.
+01-04-SUMMARY.md has `status: complete`: both RED/GREEN task pairs and scoped observer/driver repairs are committed. The full default shared gate passed after the observer repair. The orchestrator's user-authorized final 2026-11-04 host-Wayland default/strict batch passed 2/2 with actual Wayland, accepted PE and unchanged fixtures; separate X11 evidence remains separately labeled. Original failures and historical-attribution limits are preserved in the summary and resolved debug archives. WINDOWS 20 and 21 are fixed. This library/workspace slice does not complete any of the six phase-wide requirements or human appearance/keyboard/Orca/menu acceptance. No later plan has started; other halted summaries must not count as completion.
 
-**Wave 5** *(blocked on Wave 4 completion)*
+**Wave 5** *(next: ready for separate orchestrator dispatch)*
 - [ ] 01-05-PLAN.md
 
 **Wave 6** *(blocked on Wave 5 completion)*
@@ -154,7 +154,7 @@ This is a new GSD cycle beginning at Phase 1. Historical source phases 0–4 are
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Desktop Assessment Workspace | 3/10 | In Progress | - |
+| 1. Desktop Assessment Workspace | 4/10 | In Progress | - |
 | 2. Version-Matched Whole-Setup Explorer | 0/TBD | Not started | - |
 | 3. Reusable Whole-Setup Decisions | 0/TBD | Not started | - |
 | 4. Explainable Priorities and Complete Reports | 0/TBD | Not started | - |
