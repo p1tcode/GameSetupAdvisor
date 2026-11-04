@@ -2,16 +2,30 @@
 status: investigating
 trigger: "01-05 Task 2 latest isolated X11 lifecycle fails discovery-dismissal traversal; unavailable accounting and standalone regression failure cleanup also remain incomplete."
 created: "2026-11-04"
-updated: "2026-11-04T18:57:12Z"
+updated: "2026-11-04T19:22:44Z"
 ---
 
 ## Current Focus
 
 bug_class: concurrency (native observation); bohrbug (accounting and failure cleanup)
-hypothesis: Original dismissal/construction observer defects and bookkeeping/cleanup defects have controlled local repairs. Remaining guard-positive GLib IPC failure occurs during full-tree Library refresh and is not yet causally classified (destroyed object vs timeout/other IPC).
-test: Next continuation must inspect trusted AT-SPI/GDBus error identity or positively observed owned subtree replacement at observe() refresh; never dump error payloads or broadly retry child-count exceptions.
-expecting: A bounded deterministic refresh transition reproduction distinguishes stale-object IPC from unexpected API failure before another fix.
-next_action: Add a bounded private-X11 refresh probe at observe() generation wait (line1008) -> Observer._snapshot child-count (447), recording only allowlisted IPC classification and whether a previously owned parent still lists the failing node; reproduce controlled subtree replacement before choosing a fix. Keep unexpected errors fatal. Do not rerun guard unchanged or request host windows.
+hypothesis: Refresh ordering repair is causally supported and guard-positive now passes on the final artifact. Aggregate acceptance still fails at two newly retained observations: worker argv admission (596) and visibility-incomplete expected recovery text (886). Their exact triggers are unclassified; do not infer empty argv or the actual guard reason from opaque assertions.
+test: Preserve exact failed suites and safe diagnostics. Next diagnosis must distinguish worker exec-transition data from an unexpected child and incomplete native reason publication from a different real fail-closed guard reason, with controlled negative cases before any fix.
+expecting: Only trusted classification/ownership evidence can justify a new narrow transition rule. Unexpected argv, API faults and actual guard reasons must remain visible failures; no automatic retry, hardening bypass, reason weakening or deadline increase.
+next_action: Add a bounded payload-safe diagnostic wrapper at wait_worker argv read/assert (scripts/check_desktop.py586-601) for one private-X11 assessment-quit probe: emit only empty/exact-parent/exact-worker/other argv category, length bucket, before/after start-equality, owned parent/group/executable booleans and allowlisted process state; keep unexpected argv fatal and existing cleanup. Reproduce the observed shape under controlled fork/exec before choosing a fix. Then diagnose visibility-incomplete at883-887 with only allowlisted reason-presence flags and owned helper over-limit readiness, distinguishing incomplete native publication from a different actual fail-closed reason. No unchanged full-suite reruns, rebuilds for Python-only probes, or host windows.
+last_verified_refresh_reasoning_checkpoint:
+  hypothesis: Non-atomic full-tree reads overlap LibraryView's deliberate coverage replacement; holding a child across that replacement makes get_role fail with object-not-exists atspi_error/1.
+  confirming_evidence:
+    - Controlled real Refresh changes the same PID-owned parent's complete child list from containing the selected generation label to 16 replacement children without it.
+    - get_role after that removal emits allowlisted object-not-exists category and atspi_error/1 at 1078,1002,456,405,447, exactly matching the retained guard-positive callsite. Count-only variants return -1 instead.
+    - submit sets Refresh insensitive before pending coverage replacement; terminal drain renders complete coverage before sensitivity restores Refresh. These existing stable-control signals allow targeted observation without reading disposable children.
+  falsification_test: A retained/live node API failure must still raise, and successful full snapshots must never occur before both positive old-generation removal and native completion sensitivity. Same generation with Previous discovery suffix must not satisfy refresh completion.
+  fix_rationale: Order observation after the supported native transition rather than parsing or swallowing errors. Keep full privacy/value/tree checks and real result/evidence assertions after completion; use original state deadline, not sleeps/budget increases.
+  blind_spots: Original historical dismissal payload remains unknowable. Controlled refresh recreates the retained signature and classifies its own payload, not the old log's lost message. Actual Wayland and manual keyboard/focus remain untested. New live-node fault and final suites still required.
+  candidate_causes:
+    - code: recursive snapshot reads a cached coverage child across legitimate renderer removal; old generation comparison also accepts the Previous discovery suffix.
+    - environment: scheduling exposes asynchronous action/render/RPC interleaving; live-node timeout or unrelated IPC would instead remain fatal.
+    - data: tiny synthetic one-installation refresh is sufficient; no bulk-gap tree or input-volume requirement.
+  and_gate: Yes; legitimate native subtree replacement AND an observer read spanning that replacement. Both are directly observed; no additional runtime timeout or data-volume cause is needed for the controlled failure.
 last_verified_reasoning_checkpoint:
   hypothesis: Worker observer validates post-exec argv before distinguishing the owned fork image, so observing the normal pre-exec child causes Unexpected application child before hardening can be checked.
   confirming_evidence:
@@ -25,9 +39,10 @@ last_verified_reasoning_checkpoint:
     - environment: scheduler permits procfs observation between fork and exec.
   and_gate: Yes; observer timing and the unhandled known pre-exec phase.
 candidate_causes:
-  - code: full-tree refresh traversal may span replaced library children (not yet proven for the remaining IPC error).
-  - environment: live-node timeout/other AT-SPI IPC failure can also produce atspi_error/1.
-and_gate: Pending for remaining refresh failure; typed domain/code alone cannot distinguish these branches. Prior dismissal/order/accounting/cleanup controls remain valid.
+  - code: strict worker observation may read inconsistent argv/stat across exec; guard-heading readiness may publish before complete recovery text is observed.
+  - environment: a genuinely different child image or guard MonitorStale/other actual fail-closed reason may explain either assertion instead.
+  - data: empty/partial procfs argv or another nonmatching shape is possible but not yet observed; the visibility helper's exact over-limit readiness is not synchronized beyond Popen/poll.
+and_gate: Pending for the two remaining failures; classify actual evidence first. Refresh's proven native-replacement/observer-overlap AND-gate is repaired independently.
 
 ## Authorization
 
@@ -126,7 +141,92 @@ Timestamp correction (2026-11-04T18:51:24Z): Earlier agent-entered event timesta
   found: Strict unavailable-backend negative passes 1/0/0, exit0, 3.253s; missing-tool preflight remains 0/0/6, exit1. Scoped commits ffc2346 (owned unwind cleanup) and 453a380 (observer/accounting plus contracts/decisions) were created with explicit file staging and normal hooks on the authorized root/branch. src/, manifests, state/roadmap/requirements, approved 01-05 plan/summary and deferred-items are unchanged. Original ledger remains 65a4185a75b321f7e67796f5566b0b1ee0f11ef4.
   implication: Preserve verified local repairs without claiming aggregate acceptance. No archive/knowledge-base resolution or human rubber-stamp; return the failing adjacent guard signal and exact next investigation.
 
+- timestamp: 2026-11-04T19:05:18Z
+  checked: Auto-resume 1 initialization, complete driver/contracts/worker tests, refresh renderer, plan/summary/context/patterns, current official API documentation.
+  found: Authorized root/branch verified, initially clean at 3bbeb8a. No configured agent skills, local skills, MemPalace or debug KB. Current artifact ebabec90; atspi 2.62.1 / GTK 4.24.1 / Adwaita 1.10.0. LibraryView::render clears coverage and appends new labels on both submit and terminal refresh; _snapshot stores children then reads them non-atomically. Official libatspi docs specify -1/GError on child-count exceptions, and clear_cache clears descendants. Gio remote-error decoding is available but may be lost through libatspi's error mapping. Context7's AT-SPI material covers child-removal identity events; direct raw-source webfetch was permission-blocked and not retried by another route.
+  implication: Concurrency checklist finds read/removal order overlap, not a demonstrated deadlock. Test destroyed-object vs timeout/other API with controlled scheduling; no source/production fix justified yet. SBFL remains inapplicable (no per-test coverage, timing-sensitive spectrum).
+
+- timestamp: 2026-11-04T19:07:25Z
+  checked: First controlled refresh probe setup, target/01-05-refresh-probe-red.log.
+  found: Probe never triggered because its presumed named immediate coverage parent did not match; the deliberately deferred Refresh was not delivered and original 15s observation deadline failed (1/1/0, 21.721s). No IPC classification or production diagnosis resulted.
+  implication: Correct only probe targeting to the exact generation label already required by the real scenario. This is a probe-setup failure, not evidence of unresponsive rendering; do not increase deadlines.
+
+- timestamp: 2026-11-04T19:08:17Z
+  checked: Correctly targeted forced replacement, target/01-05-refresh-probe-selected.log; official Atspi Object/Application and Accessible protocol docs.
+  found: Before real Refresh the selected generation label belongs to its PID-owned parent; afterward a complete parent list has 16 replacement children and no old label. Old child-count returns -1 and original observer fails its bound (1/1/0, 7.054s). Same diagnostic appears twice only because both private launcher wrappers forward it. Public Atspi fields expose app bus/path; protocol GetChildren returns object-reference identities.
+  implication: Destructive refresh overlap is directly demonstrated; this schedule does not reproduce the prior GLib IPC subtype because libatspi processes removal notifications while polling the parent. Use a separate PID-verified transport for parent observation, not DEFUNCT or an arbitrary delay.
+
+- timestamp: 2026-11-04T19:10:18Z
+  checked: Separate owner-verified transport probe and committed source line mapping.
+  found: Separate Gio GetChildren confirms the same removed child/16 replacements but libatspi child-count still returns -1 (1/1/0, 7.057s, target/01-05-refresh-probe-transport.log). Crucially, git show 453a380:scripts/check_desktop.py maps retained failure line447 to get_role(), NOT get_child_count() (448). Prior handoff's child-count attribution was off by one.
+  implication: Follow the actual error callsite before proposing suppression or more sampling. The controlled role RPC can reproduce the recorded GLib error rather than relying on a child-count proxy.
+
+- timestamp: 2026-11-04T19:11:25Z
+  checked: Forced replacement at the actual get_role callsite, target/01-05-refresh-probe-role.log.
+  found: Complete owned parent membership proves label removal; get_role raises GLib atspi_error/1, allowlisted object-not-exists classification, parent still responsive and no longer lists node. Exact retained driver callsite signature reproduced; 1/1/0, 6.969s. No raw payloads, paths, addresses or accessible labels exported. Prior successful removal probe and timing do not establish host acceptance.
+  implication: Confirmed destructive refresh observation defect, not an unresponsive app in this controlled case. Use supported transition ordering; no generic GLib retry/DEFUNCT acceptance or Rust rendering change is required. Existing name-not-in-initial predicate also accepts an old generation's Previous discovery suffix; require a new completed numeric generation.
+
+- timestamp: 2026-11-04T19:12:29Z
+  checked: Behavior-preserving refresh helper extraction and RED contract, target/01-05-refresh-contract-red.log.
+  found: Existing 39 contracts pass; new ordering contract fails exactly because the old helper starts recursive traversal while disposable coverage is being replaced (40 tests, 1 intended failure). Native reproduction remains separately demonstrated.
+  implication: Test oracle is derived from native submit/drain ordering and specified non-vacuous refresh semantics, not just no-crash. Use manual minimal transition states (no Hypothesis/Stryker configured), with neighboring missing/ambiguous/busy/same-generation cases.
+
+- timestamp: 2026-11-04T19:13:31Z
+  checked: Targeted refresh implementation and display-free GREEN controls, target/01-05-refresh-contract-green.log.
+  found: 46/46 contracts pass (39 retained +7 new). Helper captures one owned existing generation/parent/control, sends one real action, observes old-child removal, waits for native Refresh sensitivity, then demands a full snapshot with one changed completed numeric generation. Shared deadline includes removal and busy waiting. Empty/ambiguous/foreign identities, same/previous generations, timeouts and API errors remain failures. No exception catch, extra action, Rust edit or cleanup-boundary change.
+  implication: Unit target passes and original privacy/accounting/sensitivity/identity tests remain intact; native controlled reversion, live fault control and artifact-bound adjacent suites still required. Broad Rust gate will not be repeated for these Python-only changes.
+
+- timestamp: 2026-11-04T19:14:49Z
+  checked: Native in-memory reversion of refresh helper only, target/01-05-refresh-revert-red.log.
+  found: Legacy generic traversal again fails with positively removed owned node, object-not-exists classification, atspi_error/1 at get_role; 1/1/0, 7.211s, exit1. No worktree reset/stash or production mutation. Same existing binary ebabec90.
+  implication: Reversion reproduces causal failure independent of spontaneous timing; now test fixed ordering with the same deferred action and real UI.
+
+- timestamp: 2026-11-04T19:15:11Z
+  checked: Native reapplication under same deferred-action schedule, target/01-05-refresh-reapply-green.log.
+  found: Fixed helper positively observes old-generation removal without traversing it, waits native completion and passes all original tracer assertions (new completed generation, retained accepted PE, no refresh collection, unchanged fixtures); 1/0/0, 7.601s, exit0, SHA ebabec90. No API handler was added.
+  implication: Revert/reapply causal control passes; still require live fault and full adjacent suite evidence before accepting.
+
+- timestamp: 2026-11-04T19:15:44Z
+  checked: Actual owned live-node timeout negative control, target/01-05-refresh-live-timeout.log.
+  found: After fixed refresh completes, a verified pidfd stops only the launched app for a real get_role RPC; finally resumes it before cleanup. atspi_error/1 is classified timeout-text, not object-not-exists; after resume the responsive owned parent still lists the node. Error propagates through refresh_library, 1/1/0, 19.127s, exit1. No timeout/budget increase, DEFUNCT oracle or swallowed error; normal owned final cleanup runs.
+  implication: Same domain/code is insufficient; classification plus parent identity distinguishes the two branches. Fix preserves genuine live-node faults. Controlled dead-node versus live-timeout evidence now supports the minimal observer-ordering repair, not broad IPC tolerance.
+
+- timestamp: 2026-11-04T19:16:44Z
+  checked: Scoped mutation controls, diff/ownership/forbidden-path audit, contributor decision record.
+  found: 23/23 hand-seeded Python mutants killed (14 preserved +9 new); restored 46/46 contracts pass, target/01-05-refresh-mutations.log. Mutants cover removal order, sensitivity, shared budget, previous/same generation, ambiguous/foreign baseline, omitted full snapshot and swallowed live timeout. Stryker unavailable/unconfigured; equivalent owner-specific controls used explicitly. Diff only driver, Python contracts, decisions and debug file; no behavior deletion, no src/manifest/worker-test/planning-status/summary change. Root/branch reasserted.
+  implication: Mutation, no-op detector and controlled reversion signals pass locally. Prior full Rust gate and7 worker contracts are preserved evidence, not rerun claims. Only final required native compatibility batch remains before local guardrail decision.
+
+- timestamp: 2026-11-04T19:17:36Z
+  checked: Explicit final artifact build before native acceptance batch.
+  found: cargo build --locked --features desktop --bin gsadvisor-desktop --target-dir target succeeds (0.04s), SHA256 ebabec90bcf0311efc1b576fe7b16ca992ec755c9ea30ee16fb1578b929f4c96. Logs target/01-05-refresh-final-build.log and target/01-05-refresh-final-artifact.sha256.
+  implication: Bind both final suites to this exact normal-build artifact with supported --binary; no implicit metadata/build/substitution or post-evidence Cargo command.
+
+- timestamp: 2026-11-04T19:18:32Z
+  checked: Final full isolated-X11 lifecycle, target/01-05-refresh-final-lifecycle-x11.log, exact normal-build artifact.
+  found: 6 exercised /1 failed /0 unavailable in40.499s, exit1. Assessment-quit fails driver_lines1109,943,827,610,596,53; current596 is strict len(argv)==4 and argv[1:]==expected, BEFORE PGID/hardening/pidfd handoff. Other5 cases pass (discovery keep/quit, assessment keep, direct termination, worker-failure quit, idle close);3 active workers and1 worker failure are reported by passing cases. SHA before/after remains ebabec90bcf0311efc1b576fe7b16ca992ec755c9ea30ee16fb1578b929f4c96.
+  implication: Aggregate adjacent signal fails; no unchanged lifecycle retry, no relaxed identity assertion, no host batch. Actual failing argv was intentionally not exported, so empty/partial exec data versus another unexpected child remains unclassified. Run the changed guard path once on this same artifact for paired evidence, not to hide the failure.
+
+- timestamp: 2026-11-04T19:20:27Z
+  checked: Final full isolated-X11 guard, target/01-05-refresh-final-guard-x11.log, same exact artifact as lifecycle; post-run source/forbidden-path audit.
+  found: 7 exercised /1 failed /0 unavailable in37.402s, exit1. Repaired positive tracer PASSES accepted PE/new generation/retained evidence/privacy/unchanged fixture. Hostile desktop/worker, invalid target, startup abort and target-running also pass; startup abort reports1 active worker. Visibility-incomplete fails at1109,943,886,53: heading Assessment blocked was found, but expected Process visibility is incomplete text was absent. Actual alternative reason was not exported and is unknown. No typed IPC failure. SHA before/after remains ebabec90bcf0311efc1b576fe7b16ca992ec755c9ea30ee16fb1578b929f4c96; no post-build Cargo command. No changed src/manifests/worker tests or forbidden planning files.
+  implication: Refresh blocker has real progress, but aggregate guardrail remains rejected by two distinct adjacent assertions, not by unchanged refresh diagnosis. Do not rerun either full suite unchanged. Preserve strict worker/guard protections and diagnose safe argv classification first, then reason completeness versus actual alternative guard outcome. No host batch readiness.
+
+- timestamp: 2026-11-04T19:22:44Z
+  checked: Explicit scoped commit and post-commit artifact/ownership verification.
+  found: Commit785a099af604e7067ad43e8d59c60ec8c46fc547 contains only scripts/check_desktop.py, tests/test_desktop_driver.py and docs/decisions.md, using normal hooks and exact staging on authorized root/branch. Prior ffc2346/453a380/3bbeb8a remain ancestors. SHA still matches final evidence. No further native runs, product changes or broad Rust gate. All launched cases used original finally cleanup; no known helper remains, but failing assessment-quit never reached worker pidfd handoff so no successful per-case worker-disappearance assertion is claimed for that failure.
+  implication: Preserve this independently demonstrated repair while checkpointing overall rejection. Current next_action is genuinely new (worker argv classification, then visibility reason), not an unchanged refresh continuation. No archive/resolution, phase reconciliation or host scheduling request.
+
 ## Eliminated
+
+- hypothesis: The retained guard-positive IPC failure was located in get_child_count at line447.
+  evidence: Committed 453a380 line447 is get_role; count is448. Controlled count yields -1, while controlled role yields the exact retained GLibError signature.
+  timestamp: 2026-11-04T19:10:50Z
+- hypothesis: A changed generation-label string necessarily proves completed new discovery.
+  evidence: Native render appends Previous discovery to the same generation during Refreshing; boundary contracts reject that suffix and the unchanged completed numeric generation.
+  timestamp: 2026-11-04T19:13:31Z
+- hypothesis: The controlled refresh failure requires an unresponsive live app or a large discovery tree.
+  evidence: One-installation fixture suffices; responsive owned parent lists16 replacements without old child while role fails object-not-exists. Separate deliberately stopped live app instead yields timeout and retained node membership.
+  timestamp: 2026-11-04T19:15:44Z
 
 - hypothesis: A dialog heading alone establishes complete native confirmation readiness.
   evidence: Actual first full run passed heading assertion but lacked required response controls; the heading-only contract failed before the readiness fix and passes with both native actions required.
@@ -137,27 +237,32 @@ Timestamp correction (2026-11-04T18:51:24Z): Earlier agent-entered event timesta
 
 ## Resolution
 
-root_cause: Confirmed harness defects are non-atomic recursive dismissal observation, heading-only confirmation readiness, post-exec worker assertions applied to the known fork image, missing distinct unavailable accounting/preflight summaries, and missing owned orphan cleanup on assertion unwind. The historical opaque IPC payload cannot be recovered. Newly observed guard-positive refresh GLib IPC error remains undiagnosed and blocks aggregate acceptance.
-fix: Targeted owned ancestor removal, complete native response readiness, post-Keep registration-open proof, strict pre-exec observation before worker handoff, explicit unsuccessful unavailable accounting, safe typed diagnostics, pidfd/subreaper/RAII standalone cleanup. No production changes.
+root_cause: Confirmed harness defects are non-atomic recursive dismissal observation, heading-only confirmation readiness, post-exec worker assertions applied to the known fork image, missing distinct unavailable accounting/preflight summaries, and missing owned orphan cleanup on assertion unwind. Refresh additionally traverses disposable coverage children across native replacement; controlled owned-child removal recreates the retained get_role atspi_error/1 signature and classifies it as object-not-exists. The old-generation string predicate also accepts Previous discovery. Historical opaque payloads are not retroactively recovered. Refresh is repaired locally; newly retained worker-argv and visibility-recovery assertion triggers remain unclassified and block aggregate acceptance.
+fix: Preserve prior targeted owned ancestor removal, response readiness, continued discovery, strict pre-exec handoff, unavailable accounting, safe diagnostics and pidfd cleanup. Add refresh-specific old-generation removal then stable-control completion ordering under one original state deadline, followed by complete privacy-checked snapshot and new completed numeric generation. No API exception suppression or production changes.
 verification:
-  target_test: {result: pass, scope: "isolated lifecycle 6 exercised / 0 failed / 0 unavailable; accounting and cleanup controls"}
-  mutation_check: {result: pass, method: "14/14 hand-seeded Python mutants plus missing Rust Drop cleanup killed; Stryker not configured"}
-  no_op_deletion: {result: pass, deletion_justified_by_rca: true, detail: "recursive dismissal observation replaced by positive owned branch-removal evidence; no production/assertion/coverage deletion"}
-  adjacent_tests: {result: fail, suites_run: ["39 Python contracts", "100 repetitions / 3900 test executions", "7 worker contracts", "shared gate: 136 library + 49 integration", "X11 guard: 7 exercised / 1 failed / 0 unavailable"]}
-  revert_and_reconfirm: {result: pass, bug_returned_on_revert: true, fixed_on_reapply: true, detail: "native forced dismissal interleaving, heading-only readiness, unavailable counters and owned cleanup controls; historical opaque IPC subtype not retroactively recovered"}
+  target_test: {result: pass, scope: "46/46 driver contracts; controlled native refresh1/0/0 and final guard-positive1/0/0 on ebabec90; original accounting/cleanup evidence preserved"}
+  mutation_check: {result: pass, method: "23/23 hand-seeded Python mutants (14 prior +9 refresh), 46/46 restored; prior missing Rust Drop killed. Stryker unavailable/unconfigured, equivalent manual controls explicitly used"}
+  no_op_deletion: {result: pass, deletion_justified_by_rca: true, detail: "unsafe transient recursive refresh replaced by positive removal plus completion ordering; all full-tree/privacy/result/guard assertions retained; no API-error catch or product deletion"}
+  adjacent_tests: {result: fail, suites_run: ["46 Python contracts pass", "X11 lifecycle6/1/0 in40.499s", "X11 guard7/1/0 in37.402s; positive passes"], preserved_prior_evidence: ["7 worker contracts", "shared gate136 library+49 integration; not rerun for Python-only changes"]}
+  revert_and_reconfirm: {result: pass, bug_returned_on_revert: true, fixed_on_reapply: true, detail: "actual refresh replacement: legacy1/1/0 in7.211s, fixed1/0/0 in7.601s; live timeout remains fatal1/1/0 in19.127s. Prior dismissal/accounting/cleanup controls preserved; historical omitted payloads not reconstructed"}
   guardrail_verdict: rejected
-  rejected_signal: "4 adjacent tests: guard-positive Library refresh raises GLibError atspi_error/1"
+  rejected_signal: "4 adjacent tests: lifecycle assessment-quit strict worker argv at596; guard visibility-incomplete expected recovery text at886"
+  independent_refresh: "causal local repair supported: removed-object versus live-timeout controls, strict new completed generation,46 contracts,23 Python mutants and actual final guard-positive pass; not aggregate acceptance"
   independent_cleanup: "accepted locally: real hardened worker death, inert surviving orphan unwind/reaping, unrelated helper unaffected, missing-Drop fail direction, 7/7 contracts and shared gate"
-oracle_type: specified (Task2 native lifecycle; truthful required-case counters; owned cleanup on every exit), derived (pidfd identity and bounded observer contracts).
+oracle_type: specified (Task2 native lifecycle; truthful required-case counters; owned cleanup on every exit), derived (pidfd identity, native submit/drain transition ordering, new completed generation and bounded observer contracts).
 files_changed: [scripts/check_desktop.py, tests/test_desktop_driver.py, tests/desktop_worker_contract.rs, docs/decisions.md]
-commits: ["ffc2346: owned standalone cleanup", "453a380: lifecycle observer and unavailable accounting"]
+commits: ["ffc2346: owned standalone cleanup", "453a380: lifecycle observer and unavailable accounting", "3bbeb8a: prior guardrail checkpoint", "785a099: owned refresh completion observation and contracts"]
 
 ## Current Verification and Handoff
 
-- Latest native positive suites used the real Cargo-test-built desktop executable SHA-256 `b7a05d96068e6cfb164b2c7a22ba0e8497b5a6af06336a8af52ea71e657ec839`: lifecycle **6/0/0**, 45.263s; guard **7/1/0**, 37.992s. The normal-bin build in the shared gate restored SHA `ebabec90bcf0311efc1b576fe7b16ca992ec755c9ea30ee16fb1578b929f4c96`; no product source changed. Do not claim the final normal-build positive suites were rerun.
+- **Auto-resume1 actual final pair:** one explicit normal build, then supported --binary in both suites; SHA-256 `ebabec90bcf0311efc1b576fe7b16ca992ec755c9ea30ee16fb1578b929f4c96` verified before/after each, no later rebuild. Lifecycle **6/1/0**, **40.499s** (assessment-quit argv); guard **7/1/0**, **37.402s** (visibility recovery). Repaired guard-positive passes. Combined **77.901s**,13 isolated application launches; this failed batch is not host scheduling approval.
+- Prior native pair on Cargo-test-built SHA `b7a05d96068e6cfb164b2c7a22ba0e8497b5a6af06336a8af52ea71e657ec839` remains historical: lifecycle6/0/0,45.263s; guard7/1/0,37.992s. Do not merge historical passing cases with this final pair to claim acceptance.
+- This continuation: **46/46** display-free contracts; **23/23** Python mutation controls killed. Prior7 worker contracts, missing-Drop control and shared136+49 gate are unchanged preserved evidence, not reruns. Original strict backend negative/unavailable accounting below also remains prior evidence.
 - Actual missing-tool preflight: **0/0/6**, exit1, no native launch. Actual isolated strict-unavailable-Wayland negative: **1/0/0**, 3.253s, exit0, unchanged fixture, normal-bin SHA ebabec90. A valid negative is not an unavailable positive.
 - No production PDEATH/worker/guard mutation occurred. Unwind control observes the owned stopped orphan gone/reaped before emergency fallback; unrelated helper remains alive. Descendant reaping has a bounded warning path; immediate-parent Child::wait retains the usual kernel-uninterruptible-process limitation. No such limitation was observed and no known owned helper was left alive.
 - No host windows, input injection, user configuration reads, compositor changes, new packages, nested agents, history rewrite or phase-status edits. Task1 continuity and original ledger are intact; Task2 remains WIP, phase4/10 and all whole-phase requirements pending. No 01-06.
-- **NOT ready for a host batch.** After the refresh blocker is locally diagnosed and a full required native suite passes, the orchestrator must separately obtain fresh authorization for lifecycle and guard on `--backend wayland --wayland-display host` (6 + 7 scenarios/application launches). Keyboard/default/Escape/focus/overflow and quit-error backstop remain human_needed; no manual rubber-stamp requested for internal tests.
+- **NOT ready for a host batch.** After BOTH new local blockers are diagnosed and full lifecycle+guard pass on the same final artifact, the orchestrator must separately obtain fresh authorization for lifecycle and guard on `--backend wayland --wayland-display host` (6 +7 scenarios/application launches). Keyboard/default/Escape/focus/overflow and quit-error backstop remain human_needed; no manual rubber-stamp requested for internal tests.
 
 Authoritative retained logs: `target/01-05-debug-lifecycle-x11-verified.log`, `target/01-05-debug-guard-x11-verified.log`, `target/01-05-debug-validation.log`, `target/01-05-debug-driver-contracts-final.log`, `target/01-05-debug-driver-mutations.log`, `target/01-05-debug-driver-stability.log`, `target/01-05-debug-cleanup-red.log`, `target/01-05-debug-worker-green.log`, `target/01-05-debug-discovery-revert-red.log`, `target/01-05-debug-discovery-reapply-green.log`, `target/01-05-debug-confirm-red.log`, `target/01-05-debug-worker-observation-red.log`, `target/01-05-debug-unavailable-preflight.log`, `target/01-05-debug-negative-accounting.log`. Diagnostic-only scripts remain under `/tmp/opencode/gsa-discovery-probe.py` and `/tmp/opencode/gsa-driver-fail-controls.py`; neither changes production behavior or is an acceptance substitute.
+
+Auto-resume1 authoritative logs: `target/01-05-refresh-probe-{red,selected,transport,role}.log`, `target/01-05-refresh-contract-{red,green}.log`, `target/01-05-refresh-revert-red.log`, `target/01-05-refresh-reapply-green.log`, `target/01-05-refresh-live-timeout.log`, `target/01-05-refresh-mutations.log`, `target/01-05-refresh-final-build.log`, `target/01-05-refresh-final-artifact.sha256`, `target/01-05-refresh-final-lifecycle-x11.log`, `target/01-05-refresh-final-guard-x11.log`. Scratch `/tmp/opencode/gsa-refresh-probe.py` has fixed, --legacy-refresh and --live-timeout modes; it uses the existing private launcher, never host windows, and does not replace real acceptance suites.
