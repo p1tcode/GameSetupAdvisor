@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 1
+open_count: 0
 waived_count: 0
-fixed_count: 20
+fixed_count: 21
 total_count: 21
-last_updated: 2026-11-04T12:59:38.120Z
+last_updated: 2026-11-04T15:22:26.277Z
 ---
 
 # Broken Windows Ledger
@@ -34,7 +34,7 @@ last_updated: 2026-11-04T12:59:38.120Z
 | 17 | 01 | deviation | tests/test_workspace_contract.py |  | 01-04 added a unittest reporter adapter preserving actual Rust assertions for the RED classifier; both classified RED records and final adapter runs pass. | fixed |  | 2026-11-03T18:50:06.403Z | 2026-11-03T18:50:59.626Z |
 | 18 | 01 | deviation | scripts/check_desktop.py |  | 01-04 strengthened native tracer navigation/refresh/retained-evidence checks and recorded contributor-required decisions outside the narrow task file lists; final X11 passes, host replay tracked separately. | fixed |  | 2026-11-03T18:50:06.453Z | 2026-11-03T18:51:10.303Z |
 | 19 | 01 | deviation | scripts/check_desktop.py |  | 01-04 removed a newly added invalid global-focus assertion after owned-process evidence showed an inactive host toplevel; original required tracer checks remain, no host activation or keyboard-focus pass claimed. | fixed |  | 2026-11-03T18:50:06.502Z | 2026-11-03T18:51:10.352Z |
-| 20 | 01 | unrun-verify | scripts/check_desktop.py |  | Final 01-04 host-Wayland default/strict tracer after service/refresh changes is deferred for a coordinated testing window under the user nonintrusion constraint; earlier task-1 Wayland and final X11 are not final Wayland evidence. | open |  | 2026-11-03T18:50:06.549Z |  |
+| 20 | 01 | unrun-verify | scripts/check_desktop.py |  | Final 01-04 host-Wayland default/strict tracer after service/refresh changes is deferred for a coordinated testing window under the user nonintrusion constraint; earlier task-1 Wayland and final X11 are not final Wayland evidence. | fixed |  | 2026-11-03T18:50:06.549Z | 2026-11-04T15:22:26.277Z |
 | 21 | 01 | deviation | src/collection/tests.rs | 1883 | 01-04 default shared gate failed in unchanged public_observer_entry_boundaries_use_only_isolated_fixture_environment (135/136 library tests passed); focused case passes but cause is unestablished and default gate remains unpassed. | fixed |  | 2026-11-03T18:50:06.597Z | 2026-11-04T12:59:38.120Z |
 
 ````json
@@ -293,10 +293,10 @@ last_updated: 2026-11-04T12:59:38.120Z
     "file": "scripts/check_desktop.py",
     "line": null,
     "description": "Final 01-04 host-Wayland default/strict tracer after service/refresh changes is deferred for a coordinated testing window under the user nonintrusion constraint; earlier task-1 Wayland and final X11 are not final Wayland evidence.",
-    "status": "open",
+    "status": "fixed",
     "reason": "",
     "recorded_at": "2026-11-03T18:50:06.549Z",
-    "resolved_at": null,
+    "resolved_at": "2026-11-04T15:22:26.277Z",
     "milestone": null
   },
   {
