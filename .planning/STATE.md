@@ -4,17 +4,17 @@ current_phase: 01
 current_phase_name: Desktop Assessment Workspace
 current_plan: 5
 status: paused
-stopped_at: Halted 01-05 Task 1 pending coordinated host-Wayland tracer; RED and WIP preserved, Task 2 not started
-last_updated: "2026-11-04T16:08:29.809Z"
+stopped_at: 01-05 Task 1 verified; Task 2 WIP blocked on local lifecycle repair then fresh host-Wayland batch
+last_updated: "2026-11-04T18:06:35.018Z"
 last_activity: 2026-11-04
-state_head: 577e76a0ae01333d5b7014d9c53c0d1fd88e184d
+state_head: ca5f1b2a8e45dcce62d746d6ff2df9f9bb618851
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 10
   completed_plans: 4
   percent: 0
-last_activity_desc: Halted 01-05 Task 1 at required host-Wayland gate; RED and implementation WIP committed, 0/2 tasks complete, phase remains 4/10
+last_activity_desc: Task 1 verified from actual Wayland gate; Task 2 WIP blocked on local discovery lifecycle repair and unrun host batch; 1/2 tasks, phase remains 4/10
 ---
 
 # Project State
@@ -40,7 +40,7 @@ Progress: [░░░░░░░░░░] 0% (0/5 phases complete). Phase 01 pl
 
 This is a new GSD cycle over existing software. Historical source phases 0–4 are not pending roadmap phases. 01-01 through 01-04 remain complete, including 01-04's accepted observer/driver repairs and authorized final Wayland pass. Their complete summaries and resolved debug archives retain exact prior evidence; that launch authorization is consumed.
 
-01-05 is halted at Task 1's mandatory host-Wayland gate: RED 9b00eaa, checkpoint implementation WIP 9720ae6, committed halted summary 577e76a. Final 19 workspace contracts, strict lint and isolated X11 tracer 3/3 pass; the full shared gate passed before the last narrow retained-navigation fix (then scoped checks passed). No host window was opened. Task 1 is not GREEN, 0/2 tasks complete, Task 2 not started and quit-error backstop human_needed. WINDOWS 22–23 are open; 24–26 fixed. SDK record-session counted this halted summary by filename; reconciled to exactly 4 complete summaries / 10 plans. All six whole-phase requirements and later human/native acceptance remain pending.
+01-05 remains halted with **1/2 tasks complete**. Task 1's actual authorized host-Wayland default/strict tracer passed 2/2; documentary GREEN transition 27419ec associates original implementation 9720ae6 with that evidence, preserving RED 9b00eaa and prior halt history. Task 2 RED a164bd1 and implementation WIP fd2b648 add safe close and native lifecycle/guard suites. Shared gate passes (136 library + 48 integration tests), 23 non-GUI driver contracts pass, isolated X11 guard passes 7/7; latest X11 lifecycle passes 5/6 with discovery-dismissal traversal failure. Three repair attempts used; stop local retries. Summary ca5f1b2 records remaining observation/accounting/failure-cleanup defects and pending keyboard/backstop acceptance. No Task 2 host window was opened; Task 1 authorization is consumed. WINDOWS 22 fixed; 23 and 27–32 open. SDK filename-based counts were reconciled to exactly **4 complete summaries / 10 plans**, not 5. All six whole-phase requirements remain pending.
 
 ## Performance Metrics
 
@@ -48,7 +48,7 @@ This is a new GSD cycle over existing software. Historical source phases 0–4 a
 - Total plans completed: 4 (approval prelude, bounded tracer/workspace, shared dispatch/progress and installation-keyed library/refresh slices)
 - Average duration: Not established — earlier active time was not supplied
 - Recorded execution time: 75m 33s including 01-04's 22m 58s implementation episode (52m 35s through 01-03); excludes initial mandatory reading, unmeasured repair/earlier active work, human waits and metadata closeout
-- Additional unfinished work: 01-05 recorded 26m 57s through WIP commit; zero tasks completed and no velocity/plan-completion increment.
+- Additional unfinished work: 01-05 recorded 46m 01s across two implementation episodes (26m 57s prior + 19m 04s continuation), one task verified, Task 2 WIP; no plan-completion increment.
 
 **By Phase:**
 
@@ -68,7 +68,7 @@ This is a new GSD cycle over existing software. Historical source phases 0–4 a
 | Phase 01 P02 | 31min recorded active (17min continuation) | 2 tasks | 10 files |
 | Phase 01 P03 | 18m 13s | 2 tasks | 13 files |
 | Phase 01 P04 | 22m 58s recorded implementation; later active time unmeasured | 2 tasks | 13 files |
-| Phase 01 P05 | 26m 57s to checkpoint WIP commit | 0/2 tasks complete; Task 1 gate pending | 9 files |
+| Phase 01 P05 | 46m 01s recorded across two episodes; Task 2 WIP | 1/2 tasks complete | 11 product/test/documentation files |
 
 ## Accumulated Context
 
@@ -99,10 +99,11 @@ Decisions and pending design choices are logged in PROJECT.md.
 - [Phase 01]: Keep the observer-ordering unit oracle independent of live procfs through private construction only; public analysis always uses Guard::start.
 - [Phase 01]: Discard incomplete AT-SPI snapshots within the original deadline; preserve real API errors and expose only bounded payload-free diagnostic locations.
 - [Phase 01]: Only a successfully projected Partial/Completed envelope with Completed monitoring and no contradictory reason can finalize; keep pinned reading context and latest interrupted evidence independently, with explicit retry and no persistence.
+- [Phase 01]: Confirmed active close exits the process after native source removal; idle service joining occurs only after the main loop. No Drop or exiting-parent reaping claim.
 
 ### Pending Todos
 
-Next: coordinate a fresh two-scenario/two-window host-Wayland default/strict tracer batch through the orchestrator, then resume 01-05 Task 1 verification from its committed halted SUMMARY. Authorization alone is not a pass. Preserve RED/WIP; do not call Task 1 GREEN or start Task 2 until the required actual command passes. The minimal Appearance implementation does not complete 01-07 acceptance. Continue background/nonintrusive work; never manufacture focus evidence or change compositor/settings. Keep all six whole-phase requirements pending and completed-plan count 4/10 (0/5 phases), excluding the halted summary. Do not start 01-06.
+Next: a fresh owner-scoped **nonintrusive Task 2 repair** must resolve discovery lifecycle observation, precise unavailable accounting and surviving-worker failure cleanup. Preserve actual API errors, bounded incomplete-snapshot handling and production guard/worker behavior. Re-establish a full isolated X11 lifecycle pass before requesting a new coordinated host batch: lifecycle 6 scenarios/windows + guard 7 = 13 application windows. Exact commands and evidence are in the committed 01-05 SUMMARY. Do not run host windows now or reuse Task 1 authorization. Actual keyboard/default/Escape/focus/overflow and quit-error backstop remain human_needed. Keep all six whole-phase requirements pending and completed-plan count 4/10 (0/5 phases), excluding the halted summary. Do not start 01-06.
 
 ### Blockers/Concerns
 
@@ -111,7 +112,7 @@ Next: coordinate a fresh two-scenario/two-window host-Wayland default/strict tra
 - Useful multi-category decisions still require actual per-rule source/applicability review; tests, architecture approval and experience marks cannot substitute.
 - Consult codebase concerns for provenance/storage boundaries, slow guarded I/O and canonical snapshot compatibility. Real launcher early-start coverage remains unverified.
 - Native installed-menu, human keyboard/Orca, adaptive layout, appearance and headless CI floor/clipboard acceptance remain pending in their owning plans; synthetic tracer success does not satisfy them.
-- 01-05 Task 1 requires fresh authorization and an actual two-window host-Wayland default/strict tracer pass. Task 2 is not started; do not count the halted summary as completion (4/10 plans complete).
+- 01-05 Task 2 WIP: latest X11 lifecycle discovery dismissal fails (5/6); local repair budget exhausted. Fix local observation/accounting/failure cleanup before authorizing 13 host-Wayland scenarios/windows. Task 1 verified; 1/2 tasks, 4/10 complete plans.
 
 ## Deferred Items
 
@@ -123,6 +124,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-04T16:08:29.653Z
-Stopped at: Halted 01-05 Task 1 pending coordinated host-Wayland tracer; RED and WIP preserved, Task 2 not started
+Last session: 2026-11-04T18:06:35.003Z
+Stopped at: 01-05 Task 1 verified; Task 2 WIP blocked on local lifecycle repair then fresh host-Wayland batch
 Resume file: .planning/phases/01-desktop-assessment-workspace/01-05-SUMMARY.md
