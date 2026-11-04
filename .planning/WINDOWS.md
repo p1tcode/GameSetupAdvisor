@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 0
+open_count: 2
 waived_count: 0
-fixed_count: 21
-total_count: 21
-last_updated: 2026-11-04T15:22:26.277Z
+fixed_count: 24
+total_count: 26
+last_updated: 2026-11-04T16:03:36.703Z
 ---
 
 # Broken Windows Ledger
@@ -36,6 +36,11 @@ last_updated: 2026-11-04T15:22:26.277Z
 | 19 | 01 | deviation | scripts/check_desktop.py |  | 01-04 removed a newly added invalid global-focus assertion after owned-process evidence showed an inactive host toplevel; original required tracer checks remain, no host activation or keyboard-focus pass claimed. | fixed |  | 2026-11-03T18:50:06.502Z | 2026-11-03T18:51:10.352Z |
 | 20 | 01 | unrun-verify | scripts/check_desktop.py |  | Final 01-04 host-Wayland default/strict tracer after service/refresh changes is deferred for a coordinated testing window under the user nonintrusion constraint; earlier task-1 Wayland and final X11 are not final Wayland evidence. | fixed |  | 2026-11-03T18:50:06.549Z | 2026-11-04T15:22:26.277Z |
 | 21 | 01 | deviation | src/collection/tests.rs | 1883 | 01-04 default shared gate failed in unchanged public_observer_entry_boundaries_use_only_isolated_fixture_environment (135/136 library tests passed); focused case passes but cause is unestablished and default gate remains unpassed. | fixed |  | 2026-11-03T18:50:06.597Z | 2026-11-04T12:59:38.120Z |
+| 22 | 01 | unrun-verify | scripts/check_desktop.py |  | 01-05 Task 1 host-Wayland default/strict tracer is pending fresh coordinated authorization; isolated X11 is not Wayland evidence and Task 1 is not GREEN. | open |  | 2026-11-04T16:02:58.119Z |  |
+| 23 | 01 | unrun-verify | scripts/check_desktop.py |  | 01-05 Task 2 lifecycle/guard suites on Wayland and X11 plus new worker lifecycle contracts are not implemented or run; Task 1 host-Wayland gate blocks expansion and quit-error backstop stays human_needed. | open |  | 2026-11-04T16:02:58.166Z |  |
+| 24 | 01 | deviation | src/workspace/mod.rs |  | 01-05 Task 1 requires shared projection/progress exports, minimal busy-safe Appearance, native tracer assertions and contributor decision notes outside the narrow task file list; no later-plan acceptance is inferred. | fixed |  | 2026-11-04T16:02:58.217Z | 2026-11-04T16:03:36.603Z |
+| 25 | 01 | deviation | src/desktop/library_view.rs |  | 01-05 isolated X11 caught an introduced startup panic from assuming ScrolledWindow child was the content Box; retain the explicit content reference instead of downcasting through the automatic Viewport. | fixed |  | 2026-11-04T16:02:58.268Z | 2026-11-04T16:03:36.650Z |
+| 26 | 01 | deviation | src/workspace/session.rs |  | 01-05 added regression and fixed vanished installations with interrupted evidence but no finalized report disappearing from retained Library navigation. | fixed |  | 2026-11-04T16:02:58.319Z | 2026-11-04T16:03:36.703Z |
 
 ````json
 [
@@ -310,6 +315,71 @@ last_updated: 2026-11-04T15:22:26.277Z
     "reason": "",
     "recorded_at": "2026-11-03T18:50:06.597Z",
     "resolved_at": "2026-11-04T12:59:38.120Z",
+    "milestone": null
+  },
+  {
+    "id": 22,
+    "kind": "unrun-verify",
+    "phase": "01",
+    "file": "scripts/check_desktop.py",
+    "line": null,
+    "description": "01-05 Task 1 host-Wayland default/strict tracer is pending fresh coordinated authorization; isolated X11 is not Wayland evidence and Task 1 is not GREEN.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-11-04T16:02:58.119Z",
+    "resolved_at": null,
+    "milestone": null
+  },
+  {
+    "id": 23,
+    "kind": "unrun-verify",
+    "phase": "01",
+    "file": "scripts/check_desktop.py",
+    "line": null,
+    "description": "01-05 Task 2 lifecycle/guard suites on Wayland and X11 plus new worker lifecycle contracts are not implemented or run; Task 1 host-Wayland gate blocks expansion and quit-error backstop stays human_needed.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-11-04T16:02:58.166Z",
+    "resolved_at": null,
+    "milestone": null
+  },
+  {
+    "id": 24,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "src/workspace/mod.rs",
+    "line": null,
+    "description": "01-05 Task 1 requires shared projection/progress exports, minimal busy-safe Appearance, native tracer assertions and contributor decision notes outside the narrow task file list; no later-plan acceptance is inferred.",
+    "status": "fixed",
+    "reason": "",
+    "recorded_at": "2026-11-04T16:02:58.217Z",
+    "resolved_at": "2026-11-04T16:03:36.603Z",
+    "milestone": null
+  },
+  {
+    "id": 25,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "src/desktop/library_view.rs",
+    "line": null,
+    "description": "01-05 isolated X11 caught an introduced startup panic from assuming ScrolledWindow child was the content Box; retain the explicit content reference instead of downcasting through the automatic Viewport.",
+    "status": "fixed",
+    "reason": "",
+    "recorded_at": "2026-11-04T16:02:58.268Z",
+    "resolved_at": "2026-11-04T16:03:36.650Z",
+    "milestone": null
+  },
+  {
+    "id": 26,
+    "kind": "deviation",
+    "phase": "01",
+    "file": "src/workspace/session.rs",
+    "line": null,
+    "description": "01-05 added regression and fixed vanished installations with interrupted evidence but no finalized report disappearing from retained Library navigation.",
+    "status": "fixed",
+    "reason": "",
+    "recorded_at": "2026-11-04T16:02:58.319Z",
+    "resolved_at": "2026-11-04T16:03:36.703Z",
     "milestone": null
   }
 ]
