@@ -3,7 +3,7 @@
 Run: python3 -B -m unittest discover -s tests -p test_desktop_driver.py -v
 No GI initialization or native application launch is performed here.
 """
-from contextlib import ExitStack, redirect_stdout, redirect_stderr
+from contextlib import ExitStack, contextmanager, redirect_stdout, redirect_stderr
 import importlib.util
 import io
 import json
@@ -602,6 +602,160 @@ class AccountingContracts(unittest.TestCase):
         self.assertIn('GSA_TEST_FAILURE=RequiredUnavailable;', output.getvalue())
 
 
+class GuardOutcomeContracts(unittest.TestCase):
+    setUp = SnapshotContracts.setUp
+    advance = SnapshotContracts.advance
+
+    @staticmethod
+    def rows(*names):
+        return [(Accessible(), name, '', 'label') for name in names]
+
+    def test_heading_without_recovery_is_pending_then_exact_reason_is_required(self):
+        for heading, reason in [('Assessment blocked', 'visibility-incomplete'),
+                                ('Assessment aborted', 'startup-abort'),
+                                ('Installation unavailable', 'invalid-target')]:
+            with self.subTest(reason=reason):
+                partial = self.rows(heading)
+                complete = partial + self.rows(driver.GUARD_RECOVERY[reason])
+                observer = observer_for(None)
+                observer.snapshot = Mock(side_effect=[partial, complete])
+                self.assertEqual(driver.guard_outcome_rows(observer, heading, reason), complete)
+                self.assertEqual(observer.snapshot.call_count, 2)
+
+    def test_every_different_actual_reason_fails_immediately_not_retry_until_expected(self):
+        for other in set(driver.GUARD_RECOVERY) - {'visibility-incomplete'}:
+            with self.subTest(other=other):
+                observer = observer_for(None)
+                observer.snapshot = Mock(return_value=self.rows('Assessment blocked', driver.GUARD_RECOVERY[other]))
+                with self.assertRaisesRegex(AssertionError, 'exact expected recovery'):
+                    driver.guard_outcome_rows(observer, 'Assessment blocked', 'visibility-incomplete')
+                observer.snapshot.assert_called_once()
+        self.assertFalse(self.sleeps)
+
+    def test_persistent_missing_or_unknown_recovery_and_missing_heading_time_out(self):
+        for names in [[], ['Assessment blocked'], ['Assessment blocked', 'Unknown reason'],
+                      [driver.GUARD_RECOVERY['visibility-incomplete']],
+                      ['Assessment blocked', 'Collection could not start safely.']]:
+            with self.subTest(names=names):
+                self.now = 0.0
+                observer = observer_for(None)
+                observer.snapshot = Mock(return_value=self.rows(*names))
+                with patch.object(driver, 'STATE_SECONDS', .1), self.assertRaisesRegex(AssertionError, 'Required native state absent'):
+                    driver.guard_outcome_rows(observer, 'Assessment blocked', 'visibility-incomplete')
+                self.assertAlmostEqual(self.now, .1)
+
+    def test_recovery_api_errors_remain_fatal_without_resampling(self):
+        observer = observer_for(None)
+        error = RuntimeError(SECRET)
+        observer.snapshot = Mock(side_effect=error)
+        with self.assertRaises(RuntimeError) as raised:
+            driver.guard_outcome_rows(observer, 'Assessment blocked', 'visibility-incomplete')
+        self.assertIs(raised.exception, error)
+        observer.snapshot.assert_called_once()
+        self.assertFalse(self.sleeps)
+
+
+class WorkerTransitionContracts(unittest.TestCase):
+    binary, pid = '/synthetic-bin', PID + 1
+    worker_argv = b'/synthetic-bin\0--__inspection-worker-v1\0' + str(PID).encode() + b'\0' + b'10\0'
+
+    @contextmanager
+    def observation(self, payloads, *, before=None, after=None, same_exe=True, hardened=True):
+        phase = dict(index=0, read=False, now=0.0)
+        child = Mock(pid=PID)
+        child.poll.return_value = None
+        tasks, task, children, cmdline, exe, status = [Mock() for _ in range(6)]
+        tasks.iterdir.return_value = [task]
+        task.__truediv__ = Mock(return_value=children)
+        children.read_bytes.return_value = str(self.pid).encode()
+        def opened(*args, **kwargs):
+            phase['read'] = True
+            return io.BytesIO(payloads[min(phase['index'], len(payloads) - 1)])
+        cmdline.open.side_effect = opened
+        exe.samefile.return_value = same_exe
+        if isinstance(hardened, list):
+            status.read_bytes.side_effect = [b'NoNewPrivs:\t1' if value else b'NoNewPrivs:\t0' for value in hardened]
+        else:
+            status.read_bytes.return_value = b'NoNewPrivs:\t1' if hardened else b'NoNewPrivs:\t0'
+        base = dict(start=20, state=b'R', parent=PID, group=self.pid)
+        def identity(pid):
+            if pid == PID:
+                return dict(start=10, group=100)
+            changes = after if phase['read'] else before
+            return dict(base, **(changes or {}))
+        def advance(seconds):
+            phase.update(index=phase['index'] + 1, read=False, now=phase['now'] + seconds)
+        paths = {f'/proc/{PID}/task': tasks, f'/proc/{self.pid}/cmdline': cmdline,
+                 f'/proc/{self.pid}/exe': exe, f'/proc/{self.pid}/status': status}
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(driver, 'Path', side_effect=paths.__getitem__))
+            stack.enter_context(patch.object(driver, 'process_identity', side_effect=identity))
+            stack.enter_context(patch.object(driver.time, 'monotonic', lambda: phase['now']))
+            stack.enter_context(patch.object(driver.time, 'sleep', side_effect=advance))
+            stack.enter_context(patch.object(driver, 'STATE_SECONDS', .006))
+            owned = stack.enter_context(patch.object(driver, 'OwnedWorker'))
+            yield child, owned, cmdline, status, phase
+
+    def test_empty_exec_sample_never_hands_off_until_exact_hardened_worker(self):
+        with self.observation([b'', self.worker_argv]) as (child, owned, cmdline, status, phase):
+            self.assertIs(driver.wait_worker(child, self.binary), owned.return_value)
+            self.assertEqual(cmdline.open.call_count, 2)
+            status.read_bytes.assert_called_once()
+            owned.assert_called_once_with(self.pid, dict(start=20, state=b'R', parent=PID, group=self.pid))
+            self.assertEqual(phase['index'], 1)
+
+    def test_persistent_empty_and_unhardened_worker_exhaust_original_deadline(self):
+        for payload, hardened in [(b'', True), (self.worker_argv, False)]:
+            with self.subTest(empty=not payload), self.observation([payload], hardened=hardened) as state:
+                child, owned, _, status, phase = state
+                with self.assertRaises(driver.RequiredUnavailable):
+                    driver.wait_worker(child, self.binary)
+                owned.assert_not_called()
+                self.assertAlmostEqual(phase['now'], .006)
+                if not payload:
+                    status.read_bytes.assert_not_called()
+
+    def test_empty_transition_rejects_identity_image_and_group_mismatch(self):
+        for options in [dict(before={'parent': PID + 2}), dict(after={'parent': PID + 2}),
+                        dict(before={'group': 999}), dict(after={'group': 999}), dict(after={'group': 100}),
+                        dict(after={'start': 21}), dict(same_exe=False)]:
+            with self.subTest(options=options), self.observation([b'', self.worker_argv], **options) as state:
+                child, owned, cmdline, status, _ = state
+                with self.assertRaises(AssertionError):
+                    driver.wait_worker(child, self.binary)
+                cmdline.open.assert_called_once()  # reject THIS phase, not a later bad worker
+                owned.assert_not_called()
+                status.read_bytes.assert_not_called()
+
+    def test_nonempty_partial_unexpected_or_overbound_argv_stays_fatal(self):
+        for payload in [b'\0', b'/synthetic-bi', self.worker_argv[:-4], b'x' * 65537,
+                        b'/other\0' + self.worker_argv.split(b'\0', 1)[1],
+                        self.worker_argv + b'extra\0']:
+            with self.subTest(size=len(payload)), self.observation([b'', payload]) as state:
+                child, owned, cmdline, _, _ = state
+                with self.assertRaises(AssertionError):
+                    driver.wait_worker(child, self.binary)
+                self.assertEqual(cmdline.open.call_count, 2)
+                owned.assert_not_called()
+
+    def test_valid_worker_identity_is_rechecked_before_pidfd_handoff(self):
+        for after in [dict(start=21), dict(parent=PID + 2), dict(group=999), dict(group=100)]:
+            with self.subTest(after=after), self.observation([self.worker_argv], after=after) as state:
+                child, owned, _, _, _ = state
+                with self.assertRaises(AssertionError):
+                    driver.wait_worker(child, self.binary)
+                owned.assert_not_called()
+
+    def test_exec_group_transition_and_hardening_are_observed_before_admission(self):
+        with self.observation([b'', self.worker_argv, self.worker_argv],
+                              before={'group': 100}, hardened=[False, True]) as state:
+            child, owned, cmdline, status, _ = state
+            self.assertIs(driver.wait_worker(child, self.binary), owned.return_value)
+            self.assertEqual(cmdline.open.call_count, 3)
+            self.assertEqual(status.read_bytes.call_count, 2)
+            owned.assert_called_once_with(self.pid, dict(start=20, state=b'R', parent=PID, group=self.pid))
+
+
 class LifecycleContracts(unittest.TestCase):
     def test_worker_observation_waits_through_only_the_known_fork_image(self):
         binary, pid = '/synthetic-bin', PID + 1
@@ -628,8 +782,9 @@ class LifecycleContracts(unittest.TestCase):
                          f'/proc/{pid}/exe': exe, f'/proc/{pid}/status': status}
                 identities = [dict(start=10, group=100), dict(start=20, state=b'S', parent=parent_pid, group=group),
                               dict(start=20, state=b'S', parent=PID, group=pid)]
+                reads = [identities[0], identities[1], identities[1], identities[2], identities[2]]
                 with patch.object(driver, 'Path', side_effect=paths.__getitem__), \
-                        patch.object(driver, 'process_identity', side_effect=identities), \
+                        patch.object(driver, 'process_identity', side_effect=reads), \
                         patch.object(driver.time, 'sleep'), patch.object(driver, 'OwnedWorker') as owned:
                     if valid:
                         self.assertIs(driver.wait_worker(child, binary), owned.return_value)

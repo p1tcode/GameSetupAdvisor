@@ -42,6 +42,15 @@ LIFECYCLE_CASES = ('idle-close', 'discovery-keep-quit', 'assessment-keep',
 GUARD_CASES = ('positive', 'target-running', 'startup-abort', 'hostile-desktop',
                'hostile-worker', 'invalid-target', 'visibility-incomplete')
 WORKER_FLAG = b'--__inspection-worker-v1'
+GUARD_RECOVERY = {
+    'target-running': 'The selected game is running. Close the game, then choose Retry.',
+    'startup-abort': 'A game process was detected during collection. Close the game, then choose Retry. Advice from this attempt is withheld.',
+    'visibility-incomplete': 'Process visibility is incomplete, so collection cannot safely continue. Check that the application can inspect processes for your user, then choose Retry.',
+    'host-visibility': 'Collection is unavailable in this launch environment. Open the installed application directly as your normal user, outside a container, then choose Retry.',
+    'monitor-stale': 'Game monitoring stopped updating, so collection stopped. Choose Retry to start a new guarded attempt. Advice from this attempt is withheld.',
+    'invalid-guard-target': 'The selected installation could not be validated. Choose Refresh library and select it again.',
+    'invalid-target': 'Choose Refresh library and select the installation again. Your earlier result, if shown, is unchanged.',
+}
 
 
 class RequiredUnavailable(Exception):
@@ -584,22 +593,36 @@ def wait_worker(child, binary):
                 continue
             try:
                 with Path(f'/proc/{pid}/cmdline').open('rb') as file:
-                    argv = file.read(65537).rstrip(b'\0').split(b'\0')
-                require(current['parent'] == child.pid, 'Inspection parent ownership mismatch')
+                    command = file.read(65537)
+                require(len(command) <= 65536, 'Inspection argv bound exceeded')
+                after = process_identity(pid)
+                if not after or after['state'] == b'Z':
+                    continue
+                require(current['start'] == after['start'], 'Inspection identity changed during argv read')
+                require(current['parent'] == after['parent'] == child.pid, 'Inspection parent ownership mismatch')
+                require(current['group'] in (parent['group'], pid)
+                        and after['group'] in (parent['group'], pid), 'Unexpected fork process group')
                 require(Path(f'/proc/{pid}/exe').samefile(binary), 'Inspection executable mismatch')
+                if not command:
+                    # exec can expose zero argument bytes while installing the new
+                    # image. Only this identity-bracketed owned phase is pending;
+                    # it establishes neither worker argv nor hardening/pidfd ownership.
+                    require(after['group'] == pid, 'Unexpected exec process group')
+                    continue
+                require(command.endswith(b'\0'), 'Incomplete inspection argv')
+                argv = command.removesuffix(b'\0').split(b'\0')
                 if argv == [os.fsencode(binary)]:
                     # procfs exposes the known fork image before Command execs the
                     # worker. It is not yet eligible for pidfd handoff or signals.
-                    require(current['group'] in (parent['group'], pid), 'Unexpected fork process group')
                     continue
-                expected = [WORKER_FLAG, str(child.pid).encode(), str(parent['start']).encode()]
-                require(len(argv) == 4 and argv[1:] == expected, 'Unexpected application child')
-                require(current['group'] == pid,
+                expected = [os.fsencode(binary), WORKER_FLAG, str(child.pid).encode(), str(parent['start']).encode()]
+                require(argv == expected, 'Unexpected application child')
+                require(after['group'] == pid,
                         'Inspection parent/process-group ownership mismatch')
                 # Wait until real hardening was installed, not merely fork/exec.
                 hardened = b'NoNewPrivs:\t1' in Path(f'/proc/{pid}/status').read_bytes()
                 if hardened:
-                    return OwnedWorker(pid, current)
+                    return OwnedWorker(pid, after)
             except (FileNotFoundError, ProcessLookupError):
                 continue
         time.sleep(0.002)
@@ -638,6 +661,19 @@ def button_rows(observer, name):
 
 def click(observer, name):
     observer.activate(button_rows(observer, name), name, (observer.api.Role.PUSH_BUTTON,))
+
+
+def guard_outcome_rows(observer, heading, reason):
+    def ready(rows):
+        names = {name for _, name, _, _ in rows}
+        return heading in names and bool(names.intersection(GUARD_RECOVERY.values()))
+    # Native heading publication can precede the explanation. Observe any complete
+    # actual reason, then assert the required one; never wait for a wrong reason to
+    # become the preferred reason or accept an arbitrary blocked state.
+    rows = observer.wait(ready, heading + ' and recovery')
+    require(any(name == GUARD_RECOVERY[reason] for _, name, _, _ in rows),
+            'Guard outcome must retain its exact expected recovery')
+    return rows
 
 
 def no_later_opens(watch, seconds=0.3):
@@ -865,11 +901,8 @@ def observe_boundary(args):
                     helper = subprocess.Popen([str(game / 'started-game.exe'), '60'],
                                               executable='/usr/bin/sleep', env={'PATH': ''},
                                               cwd=game, close_fds=True)
-                    rows = observer.wait(lambda rs: any(name == 'Assessment aborted'
-                                                       for _, name, _, _ in rs), 'startup abort')
+                    rows = guard_outcome_rows(observer, 'Assessment aborted', 'startup-abort')
                     worker.wait_dead(parent_alive=True)
-                    require(any('A game process was detected during collection.' in name
-                                for _, name, _, _ in rows), 'Wrong abort reason')
                     require(any('Advice from this attempt is withheld.' in name
                                 for _, name, _, _ in rows), 'Interrupted withholding absent')
                     require(not any('Recommendation:' in name and 'withheld' not in name
@@ -880,14 +913,9 @@ def observe_boundary(args):
                 else:
                     expected = ('Installation unavailable' if case == 'invalid-target'
                                 else 'Assessment blocked')
-                    rows = observer.wait(lambda rs: any(name == expected for _, name, _, _ in rs), expected)
+                    reason = case if case in ('visibility-incomplete', 'invalid-target') else 'target-running'
+                    rows = guard_outcome_rows(observer, expected, reason)
                     names = [name for _, name, _, _ in rows]
-                    if case == 'visibility-incomplete':
-                        require(any('Process visibility is incomplete' in name for name in names),
-                                'Visibility must fail closed with its actual reason')
-                    elif case != 'invalid-target':
-                        require('The selected game is running. Close the game, then choose Retry.' in names,
-                                'Actual TargetRunning preflight not observed')
                     require(not any(name in ('Partial result', 'Guard: Monitoring completed')
                                     or name.startswith('Static binary ·') for name in names),
                             'Blocked/unavailable attempt presented successful evidence')
