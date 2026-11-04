@@ -295,6 +295,168 @@ class DiagnosticContracts(unittest.TestCase):
             'no accepted evidence')
 
 
+class ConfirmationTelemetryContracts(unittest.TestCase):
+    setUp = SnapshotContracts.setUp
+    advance = SnapshotContracts.advance
+
+    def traced(self, *desktops):
+        observer = observer_for(*desktops)
+        observer.api.Role.PUSH_BUTTON = 'button'
+        observer.api.Role.FRAME = 'frame'
+        observer.confirmation_trace = driver.ConfirmationTrace()
+        return observer, observer.confirmation_trace
+
+    def test_flags_are_allowlisted_and_do_not_query_unrelated_actions(self):
+        observer, trace = self.traced(None)
+        unrelated = Accessible(name=SECRET)
+        unrelated.get_action_iface = Mock(side_effect=AssertionError('unrelated action'))
+        trace.begin()
+        trace.node(observer.api, unrelated, SECRET, 'label')
+        trace.node(observer.api, Accessible(), 'Quit during assessment?', 'alert')
+        trace.node(observer.api, Accessible(), 'Keep assessing', 'label')
+        button = Mock()
+        button.get_action_iface.return_value.get_n_actions.return_value = 1
+        button.get_action_iface.return_value.get_action_name.return_value = 'click'
+        button.get_state_set.return_value.contains.return_value = True
+        trace.node(observer.api, button, 'Quit application', 'button')
+        trace.end('complete')
+        record = trace.record()
+        self.assertTrue(record['complete_flags']['assessment_heading'])
+        self.assertTrue(record['complete_flags']['assessment_keep_present'])
+        self.assertFalse(record['complete_flags']['assessment_keep_button'])
+        for suffix in ('present', 'button', 'click', 'sensitive'):
+            self.assertTrue(record['complete_flags']['quit_' + suffix])
+        unrelated.get_action_iface.assert_not_called()
+        self.assertNotIn(SECRET, json.dumps(record))
+
+    def test_incomplete_partial_flags_never_become_complete_or_reach_predicate(self):
+        match = Accessible(name='Quit during assessment?')
+        observer, trace = self.traced(Accessible(children=[Accessible(children=[None, match])]),
+                                      Accessible(children=[Accessible()]))
+        rows = observer.snapshot(1)
+        self.assertEqual(trace.record()['snapshots'], dict(complete=1, incomplete=1, failed=0))
+        self.assertTrue(trace.record()['partial_flags']['assessment_heading'])
+        self.assertFalse(trace.record()['complete_flags']['assessment_heading'])
+        self.assertFalse(any(row[1] == match.name for row in rows))
+
+    def test_trace_does_not_hide_api_errors_or_privacy_and_ownership_failures(self):
+        for node in (Accessible(name=SECRET), Accessible(pid=PID + 1),
+                     Accessible(children=[RuntimeError(SECRET)])):
+            observer, trace = self.traced(Accessible(children=[node]))
+            with self.assertRaises((AssertionError, RuntimeError)):
+                observer.snapshot(1)
+            self.assertEqual(trace.record()['snapshots'], dict(complete=0, incomplete=0, failed=1))
+            self.assertNotIn(SECRET, json.dumps(trace.record()))
+            self.assertFalse(self.sleeps)
+
+    def test_original_wait_deadline_and_predicate_are_unchanged(self):
+        observer, trace = self.traced(Accessible(children=[Accessible()]))
+        predicate = Mock(return_value=False)
+        with patch.object(driver, 'STATE_SECONDS', .1), self.assertRaisesRegex(AssertionError, 'Required native state absent'):
+            observer.wait(predicate, SECRET)
+        self.assertAlmostEqual(self.now, .1)
+        self.assertEqual(predicate.call_count, 2)
+        self.assertEqual(trace.record()['predicates'], 2)
+        self.assertFalse(trace.record()['ready'])
+        self.assertNotIn(SECRET, json.dumps(trace.record()))
+
+    def test_timing_buckets_and_transport_have_finite_schema(self):
+        for duration, bucket in [(0, 0), (.049, 0), (.05, 1), (.249, 1), (.25, 2), (.999, 2), (1, 3), (15, 3)]:
+            _, trace = self.traced(None)
+            trace.begin()
+            self.advance(duration)
+            trace.end('complete')
+            record = trace.record()
+            self.assertEqual(record['snapshot_buckets'], [int(i == bucket) for i in range(4)])
+            line = 'GSA_CONFIRM_TRACE=' + json.dumps(record, sort_keys=True)
+            self.assertEqual(driver.safe_confirmation_diagnostics(line), [line])
+            for field, bad in [('ready', SECRET), ('predicates', -1), ('extra', SECRET),
+                               ('complete_flags', {'assessment_heading': True})]:
+                self.assertEqual(driver.safe_confirmation_diagnostics('GSA_CONFIRM_TRACE=' + json.dumps(dict(record, **{field: bad}))), [])
+            self.assertEqual(driver.safe_confirmation_diagnostics(line + SECRET), [])
+
+    def test_action_errors_and_bounds_remain_fatal_never_invoke_action(self):
+        observer, trace = self.traced(None)
+        for count in (-1, 33):
+            button = Mock()
+            button.get_action_iface.return_value.get_n_actions.return_value = count
+            trace.begin()
+            with self.assertRaises(AssertionError):
+                trace.node(observer.api, button, 'Quit application', 'button')
+            button.get_action_iface.return_value.do_action.assert_not_called()
+        error = RuntimeError(SECRET)
+        button.get_action_iface.side_effect = error
+        with self.assertRaises(RuntimeError) as raised:
+            trace.node(observer.api, button, 'Quit application', 'button')
+        self.assertIs(raised.exception, error)
+
+    def test_action_absence_unknown_names_and_inactive_frames_are_only_flags(self):
+        observer, trace = self.traced(None)
+        node = Mock()
+        node.get_state_set.return_value.contains.return_value = False
+        for count in (0, 1, 32):
+            trace.begin()
+            node.get_action_iface.return_value.get_n_actions.return_value = count
+            node.get_action_iface.return_value.get_action_name.return_value = SECRET
+            trace.node(observer.api, node, 'Keep assessing', 'button')
+            trace.node(observer.api, node, 'GameSetupAdvisor', 'frame')
+            trace.end('complete')
+            flags = trace.record()['complete_flags']
+            self.assertTrue(flags['assessment_keep_button'])
+            self.assertFalse(flags['assessment_keep_click'])
+            self.assertFalse(flags['assessment_keep_sensitive'])
+            self.assertFalse(flags['frame_active'])
+            self.assertNotIn(SECRET, json.dumps(trace.record()))
+            node.get_action_iface.return_value.do_action.assert_not_called()
+        node.get_action_iface.return_value = None
+        trace.begin()
+        trace.node(observer.api, node, 'Keep assessing', 'button')
+        self.assertFalse(trace.flags['assessment_keep_click'])
+
+    def test_snapshot_deadline_is_failed_partial_not_complete_or_predicate_success(self):
+        heading = Accessible(name='Quit during assessment?', children=[Accessible()])
+        heading.get_name = lambda: (self.advance(driver.STATE_SECONDS), heading.name)[1]
+        observer, trace = self.traced(Accessible(children=[heading]))
+        predicate = Mock(return_value=True)
+        with self.assertRaisesRegex(AssertionError, 'Accessibility observation deadline exceeded'):
+            observer.wait(predicate, SECRET)
+        predicate.assert_not_called()
+        record = trace.record()
+        self.assertEqual(record['snapshots'], dict(complete=0, incomplete=0, failed=1))
+        self.assertEqual(record['snapshot_buckets'], [0, 0, 0, 1])
+        self.assertTrue(record['partial_flags']['assessment_heading'])
+        self.assertFalse(record['complete_flags']['assessment_heading'])
+        self.assertEqual(self.now, driver.STATE_SECONDS)
+
+    def test_observed_missing_response_sequence_is_fatal_not_focus_or_role_fallback(self):
+        parent, dialog = Accessible(), Accessible()
+        dialog.get_parent = Mock(return_value=parent)
+        heading = [(dialog, 'Quit during assessment?', '', 'alert')]
+        responses = [(Accessible(), 'Keep assessing', '', 'button'),
+                     (Accessible(), 'Quit application', '', 'button')]
+        for rows, passes in [(heading, False), (heading + responses, True),
+                             (heading + [(n, name, text, 'label') for n, name, text, _ in responses], False)]:
+            self.now = 0.0
+            observer = observer_for(None)
+            observer.api.Role.PUSH_BUTTON = 'button'
+            observer.api.Role.ALERT = 'alert'
+            observer.activate = Mock()
+            observer.snapshot = Mock(return_value=rows)
+            output = io.StringIO()
+            with patch.object(driver, 'button_rows', return_value=[(parent, '', '', '')]), \
+                    patch.object(driver, 'STATE_SECONDS', .1), redirect_stdout(output):
+                if passes:
+                    self.assertEqual(driver.confirm(observer), ('Keep assessing', parent, dialog))
+                else:
+                    with self.assertRaisesRegex(AssertionError, 'Required native state absent'):
+                        driver.confirm(observer)
+                    self.assertAlmostEqual(self.now, .1)
+            observer.activate.assert_called_once()  # original Close only; no focus/action retry
+            record = json.loads(driver.safe_confirmation_diagnostics(output.getvalue())[0].split('=', 1)[1])
+            self.assertEqual(record['ready'], passes)
+            self.assertIsNone(observer.confirmation_trace)
+
+
 class DismissalContracts(unittest.TestCase):
     setUp = SnapshotContracts.setUp
     advance = SnapshotContracts.advance

@@ -311,6 +311,8 @@ def launch_case(binary, backend, case, endpoint, suite='tracer'):
             env['PATH'] = '/usr/bin:/bin'
             args = [tool('xvfb-run'), '-a', '-s', '-screen 0 1280x900x24 -nolisten tcp', *args]
         code, output = bounded_run(args, env=env, cwd=sandbox)
+        for diagnostic in safe_confirmation_diagnostics(output):
+            print(diagnostic, flush=True)
         if code == 2 and any(line.startswith('GSA_TEST_FAILURE=RequiredUnavailable;')
                              for line in safe_diagnostics(output).split('; ')):
             raise RequiredUnavailable(f'{case}: required native evidence unavailable')
@@ -395,6 +397,91 @@ def session(args):
     return code
 
 
+class ConfirmationTrace:
+    """Test-driver diagnostics only; never retain labels, nodes or error payloads."""
+    FLAGS = ('assessment_heading', 'discovery_heading', 'cancel', 'failed_heading', 'frame_active',
+             *(prefix + '_' + flag for prefix in ('assessment_keep', 'discovery_keep', 'quit')
+               for flag in ('present', 'button', 'click', 'sensitive')))
+
+    def __init__(self):
+        self.snapshots = dict(complete=0, incomplete=0, failed=0)
+        self.snapshot_buckets = [0] * 4
+        self.complete_flags = dict.fromkeys(self.FLAGS, False)
+        self.partial_flags = dict(self.complete_flags)
+        self.seen_flags = dict(self.complete_flags)
+        self.predicates, self.ready, self.wait_bucket = 0, False, 0
+
+    @staticmethod
+    def bucket(seconds):
+        return sum(seconds >= bound for bound in (.05, .25, 1))
+
+    def begin(self):
+        self.started = time.monotonic()
+        self.flags = dict.fromkeys(self.FLAGS, False)
+
+    def node(self, api, node, name, role):
+        flag = {'Quit during assessment?': 'assessment_heading',
+                'Quit during discovery?': 'discovery_heading', 'Cancel': 'cancel',
+                'Assessment failed': 'failed_heading'}.get(name)
+        if flag:
+            self.flags[flag] = True
+        if role == api.Role.FRAME:
+            self.flags['frame_active'] |= bool(node.get_state_set().contains(api.StateType.ACTIVE))
+        prefix = {'Keep assessing': 'assessment_keep', 'Keep discovering': 'discovery_keep',
+                  'Quit application': 'quit'}.get(name)
+        if prefix is None:
+            return
+        self.flags[prefix + '_present'] = True
+        if role != api.Role.PUSH_BUTTON:
+            return
+        self.flags[prefix + '_button'] = True
+        self.flags[prefix + '_sensitive'] |= bool(node.get_state_set().contains(api.StateType.SENSITIVE))
+        action = node.get_action_iface()
+        if action is not None:
+            count = action.get_n_actions()
+            require(0 <= count <= 32, 'Native action count bound exceeded')
+            self.flags[prefix + '_click'] |= any(action.get_action_name(i) == 'click' for i in range(count))
+
+    def end(self, outcome):
+        self.snapshots[outcome] += 1
+        self.snapshot_buckets[self.bucket(time.monotonic() - self.started)] += 1
+        for flag, value in self.flags.items():
+            self.seen_flags[flag] |= value
+        if outcome == 'complete':
+            self.complete_flags = dict(self.flags)
+        else:
+            self.partial_flags = dict(self.flags)
+
+    def record(self):
+        return {key: getattr(self, key) for key in (
+            'snapshots', 'snapshot_buckets', 'complete_flags', 'partial_flags', 'seen_flags',
+            'predicates', 'ready', 'wait_bucket')}
+
+
+def safe_confirmation_diagnostics(output):
+    """Strict transport schema: a forged prefix cannot carry arbitrary payloads."""
+    accepted = []
+    template = ConfirmationTrace().record()
+    def valid(value, expected):
+        if type(value) is not type(expected):
+            return False
+        if isinstance(expected, dict):
+            return value.keys() == expected.keys() and all(valid(value[k], v) for k, v in expected.items())
+        if isinstance(expected, list):
+            return len(value) == len(expected) and all(valid(v, e) for v, e in zip(value, expected))
+        return isinstance(value, bool) or 0 <= value <= 1_000_000
+    for line in output.splitlines():
+        if not line.startswith('GSA_CONFIRM_TRACE=') or len(line) > 4096:
+            continue
+        try:
+            record = json.loads(line.removeprefix('GSA_CONFIRM_TRACE='))
+        except ValueError:
+            continue
+        if valid(record, template) and record['wait_bucket'] <= 3:
+            accepted.append('GSA_CONFIRM_TRACE=' + json.dumps(record, sort_keys=True))
+    return accepted[-2:]
+
+
 class Observer:
     def __init__(self, pid):
         import gi
@@ -403,6 +490,7 @@ class Observer:
         self.api = Atspi
         Atspi.set_timeout(800, 15000)
         self.pid = pid
+        self.confirmation_trace = None
         self.counts = dict(nodes=0, names=0, descriptions=0, nonempty_names=0, nonempty_descriptions=0)
 
     def snapshot(self, deadline):
@@ -411,7 +499,16 @@ class Observer:
         # sample, never satisfy a predicate with partial rows or retry an action.
         # Keep the caller's deadline; genuine API exceptions still propagate.
         while time.monotonic() < deadline:
-            rows = self._snapshot(deadline)
+            trace = getattr(self, 'confirmation_trace', None)
+            if trace is not None:
+                trace.begin()
+            outcome = 'failed'
+            try:
+                rows = self._snapshot(deadline)
+                outcome = 'incomplete' if rows is None else 'complete'
+            finally:
+                if trace is not None:
+                    trace.end(outcome)
             if rows is not None:
                 return rows
             time.sleep(0.05)
@@ -454,18 +551,31 @@ class Observer:
             self.counts['nonempty_names'] += bool(name)
             self.counts['nonempty_descriptions'] += bool(description)
             result.append((node, name, description, node.get_role()))
+            trace = getattr(self, 'confirmation_trace', None)
+            if trace is not None:
+                trace.node(self.api, node, name, result[-1][3])
             children = node.get_child_count()
             require(0 <= children <= MAX_NODES - len(seen), 'Accessibility child bound exceeded')
             roots.extend(node.get_child_at_index(i) for i in range(children))
         return result
 
     def wait(self, predicate, label, *, required_positive=False):
-        deadline = time.monotonic() + STATE_SECONDS
-        while time.monotonic() < deadline:
-            rows = self.snapshot(deadline)
-            if predicate(rows):
-                return rows
-            time.sleep(0.05)
+        started = time.monotonic()
+        deadline = started + STATE_SECONDS
+        trace = getattr(self, 'confirmation_trace', None)
+        try:
+            while time.monotonic() < deadline:
+                rows = self.snapshot(deadline)
+                ready = predicate(rows)
+                if trace is not None:
+                    trace.predicates += 1
+                    trace.ready = bool(ready)
+                if ready:
+                    return rows
+                time.sleep(0.05)
+        finally:
+            if trace is not None:
+                trace.wait_bucket = trace.bucket(time.monotonic() - started)
         error = RequiredUnavailable if required_positive else AssertionError
         raise error('Required native state absent: ' + label)
 
@@ -708,7 +818,13 @@ def confirm(observer, discovery=False):
                 and bool(buttons & {'Keep discovering', 'Keep assessing'}))
     # A heading can be exported before its actions during native presentation.
     # Wait for both controls, then still assert the exact operation and no Cancel.
-    rows = observer.wait(ready, 'quit confirmation and responses')
+    trace = ConfirmationTrace()
+    observer.confirmation_trace = trace
+    try:
+        rows = observer.wait(ready, 'quit confirmation and responses')
+    finally:
+        observer.confirmation_trace = None
+        print('GSA_CONFIRM_TRACE=' + json.dumps(trace.record(), sort_keys=True), flush=True)
     names = [name for _, name, _, _ in rows]
     require(heading in names, 'Close confirmation must describe the actual active operation')
     require(keep in names and 'Quit application' in names and 'Cancel' not in names,
