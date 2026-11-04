@@ -3,13 +3,15 @@
 Run: python3 -B -m unittest discover -s tests -p test_desktop_driver.py -v
 No GI initialization or native application launch is performed here.
 """
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, redirect_stdout, redirect_stderr
 import importlib.util
 import io
+import json
 import os
 import signal
 import struct
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -137,6 +139,16 @@ class SnapshotContracts(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'Required native state absent: synthetic state'):
                 observer.wait(lambda rows: any(name == 'Required state' for _, name, _, _ in rows),
                               'synthetic state')
+
+    def test_required_positive_timeout_is_unavailable_but_api_errors_still_fail(self):
+        observer = observer_for(Accessible(children=[Accessible(name='Wrong state')]))
+        with patch.object(driver, 'STATE_SECONDS', 0.1), self.assertRaises(driver.RequiredUnavailable):
+            observer.wait(lambda rows: False, 'active discovery', required_positive=True)
+        error = RuntimeError(SECRET)
+        observer = observer_for(Accessible(children=[Accessible(children=[error])]))
+        with self.assertRaises(RuntimeError) as raised:
+            observer.wait(lambda rows: False, 'active discovery', required_positive=True)
+        self.assertIs(raised.exception, error)
 
     def test_missing_desktop_fails_closed_without_resampling(self):
         observer = observer_for(None)
@@ -266,8 +278,239 @@ class DiagnosticContracts(unittest.TestCase):
                 self.assertEqual(driver.safe_diagnostics(bad), 'no accepted evidence')
         self.assertEqual(driver.safe_diagnostics('\n'.join([good] * 100)), '; '.join([good] * 4))
 
+    def test_typed_glib_details_export_only_allowlisted_domain_and_bounded_code(self):
+        class Error(Exception):
+            def __init__(self, domain, code):
+                super().__init__(SECRET)
+                self.domain, self.code = domain, code
+        with patch.dict(driver.sys.modules, {'gi.repository.GLib': SimpleNamespace(Error=Error)}):
+            for domain, code, expected in [('atspi_error', 1, 'atspi_error;code=1'),
+                                            (SECRET, 70000, 'other;code=65535')]:
+                message = self.internal_failure(Error(domain, code))
+                self.assertIn(';domain=' + expected, message)
+                self.assertNotIn(SECRET, message)
+                self.assertEqual(driver.safe_diagnostics(message), message)
+        self.assertEqual(driver.safe_diagnostics(
+            'GSA_TEST_FAILURE=GLibError;driver_lines=1;domain=' + SECRET + ';code=1'),
+            'no accepted evidence')
+
+
+class DismissalContracts(unittest.TestCase):
+    setUp = SnapshotContracts.setUp
+    advance = SnapshotContracts.advance
+
+    def test_dismissal_observes_positive_removal_without_traversing_transient_or_sibling(self):
+        branch, sibling = Accessible(), Accessible()
+        parent = Accessible(children=[branch])
+        observer = observer_for(None)
+        for node in (branch, sibling):
+            node.get_child_count = Mock(side_effect=RuntimeError(SECRET))
+        parent.get_child_at_index = Mock(side_effect=[branch, sibling])
+        observer.wait_removed(parent, branch)
+        self.assertEqual(self.sleeps, [0.05])
+        observer.api.get_desktop.assert_not_called()
+        for node in (branch, sibling):
+            node.get_child_count.assert_not_called()
+            self.assertEqual(node.value_reads, 0)
+
+    def test_dismissal_holes_never_prove_absence_and_persistent_branch_fails(self):
+        branch = Accessible()
+        for child in (None, branch):
+            parent = Accessible(children=[child])
+            observer = observer_for(None)
+            self.now = 0.0
+            with patch.object(driver, 'STATE_SECONDS', 0.1), self.assertRaises(AssertionError):
+                observer.wait_removed(parent, branch)
+            self.assertAlmostEqual(self.now, 0.1)
+        parent.get_child_at_index = Mock(side_effect=[None, Accessible()])
+        observer.wait_removed(parent, branch)
+        self.assertEqual(parent.get_child_at_index.call_count, 2)
+
+    def test_dismissal_bounds_ownership_and_api_errors_are_not_unavailability(self):
+        observer = observer_for(None)
+        branch = Accessible()
+        for parent in (Accessible(pid=PID + 1), Accessible(children=[Accessible(pid=PID + 1)]),
+                       Accessible(count=-1), Accessible(count=driver.MAX_NODES + 1)):
+            with self.subTest(parent=parent), self.assertRaises(AssertionError):
+                observer.wait_removed(parent, branch)
+        for error in (RuntimeError(SECRET), AttributeError(SECRET)):
+            parent = Accessible()
+            parent.get_child_count = Mock(side_effect=error)
+            with self.assertRaises(type(error)) as raised:
+                observer.wait_removed(parent, branch)
+            self.assertIs(raised.exception, error)
+            parent.get_child_count.assert_called_once()
+        observer.wait_removed(Accessible(), branch)  # complete empty parent is removal
+
+    def test_keep_uses_one_native_action_then_the_confirmed_parent_branch(self):
+        observer = Mock()
+        parent, branch = Accessible(), Accessible()
+        with patch.object(driver, 'click') as click:
+            driver.keep_working(observer, ('Keep discovering', parent, branch))
+        click.assert_called_once_with(observer, 'Keep discovering')
+        observer.wait_removed.assert_called_once_with(parent, branch)
+        observer.wait.assert_not_called()  # no recursive scan of the dying dialog
+
+    def test_confirmation_waits_for_native_responses_not_just_the_heading(self):
+        observer = Mock(pid=PID)
+        observer.api.Role.PUSH_BUTTON = 'button'
+        observer.api.Role.ALERT = 'alert'
+        parent, dialog = Accessible(), Accessible()
+        dialog.get_parent = Mock(return_value=parent)
+        heading = [(dialog, 'Quit during discovery?', '', 'alert')]
+        keep = [(Accessible(), 'Keep discovering', '', 'button')]
+        quit_ = [(Accessible(), 'Quit application', '', 'button')]
+        complete = heading + keep + quit_
+        def wait(predicate, label):
+            self.assertFalse(predicate(heading))
+            self.assertFalse(predicate(heading + keep))
+            self.assertFalse(predicate(heading + quit_))
+            self.assertFalse(predicate(heading + [(Accessible(), 'Keep discovering', '', 'label')] + quit_))
+            self.assertTrue(predicate(complete))
+            return complete
+        observer.wait.side_effect = wait
+        with patch.object(driver, 'button_rows', return_value=[(parent, '', '', '')]):
+            self.assertEqual(driver.confirm(observer, discovery=True), ('Keep discovering', parent, dialog))
+            with self.assertRaisesRegex(AssertionError, 'actual active operation'):
+                driver.confirm(observer, discovery=False)
+
+
+class AccountingContracts(unittest.TestCase):
+    def run_main(self, *, suite='lifecycle', case=None, preflight=None, outcomes=None, empty=False):
+        output, errors = io.StringIO(), io.StringIO()
+        argv = ['check_desktop.py', '--suite', suite, '--backend', 'x11']
+        if case:
+            argv += ['--case', case]
+        with ExitStack() as stack:
+            stack.enter_context(redirect_stdout(output))
+            stack.enter_context(redirect_stderr(errors))
+            stack.enter_context(patch.object(driver.sys, 'argv', argv))
+            stack.enter_context(patch.object(driver, 'preflight', side_effect=preflight))
+            binary = stack.enter_context(patch.object(driver, 'resolve_binary', return_value=SOURCE))
+            launched = stack.enter_context(patch.object(driver, 'launch_case', side_effect=outcomes))
+            if empty:
+                stack.enter_context(patch.object(driver.unittest.defaultTestLoader,
+                                                'loadTestsFromTestCase', return_value=unittest.TestSuite()))
+            code = driver.main()
+        summary = json.loads(output.getvalue().splitlines()[-1])
+        return code, {key: summary[key] for key in ('exercised', 'failed', 'unavailable')}, binary, launched, errors.getvalue()
+
+    def test_preflight_missing_infrastructure_summarizes_all_required_unavailable(self):
+        for error in (driver.RequiredUnavailable(SECRET), FileNotFoundError(SECRET), PermissionError(SECRET)):
+            code, counts, binary, launch, _ = self.run_main(preflight=error)
+            self.assertEqual(code, 1)
+            self.assertEqual(counts, dict(exercised=0, failed=0, unavailable=6))
+            binary.assert_not_called()
+            launch.assert_not_called()
+
+    def test_unexpected_preflight_errors_are_visible_failures_not_only_unavailable(self):
+        code, counts, _, launch, _ = self.run_main(preflight=AssertionError(SECRET))
+        self.assertEqual(code, 1)
+        self.assertEqual(counts, dict(exercised=0, failed=1, unavailable=6))
+        launch.assert_not_called()
+
+    def test_case_unavailable_failure_success_and_skip_have_distinct_fail_closed_counts(self):
+        outcomes = [None, driver.RequiredUnavailable(SECRET), AssertionError('assertion'),
+                    RuntimeError('API error'), None, unittest.SkipTest('cannot skip mandatory positive')]
+        code, counts, binary, launch, text = self.run_main(outcomes=outcomes)
+        self.assertEqual(code, 1)
+        self.assertEqual(counts, dict(exercised=4, failed=2, unavailable=2))
+        self.assertEqual(launch.call_count, 6)
+        binary.assert_called_once()
+        self.assertNotIn('OK (skipped', text)
+
+    def test_zero_cases_cannot_pass_and_required_positive_absence_is_not_exercised(self):
+        code, counts, _, _, _ = self.run_main(empty=True)
+        self.assertEqual((code, counts), (1, dict(exercised=0, failed=0, unavailable=6)))
+        code, counts, _, _, _ = self.run_main(suite='guard', case='positive',
+                                             outcomes=driver.RequiredUnavailable('positive absent'))
+        self.assertEqual((code, counts), (1, dict(exercised=0, failed=0, unavailable=1)))
+
+    def test_missing_active_worker_flows_to_unavailable_count_and_nonzero_exit(self):
+        child = Mock(pid=PID)
+        child.poll.return_value = 0
+        def observe(*args):
+            driver.wait_worker(child, SOURCE)
+        with patch.object(driver, 'process_identity', return_value={'start': 1}):
+            code, counts, _, _, _ = self.run_main(case='assessment-keep', outcomes=observe)
+        self.assertEqual((code, counts), (1, dict(exercised=0, failed=0, unavailable=1)))
+
+    def test_negative_guard_and_backend_rejection_cases_are_exercised_not_unavailable(self):
+        for suite, count in [('guard', 7), ('tracer', 3), ('lifecycle', 6)]:
+            code, counts, _, launch, _ = self.run_main(suite=suite)
+            self.assertEqual((code, counts), (0, dict(exercised=count, failed=0, unavailable=0)))
+            self.assertEqual(launch.call_count, count)
+
+    def test_unavailable_transport_requires_typed_marker_and_never_hides_failures(self):
+        marker = 'GSA_TEST_FAILURE=RequiredUnavailable;driver_lines=1'
+        good = dict(exercised=1, failed=0, unavailable=0, actual='unavailable')
+        for code, output, error in [(2, marker, driver.RequiredUnavailable),
+                                    (2, marker + SECRET, AssertionError),
+                                    (1, marker, AssertionError),
+                                    (0, 'GSA_TEST_RESULT=' + json.dumps(dict(good, failed=1, unavailable=1)), AssertionError),
+                                    (0, 'GSA_TEST_RESULT=' + json.dumps(dict(good, exercised=0, unavailable=1)), driver.RequiredUnavailable),
+                                    (0, 'GSA_TEST_RESULT=' + json.dumps(dict(good, exercised=0)), AssertionError),
+                                    (0, 'GSA_TEST_RESULT=' + json.dumps(good), None)]:
+            with self.subTest(code=code, output=output), ExitStack() as stack:
+                stack.enter_context(patch.object(driver, 'private_environment', return_value={}))
+                stack.enter_context(patch.object(driver, 'private_bus_config', return_value=SOURCE))
+                stack.enter_context(patch.object(driver, 'tool', return_value='/synthetic-tool'))
+                stack.enter_context(patch.object(driver, 'bounded_run', return_value=(code, output)))
+                stack.enter_context(redirect_stdout(io.StringIO()))
+                if error:
+                    with self.assertRaises(error):
+                        driver.launch_case(SOURCE, 'x11', 'strict-wayland-unavailable', None)
+                else:
+                    driver.launch_case(SOURCE, 'x11', 'strict-wayland-unavailable', None)
+
+    def test_internal_required_unavailable_is_nonzero_and_payload_free(self):
+        output = io.StringIO()
+        with patch.object(driver, 'observe', side_effect=driver.RequiredUnavailable(SECRET)), \
+                patch.object(driver.sys, 'argv', ['check_desktop.py', '--suite', 'guard', '--internal', 'observer']), \
+                redirect_stdout(output):
+            self.assertEqual(driver.main(), 2)
+        self.assertNotIn(SECRET, output.getvalue())
+        self.assertIn('GSA_TEST_FAILURE=RequiredUnavailable;', output.getvalue())
+
 
 class LifecycleContracts(unittest.TestCase):
+    def test_worker_observation_waits_through_only_the_known_fork_image(self):
+        binary, pid = '/synthetic-bin', PID + 1
+        worker_argv = b'/synthetic-bin\0--__inspection-worker-v1\0' + str(PID).encode() + b'\0' + b'10\0'
+        for first, parent_pid, group, same_exe, valid in [
+            (b'/synthetic-bin\0', PID, 100, True, True),
+            (b'/synthetic-bin\0', PID, pid, True, True),
+            (b'/synthetic-bin\0--unexpected\0', PID, pid, True, False),
+            (b'/synthetic-bin\0', PID + 2, pid, True, False),
+            (b'/synthetic-bin\0', PID, 999, True, False),
+            (b'/synthetic-bin\0', PID, pid, False, False),
+        ]:
+            with self.subTest(first=first, parent=parent_pid, group=group, exe=same_exe):
+                child = Mock(pid=PID)
+                child.poll.return_value = None
+                tasks, task, children, cmdline, exe, status = [Mock() for _ in range(6)]
+                tasks.iterdir.return_value = [task]
+                task.__truediv__ = Mock(return_value=children)
+                children.read_bytes.return_value = str(pid).encode()
+                cmdline.open.side_effect = [io.BytesIO(first), io.BytesIO(worker_argv)]
+                exe.samefile.return_value = same_exe
+                status.read_bytes.return_value = b'NoNewPrivs:\t1'
+                paths = {f'/proc/{PID}/task': tasks, f'/proc/{pid}/cmdline': cmdline,
+                         f'/proc/{pid}/exe': exe, f'/proc/{pid}/status': status}
+                identities = [dict(start=10, group=100), dict(start=20, state=b'S', parent=parent_pid, group=group),
+                              dict(start=20, state=b'S', parent=PID, group=pid)]
+                with patch.object(driver, 'Path', side_effect=paths.__getitem__), \
+                        patch.object(driver, 'process_identity', side_effect=identities), \
+                        patch.object(driver.time, 'sleep'), patch.object(driver, 'OwnedWorker') as owned:
+                    if valid:
+                        self.assertIs(driver.wait_worker(child, binary), owned.return_value)
+                        owned.assert_called_once_with(pid, identities[-1])
+                        self.assertEqual(cmdline.open.call_count, 2)
+                    else:
+                        with self.assertRaises(AssertionError):
+                            driver.wait_worker(child, binary)
+                        owned.assert_not_called()
+
     def test_all_production_suites_resolve_the_real_binary_not_a_widget_harness(self):
         for suite in ('tracer', 'lifecycle', 'guard'):
             with self.subTest(suite=suite), patch.object(driver, 'cargo_artifact', return_value=SOURCE) as build:

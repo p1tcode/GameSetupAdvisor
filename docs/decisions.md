@@ -636,3 +636,39 @@ and useful-recommendation acceptance claims are no longer current.
   Wayland lifecycle/guard, actual keyboard/default/Escape/focus/overflow usability,
   and the quit-error backstop remain pending. Do not authorize a visible batch
   until the remaining local fixture issue is resolved; X11 cannot replace Wayland.
+
+## 2026-11-04 — Focused lifecycle observer and failure-path repair
+
+- Native accessibility export is not an atomic snapshot of a transition. Wait for
+  the confirmation heading **and both native response controls**; on Keep, observe
+  the confirmed dialog branch leaving its pre-existing owned ancestor instead of
+  recursively reading destroyed descendants. Incomplete child lists never prove
+  dismissal, and unexpected API failures still propagate. Keep discovery must
+  produce later opens of the unchanged synthetic registration inode before the
+  second discovery-specific close; explicit quit must end those opens.
+- The task-child observer can see the exact launched parent image between fork
+  and exec. That known, ownership-checked phase may wait within the existing
+  deadline, but cannot receive worker pidfd handoff or signals. The full worker
+  argv, executable, parent, process group, start identity and hardening checks
+  remain required. Other child images/arguments remain errors.
+- A required missing positive or prerequisite is **unavailable**, never a passing
+  unittest skip. It is excluded from exercised counts and forces nonzero exit.
+  Setup failures emit summaries too; unexpected setup errors remain failures plus
+  unavailable unexecuted cases. Expected guard/backend rejection is exercised
+  negative evidence, not unavailable positive evidence. Typed GLib diagnostics
+  expose only allowlisted domains, bounded numeric codes and trusted locations.
+- The standalone parent-death regression now owns the descendant by validated
+  pidfd before killing its parent. Scoped subreaping plus RAII handles assertion
+  unwinding; EOF lets the immediate helper run its cleanup before handoff. An inert
+  stopped orphan tests the failure branch without disabling production PDEATH.
+  Its independent emergency cleanup runs after the oracle so fail-direction tests
+  cannot leave helpers behind or manufacture a pass.
+- This authorized continuation changes only test/observer ownership, not product
+  startup, guard limits or dispatch. Detailed failed/passing controls are retained
+  in `.planning/debug/lifecycle-discovery-dismissal.md`. It does not close Task 2,
+  establish Wayland acceptance or satisfy native keyboard/focus/backstop checks.
+- Measured continuation outcome: isolated lifecycle passes **6/6**, but the guard
+  suite is **6/7** because its positive tracer raises typed AT-SPI IPC during
+  Library refresh. The shared non-GUI gate and cleanup controls pass. This is a
+  new retained local blocker, not permission to swallow child-count exceptions,
+  rerun until green, or schedule the host batch. Task 2 remains WIP.

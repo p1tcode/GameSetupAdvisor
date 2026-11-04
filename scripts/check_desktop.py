@@ -34,7 +34,9 @@ MAX_NODES = 10_000
 TITLE = 'Synthetic Observatory Ω'
 PRIVATE = ('SYNTHETIC_SECRET_DO_NOT_EXPORT', 'PRIVATE-INSTALL', '76561199999999999')
 FAILURE_KINDS = ('AssertionError', 'AttributeError', 'ImportError', 'OSError',
-                 'RuntimeError', 'TimeoutError', 'TypeError', 'ValueError', 'Exception')
+                 'RuntimeError', 'TimeoutError', 'TypeError', 'ValueError', 'Exception', 'GLibError',
+                 'RequiredUnavailable')
+ERROR_DOMAINS = ('atspi_error', 'g-dbus-error-quark', 'g-io-error-quark', 'other')
 LIFECYCLE_CASES = ('idle-close', 'discovery-keep-quit', 'assessment-keep',
                    'assessment-quit', 'assessment-terminate', 'worker-failure-quit')
 GUARD_CASES = ('positive', 'target-running', 'startup-abort', 'hostile-desktop',
@@ -42,14 +44,23 @@ GUARD_CASES = ('positive', 'target-running', 'startup-abort', 'hostile-desktop',
 WORKER_FLAG = b'--__inspection-worker-v1'
 
 
+class RequiredUnavailable(Exception):
+    """A required prerequisite/positive was not exercised; never a passing skip."""
+
+
 def require(condition, message):
     if not condition:
         raise AssertionError(message)
 
 
+def require_available(condition, message):
+    if not condition:
+        raise RequiredUnavailable(message)
+
+
 def tool(name):
     result = shutil.which(name)
-    require(result, f'Required development tool unavailable: {name}')
+    require_available(result, f'Required development tool unavailable: {name}')
     return str(Path(result).absolute())
 
 
@@ -127,8 +138,11 @@ def cargo_artifact(target, kind='bin'):
 def resolve_binary(supplied, suite):
     if supplied is not None:
         # No metadata/build/substitution on the installed/supplied-binary path.
-        binary = Path(supplied).resolve(strict=True)
-        require(binary.is_file() and os.access(binary, os.X_OK), 'Supplied binary is not executable')
+        try:
+            binary = Path(supplied).resolve(strict=True)
+        except FileNotFoundError:
+            raise RequiredUnavailable('Supplied binary unavailable') from None
+        require_available(binary.is_file() and os.access(binary, os.X_OK), 'Supplied binary is not executable')
         return binary
     production = suite in ('tracer', 'lifecycle', 'guard')
     return cargo_artifact('gsadvisor-desktop' if production else 'desktop_gui',
@@ -139,33 +153,36 @@ def host_wayland_socket():
     endpoint = Path(os.environ.get('WAYLAND_DISPLAY', 'wayland-0'))
     if not endpoint.is_absolute():
         runtime = Path(os.environ.get('XDG_RUNTIME_DIR', ''))
-        require(runtime.is_absolute(), 'Host Wayland needs an absolute original XDG_RUNTIME_DIR')
+        require_available(runtime.is_absolute(), 'Host Wayland needs an absolute original XDG_RUNTIME_DIR')
         endpoint = runtime / endpoint
     try:
         info = endpoint.stat()
-        require(stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid(),
-                'Host Wayland needs a same-user UNIX socket')
+        require_available(stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid(),
+                          'Host Wayland needs a same-user UNIX socket')
         with socket.socket(socket.AF_UNIX) as connection:
             connection.settimeout(2)
             connection.connect(str(endpoint))
     except OSError:
-        raise AssertionError('Host Wayland socket unavailable; supply a reachable pathname, not only an FD') from None
+        raise RequiredUnavailable('Host Wayland socket unavailable; supply a reachable pathname, not only an FD') from None
     return str(endpoint)
 
 
 def preflight(backend, display):
-    require(os.getuid() != 0 and os.geteuid() == os.getuid(), 'Run as an ordinary unprivileged host user')
-    require(display == 'host', 'Headless Wayland is not implemented here; requires the separate CI fixture')
+    require_available(os.getuid() != 0 and os.geteuid() == os.getuid(), 'Run as an ordinary unprivileged host user')
+    require_available(display == 'host', 'Headless Wayland is not implemented here; requires the separate CI fixture')
     for package, floor in [('gtk4', '4.14'), ('libadwaita-1', '1.5')]:
-        subprocess.run([tool('pkg-config'), '--atleast-version=' + floor, package], check=True, timeout=5)
+        result = subprocess.run([tool('pkg-config'), '--atleast-version=' + floor, package], timeout=5)
+        require_available(result.returncode == 0, 'Required native library floor unavailable')
     tool('dbus-run-session')
     for service in ('services/org.a11y.Bus.service',
                     'accessibility-services/org.a11y.atspi.Registry.service'):
-        require((Path('/usr/share/dbus-1') / service).is_file(), 'AT-SPI bus/registry tooling unavailable')
+        require_available((Path('/usr/share/dbus-1') / service).is_file(), 'AT-SPI bus/registry tooling unavailable')
     result = subprocess.run([str(PYTHON), '-I', '-c',
                              'import gi; gi.require_version("Atspi", "2.0"); from gi.repository import Atspi, Gio'],
                             capture_output=True, timeout=5)
-    require(result.returncode == 0, 'Distro Python GI/Atspi unavailable (no objects were enumerated)')
+    require_available(result.returncode == 0, 'Distro Python GI/Atspi unavailable (no objects were enumerated)')
+    require_available(hasattr(os, 'pidfd_open') and hasattr(signal, 'pidfd_send_signal'),
+                      'Owned worker pidfd tooling unavailable')
     if backend == 'x11':
         for name in ('Xvfb', 'xvfb-run', 'xauth'):
             tool(name)
@@ -212,13 +229,13 @@ class ReadWatch:
     def __init__(self, game=None, *, paths=None):
         libc = ctypes.CDLL(None, use_errno=True)
         self.fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
-        require(self.fd >= 0, 'Cannot observe fixture read boundary')
+        require_available(self.fd >= 0, 'Cannot observe fixture read boundary')
         self.watches = {}
         for path in (game.iterdir() if paths is None else paths):
             wd = libc.inotify_add_watch(self.fd, os.fsencode(path), 0x20)
             if wd < 0:
                 self.close()
-                raise AssertionError('Cannot watch synthetic content')
+                raise RequiredUnavailable('Cannot watch synthetic content')
             self.watches[wd] = path
 
     def opened(self):
@@ -285,11 +302,16 @@ def launch_case(binary, backend, case, endpoint, suite='tracer'):
             env['PATH'] = '/usr/bin:/bin'
             args = [tool('xvfb-run'), '-a', '-s', '-screen 0 1280x900x24 -nolisten tcp', *args]
         code, output = bounded_run(args, env=env, cwd=sandbox)
+        if code == 2 and any(line.startswith('GSA_TEST_FAILURE=RequiredUnavailable;')
+                             for line in safe_diagnostics(output).split('; ')):
+            raise RequiredUnavailable(f'{case}: required native evidence unavailable')
         require(code == 0, f'{case} failed: {safe_diagnostics(output)}')
         records = [json.loads(line.removeprefix('GSA_TEST_RESULT=')) for line in output.splitlines()
                    if line.startswith('GSA_TEST_RESULT=')]
         require(len(records) == 1, f'{case}: missing non-vacuous result')
         result = records[0]
+        require(result['failed'] == 0, f'{case}: native assertions failed')
+        require_available(result['unavailable'] == 0, f'{case}: required case unavailable')
         require(result['exercised'] > 0 and result['failed'] == result['unavailable'] == 0,
                 f'{case}: required case did not pass')
         require(result['actual'] == ('unavailable' if case == 'strict-wayland-unavailable' else backend),
@@ -308,13 +330,21 @@ def failure_diagnostic(error):
         if trace.tb_frame.f_code.co_filename == str(SCRIPT):
             lines.append(str(trace.tb_lineno))
         trace = trace.tb_next
-    return f'GSA_TEST_FAILURE={kind};driver_lines={",".join(lines[-6:]) or "none"}'
+    detail = ''
+    glib = sys.modules.get('gi.repository.GLib')
+    if glib is not None and isinstance(error, glib.Error):
+        kind = 'GLibError'
+        domain = error.domain if error.domain in ERROR_DOMAINS else 'other'
+        code = error.code if type(error.code) is int and 0 <= error.code <= 65535 else 65535
+        detail = f';domain={domain};code={code}'
+    return f'GSA_TEST_FAILURE={kind};driver_lines={",".join(lines[-6:]) or "none"}{detail}'
 
 
 def safe_diagnostics(output):
     # Even a prefixed line must not echo GTK errors, paths, buses or payloads.
     pattern = (r'GSA_TEST_FAILURE=(?:' + '|'.join(FAILURE_KINDS)
-               + r');driver_lines=(?:none|[0-9]{1,6}(?:,[0-9]{1,6}){0,5})')
+               + r');driver_lines=(?:none|[0-9]{1,6}(?:,[0-9]{1,6}){0,5})'
+               + r'(?:;domain=(?:' + '|'.join(ERROR_DOMAINS) + r');code=[0-9]{1,5})?')
     records = [line for line in output.splitlines() if re.fullmatch(pattern, line)]
     return '; '.join(records[-4:]) or 'no accepted evidence'
 
@@ -323,13 +353,17 @@ def session(args):
     """Only entered under our new dbus-run-session, before importing Atspi."""
     import gi
     gi.require_version('Gio', '2.0')
-    from gi.repository import Gio
-    require(bool(os.environ.get('DBUS_SESSION_BUS_ADDRESS')), 'Private session bus missing')
-    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-    reply = bus.call_sync('org.a11y.Bus', '/org/a11y/bus', 'org.a11y.Bus', 'GetAddress',
-                          None, None, Gio.DBusCallFlags.NONE, 15000, None)
+    from gi.repository import Gio, GLib
+    require_available(bool(os.environ.get('DBUS_SESSION_BUS_ADDRESS')), 'Private session bus missing')
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        reply = bus.call_sync('org.a11y.Bus', '/org/a11y/bus', 'org.a11y.Bus', 'GetAddress',
+                              None, None, Gio.DBusCallFlags.NONE, 15000, None)
+    except GLib.Error as error:
+        print(failure_diagnostic(error), flush=True)
+        raise RequiredUnavailable('Private accessibility bus unavailable') from None
     address = reply.unpack()[0]
-    require(bool(address), 'Private accessibility bus missing')
+    require_available(bool(address), 'Private accessibility bus missing')
     env = dict(os.environ)
     env.update(PATH='', AT_SPI_BUS_ADDRESS=address, GTK_A11Y='atspi')
     env.pop('GDK_BACKEND', None)
@@ -416,14 +450,41 @@ class Observer:
             roots.extend(node.get_child_at_index(i) for i in range(children))
         return result
 
-    def wait(self, predicate, label):
+    def wait(self, predicate, label, *, required_positive=False):
         deadline = time.monotonic() + STATE_SECONDS
         while time.monotonic() < deadline:
             rows = self.snapshot(deadline)
             if predicate(rows):
                 return rows
             time.sleep(0.05)
-        raise AssertionError('Required native state absent: ' + label)
+        error = RequiredUnavailable if required_positive else AssertionError
+        raise error('Required native state absent: ' + label)
+
+    def wait_removed(self, parent, branch):
+        """Observe a confirmed branch leave its pre-existing, owned parent.
+
+        Do not walk the closing dialog: its descendants may lose their backing
+        widgets between two RPCs. Errors still fail, and holes discard the sample.
+        """
+        deadline = time.monotonic() + STATE_SECONDS
+        while time.monotonic() < deadline:
+            parent.clear_cache()
+            require(parent.get_process_id() == self.pid, 'Unowned dismissal parent')
+            count = parent.get_child_count()
+            require(0 <= count <= MAX_NODES, 'Dismissal child bound exceeded')
+            children = []
+            for index in range(count):
+                require(time.monotonic() < deadline, 'Dismissal observation deadline exceeded')
+                child = parent.get_child_at_index(index)
+                if child is None:
+                    break
+                require(child.get_process_id() == self.pid, 'Unowned dismissal child')
+                children.append(child)
+            else:
+                if branch not in children:
+                    return
+            time.sleep(0.05)
+        raise AssertionError('Confirmed dialog branch did not leave its parent')
 
     def activate(self, rows, name, roles):
         # Labels may share a control's name and even expose unrelated text actions.
@@ -523,11 +584,17 @@ def wait_worker(child, binary):
             try:
                 with Path(f'/proc/{pid}/cmdline').open('rb') as file:
                     argv = file.read(65537).rstrip(b'\0').split(b'\0')
+                require(current['parent'] == child.pid, 'Inspection parent ownership mismatch')
+                require(Path(f'/proc/{pid}/exe').samefile(binary), 'Inspection executable mismatch')
+                if argv == [os.fsencode(binary)]:
+                    # procfs exposes the known fork image before Command execs the
+                    # worker. It is not yet eligible for pidfd handoff or signals.
+                    require(current['group'] in (parent['group'], pid), 'Unexpected fork process group')
+                    continue
                 expected = [WORKER_FLAG, str(child.pid).encode(), str(parent['start']).encode()]
                 require(len(argv) == 4 and argv[1:] == expected, 'Unexpected application child')
-                require(current['parent'] == child.pid and current['group'] == pid,
+                require(current['group'] == pid,
                         'Inspection parent/process-group ownership mismatch')
-                require(Path(f'/proc/{pid}/exe').samefile(binary), 'Inspection executable mismatch')
                 # Wait until real hardening was installed, not merely fork/exec.
                 hardened = b'NoNewPrivs:\t1' in Path(f'/proc/{pid}/status').read_bytes()
                 if hardened:
@@ -535,7 +602,7 @@ def wait_worker(child, binary):
             except (FileNotFoundError, ProcessLookupError):
                 continue
         time.sleep(0.002)
-    raise AssertionError('Required active production worker unavailable')
+    raise RequiredUnavailable('Required active production worker unavailable')
 
 
 def stop_worker(child, binary):
@@ -588,19 +655,46 @@ def slow_discovery_fixture(sandbox):
     first.write_bytes(b' ' * 65534 + b'{}')
     for index in range(4095):
         os.link(first, directory / f'slow{index}.default.json')
+    return first
 
 
 def confirm(observer, discovery=False):
-    click(observer, 'Close')
+    before = button_rows(observer, 'Close')
+    observer.activate(before, 'Close', (observer.api.Role.PUSH_BUTTON,))
     heading = 'Quit during discovery?' if discovery else 'Quit during assessment?'
     keep = 'Keep discovering' if discovery else 'Keep assessing'
-    rows = observer.wait(lambda rows: any(name in ('Quit during discovery?', 'Quit during assessment?')
-                                         for _, name, _, _ in rows), 'quit confirmation')
+    def ready(rows):
+        names = {name for _, name, _, _ in rows}
+        buttons = {name for _, name, _, role in rows if role == observer.api.Role.PUSH_BUTTON}
+        return (bool(names & {'Quit during discovery?', 'Quit during assessment?'})
+                and 'Quit application' in buttons
+                and bool(buttons & {'Keep discovering', 'Keep assessing'}))
+    # A heading can be exported before its actions during native presentation.
+    # Wait for both controls, then still assert the exact operation and no Cancel.
+    rows = observer.wait(ready, 'quit confirmation and responses')
     names = [name for _, name, _, _ in rows]
     require(heading in names, 'Close confirmation must describe the actual active operation')
     require(keep in names and 'Quit application' in names and 'Cancel' not in names,
             'Incorrect close responses')
-    return keep
+    dialogs = [node for node, name, _, role in rows
+               if name == heading and role == observer.api.Role.ALERT]
+    require(len(dialogs) == 1, 'Missing or ambiguous native alert')
+    baseline = {node for node, *_ in before}
+    branch = dialogs[0]
+    for _ in range(32):
+        parent = branch.get_parent()
+        require(parent is not None and parent.get_process_id() == observer.pid,
+                'Dialog has no owned ancestor')
+        if parent in baseline:
+            return keep, parent, branch
+        branch = parent
+    raise AssertionError('Dialog ancestor bound exceeded')
+
+
+def keep_working(observer, confirmation):
+    keep, parent, branch = confirmation
+    click(observer, keep)
+    observer.wait_removed(parent, branch)
 
 
 def application_diagnostics(log, sandbox, backend):
@@ -618,8 +712,8 @@ def observe_boundary(args):
     """Real production process scenarios, never a substitute collector or worker."""
     sandbox = Path.cwd()
     # Adopt only this observer's orphaned descendants so exit cleanup is measurable.
-    require(ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0,
-            'Owned child subreaper unavailable')
+    require_available(ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0,
+                      'Owned child subreaper unavailable')
     game, key, _ = fixture(sandbox)
     case = args.case
     active_worker = case in ('assessment-keep', 'assessment-quit', 'assessment-terminate',
@@ -628,8 +722,7 @@ def observe_boundary(args):
         with (game / 'synthetic.exe').open('ab') as file:
             file.truncate(96 * 1024 * 1024)
         (game / 'libxess.dll').write_bytes((ROOT / 'tests/fixtures/pe/pe64.bin').read_bytes())
-    if case == 'discovery-keep-quit':
-        slow_discovery_fixture(sandbox)
+    registration = slow_discovery_fixture(sandbox) if case == 'discovery-keep-quit' else None
     if case in ('target-running', 'hostile-desktop', 'hostile-worker'):
         basename = {'target-running': 'synthetic-game.exe',
                     'hostile-desktop': 'gsadvisor-desktop',
@@ -641,6 +734,7 @@ def observe_boundary(args):
     before = [fingerprint(path) for path in protected]
     watch = ReadWatch(paths=[game / 'dxvk.conf', game / 'synthetic.exe'])
     later = ReadWatch(paths=[game / 'libxess.dll']) if active_worker else None
+    discovery_reads = ReadWatch(paths=[registration]) if registration is not None else None
     child = worker = helper = None
     observed_worker = worker_failed = kept = 0
     with tempfile.TemporaryFile() as log:
@@ -651,7 +745,7 @@ def observe_boundary(args):
             identity = f'{TITLE} · Steam · Native · {key}'
             if case == 'discovery-keep-quit':
                 observer.wait(lambda rs: any(name == 'Discovering games…' for _, name, _, _ in rs),
-                              'active production discovery')
+                              'active production discovery', required_positive=True)
             else:
                 button_rows(observer, identity)
             require(not watch.opened(), 'Discovery opened game content')
@@ -659,15 +753,22 @@ def observe_boundary(args):
                 click(observer, 'Close')
                 require(child.wait(timeout=5) == 0, 'Idle close failed')
             elif case == 'discovery-keep-quit':
-                keep = confirm(observer, discovery=True)
-                click(observer, keep)
-                observer.wait(lambda rs: not any(name == 'Quit during discovery?' for _, name, _, _ in rs),
-                              'discovery confirmation dismissed')
+                confirmation = confirm(observer, discovery=True)
+                keep_working(observer, confirmation)
                 require(child.poll() is None, 'Keep discovering ended the application')
+                # All synthetic registrations share this inode. Drain pre-dismissal
+                # events, then demand a later real open before confirming quit.
+                discovery_reads.opened()
+                deadline = time.monotonic() + STATE_SECONDS
+                while not discovery_reads.opened():
+                    require(time.monotonic() < deadline, 'Discovery did not continue after Keep')
+                    time.sleep(0.002)
                 kept = 1
                 confirm(observer, discovery=True)
                 click(observer, 'Quit application')
                 require(child.wait(timeout=5) == 0, 'Discovery quit did not exit')
+                discovery_reads.opened()
+                no_later_opens(discovery_reads)
                 no_later_opens(watch)
             else:
                 click(observer, identity)
@@ -695,10 +796,7 @@ def observe_boundary(args):
                     require(watch.opened(), 'Worker observed without admitted content read')
                     require(not later.opened(), 'Later selection already opened before boundary')
                 if case == 'assessment-keep':
-                    keep = confirm(observer)
-                    click(observer, keep)
-                    observer.wait(lambda rs: not any(name == 'Quit during assessment?'
-                                                    for _, name, _, _ in rs), 'safe dismissal')
+                    keep_working(observer, confirm(observer))
                     require(child.poll() is None and worker.live(), 'Keep detached or ended active work')
                     worker.send(signal.SIGCONT)
                     observer.wait(lambda rs: any(name == 'Partial result' for _, name, _, _ in rs),
@@ -781,6 +879,8 @@ def observe_boundary(args):
             watch.close()
             if later is not None:
                 later.close()
+            if discovery_reads is not None:
+                discovery_reads.close()
             require([fingerprint(path) for path in protected] == before,
                     'Protected fixture bytes/mode/time/tree changed')
     print('GSA_TEST_RESULT=' + json.dumps(dict(case=case, requested=args.backend, actual=args.backend,
@@ -853,7 +953,7 @@ def observe(args):
                 rows = observer.wait(lambda rs: any(name in ('Partial result', 'Assessment blocked', 'Assessment failed',
                                                             'Assessment aborted') for _, name, _, _ in rs), 'terminal report')
                 names = [name for _, name, _, _ in rows]
-                require('Partial result' in names, 'Positive guarded assessment unavailable (blocked/aborted/failed)')
+                require_available('Partial result' in names, 'Positive guarded assessment unavailable (blocked/aborted/failed)')
                 require('Guard: Monitoring completed' in names, 'Independent completed guard status absent')
                 require('Some evidence or assessment coverage is unavailable. Review the gaps in each setup area.' in names,
                         'Exact Partial recovery/limits copy absent')
@@ -941,6 +1041,29 @@ def observe(args):
     return 0
 
 
+class NativeResult(unittest.TextTestResult):
+    """Unavailable is unsuccessful, but distinct from an exercised failure."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.unavailable = []
+
+    def addError(self, test, err):
+        if isinstance(err[1], RequiredUnavailable):
+            self.unavailable.append(test)
+        super().addError(test, err)
+
+    def addSkip(self, test, reason):
+        # A consumer cannot turn mandatory coverage into a successful unittest skip.
+        error = RequiredUnavailable('Mandatory native case was skipped')
+        self.addError(test, (type(error), error, None))
+
+
+def suite_summary(args, exercised, failed, unavailable):
+    print(json.dumps(dict(suite=args.suite, requested=args.backend,
+                         scope='host-wayland' if args.backend == 'wayland' else 'xvfb-x11',
+                         exercised=exercised, failed=failed, unavailable=unavailable)), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--suite', choices=('tracer', 'widgets', 'lifecycle', 'guard'), required=True)
@@ -953,20 +1076,12 @@ def main():
     if args.internal:
         try:
             return session(args) if args.internal == 'session' else observe(args)
+        except RequiredUnavailable as error:
+            print(failure_diagnostic(error), flush=True)
+            return 2
         except Exception as error:
             print(failure_diagnostic(error), flush=True)
             return 1
-    require(args.backend != 'x11' or args.wayland_display == 'host', 'X11 does not accept a Wayland display mode')
-    endpoint = preflight(args.backend, args.wayland_display)
-    binary = None
-
-    class NativeTracer(unittest.TestCase):
-        def run_case(self, case):
-            nonlocal binary
-            if binary is None:
-                binary = resolve_binary(args.binary, args.suite)
-            launch_case(binary, args.backend, case, endpoint, args.suite)
-
     cases = (['default-wayland', 'strict-wayland'] if args.backend == 'wayland'
              else ['explicit-x11', 'default-x11-fallback', 'strict-wayland-unavailable'])
     if args.suite == 'widgets':
@@ -975,17 +1090,36 @@ def main():
         cases = list(LIFECYCLE_CASES)
     elif args.suite == 'guard':
         cases = list(GUARD_CASES)
-    if args.case:
-        require(args.case in cases, 'Case does not belong to the requested suite')
-        cases = [args.case]
+    try:
+        if args.case:
+            require(args.case in cases, 'Case does not belong to the requested suite')
+            cases = [args.case]
+        require(args.backend != 'x11' or args.wayland_display == 'host', 'X11 does not accept a Wayland display mode')
+        endpoint = preflight(args.backend, args.wayland_display)
+        binary = resolve_binary(args.binary, args.suite)
+    except (RequiredUnavailable, FileNotFoundError, PermissionError) as error:
+        print(failure_diagnostic(error), flush=True)
+        suite_summary(args, 0, 0, len(cases))
+        return 1
+    except Exception as error:
+        # Unexpected setup/build/API errors remain visible failures; no case ran.
+        print(failure_diagnostic(error), flush=True)
+        suite_summary(args, 0, 1, len(cases))
+        return 1
+
+    class NativeTracer(unittest.TestCase):
+        def run_case(self, case):
+            launch_case(binary, args.backend, case, endpoint, args.suite)
+
     for case in cases:
         setattr(NativeTracer, 'test_' + case.replace('-', '_'), lambda self, name=case: self.run_case(name))
-    result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(NativeTracer))
-    print(json.dumps(dict(suite=args.suite, requested=args.backend,
-                         scope='host-wayland' if args.backend == 'wayland' else 'xvfb-x11',
-                         exercised=result.testsRun, failed=len(result.failures) + len(result.errors),
-                         unavailable=len(result.skipped))), flush=True)
-    return 0 if result.testsRun == len(cases) and result.wasSuccessful() and not result.skipped else 1
+    result = unittest.TextTestRunner(verbosity=2, resultclass=NativeResult).run(
+        unittest.defaultTestLoader.loadTestsFromTestCase(NativeTracer))
+    unavailable = len(result.unavailable)
+    suite_summary(args, result.testsRun - unavailable,
+                  len(result.failures) + len(result.errors) - unavailable,
+                  unavailable + max(0, len(cases) - result.testsRun))
+    return 0 if result.testsRun == len(cases) and result.wasSuccessful() and not unavailable else 1
 
 
 if __name__ == '__main__':
