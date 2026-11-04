@@ -3,18 +3,18 @@ gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Desktop Assessment Workspace
 current_plan: 5
-status: paused
-stopped_at: User-requested pause after debug auto-resume 1/3; Task 2 WIP with worker-argv and visibility-recovery failures
-last_updated: "2026-11-04T19:30:35.644Z"
+status: executing
+stopped_at: Resumed bounded debug continuation 2/3 for worker argv and visibility-recovery checks; current away window authorizes native testing after local gates
+last_updated: "2026-11-04T20:36:47.633Z"
 last_activity: 2026-11-04
-state_head: a6fb83e76d456ff0d0602d005aaf7b53d5501f87
+state_head: 71c241f5d76fafe8561189da2be6550f151c1892
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 10
   completed_plans: 4
   percent: 0
-last_activity_desc: Explicit pause; refresh repair committed, final X11 lifecycle 6/1/0 and guard 7/1/0 remain rejected; 1/2 tasks, phase remains 4/10
+last_activity_desc: Resumed debug continuation 2/3; worker-argv and visibility checks remain unresolved; current away window permits native testing after local acceptance
 ---
 
 # Project State
@@ -33,14 +33,14 @@ Total Phases: 5
 Plan: 5 of 10
 Current Plan: 5
 Total Plans in Phase: 10
-Status: Paused by explicit user request; local debug guardrail rejected, no development authorized during pause
+Status: executing
 Last activity: 2026-11-04
 
 Progress: [░░░░░░░░░░] 0% (0/5 phases complete). Phase 01 plans: 4/10 complete.
 
 This is a new GSD cycle over existing software. Historical source phases 0–4 are not pending roadmap phases. 01-01 through 01-04 remain complete, including 01-04's accepted observer/driver repairs and authorized final Wayland pass. Their complete summaries and resolved debug archives retain exact prior evidence; that launch authorization is consumed.
 
-01-05 remains unfinished with **1/2 tasks complete**. Task 1's actual authorized host-Wayland default/strict tracer passed 2/2; documentary GREEN transition 27419ec associates implementation 9720ae6 with that evidence, preserving RED/history. Task 2 RED a164bd1 and implementation WIP fd2b648 remain WIP. Focused repairs ffc2346 (owned cleanup), 453a380 (lifecycle/unavailable coordination), 3bbeb8a (checkpoint), 785a099 (refresh observation), and a6fb83e (new rejection checkpoint) are preserved. **Latest actual pair on one explicit normal-build SHA ebabec90bcf0311efc1b576fe7b16ca992ec755c9ea30ee16fb1578b929f4c96:** lifecycle **6 exercised / 1 failed / 0 unavailable**, 40.499s (assessment-quit worker argv); guard **7 / 1 / 0**, 37.402s (visibility-recovery text). Repaired guard-positive passes. No later or untested rebuild. Current46 driver contracts and23 mutation controls pass; prior136-library+49-integration shared gate and7 worker contracts are preserved historical evidence, not rerun in this Python-only continuation. Earlier lifecycle6/0/0 and guard7/1/0 used b7a05d96 and must not be merged into current acceptance. Technical authority is `.planning/debug/lifecycle-discovery-dismissal.md`, not the older SUMMARY's result snapshot. Auto-resume **1 of maximum3** has returned; do not reset its bound or cold-start. No Task2 host launch authorization exists. Exactly **4/10 plans complete**, 0/5 phases complete, all six whole-phase requirements pending; no01-06. SDK filename counts must exclude halted SUMMARY files.
+01-05 remains unfinished with **1/2 tasks complete**. Task 1's Wayland 2/2 pass is recorded in 27419ec against implementation 9720ae6. Task 2 RED a164bd1, WIP fd2b648 and scoped repairs ffc2346/453a380/785a099 are preserved. Latest paired local evidence on SHA `ebabec90bcf0311efc1b576fe7b16ca992ec755c9ea30ee16fb1578b929f4c96` remains lifecycle **6 exercised / 1 failed / 0 unavailable** (40.499s, worker argv) and guard **7 / 1 / 0** (37.402s, visibility text); refresh-positive passes. Current 46 driver contracts/23 mutation controls and historical 136-library/49-integration shared gate do not erase those failures. Do not combine historical passes across artifacts into acceptance. Primary evidence is `.planning/debug/lifecycle-discovery-dismissal.md`. Auto-resume 1/3 completed; the user has now authorized continuation **2/3** and temporarily permits owned desktop/Wayland tests while away, after local acceptance. No native/manual result is implied. Keep **4/10 plans**, 0/5 phases, all six requirements pending and no01-06 until the current plan's actual gates pass.
 
 ## Performance Metrics
 
@@ -100,10 +100,11 @@ Decisions and pending design choices are logged in PROJECT.md.
 - [Phase 01]: Discard incomplete AT-SPI snapshots within the original deadline; preserve real API errors and expose only bounded payload-free diagnostic locations.
 - [Phase 01]: Only a successfully projected Partial/Completed envelope with Completed monitoring and no contradictory reason can finalize; keep pinned reading context and latest interrupted evidence independently, with explicit retry and no persistence.
 - [Phase 01]: Confirmed active close exits the process after native source removal; idle service joining occurs only after the main loop. No Drop or exiting-parent reaping claim.
+- [Phase 01]: User temporarily authorizes necessary owned desktop tests, including host-Wayland windows, while away from the PC in this current work session. Batch and close owned test windows; retain local-first verification, privacy/identity/cleanup protections and separate manual-acceptance limits. Normal nonintrusion coordination resumes when the user returns or this session ends.
 
 ### Pending Todos
 
-Paused: do not execute the next experiment now. On explicit resume, read `.planning/HANDOFF.json`, the phase `.continue-here.md` and the primary debug file, acknowledge blocking constraints, then have the orchestrator dispatch `gsd-debugger` directly with the recorded resume fields (next auto-resume2/3, no nested manager at depth1). First technical action is the bounded payload-safe worker-argv/identity classification probe at driver586-601; visibility reason completeness versus a different actual guard outcome at883-887 follows. Neither trigger is classified. Preserve all strict worker/guard/cleanup checks and fatal unexpected API errors; no unchanged full-suite retries. Only after both full local suites genuinely pass on one final artifact may a fresh lifecycle6+guard7/13-window Wayland batch be separately coordinated. Keyboard/default/Escape/focus/overflow, Orca and quit-error backstop remain unproved. Task2 WIP,4/10 plans, all phase requirements pending, no01-06.
+Resume the recorded worker-argv/identity and visibility-recovery diagnosis as debugger continuation2/3, directly rather than through the unsupported nested manager. The primary debug file preserves exact next_action and loop bounds; consumed HANDOFF.json remains in commit71c241f. Keep strict identity/guard/cleanup checks, payload-safe diagnostics and fatal unexpected errors. After complete local lifecycle/guard passes on one final artifact, current user away-window permission permits the necessary owned Wayland batch, previously13 scenarios. Batch and close owned windows; restore normal coordination on the user's return, pause or session end. Keyboard/focus/Orca/overflow and sufficient quit-error backstop acceptance remain separate. Task2 is WIP, progress4/10, no01-06.
 
 ### Blockers/Concerns
 
@@ -112,7 +113,7 @@ Paused: do not execute the next experiment now. On explicit resume, read `.plann
 - Useful multi-category decisions still require actual per-rule source/applicability review; tests, architecture approval and experience marks cannot substitute.
 - Consult codebase concerns for provenance/storage boundaries, slow guarded I/O and canonical snapshot compatibility. Real launcher early-start coverage remains unverified.
 - Native installed-menu, human keyboard/Orca, adaptive layout, appearance and headless CI floor/clipboard acceptance remain pending in their owning plans; synthetic tracer success does not satisfy them.
-- 01-05 Task2 WIP: latest lifecycle6/1/0 fails strict worker argv; guard7/1/0 fails visibility-recovery text. Refresh-positive is repaired, not aggregate acceptance. Explicit user pause stops further work; bounded loop is at auto-resume1/3. Host batch remains unauthorized and not ready. Task1 verified;1/2 tasks,4/10 complete plans.
+- 01-05 Task2 WIP: latest lifecycle6/1/0 fails strict worker argv; guard7/1/0 fails visibility-recovery text. Refresh-positive is repaired, not aggregate acceptance. Continuation2/3 is authorized; host batch is permitted during the current away window only after local checks pass. Task1 verified;1/2 tasks,4/10 complete plans.
 
 ## Deferred Items
 
@@ -124,10 +125,10 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-04T19:27:11.113Z
-Stopped at: Explicit user pause after auto-resume1/3 returned rejected; no in-flight experiment or known owned helper
-Resume file: .planning/phases/01-desktop-assessment-workspace/.continue-here.md
-Structured handoff: .planning/HANDOFF.json
-Primary technical resume: .planning/debug/lifecycle-discovery-dismissal.md (investigating, execution paused)
+Last session: 2026-11-04T20:36:47.618Z
+Stopped at: Resumed bounded debug continuation 2/3 for worker argv and visibility-recovery checks; current away window authorizes native testing after local gates
+Resume file: .planning/debug/lifecycle-discovery-dismissal.md
+Consumed structured handoff: .planning/HANDOFF.json at commit71c241f
+Primary technical resume: .planning/debug/lifecycle-discovery-dismissal.md (investigating, continuation2/3 authorized)
 Measured pre-closeout git status --porcelain: empty at2026-11-04T19:27:11.113Z; no staged/untracked source WIP. Existing implementation WIP is preserved in commits, not declared complete.
-Agent disposition: this debugger ends after metadata closeout; no nested agents or owned background jobs. Orchestrator's manager dashboard loop may resume after return, but must not restart development while paused.
+Agent disposition: no interrupted agent was found on resume. Orchestrator is dispatching gsd-debugger directly for continuation2/3; manager dashboard ownership remains with the orchestrator.

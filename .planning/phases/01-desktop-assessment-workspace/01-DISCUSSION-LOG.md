@@ -293,3 +293,9 @@ After the explicitly authorized Xvfb installation, the user paused execution to 
 **User's instruction:** “Opening the program as pleased is fine, but try to do it as little intrusive as possible. It’s annoying when using pcfor other things, that the windows pops up and steals focus. Specially when gaming.”
 
 The active 01-04 executor was moved to the background and instructed to batch necessary Wayland tests, avoid intentional desktop activation and repeated launches, continue independent non-GUI/isolated-X11 work, and coordinate unavoidable visible/focus-sensitive verification. It reported no further host-window launches after that instruction and left its final host-Wayland replay explicitly pending. This operational preference is recorded in `01-CONTEXT.md` without altering the application's normal launch semantics or substituting X11 evidence for Wayland.
+
+## Temporary Desktop Testing Window — 2026-11-04
+
+On resuming the saved 01-05 Task 2 repair, the user selected **Continue quiet repair (Recommended)**, then clarified: “you dont have to be quiet for now, i will not use my pc for a while.”
+
+This supplies current-session permission for necessary owned desktop/Wayland test windows while the user is away, after local verification is ready. Tests remain batched, owned windows are closed promptly, and the underlying privacy/cleanup/acceptance constraints remain. The standing nonintrusion preference resumes when the user returns to PC use, pauses work, or the session ends.

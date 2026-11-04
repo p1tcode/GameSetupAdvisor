@@ -1,17 +1,19 @@
 ---
 status: investigating
-execution_status: paused
+execution_status: running
 paused_at: "2026-11-04T19:27:11.113Z"
+resumed_at: "2026-11-04T20:36:47.688Z"
 auto_resume_completed: 1
 auto_resume_maximum: 3
+auto_resume_in_progress: 2
 trigger: "01-05 Task 2 latest isolated X11 lifecycle fails discovery-dismissal traversal; unavailable accounting and standalone regression failure cleanup also remain incomplete."
 created: "2026-11-04"
-updated: "2026-11-04T19:30:35.644Z"
+updated: "2026-11-04T20:36:47.688Z"
 ---
 
 ## Current Focus
 
-pause_notice: Explicit user-requested pause; no tests, builds, mutations, diagnosis or repair may run until resumed. The next_action below is preserved technical resume intent, NOT authorization to act during pause. See .planning/HANDOFF.json and phase .continue-here.md; orchestrator dispatches gsd-debugger directly, not a nested manager.
+resume_notice: User explicitly resumed the recorded repair continuation2/3 and subsequently authorized necessary owned desktop tests while away in the current session. Follow the recorded local-first diagnosis; host-Wayland tests may run only after local acceptance, batched with owned cleanup. Preserve all privacy/identity/acceptance boundaries. The consumed pause HANDOFF.json is in commit71c241f; current instructions are in the phase .continue-here.md and CONTEXT execution preferences. Dispatch directly, not through a nested manager.
 bug_class: concurrency (native observation); bohrbug (accounting and failure cleanup)
 hypothesis: Refresh ordering repair is causally supported and guard-positive now passes on the final artifact. Aggregate acceptance still fails at two newly retained observations: worker argv admission (596) and visibility-incomplete expected recovery text (886). Their exact triggers are unclassified; do not infer empty argv or the actual guard reason from opaque assertions.
 test: Preserve exact failed suites and safe diagnostics. Next diagnosis must distinguish worker exec-transition data from an unexpected child and incomplete native reason publication from a different real fail-closed guard reason, with controlled negative cases before any fix.
@@ -51,7 +53,7 @@ and_gate: Pending for the two remaining failures; classify actual evidence first
 
 ## Authorization
 
-The user selected **Continue repair (Recommended)** when asked to authorize a fresh focused repair pass on the remaining lifecycle-test failure, accounting and cleanup, using non-GUI and isolated X11 checks only. This authorizes bounded local repair; it does not authorize host-Wayland windows, native keyboard input or new packages.
+The user originally selected **Continue repair (Recommended)** for a focused non-GUI/isolated-X11 repair. On 2026-11-04 resumption they selected **Continue quiet repair (Recommended)** for the recorded continuation2/3, then added: “you dont have to be quiet for now, i will not use my pc for a while.” This now permits necessary owned desktop/Wayland test windows during this current away period after local acceptance. Batch and close owned windows; no unrelated application interaction, private-data access, compositor policy changes or package installation. Actual tests still must establish each claimed outcome; manual acceptance is not inferred. Restore ordinary nonintrusion coordination when the user indicates PC use, pauses, or the session ends.
 
 ## Symptoms
 
@@ -70,7 +72,7 @@ reproduction: Retained target/01-05-task2-lifecycle-x11-final.log is authoritati
 ## Constraints
 
 - Root /home/pit/Projects/GameSetupAdvisor; branch gsd/phase-01-desktop-assessment-workspace. All existing implementations are committed; preserve history and original plan ledger.
-- Only non-GUI and explicitly isolated Xvfb/X11 tests, with synthetic fixtures/private D-Bus/AT-SPI/PID-scoped bounded observation. No host windows, focus requests, real accessibility/clipboard/links, desktop configuration, package installs or privilege escalation.
+- Diagnose locally using non-GUI and explicitly isolated Xvfb/X11 tests first, with synthetic fixtures/private D-Bus/AT-SPI/PID-scoped bounded observation. After local acceptance, the current away-window authorization permits the required owned host-Wayland batch. No real user accessibility/clipboard/links, desktop configuration, package installs or privilege escalation; close owned windows/helpers promptly.
 - Preserve real production worker/guard behavior, early dispatch, unchanged resource/environment limits, evidence/fixture assertions and typed API failures. No broad exception swallowing, arbitrary bound increases, fake test hooks, or retry-until-green.
 - No mutation experiment that can leave an owned worker alive before a reliable finally/RAII cleanup guard is in place.
 - Plan 01-05 remains halted at 1/2 tasks; phase stays 4/10. Do not start 01-06. Repaired X11 evidence is not host-Wayland acceptance.

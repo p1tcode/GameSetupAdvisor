@@ -67,6 +67,8 @@ The user permits opening the application but asks that testing be minimally intr
 - Keep actual host-Wayland evidence distinct from isolated/headless/X11 results. Minimized disruption never authorizes skipped checks to be reported as passed.
 
 This is an execution preference, not an additional application feature or permission to weaken the UI acceptance contract.
+
+**Temporary away-window authorization — 2026-11-04:** The user said, “you dont have to be quiet for now, i will not use my pc for a while.” Necessary owned desktop tests, including host-Wayland windows, may run during this current work session once their local prerequisites/checks pass. Batch launches and close owned windows promptly. This does not authorize changes to other applications, compositor policy, private data or packages, nor establish manual acceptance. Restore normal nonintrusion coordination when the user indicates they are using the PC again, requests a pause, or this session ends.
 </execution_preferences>
 
 <canonical_refs>
