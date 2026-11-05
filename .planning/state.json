@@ -31,8 +31,8 @@
   ],
   "next": {
     "command": "/gsd-manager",
-    "label": "Await local observer-integration diagnosis",
-    "reason": "User authorized one separate local diagnosis using preserved instrumentation and real subprocess controls; zero native launches. Publication1/1 and original3/3 budgets remain consumed; return after one pass. 4/10 plans complete, Task1 verified, all six phase-wide requirements pending."
+    "label": "Decide scoped observer repair",
+    "reason": "Local controls prove observer sink-lifetime and error-masking defects; persistent repair awaits authorization. Original3/3,publication1/1,local1/1 all consumed; no further run or native probe scheduled. Product cause unconfirmed; 4/10 plans complete, Task1 verified, all six phase-wide requirements pending."
   },
-  "updated_at": "2026-11-05T07:30:27Z"
+  "updated_at": "2026-11-05T07:58:04Z"
 }
