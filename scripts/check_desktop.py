@@ -7,6 +7,7 @@ Xvfb is used only by the explicitly selected X11 compatibility lane.
 """
 import argparse
 import ctypes
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -297,13 +298,16 @@ def private_bus_config(sandbox):
     return config
 
 
-def launch_case(binary, backend, case, endpoint, suite='tracer'):
+def launch_case(binary, backend, case, endpoint, suite='tracer', *, diagnostics=None):
     with tempfile.TemporaryDirectory(prefix='gsa-desktop-', dir='/tmp/opencode') as directory:
         sandbox = Path(directory)
         env = private_environment(sandbox, endpoint)
+        if diagnostics is not None:
+            env.update(diagnostics.environment())
         env['TMPDIR'] = str(sandbox / 'runtime')
+        script = diagnostics.entrypoint if diagnostics is not None else SCRIPT
         args = [tool('dbus-run-session'), '--dbus-daemon=' + tool('dbus-daemon'),
-                '--config-file=' + str(private_bus_config(sandbox)), '--', str(PYTHON), str(SCRIPT),
+                '--config-file=' + str(private_bus_config(sandbox)), '--', str(PYTHON), str(script),
                 '--internal', 'session', '--binary', str(binary), '--case', case,
                 '--backend', backend, '--suite', suite]
         if backend == 'x11':
@@ -311,6 +315,9 @@ def launch_case(binary, backend, case, endpoint, suite='tracer'):
             env['PATH'] = '/usr/bin:/bin'
             args = [tool('xvfb-run'), '-a', '-s', '-screen 0 1280x900x24 -nolisten tcp', *args]
         code, output = bounded_run(args, env=env, cwd=sandbox)
+        if diagnostics is not None:
+            for diagnostic in diagnostics.forward(output, code):
+                print(diagnostic, flush=True)
         for diagnostic in safe_confirmation_diagnostics(output):
             print(diagnostic, flush=True)
         if code == 2 and any(line.startswith('GSA_TEST_FAILURE=RequiredUnavailable;')
@@ -360,7 +367,7 @@ def safe_diagnostics(output):
     return '; '.join(records[-4:]) or 'no accepted evidence'
 
 
-def session(args):
+def session(args, *, diagnostics=None):
     """Only entered under our new dbus-run-session, before importing Atspi."""
     import gi
     gi.require_version('Gio', '2.0')
@@ -390,7 +397,8 @@ def session(args):
     else:
         env.pop('DISPLAY', None)
         env.pop('XAUTHORITY', None)
-    argv = [str(PYTHON), str(SCRIPT), '--internal', 'observer', '--binary', args.binary,
+    script = diagnostics.entrypoint if diagnostics is not None else SCRIPT
+    argv = [str(PYTHON), str(script), '--internal', 'observer', '--binary', args.binary,
             '--backend', args.backend, '--case', args.case, '--suite', args.suite]
     code, output = bounded_run(argv, env=env, cwd=Path.cwd(), timeout=110)
     print(output, end='', flush=True)
@@ -893,7 +901,7 @@ def application_diagnostics(log, sandbox, backend):
             == [f'GSA_DISPLAY_BACKEND={backend}'], 'Missing/mismatched actual backend evidence')
 
 
-def observe_boundary(args):
+def observe_boundary(args, *, diagnostics=None):
     """Real production process scenarios, never a substitute collector or worker."""
     sandbox = Path.cwd()
     # Adopt only this observer's orphaned descendants so exit cleanup is measurable.
@@ -922,11 +930,19 @@ def observe_boundary(args):
     discovery_reads = ReadWatch(paths=[registration]) if registration is not None else None
     child = worker = helper = None
     observed_worker = worker_failed = kept = 0
-    with tempfile.TemporaryFile() as log:
+    # Exit the diagnostic owner AFTER ordinary process/worker cleanup, but BEFORE
+    # disposing its sink. A collector must never join outside this log lifetime.
+    with tempfile.TemporaryFile() as log, (
+        diagnostics.capture(args, sandbox, log) if diagnostics is not None else nullcontext(None)
+    ) as capture:
         try:
-            child = subprocess.Popen([args.binary], env=dict(os.environ), cwd=sandbox,
-                                     stdout=log, stderr=log, close_fds=True)
-            observer = Observer(child.pid)
+            if capture is None:
+                child = subprocess.Popen([args.binary], env=dict(os.environ), cwd=sandbox,
+                                         stdout=log, stderr=log, close_fds=True)
+                observer = Observer(child.pid)
+            else:
+                child = capture.launch()
+                observer = capture.observer()
             identity = f'{TITLE} · Steam · Native · {key}'
             if case == 'discovery-keep-quit':
                 observer.wait(lambda rs: any(name == 'Discovering games…' for _, name, _, _ in rs),
@@ -977,6 +993,8 @@ def observe_boundary(args):
                 click(observer, 'Assess')
                 if active_worker:
                     worker = stop_worker(child, args.binary)
+                    if capture is not None:
+                        capture.worker = worker
                     observed_worker = 1
                     require(watch.opened(), 'Worker observed without admitted content read')
                     require(not later.opened(), 'Later selection already opened before boundary')
@@ -1045,21 +1063,30 @@ def observe_boundary(args):
                                       'no automatic retry')
                     click(observer, 'Close')
                     require(child.wait(timeout=5) == 0, 'Blocked idle close failed')
+            if capture is not None:
+                capture.publish()
             application_diagnostics(log, sandbox, args.backend)
         finally:
+            def cleanup(action):
+                if capture is None:
+                    action()
+                else:
+                    # A diagnostic cleanup failure is retained and fatal, but
+                    # cannot skip remaining owned cleanup or replace the primary.
+                    capture.cleanup(action)
             if child is not None:
-                terminate_owned(child)
+                cleanup(lambda: terminate_owned(child))
             if worker is not None:
-                worker.close()
+                cleanup(worker.close)
             if helper is not None:
-                terminate_owned(helper)
-            watch.close()
+                cleanup(lambda: terminate_owned(helper))
+            cleanup(watch.close)
             if later is not None:
-                later.close()
+                cleanup(later.close)
             if discovery_reads is not None:
-                discovery_reads.close()
-            require([fingerprint(path) for path in protected] == before,
-                    'Protected fixture bytes/mode/time/tree changed')
+                cleanup(discovery_reads.close)
+            cleanup(lambda: require([fingerprint(path) for path in protected] == before,
+                                    'Protected fixture bytes/mode/time/tree changed'))
     print('GSA_TEST_RESULT=' + json.dumps(dict(case=case, requested=args.backend, actual=args.backend,
           scope='host-wayland' if args.backend == 'wayland' else 'xvfb-x11',
           binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest(),
@@ -1069,7 +1096,7 @@ def observe_boundary(args):
     return 0
 
 
-def observe(args):
+def observe(args, *, diagnostics=None):
     sandbox = Path.cwd()
     if args.suite == 'widgets':
         env = dict(os.environ, GTK_A11Y='test', GSA_TEST_EXPECT_BACKEND=args.backend)
@@ -1084,6 +1111,8 @@ def observe(args):
         print(output, end='')
         return 0
     if args.suite in ('lifecycle', 'guard') and args.case != 'positive':
+        if diagnostics is not None:
+            return observe_boundary(args, diagnostics=diagnostics)
         return observe_boundary(args)
     game, key, digest = fixture(sandbox)
     protected = [sandbox / 'data', sandbox / 'config', sandbox / 'state']
@@ -1239,7 +1268,7 @@ def suite_summary(args, exercised, failed, unavailable):
                          exercised=exercised, failed=failed, unavailable=unavailable)), flush=True)
 
 
-def main():
+def main(*, diagnostics=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--suite', choices=('tracer', 'widgets', 'lifecycle', 'guard'), required=True)
     parser.add_argument('--backend', choices=('wayland', 'x11'), default='wayland')
@@ -1248,8 +1277,17 @@ def main():
     parser.add_argument('--internal', choices=('session', 'observer'), help=argparse.SUPPRESS)
     parser.add_argument('--case', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if diagnostics is not None:
+        try:
+            diagnostics.validate(args)
+        except Exception as error:
+            print(failure_diagnostic(error), flush=True)
+            return 1
     if args.internal:
         try:
+            if diagnostics is not None:
+                return (session(args, diagnostics=diagnostics) if args.internal == 'session'
+                        else observe(args, diagnostics=diagnostics))
             return session(args) if args.internal == 'session' else observe(args)
         except RequiredUnavailable as error:
             print(failure_diagnostic(error), flush=True)
@@ -1284,6 +1322,9 @@ def main():
 
     class NativeTracer(unittest.TestCase):
         def run_case(self, case):
+            if diagnostics is not None:
+                return launch_case(binary, args.backend, case, endpoint, args.suite,
+                                   diagnostics=diagnostics)
             launch_case(binary, args.backend, case, endpoint, args.suite)
 
     for case in cases:

@@ -701,4 +701,32 @@ and useful-recommendation acceptance claims are no longer current.
   triggers are not yet classified. Do not combine earlier passing cases into a
   claimed full pass, relax worker/guard checks, rerun unchanged, or request host
   windows. Aggregate acceptance remains rejected while preserving the independently
-  demonstrated refresh repair.
+   demonstrated refresh repair.
+
+## 2026-11-05 — Explicit ownership for publication diagnostics
+
+- `diagnose_wayland_publication.py` is a test-only, hash-pinned, single-case
+  observer, not product telemetry or native acceptance. Its optional configuration
+  is passed explicitly through the existing private launcher/session/driver;
+  ordinary driver callers retain their existing behavior. No global Popen hooks
+  or source rewriting are installed.
+- The diagnostic context lives inside the driver's temporary log and exits after
+  owned application/worker cleanup. The nonblocking reader reduces stderr to
+  bounded facts and fixed tokens in memory; it never accesses the sink. The owner
+  joins/cancels the reader before publishing tokens and disposing the log. A live
+  producer is not awaited for EOF, and missing EOF is fatal rather than completion.
+- Reader, primary observation and secondary cleanup failures have independent
+  finite stage/type records. Preserve the original primary exception; continue
+  remaining owned cleanup after diagnostic cleanup errors. Never export messages,
+  protocol payloads/IDs, paths, argv or locals. Validate closed schemas, context
+  bounds, duplicates, provenance and failure/exit-code consistency at the outer
+  transport; syntactically plausible prefixed output is not trusted automatically.
+- Real-process regressions use inert synthetic emitters and a non-GI accessibility
+  seam. They exercise actual driver cleanup, log/pipe/thread lifetime, error
+  collisions, startup and incomplete-stream failures, fingerprints and reaping.
+  Synthetic backend/frame tokens are not actual native presentation evidence.
+- This repair was verified locally only, with zero native launches. Actual
+  GTK/AT-SPI/Wayland collector integration and the product's missing responses
+  remain unverified; the historical initiating error cannot be recovered from
+  its lossy log. The required full host lifecycle remains 6/4/0 and Task 2 WIP;
+  no manual keyboard/focus/Orca/visual/backstop or phase completion follows.
