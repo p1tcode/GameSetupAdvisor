@@ -3,18 +3,18 @@ gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Desktop Assessment Workspace
 current_plan: 5
-status: executing
-stopped_at: User authorized narrow observer repair and local real-process verification; desktop probes pending
-last_updated: "2026-11-05T08:57:21Z"
+status: blocked
+stopped_at: Observer repair verified locally; requested demo preview exited0 on Wayland with fixture unchanged; awaiting early feedback
+last_updated: "2026-11-05T14:50:55Z"
 last_activity: 2026-11-05
-state_head: e2ed15de99d37f9bcbc3ade1e32e98315067df2e
+state_head: c6d1b398e21d4b569fed76ff9e081d1a2e1e13b0
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 10
   completed_plans: 4
   percent: 0
-last_activity_desc: Narrow observer sink-lifetime/error-preservation repair authorized locally; native probes pending; Task2WIP and phase4/10
+last_activity_desc: Observer local gates passed; single requested demo preview exited0,Wayland confirmed,fixture unchanged; feedback pending,Task2WIP,phase4/10
 ---
 
 # Project State
@@ -33,7 +33,7 @@ Total Phases: 5
 Plan: 5 of 10
 Current Plan: 5
 Total Plans in Phase: 10
-Status: executing
+Status: blocked
 Last activity: 2026-11-05
 
 Progress: [░░░░░░░░░░] 0% (0/5 phases complete). Phase 01 plans: 4/10 complete.
@@ -46,7 +46,9 @@ This is a new GSD cycle over existing software. Historical source phases 0–4 a
 
 **Local-only scope consumed — 2026-11-05:** `.planning/debug/publication-observer-local.md` records observer-only ROOT CAUSE FOUND at1d9f989. Controlled delayed stderr draining writes to an already closed temporary log; the reader's ValueError is discarded and finalization masks the primary observation error. Changing only scratch join-before-log-close ordering removes that ValueError while keeping the intentional primary error fatal.13 actual-driver control oracles,1 adapter control and4 error-boundary checks passed; all13 emitter children reaped/identities absent, pipes closed, threads joined and fixture checks passed. Six controlled faults reproduce the same historical signature, so the historical initiating error remains unknown. Zero native launches; pinned binary unchanged; no persistent source/test/product repair. Local pass1/1 consumed, both parent budgets remain consumed; authorize a narrow observer repair or stay blocked. Product response-publication cause and full host lifecycle6/4/0 remain unresolved.
 
-**Observer repair authorized — 2026-11-05:** User selected **Repair observer (Recommended)**: apply the diagnosed reader/log lifetime and finite reader/primary/secondary error-reporting repairs with real-process regression controls; keep desktop probes pending. `.planning/debug/publication-observer-repair.md` owns this local-only implementation. All parent budgets remain consumed; product cause and Task2 acceptance remain unresolved.
+**Observer repair locally verified — 2026-11-05:** Fix05bc915 and checkpointc6d1b39 establish accepted `display_free_observer_only` verification:25/25 focused tests,65/65 inherited contracts and5/5 hand-seeded mutations rejected with restored code passing. One initially confounded transport oracle was strengthened and the original survivor retained. Explicit diagnostic ownership is inside the driver log lifetime;the reader never writes the sink,shutdown is bounded,and finite reader/primary/secondary errors preserve primary identity/fatality. Real helper cleanup/fingerprint checks pass. Zero native launches during repair;binary SHA remains the pinnedebabec90 value. Actual collector GTK/AT-SPI/Wayland integration,product cause,full host lifecycle and manual/backstop acceptance remain pending. Technical record: `.planning/debug/publication-observer-repair.md`.
+
+**Early product feedback — 2026-11-05:** User asked to inspect current progress,then selected **Open demo now (Recommended)**: one Wayland window with isolated synthetic game data,for exploration rather than an automated batch. Shell job`sh_1ac2c7bc4001HDvNIQVFhyRdn5` used the pinned current binary,synthetic HOME/XDG/Steam fixture and private session/accessibility bus. Its completion notification reports **preview_exit0,actual_wayland_reported true,synthetic_game_unchanged true,owned_group_cleanup_returned true,automated_ui_actions0**. Supervisor completed and temporary fixture cleanup exited normally. No user interaction/assessment/focus/keyboard observation is inferred from those fields;informal feedback is still pending. This preview does not discharge Task2/native collector/manual acceptance.
 
 ## Performance Metrics
 
@@ -110,10 +112,11 @@ Decisions and pending design choices are logged in PROJECT.md.
 - [Phase 01]: On2026-11-05, after the exhausted3/3 checkpoint, user explicitly authorized one separately scoped diagnosis-only owned-window visibility/frame-publication investigation with a controlled comparison. Return with causal evidence or a precise blocker; preserve original cap, existing acceptance checks and4/10 progress. Necessary owned native windows belong only to this fresh scope; no product fix or automatic follow-up.
 - [Phase 01]: On2026-11-05 user selected Local observer diagnosis (Recommended): one bounded local pass to identify the failed collector stage using preserved instrumentation and real subprocess controls; return evidence after one pass, no host-window launches. The publication1/1 pass and original3/3 loop remain consumed.
 - [Phase 01]: On2026-11-05 user selected Repair observer (Recommended): fix diagnosed reader/log lifetime and finite reader/primary/secondary error reporting with real-process regression controls; verify locally and keep desktop probes pending. No native or product-behavior authorization is inferred.
+- [Phase 01]: On2026-11-05 user requested an early look at the working product and selected Open demo now (Recommended). Authorizes one user-controlled Wayland preview with isolated synthetic data for feedback;no automated native diagnostic batch or formal acceptance is implied. Coordinate further windows separately.
 
 ### Pending Todos
 
-Execute the explicitly authorized local observer repair in `.planning/debug/publication-observer-repair.md`, proving sink lifetime and finite reader/primary/secondary error preservation with real-process regressions. Keep desktop probes pending; preserve original deadlines, worker/guard/cleanup/privacy checks and failed full host lifecycle result. Parent scopes remain consumed (original3/3,publication1/1,local1/1). Keyboard/default/Escape/Ctrl+Q/focus/Orca/overflow and sufficient quit-error backstop acceptance remain separate. Task2WIP,4/10 plans; SUMMARY/WINDOWS closeout pending actual gates.
+Collect the user's informal first impressions from the completed single demo preview;no further window is scheduled. Observer repair is locally verified; a bounded native collector/product diagnostic still needs separate coordination/authorization. Parent scopes remain consumed (original3/3,publication1/1,local1/1). Preserve all original checks and failed full host lifecycle evidence. Keyboard/default/Escape/Ctrl+Q/focus/Orca/overflow and sufficient quit-error backstop acceptance remain separate. Task2WIP,4/10 plans; SUMMARY/WINDOWS closeout pending actual gates.
 
 ### Blockers/Concerns
 
@@ -122,7 +125,7 @@ Execute the explicitly authorized local observer repair in `.planning/debug/publ
 - Useful multi-category decisions still require actual per-rule source/applicability review; tests, architecture approval and experience marks cannot substitute.
 - Consult codebase concerns for provenance/storage boundaries, slow guarded I/O and canonical snapshot compatibility. Real launcher early-start coverage remains unverified.
 - Native installed-menu, human keyboard/Orca, adaptive layout, appearance and headless CI floor/clipboard acceptance remain pending in their owning plans; synthetic tracer success does not satisfy them.
-- 01-05 Task2 WIP: local lifecycle6/0/0 and guard7/0/0 pass, but host lifecycle6/4/0 remains rejected despite host guard7/0/0. Observer log lifetime/error masking are causally diagnosed; narrow local repair is now authorized. Historical initiating error and product missing responses remain unexplained. Original3/3,publication1/1,local1/1 all consumed; no native authorization. Task1 verified;1/2 tasks,4/10 complete plans.
+- 01-05 Task2 WIP: historical local lifecycle6/0/0 and guard7/0/0 pass,but host lifecycle6/4/0 remains rejected despite host guard7/0/0. Observer repair is now locally verified;actual native integration and product missing responses remain unexplained. Original3/3,publication1/1,local1/1 all consumed. Current authorization covers one informal user demo preview,not a diagnostic/acceptance batch. Task1 verified;1/2 tasks,4/10 complete plans.
 
 ## Deferred Items
 
@@ -134,10 +137,10 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-05T08:57:21Z
-Stopped at: Scoped observer repair and local verification authorized; desktop probes pending
+Last session: 2026-11-05T14:50:55Z
+Stopped at: Observer repair locally verified; requested preview exited0 on actual Wayland with unchanged fixture; awaiting feedback
 Resume file: .planning/debug/publication-observer-repair.md
 Consumed structured handoff: .planning/HANDOFF.json at commit71c241f
-Primary technical resume: .planning/debug/publication-observer-repair.md (authorized local implementation); parent records remain diagnosed/consumed as recorded,original cap3/3 unchanged.
-Measured pre-authorization git status --porcelain: empty at2026-11-05T08:57:21Z, HEADe2ed15d; existing implementation WIP is preserved in commits, not declared complete.
-Agent disposition: orchestrator dispatches direct debugger for the authorized local observer repair; no nested agents or native probes. Manager resumes on its result.
+Primary technical resume: .planning/debug/publication-observer-repair.md (accepted locally,native verification pending);parent records remain consumed,original cap3/3 unchanged.
+Measured pre-reconciliation git status --porcelain: empty at2026-11-05T14:47:26Z,HEADc6d1b39;observer fix05bc915 committed,Task2 not complete.
+Agent disposition: debugger and preview shell jobsh_1ac2c7bc4001HDvNIQVFhyRdn5 completed. No development/preview job or automatic diagnostic in flight;owned-group cleanup returned and fixture was unchanged. Manager awaits informal feedback,then separately coordinates remaining verification.
