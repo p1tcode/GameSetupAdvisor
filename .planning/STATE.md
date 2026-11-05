@@ -3,18 +3,18 @@ gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Desktop Assessment Workspace
 current_plan: 5
-status: blocked
-stopped_at: Single publication diagnostic pass consumed; collector failed before usable native evidence; awaiting observer-integration decision
-last_updated: "2026-11-05T00:21:28Z"
+status: executing
+stopped_at: One local display-free observer-integration diagnosis authorized; both parent budgets remain consumed
+last_updated: "2026-11-05T07:30:27Z"
 last_activity: 2026-11-05
-state_head: 27c52a5f3bc297440bbcea2a46981d61349e05f4
+state_head: 34c0052a0663c446a87b58701892258624a7f509
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 10
   completed_plans: 4
   percent: 0
-last_activity_desc: Publication diagnostic failed in observer integration before usable evidence; pass1/1 consumed, original loop3/3 exhausted; Task2WIP and phase4/10
+last_activity_desc: User authorized one local observer diagnosis with real subprocess controls and zero native launches; Task2WIP and phase4/10
 ---
 
 # Project State
@@ -33,7 +33,7 @@ Total Phases: 5
 Plan: 5 of 10
 Current Plan: 5
 Total Plans in Phase: 10
-Status: blocked
+Status: executing
 Last activity: 2026-11-05
 
 Progress: [░░░░░░░░░░] 0% (0/5 phases complete). Phase 01 plans: 4/10 complete.
@@ -43,6 +43,8 @@ This is a new GSD cycle over existing software. Historical source phases 0–4 a
 01-05 remains unfinished with **1/2 tasks complete**. Task 1's Wayland 2/2 pass is recorded in 27419ec against implementation 9720ae6. Task 2 RED a164bd1, WIP fd2b648 and scoped repairs ffc2346/453a380/785a099/82a3f3a are preserved. Latest full suites on unchanged SHA `ebabec90bcf0311efc1b576fe7b16ca992ec755c9ea30ee16fb1578b929f4c96`: isolated X11 lifecycle **6/0/0** (33.188s) and guard **7/0/0** (36.811s); host-Wayland lifecycle **6/4/0** (66.168s) and guard **7/0/0** (15.850s), counts exercised/failed/unavailable. Four host lifecycle confirmation waits failed. Continuation 3's single host assessment-quit diagnostic failed **1/1/0** (16.001s): 153 complete snapshots, all under250ms, heading observed but neither response label ever observed, no incomplete snapshot or IPC error. Actual Wayland and live app verified; worker absent by the deadline, so live-worker confirmation is not proved. Same-artifact X11 counterexample passed **1/0/0** (5.025s). Missing accessible response publication is classified; its underlying cause is unconfirmed. Diagnostic-only49a9996 and final checkpoint057b250 preserve **65/65 contracts** and **8/8 diagnostic mutants**. Hard cap **3/3 exhausted**, none in progress: require a separate explicit investigation decision, never automatic continuation4. Primary evidence is `.planning/debug/lifecycle-discovery-dismissal.md`; older SUMMARY/WINDOWS snapshots do not supersede it. Keep **4/10 plans**, 0/5 phases, all six requirements pending and no01-06 until the current plan's actual gates pass.
 
 **Separate scope consumed — 2026-11-05:** The user's single diagnosis-only publication pass returned a diagnostic blocker at27c52a5. The new collector failed before exporting usable presentation/frame/confirmation evidence: one host-Wayland-requested attempt **1/1/0 in0.453s**, actual backend unconfirmed, no controlled comparison or isolated-X11 launch.11 diagnostic contracts,65 inherited contracts and a display-free socketpair format control passed, but native collector integration did not. Its generic failure record omitted the failing collector stage and could mask an earlier exception; zero exported records do not mean zero actual frames. No persistent source/test changes or rebuild; failed instrumentation is archived byte-identically under `/tmp/opencode/gsa-publication-failed/` with hashes in `.planning/debug/wayland-response-publication.md`. Existing cleanup paths ran; independent app/worker cleanup records were not exported. **Pass1/1 consumed**, none in progress; original3/3 loop stays exhausted. Product cause remains unconfirmed and required full host lifecycle6/4/0 remains failed.
+
+**Local-only scope authorized — 2026-11-05:** The user selected **Local observer diagnosis (Recommended)** for one bounded pass using preserved instrumentation and real subprocess controls, with no host-window launches. `.planning/debug/publication-observer-local.md` owns this display-free scope. Return evidence after one pass; both exhausted parent budgets remain unchanged and no product fix/native rerun is authorized.
 
 ## Performance Metrics
 
@@ -104,10 +106,11 @@ Decisions and pending design choices are logged in PROJECT.md.
 - [Phase 01]: Confirmed active close exits the process after native source removal; idle service joining occurs only after the main loop. No Drop or exiting-parent reaping claim.
 - [Phase 01]: User temporarily authorizes necessary owned desktop tests, including host-Wayland windows, while away from the PC in this current work session. Batch and close owned test windows; retain local-first verification, privacy/identity/cleanup protections and separate manual-acceptance limits. Normal nonintrusion coordination resumes when the user returns or this session ends.
 - [Phase 01]: On2026-11-05, after the exhausted3/3 checkpoint, user explicitly authorized one separately scoped diagnosis-only owned-window visibility/frame-publication investigation with a controlled comparison. Return with causal evidence or a precise blocker; preserve original cap, existing acceptance checks and4/10 progress. Necessary owned native windows belong only to this fresh scope; no product fix or automatic follow-up.
+- [Phase 01]: On2026-11-05 user selected Local observer diagnosis (Recommended): one bounded local pass to identify the failed collector stage using preserved instrumentation and real subprocess controls; return evidence after one pass, no host-window launches. The publication1/1 pass and original3/3 loop remain consumed.
 
 ### Pending Todos
 
-Decision only: whether to authorize a separately bounded observer-integration diagnosis, beginning with local stage-specific error attribution and real subprocess/capture/finalization controls, or leave Task2 blocked. The publication pass is consumed1/1 and the original lifecycle-discovery-dismissal loop remains exhausted3/3. No further run is scheduled. Preserve original deadlines, strict worker/guard/cleanup/privacy checks and the failed full host lifecycle result. Inactive global focus remains correlation. Keyboard/default/Escape/Ctrl+Q/focus/Orca/overflow and sufficient quit-error backstop acceptance remain separate. Task2 WIP,4/10 plans; SUMMARY/WINDOWS closeout remains pending actual gates.
+Execute the authorized single local observer-integration diagnosis in `.planning/debug/publication-observer-local.md`, then return evidence. Use preserved artifacts, stage-specific error attribution and real display-free subprocess/capture/finalization controls; zero native launches. Publication pass1/1 and original loop3/3 stay consumed. Preserve original deadlines, strict worker/guard/cleanup/privacy checks and failed full host lifecycle result. Keyboard/default/Escape/Ctrl+Q/focus/Orca/overflow and sufficient quit-error backstop acceptance remain separate. Task2WIP,4/10 plans; SUMMARY/WINDOWS closeout pending actual gates.
 
 ### Blockers/Concerns
 
@@ -116,7 +119,7 @@ Decision only: whether to authorize a separately bounded observer-integration di
 - Useful multi-category decisions still require actual per-rule source/applicability review; tests, architecture approval and experience marks cannot substitute.
 - Consult codebase concerns for provenance/storage boundaries, slow guarded I/O and canonical snapshot compatibility. Real launcher early-start coverage remains unverified.
 - Native installed-menu, human keyboard/Orca, adaptive layout, appearance and headless CI floor/clipboard acceptance remain pending in their owning plans; synthetic tracer success does not satisfy them.
-- 01-05 Task2 WIP: local lifecycle6/0/0 and guard7/0/0 pass, but host lifecycle6/4/0 remains rejected despite host guard7/0/0. Missing accessible responses remain unexplained. Original cap3/3 exhausted; separate publication pass1/1 consumed after observer integration failed before usable evidence. New explicit diagnostic decision required. Task1 verified;1/2 tasks,4/10 complete plans.
+- 01-05 Task2 WIP: local lifecycle6/0/0 and guard7/0/0 pass, but host lifecycle6/4/0 remains rejected despite host guard7/0/0. Missing accessible responses remain unexplained. Original cap3/3 and publication pass1/1 consumed; a separate single local observer diagnosis is now authorized, without native launches. Task1 verified;1/2 tasks,4/10 complete plans.
 
 ## Deferred Items
 
@@ -128,10 +131,10 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-05T00:21:28Z
-Stopped at: Publication diagnostic observer failed before usable evidence; pass1/1 consumed; awaiting separate observer-integration decision
-Resume file: .planning/debug/wayland-response-publication.md
+Last session: 2026-11-05T07:30:27Z
+Stopped at: Local display-free observer diagnosis authorized for one pass; native launches prohibited
+Resume file: .planning/debug/publication-observer-local.md
 Consumed structured handoff: .planning/HANDOFF.json at commit71c241f
-Primary technical resume: .planning/debug/wayland-response-publication.md (checkpoint, diagnostic pass1/1 consumed); inherited .planning/debug/lifecycle-discovery-dismissal.md remains at checkpoint, hard cap3/3 exhausted.
-Measured pre-reconciliation git status --porcelain: empty at2026-11-05T00:21:28Z, HEAD27c52a5; no persistent source/test delta from this diagnostic pass. Existing implementation WIP is preserved in commits, not declared complete.
-Agent disposition: debugger ses_e56f9aa88ffeIgEAc31lacn3F3 completed. Original owned cleanup paths ran; no known helper/job remains based on those paths, but independent per-app/per-worker cleanup records were unavailable. Manager awaits a new explicit decision; no automatic dispatch.
+Primary technical resume: .planning/debug/publication-observer-local.md (new single local diagnosis); .planning/debug/wayland-response-publication.md remains consumed1/1 and lifecycle-discovery-dismissal.md remains exhausted3/3.
+Measured pre-authorization git status --porcelain: empty at2026-11-05T07:30:27Z, HEAD34c0052; existing implementation WIP is preserved in commits, not declared complete.
+Agent disposition: orchestrator dispatches one direct debugger for the explicit local-only scope; no nested agents or automatic follow-up. Manager resumes on its result.
