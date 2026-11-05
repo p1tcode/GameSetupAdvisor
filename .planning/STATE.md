@@ -3,18 +3,18 @@ gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Desktop Assessment Workspace
 current_plan: 5
-status: blocked
-stopped_at: Debug continuation 3/3 exhausted; host confirmation response publication unresolved; awaiting separate scoped investigation decision
-last_updated: "2026-11-04T21:28:11Z"
-last_activity: 2026-11-04
-state_head: 057b250c70faf209288502b6b4886f13ea8730b6
+status: executing
+stopped_at: User authorized one separate diagnosis-only visibility/frame-publication pass; original debug loop remains exhausted3/3
+last_updated: "2026-11-05T00:01:34Z"
+last_activity: 2026-11-05
+state_head: e181871
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 10
   completed_plans: 4
   percent: 0
-last_activity_desc: Local lifecycle and guard pass; host lifecycle remains 6/4/0; final probe classified missing accessible responses; hard cap 3/3 reached
+last_activity_desc: Separate single-pass Wayland publication diagnosis authorized; host lifecycle still6/4/0, Task2WIP and phase4/10
 ---
 
 # Project State
@@ -33,14 +33,16 @@ Total Phases: 5
 Plan: 5 of 10
 Current Plan: 5
 Total Plans in Phase: 10
-Status: blocked
-Last activity: 2026-11-04
+Status: executing
+Last activity: 2026-11-05
 
 Progress: [░░░░░░░░░░] 0% (0/5 phases complete). Phase 01 plans: 4/10 complete.
 
 This is a new GSD cycle over existing software. Historical source phases 0–4 are not pending roadmap phases. 01-01 through 01-04 remain complete, including 01-04's accepted observer/driver repairs and authorized final Wayland pass. Their complete summaries and resolved debug archives retain exact prior evidence; that launch authorization is consumed.
 
 01-05 remains unfinished with **1/2 tasks complete**. Task 1's Wayland 2/2 pass is recorded in 27419ec against implementation 9720ae6. Task 2 RED a164bd1, WIP fd2b648 and scoped repairs ffc2346/453a380/785a099/82a3f3a are preserved. Latest full suites on unchanged SHA `ebabec90bcf0311efc1b576fe7b16ca992ec755c9ea30ee16fb1578b929f4c96`: isolated X11 lifecycle **6/0/0** (33.188s) and guard **7/0/0** (36.811s); host-Wayland lifecycle **6/4/0** (66.168s) and guard **7/0/0** (15.850s), counts exercised/failed/unavailable. Four host lifecycle confirmation waits failed. Continuation 3's single host assessment-quit diagnostic failed **1/1/0** (16.001s): 153 complete snapshots, all under250ms, heading observed but neither response label ever observed, no incomplete snapshot or IPC error. Actual Wayland and live app verified; worker absent by the deadline, so live-worker confirmation is not proved. Same-artifact X11 counterexample passed **1/0/0** (5.025s). Missing accessible response publication is classified; its underlying cause is unconfirmed. Diagnostic-only49a9996 and final checkpoint057b250 preserve **65/65 contracts** and **8/8 diagnostic mutants**. Hard cap **3/3 exhausted**, none in progress: require a separate explicit investigation decision, never automatic continuation4. Primary evidence is `.planning/debug/lifecycle-discovery-dismissal.md`; older SUMMARY/WINDOWS snapshots do not supersede it. Keep **4/10 plans**, 0/5 phases, all six requirements pending and no01-06 until the current plan's actual gates pass.
+
+**New explicit scope — 2026-11-05:** After the hard-cap checkpoint, the user selected **Scoped investigation (Recommended)** for one diagnosis-only owned-window visibility/frame-publication pass with a controlled comparison. `.planning/debug/wayland-response-publication.md` owns this separate scope; return with causal evidence or a precise blocker. The original3/3 loop stays exhausted, all failed/unrun acceptance gates remain, and no product fix or automatic follow-up is authorized by this selection.
 
 ## Performance Metrics
 
@@ -101,10 +103,11 @@ Decisions and pending design choices are logged in PROJECT.md.
 - [Phase 01]: Only a successfully projected Partial/Completed envelope with Completed monitoring and no contradictory reason can finalize; keep pinned reading context and latest interrupted evidence independently, with explicit retry and no persistence.
 - [Phase 01]: Confirmed active close exits the process after native source removal; idle service joining occurs only after the main loop. No Drop or exiting-parent reaping claim.
 - [Phase 01]: User temporarily authorizes necessary owned desktop tests, including host-Wayland windows, while away from the PC in this current work session. Batch and close owned test windows; retain local-first verification, privacy/identity/cleanup protections and separate manual-acceptance limits. Normal nonintrusion coordination resumes when the user returns or this session ends.
+- [Phase 01]: On2026-11-05, after the exhausted3/3 checkpoint, user explicitly authorized one separately scoped diagnosis-only owned-window visibility/frame-publication investigation with a controlled comparison. Return with causal evidence or a precise blocker; preserve original cap, existing acceptance checks and4/10 progress. Necessary owned native windows belong only to this fresh scope; no product fix or automatic follow-up.
 
 ### Pending Todos
 
-Decision only: authorize a separately scoped owned-window visibility/frame-publication investigation to distinguish native presentation from missing accessibility export, or leave Task2 blocked. The existing debug loop is exhausted at3/3; no further run is scheduled. Preserve original deadlines, strict worker/guard/cleanup/privacy checks and the failed full host lifecycle result. Inactive global focus is correlation, not a demonstrated cause or permission to force focus. Any later host work requires valid session coordination; the away-window permission does not carry into a later session. Keyboard/default/Escape/Ctrl+Q/focus/Orca/overflow and sufficient quit-error backstop acceptance remain separate. Task2 WIP,4/10 plans; SUMMARY/WINDOWS closeout remains pending actual gates.
+Run the newly authorized single diagnosis-only pass in `.planning/debug/wayland-response-publication.md`, then return to the user with cause or precise blocker. The original lifecycle-discovery-dismissal loop remains exhausted3/3. Preserve original deadlines, strict worker/guard/cleanup/privacy checks and the failed full host lifecycle result. Inactive global focus is correlation, not a demonstrated cause or permission to force focus. Fresh scoped permission covers necessary owned test windows for this pass; batch and close them. Keyboard/default/Escape/Ctrl+Q/focus/Orca/overflow and sufficient quit-error backstop acceptance remain separate. Task2 WIP,4/10 plans; SUMMARY/WINDOWS closeout remains pending actual gates.
 
 ### Blockers/Concerns
 
@@ -113,7 +116,7 @@ Decision only: authorize a separately scoped owned-window visibility/frame-publi
 - Useful multi-category decisions still require actual per-rule source/applicability review; tests, architecture approval and experience marks cannot substitute.
 - Consult codebase concerns for provenance/storage boundaries, slow guarded I/O and canonical snapshot compatibility. Real launcher early-start coverage remains unverified.
 - Native installed-menu, human keyboard/Orca, adaptive layout, appearance and headless CI floor/clipboard acceptance remain pending in their owning plans; synthetic tracer success does not satisfy them.
-- 01-05 Task2 WIP: local lifecycle6/0/0 and guard7/0/0 pass, but host lifecycle6/4/0 remains rejected despite host guard7/0/0. Final host probe classifies missing accessible responses without establishing a cause. Hard cap3/3 exhausted; separate diagnostic decision required. Task1 verified;1/2 tasks,4/10 complete plans.
+- 01-05 Task2 WIP: local lifecycle6/0/0 and guard7/0/0 pass, but host lifecycle6/4/0 remains rejected despite host guard7/0/0. Final host probe classifies missing accessible responses without establishing a cause. Original cap3/3 exhausted; separate single diagnosis-only pass now explicitly authorized. Task1 verified;1/2 tasks,4/10 complete plans.
 
 ## Deferred Items
 
@@ -125,10 +128,10 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-04T21:28:11Z
-Stopped at: Debug continuation3/3 exhausted; host response publication unresolved; awaiting separate scoped investigation decision
-Resume file: .planning/debug/lifecycle-discovery-dismissal.md
+Last session: 2026-11-05T00:01:34Z
+Stopped at: Separate single diagnosis-only Wayland publication pass authorized; original debug cap3/3 preserved
+Resume file: .planning/debug/wayland-response-publication.md
 Consumed structured handoff: .planning/HANDOFF.json at commit71c241f
-Primary technical resume: .planning/debug/lifecycle-discovery-dismissal.md (investigating, checkpoint, hard cap3/3 exhausted)
-Measured pre-reconciliation git status --porcelain: empty at2026-11-04T21:28:11Z, HEAD057b250; no staged/untracked source WIP. Existing implementation WIP is preserved in commits, not declared complete. Artifact SHA rechecked unchanged.
-Agent disposition: final debugger ses_e5794c97bffeECPTFzjP9ET5TB completed. Both final diagnostic logs record owned app/worker cleanup; no known owned windows/helpers or background job remain. Manager awaits the user's scoped decision; no automatic dispatch.
+Primary technical resume: .planning/debug/wayland-response-publication.md (one separately authorized diagnosis-only pass); inherited .planning/debug/lifecycle-discovery-dismissal.md remains at checkpoint, hard cap3/3 exhausted.
+Measured pre-authorization git status --porcelain: empty at2026-11-05T00:01:34Z, HEADe181871; no staged/untracked source WIP. Existing implementation WIP is preserved in commits, not declared complete.
+Agent disposition: prior final debugger completed with owned cleanup. Orchestrator dispatches one gsd-debugger directly for the fresh diagnosis-only scope; no nested manager or automatic continuation. Manager resumes on its result.
