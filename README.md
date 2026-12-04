@@ -1,298 +1,231 @@
 # GameSetupAdvisor
 
-Read-only, per-game setup advice for Linux®: compare a game's launcher, runner,
-components and settings with sourced rules, then recommend manual changes.
+A visual setup advisor for Linux® games, built with Rust, GTK4 and libadwaita.
 
-**Development status:** Automatic discovery/guarded collection, Phase 4 history and rule resolution,
-and Steam native-Linux/runtime-aware reporting.
-Select a discovered game to collect supported launcher settings, system details
-and static game/prefix/runner evidence in one assessment.
-Space Marine 2 saved settings and exact runner/component artifacts are collected.
-The earlier [frame-generation recommendation is suspended](docs/space-marine-2.md):
-those facts did not establish game-side low-latency integration or a tested conflict.
-All four rules in the original settings catalog are draft and withhold recommendations.
-An [advice-first review preview](docs/advice.md) now connects CS2 saved settings
-and Space Marine 2 cases to proposed manual actions, conditions and rollback steps.
-Use `analyze GAME --preview-advice` to review the four new draft candidates.
-The first [real-setup review](docs/advice-review.md) contains the three proposals
-that matched the local installations.
-The agreed next direction is a deterministic, LLM-free advisor with general
-whole-setup checks, impact-based prioritization and disclosed network lookups.
-Evaluation covers relevant settings even when their findings are omitted from
-the default summary. The
-[design is pending approval](docs/superpowers/specs/2026-11-01-deterministic-advisor-design.md);
-the current binary still uses embedded knowledge.
-CS2 assessments now recognize the legacy Goverlay/CachyOS launch chain and collect
-[saved video configuration](docs/cs2.md) automatically.
-See the [implemented scope and limits](docs/phase3.md) and [PLAN.md](PLAN.md).
+GameSetupAdvisor is being built to answer **what is configured, what is worth
+changing, and why** for an individual game. The goal is a modern desktop workspace
+covering game, launcher, runner, graphics, system and display settings, with advice
+based on sources and evidence from the installed setup.
+Assessments collect configuration and system clues, then match them with technical
+documentation and known issues to explain useful changes. Diagnostic runs,
+gameplay captures and performance measurements are not required for guidance.
 
-**Normal workflow:** `discover` → `analyze GAME`. Steam and Faugus have supported
-format subsets; Lutris and Heroic have explicitly limited reading. Manual inputs
-remain optional fallback/development interfaces. Unknown facts are coverage gaps,
-not mandatory form fields.
+Settings and recommendations should be understandable at a glance: clear
+categories, current and suggested values side by side, visible status, and
+relationships between settings. Explanations and sources open on demand.
 
-## Build and run
+**Development preview.** Assess opens the newest attempt on **Advice**.
+Each matching change shows the current value, suggested setting, reason and edit
+location. The game header shows the identified platform, such as **Lutris · Windows
+via Wine**. **How to change** opens the instructions and undo. After saving an edit,
+choose **Recheck this change** to see the newly collected value and its source.
+**Settings to keep**
+explains when the game's existing setup already follows a reviewed default. For
+example, leaving a verified Proton runner in charge of the renderer and thread
+synchronization usually needs no launch options. **Settings** contains the searchable
+inventory. **Evidence** contains component checks and collection gaps.
+Nineteen reviewed rules cover specific settings and combinations. For example,
+GSA can flag Cyberpunk 2077’s saved stock DLSS multiplier when it exceeds the
+identified GPU’s support. For native Lutris, GSA matches a saved Wine or Proton
+selection to installed files. It can flag a stale GPU selector or explain when
+an explicit WineD3D override conflicts with the DXVK choice. These checks work
+for unfamiliar games with the same setup.
+[Reviewed advice](docs/advice-review.md)
 
-The project pins Rust 1.99.1 through `rust-toolchain.toml`. With rustup installed:
+## What works today
+
+- **Game library** — each cover card has a color-coded launcher tag. The filters
+  beneath the search box show how many titles match on each launcher as you type.
+  Select a launcher to browse its matches. **All launchers** keeps your search.
+  **Has suggested changes** shows games with reviewed edits in their latest result.
+  Cards show the capture date and distinguish this session from saved history.
+  **Manual profiles** shows saved profiles when available. GSA reads artwork from
+  local Steam, Lutris, Faugus and Heroic/Epic caches. Games without a cover get an initials tile.
+  Each card opens its own installation. **Manage profiles** adds, edits and removes saved inputs.
+- **Visual settings:** exact assignments such as `PROTON_VKD3D_LOWLATENCY=1`,
+  source, labeled verdict and a short explanation. Search and category/status/priority
+  filters help focus the results. Conditions, manual changes, undo and sources open
+  in **More info**, with full-text selection and **Copy all**.
+- **Graphics checks:** selected GOverlay profiles and Steam overrides; low-latency
+  request recognition; installed DXVK/VKD3D/NVAPI file identity; GPU inventory and
+  selectors; renderer, shader-cache and Vulkan driver-filter configuration.
+  Runner metadata, exact installed-file matches and historical log statements are
+  separate evidence. None establishes the renderer or files used during gameplay.
+  `VKD3D_CONFIG` explains descriptor handling and upload-memory overrides separately;
+  an old upload-heap report does not label `descriptor_heap` as broken.
+- **Launch configuration:** literal Proton switches, alias precedence for a
+  verified runner, and misplaced assignments. Faugus, Lutris and Heroic cards
+  explain saved source order and tool checkboxes. Wrapper file checks distinguish
+  explicit paths from unverified command-location candidates.
+- **CPU policy checks:** GameMode, ananicy-cpp, `game-performance`, falcond and
+  power-profile configuration. Conditional overlap advice requires matching saved
+  policies and relevant launch requests. An idle daemon or two installed tools
+  does not establish a conflict. GOverlay's GameMode checkbox is compared with the
+  actual Steam `gamemoderun` entry.
+- **Local history:** explicitly save the displayed assessment, reopen it after
+  restarting GSA, and visually compare two saved setups. Configuration, inspected
+  files, system context, collection coverage and recorded advice remain distinct.
+  Interrupted attempts can be saved with advice withheld. Nothing is saved automatically.
+  Individual saved copies can be removed after confirmation.
+- **Recovery and accessibility:** earlier usable results survive failed retries.
+  Keyboard navigation, named controls, quiet elapsed-time updates, narrow windows
+  and System/Light/Dark themes are supported. Host-Wayland recovery/keyboard and
+  actual screen-reader acceptance still need testing.
+- **CLI:** the same assessment core, text/JSON output, immutable snapshots and
+  offline comparison. Draft previews are explicit and do not approve a change.
+
+Saved frame-limit settings remain available for misconfiguration guidance. The
+FPS goal selector and dedicated frame-limit overview are temporarily hidden;
+use tools such as MangoHud for FPS monitoring. GSA does not request benchmarks,
+measure gains or use personal impressions to rank advice.
+
+## Run the desktop preview
+
+Build from source in a Linux graphical session. You need:
+
+- Git, plus Rust managed by rustup. The repository pins Rust **1.99.1**.
+- A C toolchain and `pkg-config`.
+- GTK **4.14+** and libadwaita **1.5+** development libraries from your distribution.
+
+```sh
+git clone https://github.com/p1tcode/GameSetupAdvisor.git
+cd GameSetupAdvisor
+pkg-config --modversion gtk4 libadwaita-1
+```
+
+Launch the app from the checkout:
 
 ```sh
 ./scripts/dev.sh
-./scripts/dev.sh --version
 ```
 
-The development runner performs the full validation gate, then starts the CLI.
-With no arguments it displays help; supplied arguments are passed to the program.
-It works from any directory when invoked by its path. Install cargo-deny once
-as shown under [development checks](#development-checks).
+Run as a normal user. Stop the game, select a discovered installation, and choose
+**Assess**. The app reads the supported parts of its setup and displays the
+available results. Missing evidence and unsupported checks remain explicit.
 
-To build or run individual commands directly:
+On **Advice**, compare **Current** with the arrow-marked **Recommended** value.
+For assignments such as `PROTON_VKD3D_LOWLATENCY=1`, the value after the equals
+sign is emphasized when a change is suggested. The suggested edit uses your
+desktop accent color. Red marks an established problem, amber a change to consider,
+and green a reviewed **Keep** or an optional cleanup. Gray marks unranked findings,
+including **No recommendation yet**. Open the card for conditions, instructions,
+undo and sources. Related checks for one variable share a card.
+
+**Unset in launch settings** means GSA read the selected configuration and found
+no explicit override. A green **Why keep it** card explains when upstream guidance
+supports leaving it that way. **No matching recommendation** explains the coverage
+for that installation. A **Partial result** names what GSA could verify and a
+remaining gap. For example, it can identify the installed Proton build while the
+game's active renderer remains unknown.
+
+Steam accepts `NAME=value %command%` or `NAME=value wrapper %command%`; `env` is
+not required. When GOverlay stores the setting, use its generated launch line.
+Supported overlaps show each assignment and established precedence. Per-game and
+unselected global profiles remain separate; global values are not merged into
+per-game values. Disabled Tweaks do not silently become active settings.
+
+If a game's entire Steam launch option is `mangohud`, Steam passes it to the game
+as an argument. When you meant to start MangoHud, **Advice** shows the exact edit
+to `mangohud %command%`. GSA also recognizes misplaced GameMode and Gamescope
+commands and the separate `--mangoapp` option for a Gamescope overlay.
+
+Choose **Save assessment** to keep the displayed attempt. Open **Saved assessments**
+in the library for all games, or in a game for its own captures. Select **Remove**
+beside a capture and confirm, or select two captures for the same installation and
+choose **Compare selected**. Saved results retain their capture times and findings.
+
+Optional: **Import session log** reads one existing local Proton log and reassesses
+saved configuration. The importer streams the full file with bounded memory and a
+two-minute budget, validates the App ID, and rejects changing or mixed-session
+files. Only recognized, redacted evidence is retained. **Imported log · Earlier
+session** shows component labels, DLL-load names, Reflex/waitable observations and
+limitations. Missing messages stay inconclusive. Assess/Retry does not reopen the
+log; no fresh gameplay session is required. CLI equivalent:
+`gsadvisor analyze GAME_KEY --session-log /absolute/path/to/log`.
+
+Evidence dialogs support cross-paragraph selection, **Ctrl+A → Ctrl+C** while the
+text area is focused, and **Copy all**. If a retry fails, copy **Assessment details**
+or save that interrupted attempt before retrying again.
+
+The quick launcher builds and opens the app without running the full test suite.
+See [development setup](docs/development.md) for tooling and validation details.
+
+## Install in your application menu
+
+From the checkout, build and install a release binary for your user:
 
 ```sh
-cargo build --locked
-cargo run --locked -- --help
-cargo run --locked -- --version
-cargo run --locked --bin gsadvisor -- --help
+python3 scripts/install_desktop.py
 ```
 
-`gamesetupadvisor` and `gsadvisor` are two binary entry points for the same CLI.
-Neither command requires root. Dependency downloads happen during development;
-the application is offline by default.
+Open **GameSetupAdvisor** from your application menu. The installer copies the
+binary to `~/.local/bin` and adds a desktop entry under `$XDG_DATA_HOME/applications`
+(normally `~/.local/share/applications`), plus the app icon and metadata. It needs no root privileges. Rerun it
+after updating the source to replace the installed build.
 
-## Automatic assessment
-
-Run these commands from the project directory after building. `GAME` means the
-exact key printed by `discover`, not a directory or a bare Steam App ID. Replace
-`GAME` below with that key. `--json` selects structured output.
+To remove the installed app while keeping saved registrations and snapshots:
 
 ```sh
+python3 scripts/install_desktop.py --uninstall
+```
+
+For a local Linux release archive containing the desktop app, CLI, checksums and
+dependency notices, run `python3 scripts/package_release.py`. Output goes to
+`target/dist/`. The archive includes installation instructions and the binaries'
+runtime library requirements. GTK/libadwaita and system libraries are not bundled;
+a build from a newer distribution may not run on an older one. No release is
+published or installed by this command.
+
+## Use the CLI
+
+The CLI shares the assessment core and can be built without GTK or libadwaita:
+
+```sh
+cargo build --locked --bin gsadvisor
 ./target/debug/gsadvisor discover
-./target/debug/gsadvisor analyze GAME
-./target/debug/gsadvisor analyze GAME --json
+./target/debug/gsadvisor analyze "GAME_KEY"
 ```
 
-Discovery reads identity/index metadata and can run while a game runs. Stop the
-selected game before analysis; one process guard covers settings and binary reads.
-The tool selects relevant binaries automatically. Included components, configured
-declarations and actual use remain separate. A partial report (exit **3**) is
-expected with unknown facts or draft rules; blocked/aborted exits are **4/5**.
+Replace `GAME_KEY` with the exact key printed by `discover`, not a path or Steam
+App ID. Stop the selected game before assessment.
 
-Automatic assessments also identify exact DXVK-NVAPI 0.9.2/0.9.3 release artifacts
-offline and show 0.9.3 OMM/Reflex prerequisites with source-labelled NVAPI settings.
-Custom builds and effective runtime use can remain unknown. Automatic JSON uses
-[schema v2](schemas/automatic-v2.json); see the [release-reference contract](docs/catalog.md#offline-dxvk-nvapi-release-reference).
-
-An **integration instance** is one launcher installation type, such as native Steam
-or Flatpak Steam. Its policy is `auto` (discover if present), `enabled` (also report
-if missing), or `disabled` (skip that instance). Policies live privately in
-`$XDG_CONFIG_HOME/gamesetupadvisor/integrations.json`, normally under `~/.config`.
+Add `--json` to `analyze` for structured output or `--preview-advice` to inspect
+unapproved proposals for review. Previewing a proposal does not approve it.
+Exit status `3` means partial coverage, `4` blocked, and `5` aborted.
 
 ```sh
-./target/debug/gsadvisor integrations
-./target/debug/gsadvisor integrations steam-flatpak disabled
-./target/debug/gsadvisor schema --automatic
+./target/debug/gsadvisor --help
+./target/debug/gsadvisor analyze --help
+./target/debug/gsadvisor snapshot --help
 ```
 
-See [Phase 3](docs/phase3.md) for format coverage, limits, provenance and validation.
+## Data and settings
 
-### Native Linux games and Steam Linux Runtime
+GameSetupAdvisor does not modify game or launcher settings. You make any changes
+manually. Collection runs without elevated privileges and uses bounded reads;
+inspected game files are never executed. The app can save its own registrations,
+collection preferences and assessment snapshots locally.
 
-Reports distinguish the **launcher-selected platform** from the compatibility
-tool and any declared Steam Linux Runtime dependency. A native game can select
-Steam Linux Runtime directly; Proton can depend on the same runtime while running
-a Windows game. Installed runtime directories alone do not establish either case.
+The current application makes no network requests, sends no telemetry and needs
+no LLM or API key. Static evidence does not prove runtime behavior or performance.
+Process detection cannot guarantee zero overlap with game startup or anti-cheat safety.
 
-For a declared native-Linux selection, reports focus on collected configuration,
-runtime and system evidence. The Windows-only settings catalog and DXVK-NVAPI
-release advice are outside that assessment scope. Native ELF executables and
-launch scripts are explicitly **not inspected** by the current binary worker.
-An opaque wrapper remains an explicit gap, even when Steam's platform declaration
-is known. See [native-Linux coverage](docs/native-linux.md).
+## Development and project direction
 
-Steam argument-only launch options (for example `-novid +fps_max 0`) are accepted
-as literal game arguments. Environment assignments and recognized wrappers are
-interpreted only in a `%command%` template; shell evaluation is never performed.
+- [Plan](PLAN.md): the visual UI milestone, scope and next work.
+- [Contributing](CONTRIBUTING.md): how to make focused changes.
+- [Development](docs/development.md): prerequisites, commands and checks.
+- [Architecture](docs/architecture.md): where the existing code lives.
+- [Sources](docs/sources.md) and [advice review](docs/advice-review.md): evidence
+  behind the published and draft checks.
 
-## Save and compare assessments
-
-Settings include a [recommendation-resolution result](docs/rule-resolution.md):
-source strength and evidence rank are explicit, and conflicting or unresolved
-reviewed rules withhold advice. A stronger source never silently overrides a
-contradictory recommendation. The saved-frame-generation exclusion's earlier
-approval is historical; its replacement and the three initial rules are draft.
-
-From the project directory, use `GAME` from `discover`. Replace `BEFORE` and
-`AFTER` with full snapshot IDs from `snapshot list`. `save` collects under the
-normal process guard; the other commands use saved history only.
-
-```sh
-./target/debug/gsadvisor snapshot save GAME
-./target/debug/gsadvisor snapshot list GAME
-./target/debug/gsadvisor snapshot compare BEFORE AFTER
-./target/debug/gsadvisor snapshot mark AFTER worked-well
-./target/debug/gsadvisor snapshot reassess AFTER --json
-```
-
-Snapshots retain the redacted report and original coverage/rule versions under
-the tool's XDG data directory. Experience marks are stored separately in its XDG
-state directory. See [history, identity and storage limits](docs/history.md).
-
-## Manual games, profiles and input sources
-
-- **Game ID**: the label you chose when registering, such as `space-marine-2`.
-  `list` shows saved labels. This is not a Steam App ID or a directory path.
-- **Profile**: an independent set of manual inputs saved by GameSetupAdvisor.
-  `--profile low-latency` selects the record with that name; the name itself does
-  not enable low latency or select a launcher preset. Omitting `--profile` selects
-  `default`. New profiles do not inherit another profile's values.
-- **Game directory (`register --path`)**: the full directory saved in that profile.
-- **File selection (`inspect --file`)**: a path inside that saved directory. It is
-  relative to the game directory, not to your terminal's current directory.
-
-| Command | Inputs used | What it does |
-| --- | --- | --- |
-| `discover` | Enabled launcher indexes and local registrations | Lists game keys without collecting settings or binary contents |
-| `analyze` | One discovered game key | Guarded automatic collection and one sourced assessment |
-| `integrations` | Optional instance and policy | Lists policies or atomically saves one policy in this tool's private area |
-| `register` | The directory and optional settings/declarations you supply | Saves a new local game/profile record; does not apply settings to the game |
-| `list` | This tool's saved game/profile names | Lists records you can select |
-| `check` | The selected record's saved manual settings and built-in rules | Assesses those inputs; does not collect current launcher/game/system settings |
-| `inspect` | The selected record's saved directory, your `--file` selections and process metadata for the guard | Reads selected files as data; does not assess the profile's launch settings |
-
-Saving manual inputs does not synchronize
-them with Steam, and selecting a profile does not apply it. `inspect` results are
-not merged into saved profiles or later `check` reports.
-
-See the [usage and input-source guide](docs/usage.md) for exactly what is saved,
-what remains unknown, and a worked Space Marine 2 example.
-
-## Try a manual assessment
-
-Registration records the path as supplied; `check` only evaluates stored facts:
-
-In this example, `demo` is a new label and `/path/to/game` must be replaced with
-your full game directory. Registration and both `check` commands use `default`;
-`list` shows all saved game/profile names.
-
-```sh
-./scripts/dev.sh register demo --path /path/to/game \
-  --launch-options 'PROTON_USE_WINED3D=0 %command%'
-./scripts/dev.sh list
-./scripts/dev.sh check demo
-./scripts/dev.sh check demo --json
-```
-
-After building, use `./target/debug/gsadvisor` for the same commands without
-rerunning development validation. `register --help` lists the optional component,
-API and frame-generation declarations. Use `--profile another-name` on `register`
-and `check` for another launch profile; an existing registration is never overwritten.
-
-**Exit code 3 means a partial report**, as expected while rules are draft or
-evidence is unknown. JSON reports still go to stdout. Local registrations retain
-the supplied path privately under `$XDG_CONFIG_HOME/gamesetupadvisor/registrations/`
-(default `~/.config/gamesetupadvisor/registrations/`); reports replace it with `$GAME`.
-Raw launch commands and unrecognized environment fields are discarded.
-
-See [Phase 1 contracts and usage](docs/phase1.md) and the
-[report schema](schemas/report-v1.json).
-
-## Inspect selected DLL/EXE files
-
-With the game stopped, select paths relative to the directory saved by `register
---path`. For example, if that directory is `/games/example` and the full filename
-is `/games/example/bin/game.exe`, supply **`--file bin/game.exe`**. Keep quotes
-around paths containing spaces. The examples below assume the saved `demo`
-profile has these files inside its game directory:
-
-```sh
-./target/debug/gsadvisor inspect demo --file bin/game.exe --file bin/d3d12.dll
-./target/debug/gsadvisor inspect demo --file bin/game.exe --json
-./target/debug/gsadvisor schema --inspection
-```
-
-To select a different saved directory/profile, add `--profile PROFILE_NAME` to
-`inspect`. The command uses that record's directory; its saved environment values,
-launch options and feature declarations are not used to interpret the files. Repeat
-`--file` to inspect multiple files; imported DLLs are not followed automatically.
-
-The guard blocks collection when the target is detected or process visibility is
-insufficient, and aborts workers on detected startup. Files are read as data in a
-bounded worker. Files up to 1 GiB use streaming hashes and a bounded 64 MiB
-PE-data cache rather than whole-file buffers. Symlinks and recursive discovery
-are unsupported. Complex layouts can reach parser limits; slow reads can reach
-worker time limits. See [large-file inspection](docs/large-pe.md).
-Results show included references and numeric versions; configured/runtime use and
-component fork identity remain unknown. Successful collection currently produces
-a **partial report (exit 3)** because coverage is limited. Blocked/aborted exits
-are **4/5**. See [Phase 2 usage and verification](docs/phase2.md), the
-[guard contract](docs/process-guard.md) and [inspection schema](schemas/inspection-v1.json).
-
-## Development checks
-
-Install the pinned dependency checker once, then run the shared validation gate:
-
-```sh
-cargo install cargo-deny --version 0.20.2 --locked
-python3 scripts/validate.py
-```
-
-The gate checks formatting, compilation, Clippy (warnings are errors), tests,
-documentation, 18 CLI settings scenarios, automatic discovery/analysis contracts,
-synthetic guard/worker lifecycle checks,
-unprivileged CLI behavior and dependency licenses/advisories.
-CI runs the same script. For code-only checks use `--group code`; for individual
-steps use `cargo fmt-check`, `cargo check-all`, `cargo lint`, or `cargo test-all`.
-
-Run checks as a normal user with no effective capabilities. Keep the included
-lockfile under version control. Repository text, code, diagnostics and reports
-are English-only. See [development tooling](docs/development.md) for details.
-
-## Neovim and language-server support
-
-`rust-toolchain.toml` includes **rust-analyzer**, **rust-src**, **rustfmt** and
-**Clippy** for Rust 1.99.1. Configure your LSP client to run `rust-analyzer` from
-the project directory. This provides completion, navigation, type information
-and compiler diagnostics; `rust-src` supplies standard-library navigation.
-
-Neovim uses its native LSP API with `nvim-lspconfig` for Cargo workspace discovery.
-The [Neovim configuration](docs/development.md#neovim) enables rust-analyzer,
-Clippy diagnostics on save and integration with existing completion/formatting.
-
-## Product contract
-
-- Show available settings, prerequisites, configured values and evidence-backed advice.
-- Preserve the distinction between included, configured and historically observed features.
-- Treat unknown evidence as unknown, with explicit coverage gaps.
-- Inspect game files statically before launch; stop on detected game start.
-- Keep game, prefix and launcher files read-only.
-- Operate unprivileged, with no telemetry and no runtime hooking or injection.
-- Keep reports and snapshots redacted and application-owned data under XDG directories.
-
-Process detection has limitations and cannot guarantee zero overlap with startup.
-There is no anti-cheat guarantee or promised performance increase.
-
-## Project documents
-
-- [Implementation plan](PLAN.md)
-- [Decision log](docs/decisions.md)
-- [Coverage and development-machine inventory](docs/coverage.md)
-- [Source register](docs/sources.md)
-- [Phase 0 probes](docs/probes.md)
-- [Initial catalog and version model](docs/catalog.md)
-- [Contribution conventions](CONTRIBUTING.md)
-- [Development tooling](docs/development.md)
-- [Phase 1 contracts and usage](docs/phase1.md)
-- [Phase 2 contracts and verification](docs/phase2.md)
-- [Phase 3 automatic collection and coverage](docs/phase3.md)
-- [Usage: games, profiles and information sources](docs/usage.md)
+Older planning and research are recoverable through the [archive](docs/archive.md).
 
 ## License and affiliation
 
-[MIT](LICENSE), copyright holder as recorded in the upstream license.
-
-GameSetupAdvisor is an independent project. It is not affiliated with, endorsed by
-or sponsored by Valve (Steam, Proton), the Wine project, Lutris, Heroic Games
-Launcher, Faugus Launcher, GOverlay, Linus Torvalds or the Linux Foundation. Product
-names are used only to describe what the tool reads and supports and belong to
-their owners.
+[MIT](LICENSE). GameSetupAdvisor is independent and is not affiliated with,
+endorsed by or sponsored by Valve (Steam, Proton), the Wine project, Lutris,
+Heroic Games Launcher, Faugus Launcher, GOverlay, Linus Torvalds or the Linux
+Foundation. Product names describe supported software and belong to their owners.
 
 Linux® is the registered trademark of Linus Torvalds in the U.S. and other countries.

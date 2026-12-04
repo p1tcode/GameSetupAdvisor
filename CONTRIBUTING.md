@@ -1,31 +1,43 @@
 # Contributing
 
-Use English for code, identifiers, comments, CLI output, documentation, catalog
-text and commit messages. Contributions are accepted under the project's MIT license.
+Use English for code, comments, output and documentation. Contributions are
+accepted under the project's MIT license.
 
-Follow [PLAN.md](PLAN.md) and record implementation choices in
-[`docs/decisions.md`](docs/decisions.md). Keep the coverage overview and source
-register current. Run `python3 scripts/validate.py` before submitting changes;
-this is the shared local/CI gate. Use `cargo lint` for a quick strict Clippy pass
-and `cargo fmt --all` to apply formatting. Editor/LSP setup is documented in
-[`docs/development.md`](docs/development.md).
+Start with [PLAN.md](PLAN.md) for scope and current work, then read only the
+references relevant to the change. [Architecture](docs/architecture.md) maps the
+code; [development](docs/development.md) describes builds and checks.
 
-The core must remain independent of the CLI and host collection. Do not add
-networking, telemetry, automatic configuration changes, privilege escalation or
-runtime inspection to MVP code. Avoid inspecting real user data in tests: use
-synthetic fixtures with invented paths, account identifiers and secrets.
+## Engineering
 
-Dependencies must satisfy `deny.toml`. Read third-party code to understand formats,
-but do not copy or closely translate copyleft code. Sources need pinned revisions,
-locations, dates and licensing context. Rules stay draft until human review is
-recorded; documentation inspection alone does not enable recommendations.
+- Keep deterministic evaluation independent of collection and presentation.
+  Desktop and CLI must share assessment conclusions.
+- Preserve unprivileged, bounded, read-only collection, process-guard admission,
+  privacy and evidence distinctions. Never execute inspected content or apply
+  game/system settings. Test with synthetic data and invented identities.
+- Keep current schema and snapshot compatibility. Review intentional contract
+  changes using `cargo run --locked --example update_contracts`; tests must not
+  regenerate their expected outputs.
+- The project owner delegates recommendation review and approval to the coding
+  agent. Evaluate documented behavior, exact source revisions, applicability,
+  counterexamples and change/undo steps; record the reviewer and decision before
+  publishing. Ask the owner only for missing intent or facts the assessment cannot
+  establish, not technical sign-off. Passing tests alone do not justify advice;
+  unsupported claims stay draft and uncertain applicability stays conditional.
+- Add dependencies when used, following `deny.toml` and the existing
+  [desktop dependency decision](docs/desktop-dependencies.md). Do not copy or
+  closely translate copyleft code. Application unsafe code is forbidden.
+- Networking is deferred from the current milestone. Its eventual design must
+  disclose public lookups and preserve the prohibition on private uploads and telemetry.
 
-Add dependencies when used, rather than preinstalling the whole planned stack.
-New collection behavior needs coverage, privacy and write-boundary verification.
-The initial crate forbids unsafe code; any later low-level guard requirement must
-be narrowly scoped and documented before that policy changes.
+## Checks and documentation
 
-Create a clear commit at each completed engineering phase. Keep the phase's
-implementation status and outstanding source-review gates explicit. Regenerate
-and review schemas/goldens with `cargo run --locked --example update_contracts`
-only when intentionally changing their contracts; tests must not update them.
+Run focused checks while editing and the shared validation gate for code changes;
+see [development](docs/development.md#validation) for its current limits. For
+documentation-only changes, check affected references and `git diff --check`.
+
+Keep README for startup, PLAN for current work, and reference docs for contracts.
+Update the relevant document when behavior changes. Record a durable decision
+only when it changes an enduring constraint; use commit messages for implementation
+history. Avoid duplicate status files, generated planning summaries, phase ledgers
+and repeated test counts. Historical material is recoverable through
+[the archive index](docs/archive.md), not a parallel source of current instructions.
