@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the same Rust quality gates locally and in CI, failing on the first error."""
+"""Run the same quality gates locally and in CI, failing on the first error."""
 
 import argparse
 import os
@@ -23,7 +23,7 @@ def main():
         "--group",
         choices=("all", "code", "dependencies"),
         default="all",
-        help="Run every check (default), Rust code checks, or dependency checks.",
+        help="Run every check (default), code checks, or dependency checks.",
     )
     arguments = parser.parse_args()
 
@@ -42,11 +42,13 @@ def main():
                 return 1
 
         if arguments.group in ("all", "code"):
-            run(["rust-analyzer", "--version"])
             run(["cargo", "fmt-check"])
             run(["cargo", "check-all"])
             run(["cargo", "lint"])
+            run([sys.executable, str(ROOT / "scripts/check_rust_lsp.py")])
             run(["cargo", "test-all"])
+            run([sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"])
+            run(["appstreamcli", "validate", "--no-net", "data/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml"])
             environment = os.environ.copy()
             environment["RUSTDOCFLAGS"] = (
                 environment.get("RUSTDOCFLAGS", "") + " -D warnings"

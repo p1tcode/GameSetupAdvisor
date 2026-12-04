@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise discover -> analyze, policies, read-only boundaries and startup cancellation."""
 import ctypes
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -97,6 +98,13 @@ def main():
         runner = steam / 'compatibilitytools.d/synthetic'
         write(runner / 'compatibilitytool.vdf', '"compatibilitytools" { "compat_tools" { "synthetic" { "install_path" "." } } }')
         write(runner / 'version', 'proton-10.0')
+        revision = '0123456789abcdef0123456789abcdef01234567'
+        for component, record in [
+            ('dxvk', f' {revision} dxvk (v3.1.1)\n'),
+            ('vkd3d-proton', f'+{revision} vkd3d-proton (v3.1-7-g0123456)\n'),
+            ('nvapi', f' {revision} dxvk-nvapi (heads/SYNTHETIC_SECRET)\n'),
+        ]:
+            write(runner / f'files/lib/wine/{component}/version', record)
         write(game / 'dxvk.conf', 'dxgi.maxFrameLatency = 2\n')
         write(game / 'Config/DefaultGameUserSettings.ini', '[/Script/Engine.GameUserSettings]\nbUseVSync=True\nFrameRateLimit=60.000000\nAccount=SYNTHETIC_SECRET\n')
         binaries = [game / 'a.exe', game / 'client/retail.exe', game / 'libxess.dll',
@@ -129,12 +137,36 @@ def main():
             return
         assert output.returncode == 3 and report['guard']['state'] == 'completed', report
         assert report['schema_version'] == 'v2'
+        assert 'target_fps' not in report
+        goal = decode(run('analyze', key, '--target-fps', '120', '--json'), 3)
+        assert goal['target_fps'] == 120 and goal['advice'] == report['advice']
+        assert goal['facts'] == report['facts'] and goal['configured_tools'] == report['configured_tools']
+        maximum = decode(run('analyze', key, '--maximum-fps', '--json'), 3)
+        assert maximum['maximum_fps'] is True and 'target_fps' not in maximum
+        assert maximum['settings'] == report['settings'] and maximum['advice'] == report['advice']
+        assert 'maximum_fps' not in goal and 'maximum_fps' not in report
+        for command in [('analyze', key), ('snapshot', 'save', key)]:
+            conflict = run(*command, '--maximum-fps', '--target-fps', '120')
+            assert conflict.returncode == 2 and not conflict.stdout
+        assert run('analyze', key, '--target-fps', '0').returncode == 2
+        assert run('analyze', key, '--target-fps', '1001').returncode == 2
         assert report['facts']['environment']['PROTON_VKD3D_LOWLATENCY']['value']['value'] is True
         assert report['setting_sources']['PROTON_VKD3D_LOWLATENCY'] == 'goverlay.selected_config'
         assert report['launch_chain'] == {'status': 'supported', 'wrappers': ['env', 'gamemode', 'goverlay']}
         assert report['runner_selection']['source'] == 'steam.global_mapping'
         assert report['runner_selection']['installation_found'] is True
-        assert len(report['binaries']) == 15, report['coverage']
+        assert len(report['binaries']) == 22, report['coverage']
+        wrappers = [b for b in report['binaries'] if b['role'] == 'graphics_wrapper']
+        assert sum(b['area'] == 'prefix' for b in wrappers) == 6
+        assert sum(b['area'] == 'runner' for b in wrappers) == 4
+        components = {m['component']: m for m in report['runner_components']}
+        assert set(components) == {'dxvk', 'vkd3d_proton', 'dxvk_nvapi'}
+        assert all(m['revision'] == revision for m in components.values())
+        assert components['dxvk']['tag'] == {'major': 3, 'minor': 1, 'patch': 1, 'commits_after_tag': None}
+        assert components['vkd3d_proton']['checkout'] == 'different_revision'
+        assert components['vkd3d_proton']['tag']['commits_after_tag'] == 7
+        assert components['dxvk_nvapi']['tag'] is None
+        assert not any(g['source'] in {'runner.dxvk_version', 'runner.vkd3d_version', 'runner.nvapi_version'} for g in report['coverage'])
         nvapi = report['nvapi']
         assert len(nvapi['copies']) == 4 and all(c['exact_release_artifact'] is None for c in nvapi['copies'])
         assert [c['area'] for c in nvapi['copies']] == ['prefix', 'prefix', 'runner', 'runner']
@@ -155,15 +187,53 @@ def main():
         assert report['facts']['features']['observed_low_latency']['value'] is None
         assert all(s['recommendation'] == 'insufficient_basis' for s in report['settings'])
         assert all(s['resolution']['outcome'] == ('not_actionable' if s['review_status'] == 'draft' else 'unresolved') and s['resolution']['evidence_rank'] is None for s in report['settings'])
-        readable = run('analyze', key)
+        readable = run('analyze', key, '--target-fps', '120')
         assert readable.returncode == 3 and not readable.stderr
-        assert 'Runner selection:' in readable.stdout and 'Static binaries: 15 usable / 15 attempted' in readable.stdout
+        assert 'Your comparison goal: 120 FPS target' in readable.stdout
+        assert 'Runner selection:' in readable.stdout and 'Static binaries: 22 usable / 22 attempted' in readable.stdout
+        assert 'DXVK · Selected runner: 3.1.1 (runner metadata; loaded version unverified)' in readable.stdout
         assert 'DXVK-NVAPI (offline reference 0.9.3;' in readable.stdout
         assert 'Reported-driver override only; not installed-driver evidence.' in readable.stdout
         assert 'VK_KHR_opacity_micromap' in readable.stdout and 'winevulkan must be 1.4.357' in readable.stdout
         assert all(token not in readable.stdout for token in ('Some(', 'None', 'Gpu {', 'Boolean(', 'SYNTHETIC_SECRET', str(sandbox)))
         assert fingerprint(sandbox) == before
         print('PASS automatic selection including NVAPI limits/modern layouts, Lutris membership, sourced declarations, redaction and write boundaries')
+
+        log_path = sandbox / 'proton-session.txt'
+        sample = (ROOT / 'tests/fixtures/proton-session.txt').read_text().replace('SteamGameId: 730', 'SteamGameId: 900000001')
+        header, body = sample.split('info:  DXVK:', 1)
+        header += 'Inherited environment\nWINEPREFIX: /PRIVATE/SECRET_DO_NOT_EXPORT\nDXVK_TEST: info:nvapi64:<-NvAPI_D3D_SetSleepMode (Disabled): OK\n======================\n'
+        filler = (b'PRIVATE_LOG_PADDING_DO_NOT_EXPORT ' + b'x' * 990 + b'\n') * 256
+        digest = hashlib.sha256()
+        with log_path.open('wb') as log:
+            log.write(header.encode())
+            digest.update(header.encode())
+            while log.tell() < 75 * 1024 * 1024:
+                log.write(filler)
+                digest.update(filler)
+            tail = ('info:  DXVK:' + body).encode()
+            log.write(tail)
+            digest.update(tail)
+        before_import = fingerprint(sandbox)
+        imported = decode(run('analyze', key, '--session-log', str(log_path), '--json'), 3)
+        assert imported['session_log']['bytes'] == log_path.stat().st_size > 75 * 1024 * 1024
+        assert imported['session_log']['sha256'] == digest.hexdigest()
+        assert imported['session_log']['reflex']['enabled_call_seen']
+        assert not imported['session_log']['reflex']['disabled_call_seen']
+        assert imported['session_log']['waitable']['maximum_tenths_percent'] == 999
+        runtime = imported['session_log']['runtime']
+        assert len(runtime['modules']) == 3
+        assert runtime['markers']['accepted'] and runtime['sleep']['accepted']
+        assert runtime['swapchain']['mode_on_seen'] and runtime['swapchain']['present_frame_id_seen']
+        assert not runtime['pacer']['low_latency_seen']
+        assert imported['facts'] == report['facts'] and imported['settings'] == report['settings']
+        assert all(secret not in json.dumps(imported) for secret in ('/PRIVATE', 'SECRET_DO_NOT_EXPORT', 'PRIVATE_LOG_PADDING_DO_NOT_EXPORT'))
+        assert fingerprint(sandbox) == before_import
+        write(log_path, sample.replace('SteamGameId: 900000001', 'SteamGameId: 900000002'))
+        rejected = decode(run('analyze', key, '--session-log', str(log_path), '--json'), 3)
+        assert 'session_log' not in rejected
+        assert any(g['source'] == 'session_log.import' and g['issue'] == 'game_mismatch' for g in rejected['coverage'])
+        print('PASS 75 MiB streamed log import with end-of-file evidence, full hash, game matching, redaction and unchanged advice')
 
         protected_before = outside_history()
         first = decode(run('snapshot', 'save', key, '--json'), 3)
@@ -179,7 +249,8 @@ def main():
         wrapper_config = wrapper / 'bgmod.conf'
         wrapper_config.write_text(wrapper_config.read_text().replace('DXVK_NVAPI_VKREFLEX=1', 'DXVK_NVAPI_VKREFLEX=0'))
         protected_before = outside_history()
-        second = decode(run('snapshot', 'save', key, '--json'), 3)
+        second = decode(run('snapshot', 'save', key, '--maximum-fps', '--json'), 3)
+        assert second['capture']['report']['maximum_fps'] is True
         assert outside_history() == protected_before
         second_id = second['id']
         history_before = fingerprint(sandbox)

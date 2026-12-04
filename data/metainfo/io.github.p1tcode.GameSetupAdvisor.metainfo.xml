@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.p1tcode.GameSetupAdvisor</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>GameSetupAdvisor</name>
+  <summary>Review Linux game settings and documented recommendations</summary>
+  <description>
+    <p>Understand a game's saved settings, launcher profiles and installed graphics components. Review exact variables, configuration overlaps and conditional recommendations with their sources.</p>
+    <p>Assessments are read-only. Changes are made manually, and local history is saved only when requested. The application does not launch games, run benchmarks or upload private configuration.</p>
+  </description>
+  <developer id="io.github.p1tcode">
+    <name>GameSetupAdvisor contributors</name>
+  </developer>
+  <launchable type="desktop-id">io.github.p1tcode.GameSetupAdvisor.desktop</launchable>
+  <url type="homepage">https://github.com/p1tcode/GameSetupAdvisor</url>
+  <url type="bugtracker">https://github.com/p1tcode/GameSetupAdvisor/issues</url>
+  <provides><binary>gsadvisor-desktop</binary></provides>
+  <categories><category>Game</category></categories>
+  <supports><control>keyboard</control><control>pointing</control></supports>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="0.1.0-dev" type="development" date="2026-11-18"/></releases>
+</component>
