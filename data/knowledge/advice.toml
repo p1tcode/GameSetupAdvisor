@@ -1,12 +1,12 @@
 # Original summaries and references, not copied community posts.
-# Draft candidates: user requested exact report review before publication.
-version = "0.1.0"
+# Only rules with an explicit review record may publish recommendations.
+version = "0.4.0"
 
 [[sources]]
 id = "K001"
 url = "https://www.nvidia.com/en-us/geforce/news/counter-strike-2-released-featuring-nvidia-reflex/"
-revision = "article-2023-09-27; checked-2026-11-01"
-checked = "2026-11-01"
+revision = "article-2023-09-27; checked-2026-11-05"
+checked = "2026-11-05"
 strength = "b"
 scope = "CS2 Reflex Enabled baseline; Boost trades power/FPS for latency. Windows-oriented launch article; not Linux runtime verification or a prediction for this machine."
 
@@ -22,17 +22,17 @@ scope = "Mirrored game convar: r_low_latency 0 off, 1 on, 2 NVIDIA-only on+Boost
 id = "K003"
 url = "https://github.com/CachyOS/proton-cachyos/blob/26827b131c93a1ef9e29f27e0260f1051fccbff5/proton"
 revision = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
-checked = "2026-11-01"
+checked = "2026-11-18"
 strength = "a"
-scope = "Proton-only component selection and Wine Wayland setup; lines 1035, 2017-2018, 2448-2454 implement NVAPI control. PROTON_ENABLE_NVAPI is not read in this script. Wrappers may independently read it."
+scope = "Proton component selection and Wine Wayland setup; NVAPI disable/force controls are implemented in this entry script. PROTON_ENABLE_NVAPI is not read here. WineD3D empties the VKD3D deployment list before the low-latency selector. Nonempty text other than 0 enables its environment switches. Wrappers may independently alter requests."
 
 [[sources]]
 id = "K004"
 url = "https://github.com/HansKristian-Work/vkd3d-proton/blob/0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506/README.md#environment-variables"
 revision = "0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506"
-checked = "2026-11-01"
+checked = "2026-11-18"
 strength = "a"
-scope = "no_upload_hvv disables host-visible VRAM for UPLOAD heaps, with potential GPU-performance cost. Upstream submodule pinned by K003; does not identify an effective installed DLL."
+scope = "no_upload_hvv disables host-visible VRAM for UPLOAD heaps, with potential GPU-performance cost. Shader-cache sections document VKD3D_SHADER_CACHE_PATH=0 and application-managed pipeline libraries. Upstream submodule pinned by K003; installed identity needs separate archive/DLL evidence."
 
 [[sources]]
 id = "K005"
@@ -50,9 +50,194 @@ checked = "2026-11-01"
 strength = "d"
 scope = "Space Marine 2 Hotfix 5.1 / RTX 4070 Super / NVIDIA 565.77 / Proton experimental-9.0-20241217: no_upload_hvv only partly helped, depending on scene. Not a current-build fix."
 
+[[sources]]
+id = "K007"
+url = "https://docs.mesa3d.org/envvars.html"
+revision = "HTML-sha256:f394e515123a5b0f1715d394d8defb339cd41fbb34251f8ea3c3b762b4b4caa8"
+checked = "2026-11-16"
+strength = "a"
+scope = "Mesa environment-variable reference: GPU selectors, explicit disk shader-cache and OpenGL software-rendering controls. Application use, installed user-space implementation, external GPUs and intentional debugging/workarounds remain conditions."
+
+[[rules]]
+id = "cpu.gamemode_ananicy_priority"
+version = 2
+evaluator = "cpu_priority_overlap"
+title = "Choose one intended CPU-priority manager for this game"
+rationale = "The saved GameMode target and matching installed-file ananicy rules request different niceness values. If ananicy is intended to manage this game, removing its explicit GameMode launch request avoids requesting both policies."
+limitations = ["This is conditional configuration guidance, not proof of active contention or lost performance. GameMode can refuse to change a priority another controller already changed.", "Matching installed filenames also need a selected executable or a same-App-ID rule annotation. Runtime process names, daemon overrides and reload state remain conditions. Unassociated installers, regex-only rules, duplicate definitions, incomplete reads and realtime/idle schedulers do not authorize this action.", "Removing gamemoderun also removes its other requested behavior, including any GAMEMODERUNEXEC wrapper. Keep it when those features are required; do not disable a shared service from this check.", "Requires exactly one explicit gamemoderun in supported native Steam launch options. A selected per-game GOverlay gamemode=1 checkbox is reconciled with that command, never counted as another request. Shared profiles are not edited; switch/command mismatches alone do not recommend enabling or disabling GameMode."]
+sources = ["K008", "K009", "K014"]
+
+[rules.review]
+reviewer = "Codex (source review delegated by project owner)"
+date = "2026-11-18"
+[rules.review.source_revisions]
+K008 = "c54d6d4243b0dd0afcb49f2c9836d432da171a2b"
+K009 = "3554447c1ca495478bd00e002078847dfd2205d6"
+K014 = "1e7284a695bc3e6097b37f4d10edc52515f72d27"
+
+[[rules]]
+id = "cpu.gamemode_power_profile"
+version = 2
+evaluator = "cpu_power_overlap"
+title = "Choose one CPU power-policy request for this game"
+rationale = "GameMode's explicit desiredgov=performance and the reviewed Intel power-profile driver's powersave governor policy differ. If game-performance and that service are the intended power-policy manager, removing this game's GameMode launch request avoids requesting the competing governor policy."
+limitations = ["Conditional saved-configuration guidance; no active contention, failed activation or performance loss is claimed. An active P-state powersave governor permits hardware energy/performance preferences and is not itself a problem.", "Requires a supported native Steam launch, one gamemoderun request, a game-performance request, exact standard-path wrapper hash/size, an observed power-profiles-daemon name, complete Intel P-state/EPP inventory and an explicit saved desiredgov=performance. AMD, missing EPP, other backends, unresolved paths/configuration and unknown defaults do not authorize this action.", "PATH, the installed daemon implementation, active backend, available performance profile and GameMode overrides remain conditions. Removing gamemoderun also removes its other features and any GAMEMODERUNEXEC wrapper; shared services must not be disabled.", "Requires exactly one explicit gamemoderun in supported native Steam launch options. A selected per-game GOverlay gamemode=1 checkbox is reconciled with that command, never counted as another request. Shared profiles are not edited; switch/command mismatches alone do not recommend enabling or disabling GameMode."]
+sources = ["K008", "K011", "K012", "K014"]
+[rules.review]
+reviewer = "Codex (source review delegated by project owner)"
+date = "2026-11-18"
+[rules.review.source_revisions]
+K008 = "c54d6d4243b0dd0afcb49f2c9836d432da171a2b"
+K011 = "f79b237defab24c45c1d49ad570abd9d3dc03609"
+K012 = "5b4994c8a91290481bef87a5bae95391d0ec677f"
+K014 = "1e7284a695bc3e6097b37f4d10edc52515f72d27"
+
+[[rules]]
+id = "cpu.gamemode_falcond"
+version = 2
+evaluator = "falcond_overlap"
+title = "Use the intended controller for this game's falcond profile"
+rationale = "Upstream warns against running falcond alongside GameMode. This launch requests GameMode while the observed falcond configuration enables power-profile control and matching installed-file profiles explicitly request performance mode. If those profiles manage this game, remove its explicit GameMode launch request."
+limitations = ["A matching installed filename is a configuration clue, not confirmation that the game runs that process or activates the profile. An idle daemon, generic Proton fallback, unrelated profiles or an unspecified default are insufficient.", "Requires an observed falcond process name, explicit global power enablement, a resolved profile mode, complete profile/game inventories and explicit performance_mode=true in every matching profile. User fields override by profile name. Missing, ambiguous, mixed or disabled settings withhold this advice.", "Installed version, custom build paths, daemon overrides, reload state, runtime process names and backend support remain conditions. Keep GameMode when its other features or GAMEMODERUNEXEC are needed; the change affects only this game's explicit Steam wrapper.", "Requires exactly one explicit gamemoderun in supported native Steam launch options. A selected per-game GOverlay gamemode=1 checkbox is reconciled with that command, never counted as another request. Shared profiles are not edited; switch/command mismatches alone do not recommend enabling or disabling GameMode."]
+sources = ["K008", "K013", "K014"]
+[rules.review]
+reviewer = "Codex (source review delegated by project owner)"
+date = "2026-11-18"
+[rules.review.source_revisions]
+K008 = "c54d6d4243b0dd0afcb49f2c9836d432da171a2b"
+K013 = "98f92fb093fecc7cfa9d728fd015b1ef2942ac37"
+K014 = "1e7284a695bc3e6097b37f4d10edc52515f72d27"
+
+[[sources]]
+id = "K011"
+url = "https://github.com/CachyOS/CachyOS-Settings/blob/f79b237defab24c45c1d49ad570abd9d3dc03609/usr/bin/game-performance"
+revision = "f79b237defab24c45c1d49ad570abd9d3dc03609"
+checked = "2026-11-17"
+strength = "a"
+scope = "878-byte wrapper SHA-256 51abdbe9dce6b8783981d1058f72b7db29adbf88c466049354ab9be822f5f551. powerprofilesctl precedes tlpctl; unsupported performance profile bypasses the hold. PATH/container/backend selection remains separate from standard-path script identity."
+
+[[sources]]
+id = "K012"
+url = "https://gitlab.freedesktop.org/upower/power-profiles-daemon/-/blob/5b4994c8a91290481bef87a5bae95391d0ec677f/src/ppd-driver-intel-pstate.c"
+revision = "5b4994c8a91290481bef87a5bae95391d0ec677f"
+checked = "2026-11-17"
+strength = "a"
+scope = "Release 0.30 Intel active P-state driver forces powersave so EPP can be written. Same-revision AMD P-state driver requests performance governor for its performance profile, so AMD is excluded from this disagreement check. Installed implementation and selected backend are not authenticated."
+
+[[sources]]
+id = "K013"
+url = "https://github.com/PikaOS-Linux/falcond/blob/98f92fb093fecc7cfa9d728fd015b1ef2942ac37/README.md"
+revision = "98f92fb093fecc7cfa9d728fd015b1ef2942ac37"
+checked = "2026-11-17"
+strength = "a"
+scope = "GameMode incompatibility warning; same-revision config/profiles/matcher/daemon_actions code establishes global power gate, mode-specific directory, user field overrides by case-insensitive profile name and per-profile performance action. README and code differ on defaults and precedence wording; GSA requires explicit literals and does not evaluate generic Proton fallback or scripts."
+
+[[sources]]
+id = "K008"
+url = "https://github.com/FeralInteractive/gamemode/blob/c54d6d4243b0dd0afcb49f2c9836d432da171a2b/README.md"
+revision = "c54d6d4243b0dd0afcb49f2c9836d432da171a2b"
+checked = "2026-11-17"
+strength = "a"
+scope = "GameMode 1.8.2: Steam wrapper request, built-in clients, configuration layers and GAMEMODERUNEXEC. The same-revision example/gamemode.ini defines negated renice; daemon/gamemode-sched.c refuses unexpected existing niceness. No installed-version or successful-activation claim."
+
+[[sources]]
+id = "K009"
+url = "https://gitlab.com/ananicy-cpp/ananicy-cpp/-/blob/3554447c1ca495478bd00e002078847dfd2205d6/src/rules.cpp"
+revision = "3554447c1ca495478bd00e002078847dfd2205d6"
+checked = "2026-11-17"
+strength = "a"
+scope = "ananicy-cpp exact-name rules and type inheritance. File loading is gated; explicit rule fields override inherited fields. Filesystem-dependent duplicate replacement is not reproduced by GSA. Saved default-directory files do not establish the daemon's selected rules or the game's runtime process names."
+
+[[rules]]
+id = "graphics.stale_dri_prime"
+version = 2
+evaluator = "stale_dri_prime"
+title = "Remove an obsolete Mesa PCI GPU selector"
+rationale = "This saved DRI_PRIME vendor/device ID does not match the completed host PCI inventory. If the card is no longer used, removing the obsolete per-game selector restores the applicable driver's normal selection policy."
+limitations = ["A missing host PCI match does not prove the game fails or chooses the wrong GPU. Preserve an external GPU that will be reconnected and deliberate temporary configurations.", "Only one resolved per-game selector on a native launcher installation is eligible. Shared profiles, repeated assignments, other collected GPU selectors, incomplete inventories and numeric/API indices withhold the action.", "The driver/layer must use the variable. No replacement GPU, runtime device or performance gain is inferred."]
+sources = ["K007", "K024"]
+[rules.review]
+reviewer = "Codex (source review delegated by project owner)"
+date = "2026-11-19"
+[rules.review.source_revisions]
+K007 = "HTML-sha256:f394e515123a5b0f1715d394d8defb339cd41fbb34251f8ea3c3b762b4b4caa8"
+K024 = "159d7a21e5f171b815328e7e85aa40cfc3125ac8"
+
+[[rules]]
+id = "graphics.stale_mesa_device"
+version = 2
+evaluator = "stale_mesa_device"
+title = "Remove an obsolete Mesa Vulkan PCI GPU selector"
+rationale = "This saved MESA_VK_DEVICE_SELECT vendor/device ID does not match the completed host PCI inventory. If the card is no longer used, removing the obsolete per-game selector restores the selection layer's normal device policy."
+limitations = ["A missing host PCI match does not prove application failure, Vulkan visibility or which device is active. Preserve external GPUs and deliberate temporary setups.", "A single resolved per-game selector and complete PCI inventory are required. Shared profiles, other GPU/visibility controls, repeated assignments, unsupported IDs and the list command are excluded.", "The game's Vulkan path must use Mesa's device-selection layer. Removing the override does not choose a replacement GPU or establish performance."]
+sources = ["K007", "K024"]
+[rules.review]
+reviewer = "Codex (source review delegated by project owner)"
+date = "2026-11-19"
+[rules.review.source_revisions]
+K007 = "HTML-sha256:f394e515123a5b0f1715d394d8defb339cd41fbb34251f8ea3c3b762b4b4caa8"
+K024 = "159d7a21e5f171b815328e7e85aa40cfc3125ac8"
+
+[[rules]]
+id = "graphics.mesa_shader_cache"
+version = 1
+evaluator = "mesa_shader_cache"
+title = "Allow Mesa's disk shader cache when its disable override is unintended"
+rationale = "An explicit true value disables Mesa's disk shader cache. Setting false permits it without deleting caches or changing Steam's shader-download settings."
+limitations = ["No stutter or performance gain is measured or promised.", "An installed kernel driver does not establish that the game uses Mesa. Keep intentional debugging and storage policies.", "Only a resolved per-game edit location can produce a proposal; shared global profiles and unsupported launch chains withhold it."]
+sources = ["K007"]
+
+[rules.review]
+reviewer = "Codex (source review delegated by project owner)"
+date = "2026-11-16"
+[rules.review.source_revisions]
+K007 = "HTML-sha256:f394e515123a5b0f1715d394d8defb339cd41fbb34251f8ea3c3b762b4b4caa8"
+
+[[sources]]
+id = "K010"
+url = "https://github.com/netborg-afps/vkd3d-low-latency/blob/f4e0518cdd35fee0629e25367422bcbc17cbc122/README.md#shader-cache"
+revision = "f4e0518cdd35fee0629e25367422bcbc17cbc122"
+checked = "2026-11-17"
+strength = "a"
+scope = "Identified alternate VKD3D bundle: VKD3D_SHADER_CACHE_PATH=0 disables its own shader cache. Application-managed pipeline libraries and deliberate workarounds remain valid alternatives; no game benefit or active renderer is inferred."
+
+[[rules]]
+id = "graphics.vkd3d_shader_cache"
+version = 3
+evaluator = "vkd3d_shader_cache"
+title = "Use the normal VKD3D shader cache"
+rationale = "VKD3D-Proton normally caches compiled shaders for reuse. Leaving the cache path unset permits that policy. An explicit value of 0 disables this component’s own cache."
+limitations = ["Requires a reviewed entry script and all four matching component DLLs. A documented Direct3D 12 title may also match with the normal renderer selectors unset in checked launch settings. WineD3D and unresolved renderer selection are excluded. A runner version label or missing files alone never enables this action.", "Keep deliberate application-managed pipeline libraries, game workarounds, debugging and storage policies. An unknown VKD3D_CONFIG value withholds this proposal.", "An edit requires one resolved per-game declaration. Shared profiles, repeated values, custom paths, disabled gates, native games and known non-D3D12 renderers are excluded.", "Game use of the identified D3D12 component remains conditional. More disk space may be used; no stutter reduction or FPS gain is promised."]
+sources = ["K003", "K010", "K004", "K019", "K020", "K021"]
+[rules.review]
+reviewer = "Codex (source review delegated by project owner)"
+date = "2026-11-19"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K010 = "f4e0518cdd35fee0629e25367422bcbc17cbc122"
+K004 = "0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506"
+K019 = "CDPR-support-1556-checked-2026-11-19"
+K020 = "Steam-1361210-requirements-2026-11-19"
+K021 = "Steam-2183900-requirements-2026-11-19"
+
+[[rules]]
+id = "graphics.mesa_software_rendering"
+version = 1
+evaluator = "mesa_software_rendering"
+title = "Remove an unintended Mesa OpenGL software-rendering request"
+rationale = "LIBGL_ALWAYS_SOFTWARE=true requests software rendering in the relevant Mesa OpenGL path. Setting false stops forcing it; this is not a claim about a Vulkan game's renderer."
+limitations = ["Keep deliberate software rendering for remote sessions, debugging and hardware-driver workarounds.", "Hardware and OpenGL applicability remain explicit conditions; no GPU-selection or FPS outcome is promised.", "Only a resolved per-game edit location can produce a proposal; shared global profiles and unsupported launch chains withhold it."]
+sources = ["K007"]
+
+[rules.review]
+reviewer = "Codex (source review delegated by project owner)"
+date = "2026-11-16"
+[rules.review.source_revisions]
+K007 = "HTML-sha256:f394e515123a5b0f1715d394d8defb339cd41fbb34251f8ea3c3b762b4b4caa8"
+
 [[rules]]
 id = "cs2.in_game_low_latency"
-version = 1
+version = 2
 evaluator = "cs2_latency"
 title = "Choose CS2's in-game low-latency mode"
 rationale = "NVIDIA recommends Enabled as the baseline. Enabled + Boost is a deliberate lowest-latency tradeoff, with extra power use and potentially lower FPS. The saved mode lets this advice address your current choice."
@@ -68,6 +253,12 @@ rationale = "The launcher selects the native Linux game. Proton's NVAPI, Wine Wa
 limitations = ["This is configuration cleanup, not an FPS claim.", "Script declarations are not effective-environment observations. Review the per-game wrapper/profile; a shared script can also serve Windows games.", "ENABLE_HDR_WSI and native Vulkan layers are separate controls and are not included in this removal candidate."]
 sources = ["K003"]
 
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-11-05"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+
 [[rules]]
 id = "cachyos.legacy_nvapi_toggle"
 version = 1
@@ -77,13 +268,20 @@ rationale = "The exact collected CachyOS entry script does not read PROTON_ENABL
 limitations = ["Removing an unused Proton toggle is cleanup, not proof that NVAPI is currently active.", "An external wrapper may interpret the legacy name. Confirm that before removing it from the game's profile; do not edit a shared wrapper globally.", "Do not replace it blindly with PROTON_FORCE_NVAPI=1: that also spoofs driver/vendor information in this revision."]
 sources = ["K003"]
 
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-11-05"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+
 [[rules]]
+# Retain the rule ID for existing captures; this finding no longer proposes a trial.
 id = "sm2.upload_heap_trial"
-version = 1
+version = 2
 evaluator = "sm2_upload_trial"
-title = "Consider no_upload_hvv only for a matching Space Marine 2 symptom"
-rationale = "Same-game reports describe scene-dependent gains and losses from disabling host-visible upload heaps. The documented GPU cost and opposing reports support a controlled trial for poor GPU utilization or CPU-bound performance, not a universal optimization."
-limitations = ["Reports concern older game/runner/driver versions. Similarity is shown dimension by dimension; matching the game alone does not validate a workaround.", "The scan does not measure the bottleneck, frame rate, Resizable BAR state or the symptom. Confirm the symptom before trying this.", "This is unrelated to proving the alternate low-latency fork's game integration or a frame-generation conflict."]
+title = "Space Marine 2 upload-heap workaround: applicability unestablished"
+rationale = "Older same-game reports describe opposing outcomes from disabling host-visible upload heaps. They do not establish a configuration change for the collected setup."
+limitations = ["Reports concern older game/runner/driver versions. Matching the game alone does not validate a workaround.", "No token change or gameplay comparison is proposed. Guidance requires an applicable documented issue and remedy.", "This is unrelated to the alternate low-latency fork's game integration or a frame-generation conflict."]
 sources = ["K003", "K004", "K005", "K006"]
 
 [[cases]]
@@ -124,3 +322,674 @@ gpu_vendor = "nvidia"
 driver = "565.77"
 bottleneck = "Poor GPU utilization; resolution scaling did not improve performance"
 outcome = "no_upload_hvv partially helped in some scenes; it did not resolve the reported performance gap."
+
+[[sources]]
+id = "K014"
+url = "https://github.com/benjamimgois/goverlay/tree/1e7284a695bc3e6097b37f4d10edc52515f72d27"
+revision = "1e7284a695bc3e6097b37f4d10edc52515f72d27"
+checked = "2026-11-18"
+strength = "a"
+scope = "tweaks_md3.pas saves/loads Config gamemode=0/1; overlayunit.pas GetLaunchCommand and configkeys.pas generate a gamemoderun request independently of the Tweaks gate. bgmod.lpr does not treat the checkbox as a request. Installed behavior is unverified; only a selected per-game checkbox may accompany the exact Steam wrapper removal and undo. Shared profiles and internal clients remain separate."
+
+[[rules]]
+id = "graphics.wined3d_low_latency"
+version = 1
+evaluator = "wined3d_low_latency"
+title = "Resolve WineD3D and low-latency renderer requests"
+rationale = "The reviewed entry script skips VKD3D file selection when WineD3D is requested. If the selected low-latency D3D12 path is intended, remove the conflicting WineD3D request with the explicit numeric 0."
+limitations = ["This describes the exact reviewed runner's saved selection path, not a loaded renderer or a gameplay failure.", "Requires both explicit requests, verified entry script and all four alternate DLLs, one known per-game WineD3D assignment and supported native Steam/Windows collection. Other versions, shared profiles and unresolved values are excluded.", "Preserve deliberate WineD3D workarounds and Vulkan requirements. The change does not approve low latency or frame generation for this game and does not promise performance gains."]
+sources = ["K003"]
+[rules.review]
+reviewer = "Codex (source review delegated by project owner)"
+date = "2026-11-18"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+
+[[sources]]
+id = "K015"
+url = "https://github.com/KhronosGroup/Vulkan-Loader/blob/71833aaa9d5c51329b898d82b2b0194f670c2ff6/docs/LoaderDriverInterface.md"
+revision = "71833aaa9d5c51329b898d82b2b0194f670c2ff6"
+checked = "2026-11-18"
+strength = "a"
+scope = "Driver manifest discovery and filter precedence; reviewed with LoaderInterfaceArchitecture.md and loader.c at the same revision. Filter support starts with headers 1.3.234; select matches override disable matches. Exclusive direct-driver loading and loader settings can bypass environment controls. No active loader/device inference."
+
+[[rules]]
+id = "graphics.vulkan_driver_filter"
+version = 1
+evaluator = "vulkan_driver_filter"
+title = "Remove an unintended all-driver Vulkan exclusion"
+rationale = "The explicit * disable filter requests excluding every discovered Vulkan driver unless a select filter provides exceptions. Remove the per-game request if this exclusion was unintended."
+limitations = ["Requires one resolved native Steam per-game disable declaration, an installed GPU and no collected select declaration. Unknown select values, shared profiles, repeated disable values and incomplete collection withhold action.", "Applicable Vulkan loader/version and normal discovery remain conditions. Exclusive direct-driver loading, loader settings, inherited environment and later wrappers are not established.", "Preserve deliberate debugging, isolation and compatibility filters. Removing this request does not select a GPU, prove Vulkan works or predict performance."]
+sources = ["K015"]
+[rules.review]
+reviewer = "Codex (source review delegated by project owner)"
+date = "2026-11-18"
+[rules.review.source_revisions]
+K015 = "71833aaa9d5c51329b898d82b2b0194f670c2ff6"
+
+[[sources]]
+id = "K016"
+url = "https://github.com/netborg-afps/vkd3d-low-latency/blob/f4e0518cdd35fee0629e25367422bcbc17cbc122/README.md#status--limitations"
+revision = "f4e0518cdd35fee0629e25367422bcbc17cbc122"
+checked = "2026-11-18"
+strength = "a"
+scope = "The author lists frame generation as unsupported by this D3D12 pacing fork."
+
+[[rules]]
+id = "space_marine_2.frame_generation_pacing"
+version = 1
+evaluator = "sm2_frame_generation_pacing"
+title = "Use standard D3D12 pacing to keep frame generation"
+rationale = "Space Marine 2 has frame generation enabled. The alternate D3D12 pacing component requested by this game documents frame generation as unsupported."
+limitations = ["Requires a single resolved per-game assignment, saved in-game frame generation enabled, and the matching runner script and alternate DLLs.", "The player can instead keep the alternate pacing component and turn off frame generation in the game. Saved requests do not prove which component ran."]
+sources = ["K003", "K016"]
+[rules.review]
+reviewer = "Codex (source review delegated by project owner)"
+date = "2026-11-18"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K016 = "f4e0518cdd35fee0629e25367422bcbc17cbc122"
+
+[[sources]]
+id = "K017"
+url = "https://github.com/ValveSoftware/Proton/blob/bc896217ffcd67f892f952b010f898fe7bd0f0a1/README.md#runtime-config-options"
+revision = "bc896217ffcd67f892f952b010f898fe7bd0f0a1"
+checked = "2026-11-19"
+strength = "a"
+scope = "Valve's per-game launch option semantics for the WineD3D fallback, FSync disable switch and session debug logging. Unset options leave Steam's game configuration in control."
+
+[[sources]]
+id = "K018"
+url = "https://github.com/ValveSoftware/Proton/blob/bc896217ffcd67f892f952b010f898fe7bd0f0a1/proton"
+revision = "bc896217ffcd67f892f952b010f898fe7bd0f0a1"
+checked = "2026-11-19"
+strength = "a"
+scope = "Valve entry script, SHA-256 a4f94c208355639c87877ba63e8faf1f26d8c0731db04f722dee66cdfcfbf478. Per-game defaults, legacy WineD3D alias, nofsync handling and opt-in debug logs."
+
+[[rules]]
+id = "proton.renderer_default"
+version = 2
+evaluator = "proton_default"
+title = "Proton's Direct3D renderer choice"
+rationale = "DXVK is the usual Proton path for Direct3D 9–11. WineD3D selects an OpenGL compatibility path. Leaving the override unset preserves the runner’s choices for the game."
+limitations = ["Keep intentional WineD3D workarounds. A GPU inventory or Vulkan driver manifest does not establish DXVK support. Renderer aliases, compatibility flags, DLL overrides and alternate component requests take this check out of scope.", "Steam checks require a matching installed starter script. Native Lutris checks additionally require a verified Wine library entry, matching named Proton installation, explicit DXVK selection, and one isolated per-game WineD3D request. Inherited environment and gameplay remain unverified."]
+sources = ["K003", "K017", "K018", "K022", "K023", "K031"]
+[rules.review]
+reviewer = "Codex (source review delegated by project owner)"
+date = "2026-11-22"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K017 = "bc896217ffcd67f892f952b010f898fe7bd0f0a1"
+K018 = "bc896217ffcd67f892f952b010f898fe7bd0f0a1"
+K022 = "e2becb87430ca3ff510d949d9e75fa9b401da489"
+K023 = "db9e6ffbf24a95b104fb699dd62532c70a2f9a51"
+K031 = "159d7a21e5f171b815328e7e85aa40cfc3125ac8"
+
+[[rules]]
+id = "proton.fsync_default"
+version = 1
+evaluator = "proton_default"
+title = "Proton's synchronization policy"
+rationale = "The reviewed runner requests FSync unless its compatibility settings disable it. Leaving PROTON_NO_FSYNC unset preserves game-specific decisions."
+limitations = ["Kernel capabilities, the Wine build and other synchronization mechanisms determine which mechanism runs. Preserve intentional synchronization workarounds.", "Applies to saved Steam launch settings and a matching installed starter script. Inherited environment, runner user settings and gameplay remain unverified."]
+sources = ["K003", "K017", "K018", "K022", "K023"]
+[rules.review]
+reviewer = "Codex (source review delegated by project owner)"
+date = "2026-11-19"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K017 = "bc896217ffcd67f892f952b010f898fe7bd0f0a1"
+K018 = "bc896217ffcd67f892f952b010f898fe7bd0f0a1"
+K022 = "e2becb87430ca3ff510d949d9e75fa9b401da489"
+K023 = "db9e6ffbf24a95b104fb699dd62532c70a2f9a51"
+
+[[rules]]
+id = "proton.session_logging"
+version = 1
+evaluator = "proton_default"
+title = "Proton debug logging during normal play"
+rationale = "PROTON_LOG=1 asks the runner to write a session debug log. Ordinary play can use the default once troubleshooting is finished."
+limitations = ["Only the explicit numeric 1 in a single per-game source qualifies. A past log or a custom channel list does not trigger this change. Removing the option leaves existing logs intact.", "Applies to saved Steam launch settings and a matching installed starter script. Inherited environment, runner user settings and gameplay remain unverified."]
+sources = ["K003", "K017", "K018", "K022", "K023"]
+[rules.review]
+reviewer = "Codex (source review delegated by project owner)"
+date = "2026-11-19"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K017 = "bc896217ffcd67f892f952b010f898fe7bd0f0a1"
+K018 = "bc896217ffcd67f892f952b010f898fe7bd0f0a1"
+K022 = "e2becb87430ca3ff510d949d9e75fa9b401da489"
+K023 = "db9e6ffbf24a95b104fb699dd62532c70a2f9a51"
+
+[[sources]]
+id = "K019"
+url = "https://support.cdprojektred.com/en/cyberpunk/pc/sp-technical/issue/1556/cyberpunk-2077-system-requirements"
+revision = "CDPR-support-1556-checked-2026-11-19"
+checked = "2026-11-19"
+strength = "a"
+scope = "CD Projekt Red specifies DirectX 12 for Cyberpunk 2077 on Windows, including the base game and Phantom Liberty. Steam App ID 1091500."
+
+[[sources]]
+id = "K020"
+url = "https://store.steampowered.com/app/1361210/Warhammer_40000_Darktide/"
+revision = "Steam-1361210-requirements-2026-11-19"
+checked = "2026-11-19"
+strength = "a"
+scope = "The Darktide publisher lists DirectX 12 in both minimum and recommended Windows system requirements. Steam App ID 1361210."
+
+[[sources]]
+id = "K021"
+url = "https://store.steampowered.com/app/2183900/Warhammer_40000_Space_Marine_2/"
+revision = "Steam-2183900-requirements-2026-11-19"
+checked = "2026-11-19"
+strength = "a"
+scope = "The Space Marine 2 publisher lists DirectX 12 in both minimum and recommended Windows system requirements. Steam App ID 2183900."
+
+[[sources]]
+id = "K022"
+url = "https://github.com/ValveSoftware/Proton/blob/e2becb87430ca3ff510d949d9e75fa9b401da489/proton"
+revision = "e2becb87430ca3ff510d949d9e75fa9b401da489"
+checked = "2026-11-19"
+strength = "a"
+scope = "Valve Proton 10.0-4 entry script, SHA-256 f07e19d289a4c7a1a9047bb123a2f630b54ceef1ee2ba0d96d1990a68055635e. Reviewed the Direct3D renderer branches, legacy alias, FSync flag and opt-in session logging."
+
+[[sources]]
+id = "K023"
+url = "https://github.com/ValveSoftware/Proton/blob/db9e6ffbf24a95b104fb699dd62532c70a2f9a51/proton"
+revision = "db9e6ffbf24a95b104fb699dd62532c70a2f9a51"
+checked = "2026-11-19"
+strength = "a"
+scope = "Valve Proton 11.0-2 entry script, SHA-256 ccb67e21ef0d81cc4142ee3af74a16702292623bad11ec7047dbd6c97be62eed. Reviewed the Direct3D renderer branches, legacy alias, FSync flag and opt-in session logging."
+
+[[sources]]
+id = "K024"
+url = "https://github.com/lutris/lutris/blob/159d7a21e5f171b815328e7e85aa40cfc3125ac8/lutris/game.py"
+revision = "159d7a21e5f171b815328e7e85aa40cfc3125ac8"
+checked = "2026-11-19"
+strength = "a"
+scope = "Lutris obtains the runner slug and config identifier from the installed database row. Saved environment-layer resolution follows the reviewed Lutris configuration cascade."
+
+[[sources]]
+id = "K025"
+url = "https://www.cyberpunk.net/en/news/51296/patch-2-21"
+revision = "CDPR-Patch-2.21-2025-01-23"
+checked = "2026-11-19"
+strength = "a"
+scope = "Cyberpunk's stock NVIDIA implementation supports single Frame Generation on RTX 40 and 50, and Multi Frame Generation on RTX 50. Super Resolution has different hardware requirements."
+
+[[sources]]
+id = "K026"
+url = "https://download.nvidia.com/XFree86/Linux-x86_64/575.64/README/supportedchips.html"
+revision = "HTML-sha256:287ddfe9ea8fe9f6553c608b673c67c4430d1e0cccfd56b80b556219aaa0a715"
+checked = "2026-11-19"
+strength = "a"
+scope = "PCI device IDs for GeForce RTX 20/30, 40 and 50 series. Only unambiguous IDs shared by one documented generation are used."
+
+[[sources]]
+id = "K027"
+url = "https://www.nvidia.com/en-us/geforce/news/dlss-4-5-dynamic-multi-frame-generation-6x-mode-released/"
+revision = "NVIDIA-DLSS-4.5-2026-03-31"
+checked = "2026-11-19"
+strength = "a"
+scope = "The stock dynamic and up to 6× multi-frame modes are RTX 50-series features."
+
+[[rules]]
+id = "cyberpunk.frame_generation_gpu"
+version = 1
+evaluator = "cyberpunk_frame_generation"
+title = "Match Cyberpunk's saved DLSS frame-generation mode to the configured GPU"
+rationale = "The game's stock NVIDIA single-frame and multi-frame modes support different GPU generations. The per-user mode, multiplier, PCI identity and selected configuration determine whether a correction applies."
+limitations = ["Requires a fresh, readable per-user graphics setting for Steam App ID 1091500. Other frame-generation implementations and idle multipliers receive no DLSS advice.", "Only a single inventoried adapter or an isolated explicit PCI device selection that restricts Vulkan visibility qualifies. Conflicting or unresolved choices, incomplete inventory and unknown NVIDIA IDs withhold the action.", "Applies only to the stock implementation. Known replacement indicators and unread mod-marker directories suppress advice. Preserve intentional mods, driver overrides and alternate-GPU setups. Runtime GPU use remains unverified."]
+sources = ["K007", "K025", "K026", "K027"]
+[rules.review]
+reviewer = "Codex (source review delegated by project owner)"
+date = "2026-11-19"
+[rules.review.source_revisions]
+K007 = "HTML-sha256:f394e515123a5b0f1715d394d8defb339cd41fbb34251f8ea3c3b762b4b4caa8"
+K025 = "CDPR-Patch-2.21-2025-01-23"
+K026 = "HTML-sha256:287ddfe9ea8fe9f6553c608b673c67c4430d1e0cccfd56b80b556219aaa0a715"
+K027 = "NVIDIA-DLSS-4.5-2026-03-31"
+
+[[sources]]
+id = "K028"
+url = "https://github.com/flightlessmango/MangoHud/blob/992103e4fb744897826de04ea00a2f71e7018214/README.md#normal-usage"
+revision = "992103e4fb744897826de04ea00a2f71e7018214"
+checked = "2026-11-20"
+strength = "a"
+scope = "The normal usage and Gamescope sections document the Steam wrapper and the separate mangoapp helper required for the Gamescope overlay."
+
+[[sources]]
+id = "K029"
+url = "https://github.com/ValveSoftware/gamescope/blob/309eee74f967d458cf71836619132010f88ee796/README.md#examples"
+revision = "309eee74f967d458cf71836619132010f88ee796"
+checked = "2026-11-20"
+strength = "a"
+scope = "Valve's Steam examples put Gamescope options before -- and the game command after it."
+
+[[sources]]
+id = "K030"
+url = "https://partner.steamgames.com/doc/steamhardware/steamframe/loadgames?l=english"
+revision = "HTML-sha256:b09bed0a317a2e8f725a3df70544a259a826d2bab240a8e63eb98241ef17dcb5"
+checked = "2026-11-20"
+strength = "a"
+scope = "Command-line arguments and environment variables describes the shared Steam Properties field, its default argument placement and the %command% placeholder."
+
+[[rules]]
+id = "steam.wrapper_argument"
+version = 1
+evaluator = "steam_wrapper"
+title = "Start the intended tool before the Steam game"
+rationale = "A tool name in the game-argument position does not start a wrapper. Steam substitutes the game command at %command%."
+limitations = ["Matches a whole, literal per-game Steam field naming GameMode, MangoHud or Gamescope, with an optional leading %command%.", "Tool availability in the Steam launch environment and the user's intent require confirmation."]
+sources = ["K008", "K028", "K029", "K030"]
+[rules.review]
+reviewer = "Codex (source review delegated by project owner)"
+date = "2026-11-20"
+[rules.review.source_revisions]
+K008 = "c54d6d4243b0dd0afcb49f2c9836d432da171a2b"
+K028 = "992103e4fb744897826de04ea00a2f71e7018214"
+K029 = "309eee74f967d458cf71836619132010f88ee796"
+K030 = "HTML-sha256:b09bed0a317a2e8f725a3df70544a259a826d2bab240a8e63eb98241ef17dcb5"
+
+[[rules]]
+id = "steam.gamescope_overlay"
+version = 1
+evaluator = "steam_wrapper"
+title = "Use the supported MangoHud overlay inside Gamescope"
+rationale = "MangoHud documents the standalone wrapper as unsupported with Gamescope. Gamescope's --mangoapp option requests the supported overlay."
+limitations = ["Matches one Gamescope invocation and one standalone MangoHud wrapper in the selected Steam command.", "The installed Gamescope build, mangoapp availability and overlay use during play remain unverified."]
+sources = ["K028", "K029"]
+[rules.review]
+reviewer = "Codex (source review delegated by project owner)"
+date = "2026-11-20"
+[rules.review.source_revisions]
+K028 = "992103e4fb744897826de04ea00a2f71e7018214"
+K029 = "309eee74f967d458cf71836619132010f88ee796"
+
+
+[[sources]]
+id = "K031"
+url = "https://github.com/lutris/lutris/blob/159d7a21e5f171b815328e7e85aa40cfc3125ac8/lutris/runners/wine.py#L1174-L1251"
+revision = "159d7a21e5f171b815328e7e85aa40cfc3125ac8"
+checked = "2026-11-22"
+strength = "a"
+scope = "Lutris 0.5.22 Wine.get_env inherits the saved environment from the base runner. Disabling DXVK or failing Lutris's Vulkan check also requests PROTON_USE_WINED3D=1. An explicit game assignment can request WineD3D with DXVK enabled."
+
+[[sources]]
+id = "K032"
+url = "https://github.com/HansKristian-Work/vkd3d-proton/blob/0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506/include/private/config_flag_decl.h"
+revision = "0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506"
+checked = "2026-12-02"
+strength = "a"
+scope = "VKD3D-Proton declares VKD3D_CONFIG=descriptor_heap (associated with VK_EXT_descriptor_heap in libs/vkd3d/device.c); formally released in vkd3d-proton v3.1 as an opt-in Direct3D 12 resource-binding path requiring Vulkan driver support."
+
+[[rules]]
+id = "graphics.vkd3d_descriptor_heap"
+version = 1
+evaluator = "vkd3d_descriptor_heap"
+title = "Use VKD3D descriptor heap when supported for DirectX 12"
+rationale = "VKD3D-Proton's descriptor_heap option enables the VK_EXT_descriptor_heap resource path for Direct3D 12 when both the selected runner's VKD3D-Proton build and the host Vulkan driver support it."
+limitations = ["Evaluates each game from its collected Direct3D 12 evidence, selected VKD3D-Proton capability and unprivileged host Vulkan probe. Static evidence does not guarantee compatibility in every game or scene; revert using the undo steps if glitches, crashes or regressions occur.", "Multi-API games (such as Direct3D 11 and Direct3D 12) only use VKD3D-Proton when launched in Direct3D 12 mode. Host Vulkan probe results reflect the host loader and may differ inside custom containers or overridden driver environments.", "Requires a single resolved per-game configuration source on a native Steam, Lutris, Heroic or Faugus installation. Shared global profiles, unknown VKD3D_CONFIG tokens, WineD3D overrides and ambiguous multi-GPU setups without an explicit GPU selector withhold edits."]
+sources = ["K004", "K032"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K004 = "0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506"
+K032 = "0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506"
+
+[[sources]]
+id = "K033"
+url = "https://wiki.cachyos.org/configuration/gaming/"
+revision = "cachyos-gaming-wiki-checked-2026-12-02"
+checked = "2026-12-02"
+strength = "b"
+scope = "CachyOS Gaming Guide: Proton-CachyOS runtime options (PROTON_USE_NTSYNC, PROTON_ENABLE_WAYLAND, PROTON_ENABLE_HDR, PROTON_DLSS_UPGRADE, PROTON_FSR4_UPGRADE, PROTON_XESS_UPGRADE, PROTON_LOCAL_SHADER_CACHE, PROTON_USE_WOW64, PROTON_USE_PIPEWIRE) and game-performance wrapper."
+
+[[sources]]
+id = "K034"
+url = "https://github.com/doitsujin/dxvk/releases/tag/v3.0"
+revision = "dxvk-v3.0-checked-2026-12-02"
+checked = "2026-12-02"
+strength = "a"
+scope = "DXVK 3.0 release notes documenting removal of DXVK_FRAME_RATE; upstream DXVK 2.x+ uses Vulkan GPL instead of DXVK_ASYNC."
+
+[[sources]]
+id = "K035"
+url = "https://download.nvidia.com/XFree86/Linux-x86_64/580.82.09/README/openglenvvariables.html"
+revision = "nvidia-580.82.09-checked-2026-12-02"
+checked = "2026-12-02"
+strength = "a"
+scope = "NVIDIA Linux driver environment variables: __GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1 disables automatic shader disk cache eviction."
+
+[[sources]]
+id = "K036"
+url = "https://docs.bazzite.gg/Gaming/Game_Launchers/"
+revision = "bazzite-docs-checked-2026-12-02"
+checked = "2026-12-02"
+strength = "b"
+scope = "Bazzite documentation stating that gamemoderun is unsupported on Bazzite images."
+
+[[sources]]
+id = "K037"
+url = "https://github.com/doitsujin/dxvk/blob/a78a467cadb22bee928904290cf8e7921b121851/README.md"
+revision = "a78a467cadb22bee928904290cf8e7921b121851"
+checked = "2026-12-02"
+strength = "a"
+scope = "DXVK environment variables including DXVK_HUD diagnostic overlay controls."
+
+[[rules]]
+id = "proton.ntsync"
+version = 1
+evaluator = "proactive"
+title = "Enable kernel NTSync synchronization when supported"
+rationale = "Kernel NTSync (exposed via the ntsync misc driver) provides native Windows NT synchronization semantics with lower CPU overhead when supported by the selected Proton build."
+limitations = ["Requires kernel ntsync support and a Proton script that reads PROTON_USE_NTSYNC. Revert if a specific title has stability issues."]
+sources = ["K003", "K033"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+
+[[rules]]
+id = "proton.wayland"
+version = 1
+evaluator = "proactive"
+title = "Use Proton's native Wayland driver on Wayland sessions"
+rationale = "PROTON_ENABLE_WAYLAND=1 runs compatible Proton builds directly on Wayland instead of XWayland, lowering display overhead and enabling native Wayland HDR."
+limitations = ["Requires a Wayland session and a supporting Proton script. Excluded inside Gamescope; revert if cursor grab, overlays or third-party launchers behave better under XWayland."]
+sources = ["K003", "K033"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+
+[[rules]]
+id = "proton.hdr_prerequisites"
+version = 1
+evaluator = "proactive"
+title = "Ensure Wayland or Gamescope is enabled for Proton HDR"
+rationale = "PROTON_ENABLE_HDR=1 requires either Proton's native Wayland driver (PROTON_ENABLE_WAYLAND=1) or a Gamescope HDR session to expose HDR output."
+limitations = ["Monitor and compositor HDR enablement remain separate display settings."]
+sources = ["K033"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+
+[[rules]]
+id = "proton.dlss_upgrade"
+version = 1
+evaluator = "proactive"
+title = "Upgrade bundled DLSS libraries when supported"
+rationale = "PROTON_DLSS_UPGRADE=1 lets a supporting Proton build supply newer DLSS libraries for games shipping NVIDIA DLSS or Streamline DLLs on NVIDIA hardware."
+limitations = ["Withheld and warned against when Easy Anti-Cheat or BattlEye files are detected. Revert if visual artifacts occur."]
+sources = ["K003", "K033"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+
+[[rules]]
+id = "proton.fsr4_upgrade"
+version = 1
+evaluator = "proactive"
+title = "Upgrade bundled AMD FSR libraries to FSR 4 when supported"
+rationale = "PROTON_FSR4_UPGRADE=1 enables Proton's FSR 4 library upgrade path for games bundling AMD FidelityFX FSR on compatible AMD RDNA hardware."
+limitations = ["Requires compatible AMD RDNA hardware and FSR 3.1+ game support; withheld when anti-cheat markers are detected."]
+sources = ["K003", "K033"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+
+[[rules]]
+id = "proton.xess_upgrade"
+version = 1
+evaluator = "proactive"
+title = "Upgrade bundled Intel XeSS libraries when supported"
+rationale = "PROTON_XESS_UPGRADE=1 lets a supporting Proton build supply newer XeSS libraries for games shipping libxess.dll."
+limitations = ["Withheld when anti-cheat markers are detected; revert if XeSS artifacts occur."]
+sources = ["K003", "K033"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+
+[[rules]]
+id = "proton.local_shader_cache"
+version = 1
+evaluator = "proactive"
+title = "Keep per-game local shader caches with supporting Proton builds"
+rationale = "PROTON_LOCAL_SHADER_CACHE=1 isolates compiled shaders per game prefix so global shader cache eviction does not force recompilation stutter."
+limitations = ["Requires a Proton script supporting PROTON_LOCAL_SHADER_CACHE and uses additional disk space per game."]
+sources = ["K003", "K033"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+
+[[rules]]
+id = "proton.wow64_and_laa"
+version = 1
+evaluator = "proactive"
+title = "Match 32-bit WoW64 and Large Address Aware options to the game binary"
+rationale = "32-bit Windows games can use Wine's modern WoW64 mode when supported by the runner, whereas PROTON_FORCE_LARGE_ADDRESS_AWARE has no effect on 64-bit-only games."
+limitations = ["Based on static PE inspection of discovered game executables. Revert WoW64 if legacy 32-bit DRM or mods require multilib Wine."]
+sources = ["K003", "K033"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+
+[[rules]]
+id = "proton.pipewire"
+version = 1
+evaluator = "proactive"
+title = "Use Proton's native PipeWire audio path when available"
+rationale = "PROTON_USE_PIPEWIRE=1 enables direct PipeWire audio output when PipeWire is installed and supported by the selected Proton build."
+limitations = ["Revert if a specific title exhibits audio crackling or channel mapping issues."]
+sources = ["K003", "K033"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+
+[[rules]]
+id = "proton.unsupported_flag"
+version = 1
+evaluator = "proactive"
+title = "Remove Proton options not read by the selected runner"
+rationale = "Static scanning of the selected runner's proton script found configured PROTON_* switches that this build does not read."
+limitations = ["External wrapper scripts may still read a variable independently. Switching to a fork that supports the flag is an alternative to removing it."]
+sources = ["K003", "K033"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+
+[[rules]]
+id = "graphics.nvidia_shader_cache"
+version = 1
+evaluator = "proactive"
+title = "Preserve NVIDIA shader caches and remove mismatched GPU variables"
+rationale = "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1 prevents NVIDIA's default shader cache size limit from evicting compiled shaders, and GPU variables targeting an absent vendor have no effect."
+limitations = ["Persistent shader caches grow over time; revert if disk space is limited."]
+sources = ["K007", "K035"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K007 = "HTML-sha256:f394e515123a5b0f1715d394d8defb339cd41fbb34251f8ea3c3b762b4b4caa8"
+K035 = "nvidia-580.82.09-checked-2026-12-02"
+
+[[rules]]
+id = "graphics.obsolete_dxvk"
+version = 1
+evaluator = "proactive"
+title = "Clean up obsolete DXVK and debug overlay variables"
+rationale = "DXVK 3.0 removed DXVK_FRAME_RATE, upstream DXVK 2.x+ ignores DXVK_ASYNC, DXVK_STATE_CACHE=0 disables caching, and PROTON_DLSS_INDICATOR=1 leaves a debug watermark enabled."
+limitations = ["Preserve DXVK_ASYNC if using a custom dxvk-gplasync build, and keep debug flags while actively troubleshooting."]
+sources = ["K034", "K033"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K034 = "dxvk-v3.0-checked-2026-12-02"
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+
+[[rules]]
+id = "cpu.power_wrapper"
+version = 1
+evaluator = "proactive"
+title = "Use the appropriate CPU performance wrapper for this distro"
+rationale = "Using game-performance (on CachyOS and power-profiles-daemon hosts) or gamemoderun (where supported and non-conflicting) switches CPU power policies during gameplay. Bazzite documents gamemoderun as unsupported."
+limitations = ["Requires an active power-profile daemon or GameMode service. Avoid combining competing CPU controllers."]
+sources = ["K008", "K011", "K033", "K036"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K008 = "c54d6d4243b0dd0afcb49f2c9836d432da171a2b"
+K011 = "f79b237defab24c45c1d49ad570abd9d3dc03609"
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+K036 = "bazzite-docs-checked-2026-12-02"
+
+[[rules]]
+id = "proton.dxvk_d3d8"
+version = 1
+evaluator = "proactive"
+title = "Translate Direct3D 8 through DXVK when supported"
+rationale = "PROTON_DXVK_D3D8=1 routes Direct3D 8 games through DXVK (Vulkan) instead of WineD3D OpenGL when d3d8 imports are detected and the runner supports it."
+limitations = ["Excluded when WineD3D is explicitly requested. Revert if an older Direct3D 8 title relies on WineD3D quirks."]
+sources = ["K003", "K033"]
+[rules.review]
+reviewer = "Teamwork M1 worker (source review delegated by project owner)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+
+[[rules]]
+id = "proton.nvapi_policy"
+version = 1
+evaluator = "proactive"
+title = "Resolve conflicting NVAPI, GPU-hiding, and NVIDIA library flags"
+rationale = "PROTON_DISABLE_NVAPI blocks DLSS and Reflex on NVIDIA GPUs, PROTON_HIDE_NVIDIA_GPU conflicts with DLSS upgrade or forced NVAPI, and PROTON_NVIDIA_LIBS does not apply on non-NVIDIA hosts or with PROTON_USE_WOW64=1."
+limitations = ["Preserve intentional troubleshooting overrides when deliberately testing without NVAPI or WoW64."]
+sources = ["K003", "K033"]
+[rules.review]
+reviewer = "Teamwork M1 worker (source review delegated by project owner)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+
+[[rules]]
+id = "proton.optiscaler_anticheat"
+version = 1
+evaluator = "proactive"
+title = "Avoid OptiScaler DLL injection on anti-cheat titles"
+rationale = "PROTON_USE_OPTISCALER replaces or hooks upscaler libraries and can trigger integrity failures or kicks when Easy Anti-Cheat or BattlEye is present."
+limitations = ["Applies only when anti-cheat files are observed in the game directory and PROTON_USE_OPTISCALER is enabled."]
+sources = ["K003", "K033"]
+[rules.review]
+reviewer = "Teamwork M1 worker (source review delegated by project owner)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+
+[[rules]]
+id = "proton.sdl_alias"
+version = 1
+evaluator = "proactive"
+title = "Remove shadowed PROTON_PREFER_SDL when PROTON_USE_SDL is set"
+rationale = "PROTON_USE_SDL takes precedence over PROTON_PREFER_SDL in Proton, leaving PROTON_PREFER_SDL redundant when both are configured."
+limitations = ["Keep PROTON_PREFER_SDL only if an external wrapper reads that name independently."]
+sources = ["K003"]
+[rules.review]
+reviewer = "Teamwork M1 worker (source review delegated by project owner)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+
+[[rules]]
+id = "graphics.shader_cache_size"
+version = 1
+evaluator = "proactive"
+title = "Configure Mesa shader cache size and clean up mismatched cache limits"
+rationale = "Setting MESA_SHADER_CACHE_MAX_SIZE=12G expands Mesa's shader cache ceiling on AMD or Intel GPUs, while vendor-specific cache size variables have no effect on absent GPU vendors."
+limitations = ["Skip MESA_SHADER_CACHE_MAX_SIZE if already set globally in environment.d, and revert if disk space is limited."]
+sources = ["K007", "K033", "K035"]
+[rules.review]
+reviewer = "Teamwork M1 worker (source review delegated by project owner)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K007 = "HTML-sha256:f394e515123a5b0f1715d394d8defb339cd41fbb34251f8ea3c3b762b4b4caa8"
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+K035 = "nvidia-580.82.09-checked-2026-12-02"
+
+[[rules]]
+id = "graphics.leftover_debug_flags"
+version = 1
+evaluator = "proactive"
+title = "Clean up leftover RADV_DEBUG and DXVK_HUD diagnostic flags"
+rationale = "Leftover RADV_DEBUG options can hurt performance or visual correctness, and DXVK_HUD adds overlay clutter or overlaps with MangoHud during ordinary play."
+limitations = ["Keep RADV_DEBUG for intentional driver workarounds and DXVK_HUD when actively troubleshooting."]
+sources = ["K007", "K037"]
+[rules.review]
+reviewer = "Teamwork M1 worker (source review delegated by project owner)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K007 = "HTML-sha256:f394e515123a5b0f1715d394d8defb339cd41fbb34251f8ea3c3b762b4b4caa8"
+K037 = "a78a467cadb22bee928904290cf8e7921b121851"
+
+[[rules]]
+id = "graphics.amd_vulkan_icd"
+version = 1
+evaluator = "proactive"
+title = "Prefer Mesa RADV over AMDVLK for AMD Vulkan gaming"
+rationale = "AMD_VULKAN_ICD=AMDVLK overrides Mesa RADV on hosts where RADV is available; switching to RADV improves DXVK and VKD3D-Proton compatibility."
+limitations = ["Keep AMDVLK only if you have tested this specific title and require AMDVLK."]
+sources = ["K007", "K033"]
+[rules.review]
+reviewer = "Teamwork M1 worker (source review delegated by project owner)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K007 = "HTML-sha256:f394e515123a5b0f1715d394d8defb339cd41fbb34251f8ea3c3b762b4b4caa8"
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+
+[[rules]]
+id = "graphics.nvidia_shader_cache_retention"
+version = 1
+evaluator = "proactive"
+title = "Preserve NVIDIA shader caches when mismatched GPU flags are present"
+rationale = "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1 prevents NVIDIA's default shader cache size limit from evicting compiled shaders even when unused AMD or RADV flags are also flagged for cleanup."
+limitations = ["Persistent shader caches grow over time; revert if disk space is limited."]
+sources = ["K007", "K035"]
+[rules.review]
+reviewer = "Teamwork M1 worker (source review delegated by project owner)"
+date = "2026-12-02"
+[rules.review.source_revisions]
+K007 = "HTML-sha256:f394e515123a5b0f1715d394d8defb339cd41fbb34251f8ea3c3b762b4b4caa8"
+K035 = "nvidia-580.82.09-checked-2026-12-02"

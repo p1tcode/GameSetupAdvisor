@@ -89,7 +89,7 @@ pub struct Mark {
     pub basis: MarkBasis,
     pub updated_unix_ms: u64,
 }
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
     pub id: Id,

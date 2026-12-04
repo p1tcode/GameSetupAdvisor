@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
     deny_unknown_fields
 )]
 pub enum Value {
+    Boolean(bool),
     Integer(i32),
     Tokens(Vec<String>),
     Unknown,
@@ -28,6 +29,10 @@ pub struct Context {
     /// Public store identity, never an account ID or a title-derived guess.
     pub steam_app_id: Option<u32>,
     pub environment: BTreeMap<String, Declaration>,
+    /// This collector checked the per-game Proton switches, aliases and related overrides.
+    /// Omission in older captures preserves their original coverage.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proton_options_checked: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

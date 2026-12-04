@@ -20,6 +20,12 @@ pub(crate) struct Data {
     pub bytes: Vec<u8>,
     pub hash: String,
 }
+pub(crate) struct StreamData {
+    pub bytes: u64,
+    pub hash: String,
+    pub modified_unix_ms: Option<u64>,
+}
+pub(crate) type Consumer<'a> = dyn FnMut(&[u8]) -> Result<(), Issue> + 'a;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     File,
@@ -31,11 +37,25 @@ pub(crate) struct Entry {
     pub name: std::ffi::OsString,
     pub kind: Kind,
 }
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FileInfo {
+    pub bytes: u64,
+    pub executable_bits: bool,
+}
 
 pub(crate) trait Host {
+    fn file_info(&self, _path: &Path) -> Result<FileInfo, Issue> {
+        Err(Issue::NotCollected)
+    }
     fn read(&self, path: &Path, limit: u64) -> Result<Data, Issue>;
+    fn stream(&self, _path: &Path, _consume: &mut Consumer<'_>) -> Result<StreamData, Issue> {
+        Err(Issue::UnsupportedFormat)
+    }
     fn list(&self, path: &Path) -> Result<Vec<Entry>, Issue>;
     fn resolve_root(&self, path: &Path) -> Result<PathBuf, Issue>;
+    fn vulkan_devices(&self) -> Result<Vec<super::vulkan_probe::VulkanDevice>, Issue> {
+        Err(Issue::NotCollected)
+    }
 }
 
 pub(crate) struct ReadOnly<'a> {
@@ -43,6 +63,8 @@ pub(crate) struct ReadOnly<'a> {
     operations: Cell<usize>,
     bytes: Cell<u64>,
     started: Instant,
+    operation_limit: usize,
+    time_limit: Duration,
 }
 impl<'a> ReadOnly<'a> {
     pub fn new(guard: Option<&'a Guard>) -> Self {
@@ -51,13 +73,17 @@ impl<'a> ReadOnly<'a> {
             operations: Cell::new(0),
             bytes: Cell::new(0),
             started: Instant::now(),
+            // Includes bounded per-game ananicy rule inventory as well as /proc.
+            operation_limit: 32_768,
+            time_limit: Duration::from_secs(60),
         }
     }
     fn check(&self) -> Result<(), Issue> {
         if self.guard.is_some_and(|g| g.reason().is_some()) {
             return Err(Issue::Cancelled);
         }
-        if self.operations.get() >= 8192 || self.started.elapsed() > Duration::from_secs(60) {
+        if self.operations.get() >= self.operation_limit || self.started.elapsed() > self.time_limit
+        {
             return Err(Issue::Limit);
         }
         self.operations.set(self.operations.get() + 1);
@@ -129,6 +155,73 @@ impl<'a> ReadOnly<'a> {
         }
         Ok(bytes)
     }
+    // Logs have a separate time budget: normal configuration budgets must not limit
+    // their size. Each read remains guarded, and memory does not grow with the file.
+    fn stream_with_budget(
+        &self,
+        path: &Path,
+        consume: &mut Consumer<'_>,
+        time_limit: Duration,
+    ) -> Result<StreamData, Issue> {
+        let reader = Self {
+            operation_limit: usize::MAX,
+            time_limit,
+            ..Self::new(self.guard)
+        };
+        let mut file = reader.open(path, false)?;
+        let before = reader.admitted(|| file.metadata())?;
+        if !before.is_file() {
+            return Err(Issue::UnsafePath);
+        }
+        let hash = reader.stream_pass(&mut file, before.len(), consume)?;
+        reader.admitted(|| file.seek(SeekFrom::Start(0)))?;
+        let again = reader.stream_pass(&mut file, before.len(), &mut |_| Ok(()))?;
+        let current_file = reader.open(path, false)?;
+        let current = reader.admitted(|| current_file.metadata())?;
+        let after = reader.admitted(|| file.metadata())?;
+        if hash != again
+            || identity(&before) != identity(&current)
+            || identity(&before) != identity(&after)
+        {
+            return Err(Issue::Changed);
+        }
+        reader.check()?;
+        Ok(StreamData {
+            bytes: before.len(),
+            hash,
+            modified_unix_ms: before
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|d| d.as_millis().try_into().ok()),
+        })
+    }
+    fn stream_pass(
+        &self,
+        file: &mut File,
+        mut remaining: u64,
+        consume: &mut Consumer<'_>,
+    ) -> Result<String, Issue> {
+        let mut buffer = vec![0; 256 * 1024];
+        let mut hash = Sha256::new();
+        while remaining > 0 {
+            let take = remaining.min(buffer.len() as u64) as usize;
+            let count = self.admitted(|| file.read(&mut buffer[..take]))?;
+            if count == 0 {
+                return Err(Issue::Changed);
+            }
+            let chunk = &buffer[..count];
+            hash.update(chunk);
+            consume(chunk)?;
+            self.check()?;
+            remaining -= count as u64;
+        }
+        // Never accept a growing file as a complete session.
+        if self.admitted(|| file.read(&mut buffer[..1]))? != 0 {
+            return Err(Issue::Changed);
+        }
+        Ok(format!("{:x}", hash.finalize()))
+    }
 }
 fn classify(error: &std::io::Error) -> Issue {
     if error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) {
@@ -152,6 +245,25 @@ fn identity(m: &std::fs::Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {
     )
 }
 impl Host for ReadOnly<'_> {
+    fn file_info(&self, path: &Path) -> Result<FileInfo, Issue> {
+        let file = self.open(path, false)?;
+        let before = self.admitted(|| file.metadata())?;
+        if !before.is_file() {
+            return Err(Issue::UnsafePath);
+        }
+        let current = self.open(path, false)?;
+        let after = self.admitted(|| current.metadata())?;
+        if identity(&before) != identity(&after) || before.mode() != after.mode() {
+            return Err(Issue::Changed);
+        }
+        Ok(FileInfo {
+            bytes: before.len(),
+            executable_bits: before.mode() & 0o111 != 0,
+        })
+    }
+    fn stream(&self, path: &Path, consume: &mut Consumer<'_>) -> Result<StreamData, Issue> {
+        self.stream_with_budget(path, consume, Duration::from_secs(120))
+    }
     fn read(&self, path: &Path, limit: u64) -> Result<Data, Issue> {
         let mut file = self.open(path, false)?;
         let before = file.metadata().map_err(|_| Issue::Unreadable)?;
@@ -219,5 +331,62 @@ impl Host for ReadOnly<'_> {
             return Err(Issue::UnsafePath);
         }
         self.admitted(|| std::fs::canonicalize(path))
+    }
+    fn vulkan_devices(&self) -> Result<Vec<super::vulkan_probe::VulkanDevice>, Issue> {
+        self.check()?;
+        super::vulkan_probe::probe_host(self.guard)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_guard_interruption_stops_the_stream_before_another_chunk() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("log");
+        std::fs::write(&path, vec![b'\n'; 1024 * 1024]).unwrap();
+        let guard = crate::guard::test_guard(Some(Duration::from_millis(100)));
+        let host = ReadOnly::new(Some(&guard));
+        let mut chunks = 0;
+        let result = host.stream(&path, &mut |_| {
+            chunks += 1;
+            let start = Instant::now();
+            while guard.reason().is_none() {
+                assert!(start.elapsed() < Duration::from_secs(2));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        });
+        assert_eq!(chunks, 1);
+        assert!(matches!(result, Err(Issue::Cancelled)));
+    }
+
+    #[test]
+    fn streams_have_a_separate_budget_and_discard_expired_or_cancelled_work() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("log");
+        std::fs::write(&path, b"test\n").unwrap();
+        let host = ReadOnly::new(None);
+        host.bytes.set(64 * 1024 * 1024);
+        host.operations.set(host.operation_limit);
+        assert!(host.stream(&path, &mut |_| Ok(())).is_ok());
+        assert!(matches!(
+            host.stream_with_budget(
+                &path,
+                &mut |_| panic!("expired budget must not read"),
+                Duration::ZERO
+            ),
+            Err(Issue::Limit)
+        ));
+        assert!(matches!(
+            host.stream(&path, &mut |_| Err(Issue::Cancelled)),
+            Err(Issue::Cancelled)
+        ));
+        assert!(matches!(
+            host.stream(&path, &mut |_| Err(Issue::UnsupportedFormat)),
+            Err(Issue::UnsupportedFormat)
+        ));
     }
 }

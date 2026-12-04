@@ -2,8 +2,8 @@
   "schema_version": "v1",
   "tool": "gamesetupadvisor",
   "tool_version": "0.1.0-dev",
-  "knowledge_version": "0.2.1",
-  "knowledge_sha256": "6844264b009a566ab2ff0d29d26d3f580e3bff4262f4110a0d0a29f3402210dc",
+  "knowledge_version": "0.2.2",
+  "knowledge_sha256": "3620fec2e3f99c951b253a96f3aab2a4a1607b435ef614ae8b8097458142d1b5",
   "status": "partial",
   "game_id": "synthetic-game",
   "profile_id": "default",
@@ -291,6 +291,30 @@
       "revision": "26827b131c93a1ef9e29f27e0260f1051fccbff5",
       "location": "lines 1214-1218, 1851-1858 and 2036; extras/vkd3d-low-latency gitlink",
       "checked": "2026-10-31",
+      "strength": "a"
+    },
+    {
+      "id": "G001",
+      "url": "https://github.com/doitsujin/dxvk/blob/a78a467cadb22bee928904290cf8e7921b121851/README.md",
+      "revision": "a78a467cadb22bee928904290cf8e7921b121851",
+      "location": "Source revision pinned by S002; installed-file identity uses the official runner archive, not this README or a version label",
+      "checked": "2026-11-18",
+      "strength": "a"
+    },
+    {
+      "id": "G002",
+      "url": "https://github.com/HansKristian-Work/vkd3d-proton/blob/0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506/README.md",
+      "revision": "0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506",
+      "location": "Source revision pinned by S002; installed-file identity uses the official runner archive, not this README or a version label",
+      "checked": "2026-11-18",
+      "strength": "a"
+    },
+    {
+      "id": "G003",
+      "url": "https://github.com/jp7677/dxvk-nvapi/blob/0f26995d8126617d4d99f62c9571715fc7765da1/README.md",
+      "revision": "0f26995d8126617d4d99f62c9571715fc7765da1",
+      "location": "Source revision pinned by S002; installed-file identity uses the official runner archive, not this README or a version label",
+      "checked": "2026-11-18",
       "strength": "a"
     },
     {

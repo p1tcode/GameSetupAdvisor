@@ -182,7 +182,13 @@ pub(crate) fn yaml(bytes: &[u8]) -> Result<Value, Issue> {
     if lines.len() > 16_384 {
         return Err(Issue::Limit);
     }
-    fn block(lines: &[&str], at: &mut usize, indent: usize, depth: usize) -> Result<Value, Issue> {
+    fn block(
+        lines: &[&str],
+        at: &mut usize,
+        indent: usize,
+        depth: usize,
+        section: &str,
+    ) -> Result<Value, Issue> {
         if depth > 16 {
             return Err(Issue::Limit);
         }
@@ -212,13 +218,19 @@ pub(crate) fn yaml(bytes: &[u8]) -> Result<Value, Issue> {
                 if let Some(next) = lines.get(*at) {
                     let next_indent = next.len() - next.trim_start_matches(' ').len();
                     if next_indent > indent {
-                        block(lines, at, next_indent, depth + 1)?
+                        block(lines, at, next_indent, depth + 1, key)?
                     } else {
                         Value::Null
                     }
                 } else {
                     Value::Null
                 }
+            } else if section == "wine"
+                && matches!(key, "dxvk" | "vkd3d")
+                && matches!(raw, "true" | "True" | "TRUE" | "false" | "False" | "FALSE")
+            {
+                // Quoted strings stay strings. Only a typed checkbox can support a renderer decision.
+                Value::Bool(raw.eq_ignore_ascii_case("true"))
             } else if raw == "{}" {
                 Value::Object(Map::new())
             } else if raw.starts_with('"') {
@@ -245,7 +257,7 @@ pub(crate) fn yaml(bytes: &[u8]) -> Result<Value, Issue> {
         Ok(Value::Object(map))
     }
     let mut at = 0;
-    let value = block(lines, &mut at, 0, 0)?;
+    let value = block(lines, &mut at, 0, 0, "")?;
     if at != lines.len() {
         return Err(Issue::UnsupportedFormat);
     }

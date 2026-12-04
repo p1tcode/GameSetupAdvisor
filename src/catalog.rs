@@ -42,6 +42,17 @@ pub struct RunnerArtifacts {
     pub script_size: u64,
     pub script_sha256: crate::inspection::Digest,
     pub files: Vec<RunnerArtifact>,
+    #[serde(default)]
+    pub components: Vec<RunnerComponentArtifacts>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerComponentArtifacts {
+    pub component: crate::collection::graphics::Component,
+    pub source: String,
+    pub revision: crate::versions::Revision,
+    pub files: Vec<RunnerArtifact>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -141,7 +152,7 @@ impl Catalog {
                         )
                     }))
             {
-                return Err("incomplete, stale or unsupported human review record");
+                return Err("incomplete, stale or unsupported review record");
             }
         }
         if self.runner_artifacts.len() > 8 {
@@ -188,6 +199,7 @@ impl Catalog {
             {
                 return Err("invalid runner artifact reference");
             }
+            crate::collection::graphics::artifacts::validate(reference, &self.sources)?;
         }
         Ok(())
     }

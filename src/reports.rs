@@ -150,7 +150,7 @@ pub fn text(report: &Report) -> String {
         }
         out.push('\n');
     }
-    out.push_str("Sources (human review status is shown per rule):\n");
+    out.push_str("Sources (review status is shown per rule):\n");
     for source in &report.sources {
         let _ = writeln!(
             out,
@@ -275,7 +275,7 @@ pub fn action_text(out: &mut String, setting: &SettingReport, indent: &str) {
 
 pub(crate) fn reason_text(reason: Reason) -> &'static str {
     match reason {
-        Reason::RuleUnreviewed => "Draft rule: human source/applicability review is pending.",
+        Reason::RuleUnreviewed => "Draft rule: source/applicability review is pending.",
         Reason::VersionUnknown => {
             "The exact component family and pinned revision have not been established."
         }

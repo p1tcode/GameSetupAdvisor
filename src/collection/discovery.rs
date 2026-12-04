@@ -526,7 +526,7 @@ fn lutris(
                 Candidate {
                     id: filename,
                     name: library_name
-                        .map(String::as_str)
+                        .map(|entry| entry.name.as_str())
                         .or_else(|| formats::string(&value, &["name"]))
                         .unwrap_or(&lutris_title(filename)),
                     installation: dir,
@@ -542,6 +542,9 @@ fn lutris(
                         .map(|path| super::lutris_library::Index {
                             path: path.clone(),
                             data_root: data.to_owned(),
+                            runner: library_name.and_then(|entry| entry.runner),
+                            #[cfg(feature = "desktop")]
+                            cover_slug: library_name.and_then(|entry| entry.slug.clone()),
                         });
             }
             Ok(())

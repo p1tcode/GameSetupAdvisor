@@ -12,6 +12,22 @@ pub(super) enum Evaluator {
     NativeProtonDeclarations,
     LegacyNvapi,
     Sm2UploadTrial,
+    MesaShaderCache,
+    Vkd3dShaderCache,
+    Vkd3dDescriptorHeap,
+    Wined3dLowLatency,
+    Sm2FrameGenerationPacing,
+    VulkanDriverFilter,
+    MesaSoftwareRendering,
+    CpuPriorityOverlap,
+    CpuPowerOverlap,
+    FalcondOverlap,
+    StaleDriPrime,
+    StaleMesaDevice,
+    ProtonDefault,
+    CyberpunkFrameGeneration,
+    SteamWrapper,
+    Proactive,
 }
 
 #[derive(Deserialize)]

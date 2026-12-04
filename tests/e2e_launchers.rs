@@ -1,0 +1,860 @@
+//! Opaque-box E2E tests for F3 (Multi-Launcher, Flatpak, Power Wrappers),
+//! F6 (Offline discovery & zero-write guarantees), and F12 (Discovery schemas).
+mod e2e_common;
+
+use e2e_common::*;
+use serde_json::json;
+use std::fs;
+
+fn find_finding<'a>(reassessment: &'a serde_json::Value, rule_id: &str) -> &'a serde_json::Value {
+    reassessment["advice"]["findings"]
+        .as_array()
+        .expect("advice.findings array")
+        .iter()
+        .find(|f| f["rule_id"] == rule_id)
+        .unwrap_or_else(|| {
+            panic!(
+                "expected finding `{rule_id}` in reassessment:\n{}",
+                serde_json::to_string_pretty(&reassessment["advice"]["findings"]).unwrap()
+            )
+        })
+}
+
+// ============================================================================
+// Tier 1: Multi-Launcher Discovery, Flatpak & Power Wrappers (F3, F6, F12)
+// ============================================================================
+
+#[test]
+fn tier1_f3_discover_steam_native_with_libraryfolders_and_support_tool_exclusion() {
+    let sb = Sandbox::new();
+    let steam = sb.data_home().join("Steam");
+    let extra_lib = sb.root().join("ExtraSteamLib");
+    fs::create_dir_all(extra_lib.join("steamapps/common")).unwrap();
+
+    create_steam_game(&steam, 900_000_001, "Alpha Game", "AlphaGame", "", None);
+    create_steam_game(&extra_lib, 900_000_002, "Beta Game", "BetaGame", "", None);
+    // Support tools (explicit type=Tool in appinfo.vdf AND known fallback ID 1628350)
+    create_steam_game(
+        &steam,
+        228_980,
+        "Steamworks Common Redist",
+        "Redist",
+        "",
+        None,
+    );
+    create_steam_game(
+        &steam,
+        1_628_350,
+        "Steam Linux Runtime 3.0 (sniper)",
+        "Sniper",
+        "",
+        None,
+    );
+
+    write_file(
+        &steam.join("steamapps/libraryfolders.vdf"),
+        format!(
+            "\"libraryfolders\"\n{{\n  \"0\" {{ \"path\" \"{}\" }}\n  \"1\" {{ \"path\" \"{}\" }}\n}}\n",
+            steam.display(),
+            extra_lib.display()
+        ),
+    );
+    write_file(
+        &steam.join("appcache/appinfo.vdf"),
+        encode_appinfo_v28(&[
+            (
+                900_000_001,
+                json!({"common": {"type": "Game", "oslist": "windows"}}),
+            ),
+            (
+                900_000_002,
+                json!({"common": {"type": "Game", "oslist": "windows"}}),
+            ),
+            (228_980, json!({"common": {"type": "Tool"}})),
+        ]),
+    );
+
+    let out = sb.run(BIN_MAIN, &["discover", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    let report = parse_json(&out);
+    assert_matches_schema("discovery-v1", &report);
+
+    let games = report["games"].as_array().unwrap();
+    assert_eq!(games.len(), 2);
+    let titles: Vec<&str> = games.iter().map(|g| g["title"].as_str().unwrap()).collect();
+    assert!(titles.contains(&"Alpha Game"));
+    assert!(titles.contains(&"Beta Game"));
+    for g in games {
+        assert_eq!(g["instance"], "steam-native");
+        let k = g["key"].as_str().unwrap();
+        assert!(k.starts_with("steam-native-90000000"), "key={k}");
+    }
+    assert_eq!(report["support_tools"].as_array().unwrap().len(), 2);
+    assert_no_leaks(
+        &stdout_str(&out),
+        &[steam.to_str().unwrap(), extra_lib.to_str().unwrap()],
+    );
+}
+
+#[test]
+fn tier1_f3_discover_faugus_native_2_5_4_and_2_5_5() {
+    let sb = Sandbox::new();
+    let data_root = sb.data_home().join("faugus-launcher");
+    let cfg_root = sb.config_home().join("faugus-launcher");
+    let exe = sb.games_dir().join("FaugusTitle/Game.exe");
+    create_faugus_game(
+        &data_root,
+        &cfg_root,
+        "faugus-demo",
+        "Faugus Demo",
+        &exe,
+        "PROTON_USE_NTSYNC=1",
+        "Proton-CachyOS (System)",
+    );
+
+    let out = sb.run(BIN_ALIAS, &["discover", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let report = parse_json(&out);
+    assert_matches_schema("discovery-v1", &report);
+    let games = report["games"].as_array().unwrap();
+    assert_eq!(games.len(), 1);
+    assert_eq!(games[0]["title"], "Faugus Demo");
+    assert_eq!(games[0]["instance"], "faugus-native");
+    assert!(
+        games[0]["key"]
+            .as_str()
+            .unwrap()
+            .starts_with("faugus-native-")
+    );
+    assert_no_leaks(&stdout_str(&out), &[sb.root().to_str().unwrap()]);
+}
+
+#[test]
+fn tier1_f3_discover_lutris_native_sqlite_pga_and_yaml_without_sidecars() {
+    let sb = Sandbox::new();
+    let lutris_data = sb.data_home().join("lutris");
+    let exe = sb.games_dir().join("LutrisTitle/WinApp.exe");
+    create_lutris_game(
+        &lutris_data,
+        &lutris_data,
+        "lutris-demo-1700000000",
+        "Lutris Demo",
+        &exe,
+        "wine",
+        false,
+    );
+
+    let out = sb.run(BIN_MAIN, &["discover", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let report = parse_json(&out);
+    assert_matches_schema("discovery-v1", &report);
+    let games = report["games"].as_array().unwrap();
+    assert_eq!(games.len(), 1);
+    assert_eq!(games[0]["title"], "Lutris Demo");
+    assert_eq!(games[0]["instance"], "lutris-native");
+
+    // Verify read-only SQLite access created no WAL/SHM/journal sidecar files
+    let sidecars: Vec<_> = fs::read_dir(&lutris_data)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("pga.db-"))
+        })
+        .collect();
+    assert!(sidecars.is_empty(), "SQLite sidecars must not be created");
+}
+
+#[test]
+fn tier1_f3_discover_heroic_native_legendary_installed_json() {
+    let sb = Sandbox::new();
+    let heroic_cfg = sb.config_home().join("heroic");
+    let install_dir = sb.games_dir().join("HeroicTitle");
+    create_heroic_game(
+        &heroic_cfg,
+        "HeroicApp01",
+        "Heroic Adventure",
+        &install_dir,
+        "Game/Heroic.exe",
+    );
+
+    let out = sb.run(BIN_ALIAS, &["discover", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let report = parse_json(&out);
+    assert_matches_schema("discovery-v1", &report);
+    let games = report["games"].as_array().unwrap();
+    assert_eq!(games.len(), 1);
+    assert_eq!(games[0]["title"], "Heroic Adventure");
+    assert_eq!(games[0]["instance"], "heroic-native");
+    assert!(
+        games[0]["key"]
+            .as_str()
+            .unwrap()
+            .starts_with("heroic-native-")
+    );
+}
+
+#[test]
+fn tier1_f3_discover_all_four_flatpak_variants_and_manual() {
+    let sb = Sandbox::new();
+
+    // 1. Steam Flatpak
+    let steam_fp = sb
+        .home()
+        .join(".var/app/com.valvesoftware.Steam/data/Steam");
+    create_steam_game(&steam_fp, 900_000_010, "FP Steam", "FPSteam", "", None);
+
+    // 2. Faugus Flatpak
+    let faugus_fp_data = sb
+        .home()
+        .join(".var/app/io.github.Faugus.faugus-launcher/data/faugus-launcher");
+    let faugus_fp_cfg = sb
+        .home()
+        .join(".var/app/io.github.Faugus.faugus-launcher/config/faugus-launcher");
+    create_faugus_game(
+        &faugus_fp_data,
+        &faugus_fp_cfg,
+        "fp-faugus",
+        "FP Faugus",
+        &sb.games_dir().join("FPFaugus/app.exe"),
+        "",
+        "Default",
+    );
+
+    // 3. Lutris Flatpak
+    let lutris_fp_cfg = sb.home().join(".var/app/net.lutris.Lutris/config/lutris");
+    let lutris_fp_data = sb.home().join(".var/app/net.lutris.Lutris/data/lutris");
+    create_lutris_game(
+        &lutris_fp_cfg,
+        &lutris_fp_data,
+        "fp-lutris",
+        "FP Lutris",
+        &sb.games_dir().join("FPLutris/app.exe"),
+        "wine",
+        false,
+    );
+
+    // 4. Heroic Flatpak
+    let heroic_fp_cfg = sb
+        .home()
+        .join(".var/app/com.heroicgameslauncher.hgl/config/heroic");
+    create_heroic_game(
+        &heroic_fp_cfg,
+        "FPHeroic01",
+        "FP Heroic",
+        &sb.games_dir().join("FPHeroic"),
+        "app.exe",
+    );
+
+    // 5. Manual registration
+    let manual_dir = sb.games_dir().join("ManualFP");
+    fs::create_dir_all(&manual_dir).unwrap();
+    assert_eq!(
+        sb.run(
+            BIN_MAIN,
+            &[
+                "register",
+                "manual-fp",
+                "--path",
+                manual_dir.to_str().unwrap()
+            ],
+        )
+        .status
+        .code(),
+        Some(0)
+    );
+
+    let out = sb.run(BIN_MAIN, &["discover", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let report = parse_json(&out);
+    assert_matches_schema("discovery-v1", &report);
+
+    let games = report["games"].as_array().unwrap();
+    assert_eq!(games.len(), 5);
+    let instances: Vec<&str> = games
+        .iter()
+        .map(|g| g["instance"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "steam-flatpak",
+        "faugus-flatpak",
+        "lutris-flatpak",
+        "heroic-flatpak",
+        "manual",
+    ] {
+        assert!(
+            instances.contains(&expected),
+            "missing {expected} in {instances:?}"
+        );
+    }
+    assert_eq!(report["instances"].as_array().unwrap().len(), 9);
+}
+
+#[test]
+fn tier1_f3_power_wrapper_steam_game_performance_and_gamemode_via_reassess() {
+    let sb = Sandbox::new();
+
+    // Case A: game-performance installed on host -> Set game-performance
+    let b_gp = SnapshotBuilder::windows_steam("steam-native-900000001-aaaa1111aaaa", 900_000_001);
+    let id_gp = b_gp.write_to_sandbox(&sb);
+    let out_gp = sb.run(BIN_MAIN, &["snapshot", "reassess", &id_gp, "--json"]);
+    assert_eq!(out_gp.status.code(), Some(3));
+    let r_gp = parse_json(&out_gp);
+    let f_gp = find_finding(&r_gp, "cpu.power_wrapper");
+    assert_eq!(f_gp["action"]["operation"], "set");
+    assert_eq!(f_gp["action"]["target"], "game-performance");
+    assert!(f_gp["action"]["rollback"].as_str().is_some());
+
+    // Case B: only gamemoderun installed on Arch -> Set gamemoderun
+    let mut b_gm =
+        SnapshotBuilder::windows_steam("steam-native-900000002-bbbb2222bbbb", 900_000_002);
+    b_gm.report["system"]["host_capabilities"]["distro"] = json!("arch");
+    b_gm.report["system"]["host_capabilities"]["game_performance_installed"] = json!(false);
+    b_gm.report["system"]["host_capabilities"]["gamemoderun_installed"] = json!(true);
+    let id_gm = b_gm.write_to_sandbox(&sb);
+    let out_gm = sb.run(BIN_ALIAS, &["snapshot", "reassess", &id_gm, "--json"]);
+    assert_eq!(out_gm.status.code(), Some(3));
+    let r_gm = parse_json(&out_gm);
+    let f_gm = find_finding(&r_gm, "cpu.power_wrapper");
+    assert_eq!(f_gm["action"]["operation"], "set");
+    assert_eq!(f_gm["action"]["target"], "gamemoderun");
+}
+
+#[test]
+fn tier1_f3_power_wrapper_lutris_heroic_faugus_set_m1() {
+    let sb = Sandbox::new();
+    for (launcher, instance, key) in [
+        ("lutris", "lutris-native", "lutris-native-111122223333"),
+        ("heroic", "heroic-native", "heroic-native-444455556666"),
+        ("faugus", "faugus-native", "faugus-native-777788889999"),
+    ] {
+        let mut b = SnapshotBuilder::windows_steam(key, 900_000_001)
+            .set_launcher(launcher, "native", instance, key);
+        b.report["system"]["host_capabilities"]["distro"] = json!("arch");
+        b.report["system"]["host_capabilities"]["game_performance_installed"] = json!(false);
+        b.report["system"]["host_capabilities"]["gamemoderun_installed"] = json!(true);
+        let id = b.write_to_sandbox(&sb);
+        let out = sb.run(BIN_MAIN, &["snapshot", "reassess", &id, "--json"]);
+        assert_eq!(out.status.code(), Some(3));
+        let r = parse_json(&out);
+        let f = find_finding(&r, "cpu.power_wrapper");
+        assert_eq!(
+            f["action"]["operation"], "set",
+            "expected cpu.power_wrapper Set for {launcher}"
+        );
+        assert_eq!(f["action"]["target"], "launcher.gamemode");
+    }
+}
+
+#[test]
+fn tier2_f3_power_wrapper_lutris_heroic_faugus_with_game_performance_installed() {
+    let sb = Sandbox::new();
+    for (launcher, instance, key) in [
+        ("lutris", "lutris-native", "lutris-native-111122224444"),
+        ("heroic", "heroic-native", "heroic-native-444455557777"),
+        ("faugus", "faugus-native", "faugus-native-777788880000"),
+    ] {
+        let mut b = SnapshotBuilder::windows_steam(key, 900_000_001)
+            .set_launcher(launcher, "native", instance, key);
+        b.report["system"]["host_capabilities"]["distro"] = json!("cachyos");
+        b.report["system"]["host_capabilities"]["game_performance_installed"] = json!(true);
+        b.report["system"]["host_capabilities"]["gamemoderun_installed"] = json!(true);
+        let id = b.write_to_sandbox(&sb);
+        let out = sb.run(BIN_MAIN, &["snapshot", "reassess", &id, "--json"]);
+        assert_eq!(out.status.code(), Some(3));
+        let r = parse_json(&out);
+        let f = find_finding(&r, "cpu.power_wrapper");
+        assert_eq!(
+            f["action"]["operation"], "set",
+            "expected cpu.power_wrapper Set for {launcher} with game_performance_installed=true"
+        );
+        assert_eq!(f["action"]["target"], "launcher.gamemode");
+    }
+}
+
+#[test]
+fn tier2_f3_faugus_launch_arguments_flags_wrappers_and_unsafe_syntax() {
+    // 1. Live discover + analyze (gated on HostVisibility in container sandboxes)
+    for (launch_args, expect_unsupported) in [
+        ("PROTON_USE_NTSYNC=1 -novid -dx12", false),
+        ("gamemoderun mangohud %command% -novid", false),
+        ("PROTON_USE_NTSYNC=1 -novid; touch /tmp/evil", true),
+    ] {
+        let sb = Sandbox::new();
+        let data_root = sb.data_home().join("faugus-launcher");
+        let cfg_root = sb.config_home().join("faugus-launcher");
+        let exe = sb.games_dir().join("FaugusArgs/Game.exe");
+        create_faugus_game(
+            &data_root,
+            &cfg_root,
+            "faugus-args",
+            "Faugus Args",
+            &exe,
+            launch_args,
+            "Proton-CachyOS (System)",
+        );
+        let disc = parse_json(&sb.run(BIN_MAIN, &["discover", "--json"]));
+        let key = disc["games"][0]["key"].as_str().unwrap().to_owned();
+        let out = sb.run(BIN_MAIN, &["analyze", &key, "--json"]);
+        let val = parse_json(&out);
+        assert_matches_schema("automatic-v2", &val);
+        if !is_host_visibility_blocked(&out, Some(&val)) {
+            assert_eq!(val["execution"]["platform"], "windows");
+            let diags = val["facts"]["diagnostics"].as_array().unwrap();
+            assert_eq!(
+                diags.iter().any(|d| d == "unsupported_launch_syntax"),
+                expect_unsupported,
+                "launch_args={launch_args} diags={diags:?}"
+            );
+            if !expect_unsupported {
+                assert!(
+                    val["launch_chain"]["trailing_args"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|a| a == "-novid")
+                );
+            }
+        }
+    }
+
+    // 2. Opaque-box snapshot show + reassess preserving wrappers & trailing args in Faugus Launch Arguments
+    let sb = Sandbox::new();
+    let mut b = SnapshotBuilder::windows_steam("faugus-native-888899990000", 900_000_001)
+        .set_launcher(
+            "faugus",
+            "native",
+            "faugus-native",
+            "faugus-native-888899990000",
+        )
+        .with_proton_var("PROTON_USE_NTSYNC", "1", "faugus.launch_arguments");
+    b.report["launch_chain"] = json!({
+        "status": "not_collected",
+        "wrappers": ["gamemode", "mangohud"],
+        "trailing_args": ["-novid", "-dx12"]
+    });
+    let (id, r) = b.write_with_binary_advice(&sb);
+    assert!(
+        !r["facts"]["diagnostics"]
+            .as_array()
+            .is_some_and(|diags| diags.iter().any(|d| d == "unsupported_launch_syntax"))
+    );
+    let txt = stdout_str(&sb.run(BIN_MAIN, &["snapshot", "show", &id]));
+    assert!(txt.contains("Faugus Launch Arguments:"));
+    assert!(txt.contains("PROTON_USE_NTSYNC=1"));
+    assert!(txt.contains("gamemoderun mangohud -novid -dx12"));
+}
+
+#[test]
+fn tier1_f3_flatpak_safe_edit_location_m1() {
+    let sb = Sandbox::new();
+    for (launcher, instance, key, expected_loc) in [
+        (
+            "steam",
+            "steam-flatpak",
+            "steam-flatpak-900000001-111122223333",
+            "Steam Properties → General → Launch Options",
+        ),
+        (
+            "lutris",
+            "lutris-flatpak",
+            "lutris-flatpak-111122223333",
+            "Lutris → Configure this game → System options → Environment variables",
+        ),
+        (
+            "heroic",
+            "heroic-flatpak",
+            "heroic-flatpak-444455556666",
+            "Heroic → Game settings → Advanced → Environment variables",
+        ),
+        (
+            "faugus",
+            "faugus-flatpak",
+            "faugus-flatpak-777788889999",
+            "Faugus → Edit game → Launch arguments",
+        ),
+    ] {
+        let b = SnapshotBuilder::windows_steam(key, 900_000_001)
+            .set_launcher(launcher, "flatpak", instance, key);
+        let id = b.write_to_sandbox(&sb);
+        let out = sb.run(BIN_ALIAS, &["snapshot", "reassess", &id, "--json"]);
+        assert_eq!(out.status.code(), Some(3));
+        let r = parse_json(&out);
+        let f = find_finding(&r, "proton.ntsync");
+        assert_eq!(
+            f["action"]["operation"], "set",
+            "expected safe Flatpak edit_location for {launcher} Flatpak"
+        );
+        assert_eq!(f["action"]["target"], "PROTON_USE_NTSYNC");
+        let instruction = f["action"]["instruction"]
+            .as_str()
+            .expect("action.instruction must be string");
+        assert!(
+            instruction.contains(expected_loc),
+            "expected instruction to mention `{expected_loc}` for {launcher}: {instruction}"
+        );
+        let conditions = f["action"]["conditions"]
+            .as_array()
+            .expect("action.conditions must be array");
+        assert!(
+            conditions.iter().any(|c| c
+                .as_str()
+                .is_some_and(|s| s.contains("Flatpak installation:"))),
+            "expected Flatpak container caveat in conditions for {launcher}: {conditions:?}"
+        );
+        let rollback = f["action"]["rollback"]
+            .as_str()
+            .expect("action.rollback must be string");
+        assert!(
+            rollback.contains(expected_loc),
+            "expected rollback to mention `{expected_loc}` for {launcher}: {rollback}"
+        );
+    }
+}
+
+#[test]
+fn tier1_f6_discover_and_offline_ops_zero_writes_to_launchers() {
+    let sb = Sandbox::new();
+    let steam = sb.data_home().join("Steam");
+    let game_dir = create_steam_game(&steam, 900_000_001, "Read Only", "ReadOnly", "", None);
+    write_file(
+        &game_dir.join("game.exe"),
+        build_pe_fixture(
+            64,
+            "d3d12.dll",
+            "D3D12CreateDevice",
+            "vkGetInstanceProcAddr",
+        ),
+    );
+
+    let b = SnapshotBuilder::windows_steam("steam-native-900000001-aaaa1111bbbb", 900_000_001);
+    let snap_id = b.write_to_sandbox(&sb);
+
+    let before_steam = fingerprint_tree(&steam);
+    let before_games = fingerprint_tree(&sb.games_dir());
+
+    assert_eq!(
+        sb.run(BIN_MAIN, &["discover", "--json"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        sb.run(BIN_MAIN, &["integrations", "--json"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(sb.run(BIN_MAIN, &["list", "--json"]).status.code(), Some(0));
+    assert_eq!(
+        sb.run(BIN_MAIN, &["snapshot", "list", "--json"])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        sb.run(BIN_MAIN, &["snapshot", "show", &snap_id, "--json"])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        sb.run(BIN_MAIN, &["snapshot", "reassess", &snap_id, "--json"])
+            .status
+            .code(),
+        Some(3)
+    );
+
+    assert_eq!(fingerprint_tree(&steam), before_steam);
+    assert_eq!(fingerprint_tree(&sb.games_dir()), before_games);
+}
+
+// ============================================================================
+// Tier 2: Boundary & Corner Cases (F3, F6, F12)
+// ============================================================================
+
+#[test]
+fn tier2_f3_empty_launcher_directories_and_disabled_integrations() {
+    let sb = Sandbox::new();
+    for dir in [
+        sb.data_home().join("Steam"),
+        sb.data_home().join("faugus-launcher"),
+        sb.config_home().join("lutris"),
+        sb.config_home().join("heroic"),
+    ] {
+        fs::create_dir_all(dir).unwrap();
+    }
+
+    let out = sb.run(BIN_MAIN, &["discover", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let report = parse_json(&out);
+    assert_matches_schema("discovery-v1", &report);
+    assert!(report["games"].as_array().unwrap().is_empty());
+
+    // Disable steam-native even when populated -> never scanned or detected
+    create_steam_game(
+        &sb.data_home().join("Steam"),
+        900_000_001,
+        "Hidden By Policy",
+        "Hidden",
+        "",
+        None,
+    );
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["integrations", "steam-native", "disabled"])
+            .status
+            .code(),
+        Some(0)
+    );
+    let after = parse_json(&sb.run(BIN_MAIN, &["discover", "--json"]));
+    assert!(after["games"].as_array().unwrap().is_empty());
+    let inst = after["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == "steam-native")
+        .unwrap();
+    assert_eq!(inst["policy"], "disabled");
+    assert_eq!(inst["detected"], false);
+}
+
+#[test]
+fn tier2_f3_enabled_missing_integration_reports_coverage_gap() {
+    let sb = Sandbox::new();
+    assert_eq!(
+        sb.run(BIN_MAIN, &["integrations", "heroic-flatpak", "enabled"])
+            .status
+            .code(),
+        Some(0)
+    );
+    let out = sb.run(BIN_ALIAS, &["discover", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let report = parse_json(&out);
+    assert_matches_schema("discovery-v1", &report);
+    let gaps = report["coverage"].as_array().unwrap();
+    assert!(gaps.iter().any(|g| {
+        g["area"] == "discovery" && g["source"] == "heroic-flatpak" && g["issue"] == "missing"
+    }));
+}
+
+#[test]
+fn tier2_f3_corrupt_launcher_indexes_graceful_gaps() {
+    let sb = Sandbox::new();
+    write_file(
+        &sb.data_home().join("Steam/steamapps/libraryfolders.vdf"),
+        "not valid vdf {{{",
+    );
+    write_file(
+        &sb.data_home().join("faugus-launcher/games.json"),
+        "{corrupt",
+    );
+    write_file(
+        &sb.config_home().join("lutris/pga.db"),
+        b"not-sqlite-header",
+    );
+    write_file(
+        &sb.config_home()
+            .join("heroic/legendaryConfig/legendary/installed.json"),
+        "[]",
+    );
+
+    let out = sb.run(BIN_MAIN, &["discover", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let report = parse_json(&out);
+    assert_matches_schema("discovery-v1", &report);
+    assert!(report["games"].as_array().unwrap().is_empty());
+    assert!(!report["coverage"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn tier2_f3_steam_manifest_path_traversal_and_appid_mismatch_rejected() {
+    let sb = Sandbox::new();
+    let steam = sb.data_home().join("Steam");
+    let apps = steam.join("steamapps");
+    write_file(&apps.join("libraryfolders.vdf"), "\"libraryfolders\" {}");
+    write_file(
+        &apps.join("appmanifest_1001.acf"),
+        "\"AppState\" { \"appid\" \"1001\" \"name\" \"Bad Path\" \"installdir\" \"../../etc\" }",
+    );
+    write_file(
+        &apps.join("appmanifest_1002.acf"),
+        "\"AppState\" { \"appid\" \"9999\" \"name\" \"Mismatch\" \"installdir\" \"ValidDir\" }",
+    );
+
+    let out = sb.run(BIN_ALIAS, &["discover", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let report = parse_json(&out);
+    assert!(report["games"].as_array().unwrap().is_empty());
+    let gaps = report["coverage"].as_array().unwrap();
+    assert!(
+        gaps.iter()
+            .any(|g| g["source"] == "steam.manifest" && g["issue"] == "unsafe_path")
+    );
+    assert!(
+        gaps.iter()
+            .any(|g| g["source"] == "steam.manifest" && g["issue"] == "unsupported_format")
+    );
+}
+
+#[test]
+fn tier2_f3_lutris_hidden_category_and_unlinked_yaml_excluded() {
+    let sb = Sandbox::new();
+    let lutris = sb.data_home().join("lutris");
+    create_lutris_game(
+        &lutris,
+        &lutris,
+        "visible-game",
+        "Visible Game",
+        &sb.games_dir().join("Vis/v.exe"),
+        "wine",
+        false,
+    );
+    create_lutris_game(
+        &lutris,
+        &lutris,
+        "hidden-game",
+        "Hidden Game",
+        &sb.games_dir().join("Hid/h.exe"),
+        "wine",
+        true,
+    );
+    // Unlinked orphan YAML (not in pga.db)
+    let orphan_exe = sb.games_dir().join("Orphan/o.exe");
+    write_file(&orphan_exe, b"MZ");
+    write_file(
+        &lutris.join("games/orphan-game.yml"),
+        format!(
+            "runner: wine\ngame:\n  exe: {}\n  working_dir: {}\n",
+            orphan_exe.display(),
+            orphan_exe.parent().unwrap().display()
+        ),
+    );
+
+    let out = sb.run(BIN_MAIN, &["discover", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let report = parse_json(&out);
+    let games = report["games"].as_array().unwrap();
+    assert_eq!(games.len(), 1);
+    assert_eq!(games[0]["title"], "Visible Game");
+}
+
+#[test]
+fn tier2_f3_bazzite_and_competing_controller_power_wrapper_boundaries() {
+    let sb = Sandbox::new();
+
+    // 1. Bazzite removes gamemoderun
+    let mut b_bazz =
+        SnapshotBuilder::windows_steam("steam-native-900000001-cccc1111cccc", 900_000_001);
+    b_bazz.report["system"]["host_capabilities"]["distro"] = json!("bazzite");
+    b_bazz.report["system"]["host_capabilities"]["game_performance_installed"] = json!(false);
+    b_bazz.report["system"]["host_capabilities"]["gamemoderun_installed"] = json!(true);
+    b_bazz.report["launch_chain"]["wrappers"] = json!(["gamemode"]);
+    let id_bazz = b_bazz.write_to_sandbox(&sb);
+    let r_bazz = parse_json(&sb.run(BIN_MAIN, &["snapshot", "reassess", &id_bazz, "--json"]));
+    let f_bazz = find_finding(&r_bazz, "cpu.power_wrapper");
+    assert_eq!(f_bazz["action"]["operation"], "remove_declaration");
+    assert_eq!(f_bazz["action"]["target"], "gamemoderun");
+
+    // 2. Observed ananicy-cpp suppresses gamemoderun recommendation
+    let mut b_an =
+        SnapshotBuilder::windows_steam("steam-native-900000002-dddd2222dddd", 900_000_002);
+    b_an.report["system"]["host_capabilities"]["distro"] = json!("arch");
+    b_an.report["system"]["host_capabilities"]["game_performance_installed"] = json!(false);
+    b_an.report["system"]["host_capabilities"]["gamemoderun_installed"] = json!(true);
+    b_an.report["controllers"] = json!({
+        "observed": ["ananicy_cpp"],
+        "scan_issue": null,
+        "gamemode_configs": []
+    });
+    let id_an = b_an.write_to_sandbox(&sb);
+    let r_an = parse_json(&sb.run(BIN_ALIAS, &["snapshot", "reassess", &id_an, "--json"]));
+    assert!(
+        r_an["advice"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["rule_id"] != "cpu.power_wrapper"),
+        "competing ananicy-cpp must suppress gamemoderun Set"
+    );
+}
+
+#[test]
+fn tier2_f6_analyze_blocks_fail_closed_in_sandbox_or_runs_on_live_host() {
+    let sb = Sandbox::new();
+    let steam = sb.data_home().join("Steam");
+    let game_dir = create_steam_game(
+        &steam,
+        900_000_001,
+        "Guarded Game",
+        "GuardedGame",
+        "PROTON_USE_NTSYNC=1 %command%",
+        None,
+    );
+    write_file(
+        &game_dir.join("game.exe"),
+        build_pe_fixture(
+            64,
+            "d3d12.dll",
+            "D3D12CreateDevice",
+            "vkGetInstanceProcAddr",
+        ),
+    );
+
+    let disc = parse_json(&sb.run(BIN_MAIN, &["discover", "--json"]));
+    let key = disc["games"][0]["key"].as_str().unwrap().to_owned();
+    let before_game = fingerprint_tree(&game_dir);
+
+    let out = sb.run(BIN_MAIN, &["analyze", &key, "--json"]);
+    let val = parse_json(&out);
+    assert_matches_schema("automatic-v2", &val);
+    assert_eq!(fingerprint_tree(&game_dir), before_game);
+    assert_no_leaks(&stdout_str(&out), &[sb.root().to_str().unwrap()]);
+
+    if is_host_visibility_blocked(&out, Some(&val)) {
+        assert_eq!(val["status"], "blocked");
+        assert_eq!(val["guard"]["state"], "blocked");
+        assert!(val["binaries"].as_array().unwrap().is_empty());
+        assert!(val["observations"].as_array().unwrap().is_empty());
+        return;
+    }
+
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(val["guard"]["state"], "completed");
+    assert!(!val["binaries"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn tier2_f3_discovery_redacts_private_paths_and_control_char_titles() {
+    let sb = Sandbox::new();
+    let steam = sb.data_home().join("Steam");
+    create_steam_game(
+        &steam,
+        900_000_099,
+        "/home/secret/SYNTHETIC_SECRET_DO_NOT_EXPORT=1",
+        "SecretGameDir",
+        "",
+        None,
+    );
+
+    let out = sb.run(BIN_MAIN, &["discover", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let val = parse_json(&out);
+    assert_eq!(val["games"][0]["title"], "Unnamed game");
+    assert_no_leaks(
+        &stdout_str(&out),
+        &[
+            "SYNTHETIC_SECRET_DO_NOT_EXPORT",
+            "/home/secret",
+            "SecretGameDir",
+        ],
+    );
+
+    let text = sb.run(BIN_ALIAS, &["discover"]);
+    assert_eq!(text.status.code(), Some(0));
+    assert_no_leaks(
+        &stdout_str(&text),
+        &[
+            "SYNTHETIC_SECRET_DO_NOT_EXPORT",
+            "/home/secret",
+            "SecretGameDir",
+        ],
+    );
+}

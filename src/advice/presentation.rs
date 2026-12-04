@@ -5,7 +5,7 @@ pub fn text(report: &Report) -> String {
     let mut out = String::new();
     if report.preview {
         out.push_str(
-            "\nDRAFT ADVICE PREVIEW — proposed wording for review, not approved recommendations.\n",
+            "\nSetup advice with DRAFT ADVICE PREVIEW — drafts are not approved recommendations.\n",
         );
     } else {
         out.push_str("\nSetup advice:\n");
@@ -46,7 +46,10 @@ pub fn text(report: &Report) -> String {
                     "    Target: {} | proposed value: {}",
                     a.target,
                     match value {
+                        Value::Boolean(value) => value.to_string(),
                         Value::Integer(n) => n.to_string(),
+                        Value::Tokens(tokens) if a.target == "steam.wrapper_position" =>
+                            tokens.join(" "),
                         Value::Tokens(tokens) => tokens.join(","),
                         Value::Unknown => "unknown".into(),
                     }

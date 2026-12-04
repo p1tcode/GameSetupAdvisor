@@ -1,0 +1,472 @@
+//! Bounded, unprivileged user-space Vulkan capability probe via `vulkaninfo --text`.
+//! Never requests elevation, writes files, or uses unsafe code.
+use super::model::CollectionIssue;
+use crate::{guard::Guard, model::GpuVendor};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{BufRead, BufReader, Read},
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_DEVICES: usize = 16;
+const WALL_LIMIT: Duration = Duration::from_secs(5);
+const CANDIDATE_BINARIES: &[&str] = &["/usr/bin/vulkaninfo", "/usr/local/bin/vulkaninfo"];
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum VulkanDriverId {
+    NvidiaProprietary,
+    MesaRadv,
+    MesaAnv,
+    MesaHasvk,
+    MesaNvk,
+    MesaLvp,
+    AmdProprietary,
+    Other,
+}
+
+impl VulkanDriverId {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NvidiaProprietary => "NVIDIA proprietary",
+            Self::MesaRadv => "Mesa RADV",
+            Self::MesaAnv => "Mesa ANV",
+            Self::MesaHasvk => "Mesa Hasvk",
+            Self::MesaNvk => "Mesa NVK",
+            Self::MesaLvp => "Mesa Lavapipe (software)",
+            Self::AmdProprietary => "AMD proprietary",
+            Self::Other => "Other Vulkan driver",
+        }
+    }
+
+    fn parse(raw: &str) -> Self {
+        match raw.trim() {
+            "DRIVER_ID_NVIDIA_PROPRIETARY" => Self::NvidiaProprietary,
+            "DRIVER_ID_MESA_RADV" => Self::MesaRadv,
+            "DRIVER_ID_INTEL_OPEN_SOURCE_MESA" => Self::MesaAnv,
+            "DRIVER_ID_MESA_HASVK" => Self::MesaHasvk,
+            "DRIVER_ID_MESA_NVK" => Self::MesaNvk,
+            "DRIVER_ID_MESA_LLVMPIPE" => Self::MesaLvp,
+            "DRIVER_ID_AMD_PROPRIETARY" | "DRIVER_ID_AMD_OPEN_SOURCE" => Self::AmdProprietary,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum VulkanExtension {
+    ExtDescriptorHeap,
+    ExtDescriptorBuffer,
+    NvLowLatency2,
+}
+
+impl VulkanExtension {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ExtDescriptorHeap => "VK_EXT_descriptor_heap",
+            Self::ExtDescriptorBuffer => "VK_EXT_descriptor_buffer",
+            Self::NvLowLatency2 => "VK_NV_low_latency2",
+        }
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "VK_EXT_descriptor_heap" => Some(Self::ExtDescriptorHeap),
+            "VK_EXT_descriptor_buffer" => Some(Self::ExtDescriptorBuffer),
+            "VK_NV_low_latency2" => Some(Self::NvLowLatency2),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VulkanDevice {
+    pub vendor: GpuVendor,
+    pub pci_device: String,
+    pub api_version: String,
+    pub driver_id: VulkanDriverId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<VulkanExtension>,
+}
+
+impl VulkanDevice {
+    pub fn is_hardware(&self) -> bool {
+        self.driver_id != VulkanDriverId::MesaLvp
+    }
+
+    pub fn has_extension(&self, ext: VulkanExtension) -> bool {
+        self.extensions.contains(&ext)
+    }
+}
+
+#[derive(Default)]
+struct DeviceBuilder {
+    vendor: Option<GpuVendor>,
+    pci_device: Option<String>,
+    api_version: Option<String>,
+    driver_id: Option<VulkanDriverId>,
+    driver_version: Option<String>,
+    extensions: Vec<VulkanExtension>,
+}
+
+impl DeviceBuilder {
+    fn finish(mut self) -> Option<VulkanDevice> {
+        self.extensions.sort();
+        self.extensions.dedup();
+        Some(VulkanDevice {
+            vendor: self.vendor?,
+            pci_device: self.pci_device?,
+            api_version: self.api_version?,
+            driver_id: self.driver_id.unwrap_or(VulkanDriverId::Other),
+            driver_version: self.driver_version,
+            extensions: self.extensions,
+        })
+    }
+}
+
+fn dotted_version(text: &str) -> Option<String> {
+    let token = text.split_whitespace().next()?;
+    (!token.is_empty()
+        && token.len() <= 40
+        && token.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && token.contains('.'))
+    .then(|| token.to_owned())
+}
+
+fn hex_u16(text: &str) -> Option<u16> {
+    let token = text.split_whitespace().next()?;
+    u16::from_str_radix(token.strip_prefix("0x")?, 16).ok()
+}
+
+fn is_gpu_header(line: &str) -> bool {
+    line.strip_prefix("GPU")
+        .and_then(|rest| rest.strip_suffix(':'))
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Pure streaming parser for `vulkaninfo --text` stdout.
+/// Retains only allowlisted driver/extension facts; discards names and host paths.
+pub fn parse_vulkaninfo_text<R: BufRead>(
+    mut reader: R,
+) -> Result<Vec<VulkanDevice>, CollectionIssue> {
+    let mut devices = Vec::new();
+    let mut current: Option<DeviceBuilder> = None;
+    let mut in_device_extensions = false;
+    let mut bytes_read: usize = 0;
+    let mut line = String::new();
+
+    loop {
+        line.clear();
+        let count = reader
+            .read_line(&mut line)
+            .map_err(|_| CollectionIssue::Unreadable)?;
+        if count == 0 {
+            break;
+        }
+        bytes_read = bytes_read.saturating_add(count);
+        if bytes_read > MAX_OUTPUT_BYTES {
+            return Err(CollectionIssue::TooLarge);
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+
+        if is_gpu_header(trimmed) {
+            if let Some(builder) = current.take()
+                && let Some(device) = builder.finish()
+            {
+                if devices.len() >= MAX_DEVICES {
+                    return Err(CollectionIssue::Limit);
+                }
+                devices.push(device);
+            }
+            current = Some(DeviceBuilder::default());
+            in_device_extensions = false;
+            continue;
+        }
+
+        let Some(builder) = current.as_mut() else {
+            continue;
+        };
+
+        if trimmed.starts_with("Device Extensions:") {
+            in_device_extensions = true;
+            continue;
+        }
+
+        if in_device_extensions {
+            if trimmed.is_empty() || !trimmed.starts_with('\t') {
+                in_device_extensions = false;
+            } else if let Some((name, _rest)) = trimmed.split_once(':')
+                && let Some(ext) = VulkanExtension::parse(name)
+            {
+                builder.extensions.push(ext);
+                continue;
+            } else {
+                continue;
+            }
+        }
+
+        let Some((key, value)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        match key {
+            "apiVersion" if builder.api_version.is_none() => {
+                builder.api_version = dotted_version(value);
+            }
+            "driverVersion" if builder.driver_version.is_none() => {
+                builder.driver_version = dotted_version(value);
+            }
+            "vendorID" if builder.vendor.is_none() => {
+                if let Some(id) = hex_u16(value) {
+                    builder.vendor = Some(match id {
+                        0x10de => GpuVendor::Nvidia,
+                        0x1002 => GpuVendor::Amd,
+                        0x8086 => GpuVendor::Intel,
+                        _ => GpuVendor::Other,
+                    });
+                }
+            }
+            "deviceID" if builder.pci_device.is_none() => {
+                if let Some(id) = hex_u16(value) {
+                    builder.pci_device = Some(format!("{id:04x}"));
+                }
+            }
+            "driverID" if builder.driver_id.is_none() => {
+                builder.driver_id = Some(VulkanDriverId::parse(value));
+            }
+            _ => (),
+        }
+    }
+
+    if let Some(builder) = current
+        && let Some(device) = builder.finish()
+    {
+        if devices.len() >= MAX_DEVICES {
+            return Err(CollectionIssue::Limit);
+        }
+        devices.push(device);
+    }
+
+    if devices.is_empty() {
+        return Err(CollectionIssue::UnsupportedFormat);
+    }
+    devices.sort();
+    devices.dedup();
+    Ok(devices)
+}
+
+fn find_vulkaninfo() -> Option<&'static Path> {
+    CANDIDATE_BINARIES.iter().map(Path::new).find(|path| {
+        std::fs::metadata(path)
+            .ok()
+            .is_some_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
+    })
+}
+
+struct ChildGuard(Child);
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Run `/usr/bin/vulkaninfo --text` with stripped environment, layers disabled,
+/// wall-clock timeout, and bounded streaming output. Never requires elevation.
+pub(crate) fn probe_host(guard: Option<&Guard>) -> Result<Vec<VulkanDevice>, CollectionIssue> {
+    if guard.is_some_and(|g| g.reason().is_some()) {
+        return Err(CollectionIssue::Cancelled);
+    }
+    let Some(binary) = find_vulkaninfo() else {
+        return Err(CollectionIssue::Missing);
+    };
+    let mut command = Command::new(binary);
+    command
+        .arg("--text")
+        .env_clear()
+        // Disable implicit Vulkan layers and shader caches so probing stays fast,
+        // read-only, and cannot write cache files into user or sandbox directories.
+        .env("VK_LOADER_LAYERS_DISABLE", "*")
+        .env("MESA_SHADER_CACHE_DISABLE", "true")
+        .env("__GL_SHADER_DISK_CACHE", "0")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped());
+
+    let mut child = ChildGuard(command.spawn().map_err(|_| CollectionIssue::Unreadable)?);
+    let stdout = child.0.stdout.take().ok_or(CollectionIssue::Unreadable)?;
+
+    let (tx, rx) = mpsc::channel();
+    let reader_handle = thread::spawn(move || {
+        let capped = stdout.take((MAX_OUTPUT_BYTES as u64) + 1);
+        let result = parse_vulkaninfo_text(BufReader::new(capped));
+        let _ = tx.send(result);
+    });
+
+    let started = Instant::now();
+    let parsed = loop {
+        if guard.is_some_and(|g| g.reason().is_some()) {
+            drop(child);
+            let _ = reader_handle.join();
+            return Err(CollectionIssue::Cancelled);
+        }
+        match rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(result) => break result,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if started.elapsed() > WALL_LIMIT {
+                    drop(child);
+                    let _ = reader_handle.join();
+                    return Err(CollectionIssue::Limit);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                drop(child);
+                let _ = reader_handle.join();
+                return Err(CollectionIssue::Unreadable);
+            }
+        }
+    };
+
+    let _ = reader_handle.join();
+    let status = loop {
+        match child.0.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() <= WALL_LIMIT => thread::sleep(Duration::from_millis(10)),
+            _ => break None,
+        }
+    };
+    if !status.is_some_and(|s| s.success()) {
+        return Err(CollectionIssue::Unreadable);
+    }
+    parsed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    const SAMPLE: &str = "\
+==========
+VULKANINFO
+==========
+Instance Layers: count = 1
+\tLayer-Device Extensions: count = 1
+\t\tVK_EXT_descriptor_heap : extension revision 1
+
+GPU0:
+VkPhysicalDeviceProperties:
+\tapiVersion        = 1.4.357 (4211045)
+\tdriverVersion     = 620.73.4.0 (2601664768)
+\tvendorID          = 0x10de
+\tdeviceID          = 0x2c02
+\tdeviceName        = SECRET_GPU_NAME
+VkPhysicalDeviceDriverProperties:
+\tdriverID          = DRIVER_ID_NVIDIA_PROPRIETARY
+\tdriverName        = NVIDIA
+\tdriverInfo        = 620.73.04
+
+Device Extensions: count = 3
+\tVK_EXT_descriptor_buffer : extension revision 1
+\tVK_EXT_descriptor_heap   : extension revision 1
+\tVK_NV_low_latency2       : extension revision 3
+
+VkQueueFamilyProperties:
+\tqueueCount = 16
+
+GPU1:
+VkPhysicalDeviceProperties:
+\tapiVersion        = 1.4.363 (4211051)
+\tdriverVersion     = 26.3.1 (109064193)
+\tvendorID          = 0x1002
+\tdeviceID          = 0x13c0
+VkPhysicalDeviceDriverProperties:
+\tdriverID          = DRIVER_ID_MESA_RADV
+
+Device Extensions: count = 1
+\tVK_EXT_descriptor_buffer : extension revision 1
+
+GPU2:
+VkPhysicalDeviceProperties:
+\tapiVersion        = 1.4.363 (4211051)
+\tdriverVersion     = 0.0.1 (1)
+\tvendorID          = 0x10005
+\tdeviceID          = 0x0000
+VkPhysicalDeviceDriverProperties:
+\tdriverID          = DRIVER_ID_MESA_LLVMPIPE
+";
+
+    #[test]
+    fn parses_multi_gpu_output_and_ignores_layer_extensions_and_names() {
+        let devices = parse_vulkaninfo_text(Cursor::new(SAMPLE)).unwrap();
+        assert_eq!(devices.len(), 2); // GPU2 has non-u16 vendorID 0x10005 and is ignored safely
+        let nv = devices
+            .iter()
+            .find(|d| d.vendor == GpuVendor::Nvidia)
+            .unwrap();
+        assert_eq!(nv.pci_device, "2c02");
+        assert_eq!(nv.api_version, "1.4.357");
+        assert_eq!(nv.driver_id, VulkanDriverId::NvidiaProprietary);
+        assert_eq!(nv.driver_version.as_deref(), Some("620.73.4.0"));
+        assert_eq!(
+            nv.extensions,
+            vec![
+                VulkanExtension::ExtDescriptorHeap,
+                VulkanExtension::ExtDescriptorBuffer,
+                VulkanExtension::NvLowLatency2,
+            ]
+        );
+        let amd = devices.iter().find(|d| d.vendor == GpuVendor::Amd).unwrap();
+        assert_eq!(amd.pci_device, "13c0");
+        assert_eq!(amd.driver_id, VulkanDriverId::MesaRadv);
+        assert_eq!(amd.driver_version.as_deref(), Some("26.3.1"));
+        assert_eq!(amd.extensions, vec![VulkanExtension::ExtDescriptorBuffer]);
+        assert!(!amd.has_extension(VulkanExtension::ExtDescriptorHeap));
+        let json = serde_json::to_string(&devices).unwrap();
+        assert!(!json.contains("SECRET_GPU_NAME"));
+    }
+
+    #[test]
+    fn rejects_empty_or_oversized_output() {
+        assert_eq!(
+            parse_vulkaninfo_text(Cursor::new("no gpu blocks here\n")),
+            Err(CollectionIssue::UnsupportedFormat)
+        );
+        let oversized = vec![b'a'; MAX_OUTPUT_BYTES + 16];
+        assert_eq!(
+            parse_vulkaninfo_text(Cursor::new(oversized)),
+            Err(CollectionIssue::TooLarge)
+        );
+    }
+
+    #[test]
+    fn parses_lavapipe_as_non_hardware() {
+        let input = "\
+GPU0:
+\tapiVersion = 1.4.300 (1)
+\tdriverVersion = 0.0.1 (1)
+\tvendorID = 0x1000
+\tdeviceID = 0x0000
+\tdriverID = DRIVER_ID_MESA_LLVMPIPE
+";
+        let devices = parse_vulkaninfo_text(Cursor::new(input)).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert!(!devices[0].is_hardware());
+    }
+}

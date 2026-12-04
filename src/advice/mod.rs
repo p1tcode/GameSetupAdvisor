@@ -1,9 +1,16 @@
 //! Source-scoped setup decisions and comparable cases. Pure evaluation of a capture.
 mod catalog;
+pub(crate) mod cyberpunk;
 mod declarations;
+pub(crate) mod defaults;
+pub(crate) mod game_api;
+mod graphics;
 mod model;
 mod presentation;
+pub(crate) mod proactive;
+pub(crate) mod steam_wrappers;
 pub(crate) use declarations::{is_key, parse};
+pub(crate) use graphics::key_for_rule as graphics_key;
 pub use model::*;
 pub use presentation::text;
 
@@ -53,7 +60,7 @@ fn action(
         rollback: rollback.map(str::to_owned),
     }
 }
-fn native_keys(r: &AutomaticReport, context: &Context) -> Vec<String> {
+pub(crate) fn native_keys(r: &AutomaticReport, context: &Context) -> Vec<String> {
     let allowed = [
         "PROTON_ENABLE_NVAPI",
         "PROTON_DISABLE_NVAPI",
@@ -110,6 +117,21 @@ fn evaluate(
         proposed_action: None,
     };
     let proposed = match rule.evaluator {
+        Evaluator::SteamWrapper => {
+            Some(steam_wrappers::Edit::from_capture(r, &rule.id)?.action(&mut f))
+        }
+        Evaluator::Proactive => {
+            let result = proactive::evaluate(&rule.id, r, context, &mut f);
+            if result.is_none() && f.missing.is_empty() {
+                return None;
+            }
+            result
+        }
+        Evaluator::CyberpunkFrameGeneration => Some(cyberpunk::evaluate(r, &mut f)?),
+        Evaluator::ProtonDefault => {
+            let check = defaults::Check::from_rule(&rule.id)?;
+            Some(check.evaluate(r, context, &mut f)?)
+        }
         Evaluator::Cs2Latency => {
             if app != Some(730) || !native {
                 return None;
@@ -137,20 +159,20 @@ fn evaluate(
                 f.basis.push(format!("Native Linux CS2; saved r_low_latency={mode}; saved NVIDIA device matches installed PCI device."));
                 let instruction = match mode {
                     0 => {
-                        "Try Low Latency = Enabled (1) in CS2's Advanced Video menu as the responsiveness baseline."
+                        "Set Low Latency = Enabled (1) in CS2's Advanced Video menu as the responsiveness baseline, if the conditions below match."
                     }
                     1 => {
                         "Keep Low Latency = Enabled (1) as the baseline. Consider Boost only if lowest latency matters more than power and maximum FPS."
                     }
                     _ => {
-                        "Your saved mode is Enabled + Boost (2). Compare Enabled (1) as the balanced baseline; keep Boost if you deliberately prioritize lowest latency over power and maximum FPS."
+                        "Your saved mode is Enabled + Boost (2). For the balanced baseline, set Enabled (1); keep Boost if you deliberately prioritize lowest latency over power and maximum FPS."
                     }
                 };
                 Some(action(
                     if mode == 1 {
                         Operation::Keep
                     } else {
-                        Operation::Trial
+                        Operation::Set
                     },
                     "cs2.r_low_latency",
                     Some(Value::Integer(1)),
@@ -159,9 +181,7 @@ fn evaluate(
                         "Use this only if the native Linux game's menu exposes Low Latency for the intended NVIDIA GPU.",
                         "Check the setting in-game; a saved file alone does not establish that the driver honors it.",
                     ],
-                    Some(
-                        "Restore the previous in-game Low Latency mode if the comparison is worse for your priorities.",
-                    ),
+                    Some("Restore the previous in-game Low Latency mode to undo the change."),
                 ))
             }
         }
@@ -237,58 +257,158 @@ fn evaluate(
                 .filter(|c| Some(c.steam_app_id) == app)
                 .map(|c| compare_case(c, r))
                 .collect();
-            if !scoped_runner(r) {
-                f.missing.push("Exact supported CachyOS entry-script identity for the referenced upstream option.".into());
-            }
-            let value = context.environment.get("VKD3D_CONFIG");
-            let mut tokens = match value.map(|d| &d.value) {
-                Some(Value::Tokens(tokens)) => tokens.clone(),
-                None => vec![],
-                _ => {
-                    f.missing.push("Unambiguous allowlisted VKD3D_CONFIG tokens; existing contents cannot safely be reconstructed.".into());
-                    vec![]
-                }
-            };
-            f.basis.push("Steam identifies Space Marine 2; Windows compatibility selected. Symptom and bottleneck are not measured.".into());
-            if let Some(d) = value {
+            f.basis
+                .push("Steam identifies Space Marine 2; Windows compatibility selected.".into());
+            if let Some(d) = context.environment.get("VKD3D_CONFIG") {
                 f.basis.push(format!(
                     "VKD3D_CONFIG declaration collected from {}.",
                     d.source
                 ));
-            } else {
-                f.basis.push("No literal VKD3D_CONFIG declaration collected; inherited/script values may still exist.".into());
             }
-            if !f.missing.is_empty() {
-                None
+            f.missing.push("A documented issue and remedy applicable to the collected game, runner and driver versions. The older reports alone do not establish this.".into());
+            // Keep the historical case comparisons, but do not turn uncertainty
+            // into a user benchmark or an automatically proposed token change.
+            None
+        }
+        Evaluator::MesaShaderCache | Evaluator::MesaSoftwareRendering => {
+            let key = if matches!(rule.evaluator, Evaluator::MesaShaderCache) {
+                crate::collection::graphics_config::Key::MesaCache
             } else {
-                let enabled = tokens.iter().any(|s| s == "no_upload_hvv");
-                if enabled {
-                    tokens.retain(|s| s != "no_upload_hvv");
+                crate::collection::graphics_config::Key::Software
+            };
+            let setting = crate::collection::graphics_config::settings(r)
+                .into_iter()
+                .find(|s| s.key == key)?;
+            // An absent or already-false override is not a new recommendation.
+            if setting.value.as_deref() != Some("true") || setting.disabled {
+                return None;
+            }
+            graphics::restore(r, &setting, &mut f)
+        }
+        Evaluator::Vkd3dShaderCache => {
+            let setting = crate::collection::graphics_config::settings(r)
+                .into_iter()
+                .find(|s| s.key == crate::collection::graphics_config::Key::Vkd3dCache);
+            Some(graphics::vkd3d_cache(r, setting.as_ref(), context, &mut f)?)
+        }
+        Evaluator::Vkd3dDescriptorHeap => {
+            let setting = crate::collection::graphics_config::settings(r)
+                .into_iter()
+                .find(|s| s.key == crate::collection::graphics_config::Key::Vkd3dConfig);
+            let result = graphics::vkd3d_descriptor_heap(r, setting.as_ref(), context, &mut f);
+            if result.is_none() && f.missing.is_empty() {
+                return None;
+            }
+            result
+        }
+        Evaluator::Sm2FrameGenerationPacing => {
+            if app != Some(2183900) || !windows {
+                return None;
+            }
+            Some(graphics::sm2_frame_generation_pacing(r, &mut f)?)
+        }
+        Evaluator::Wined3dLowLatency => Some(graphics::wined3d_low_latency(r, &mut f)?),
+        Evaluator::VulkanDriverFilter => {
+            let setting = crate::collection::graphics_config::settings(r)
+                .into_iter()
+                .find(|s| s.key == crate::collection::graphics_config::Key::VulkanDisable)?;
+            Some(graphics::vulkan_driver_filter(r, &setting, &mut f)?)
+        }
+        Evaluator::StaleDriPrime | Evaluator::StaleMesaDevice => {
+            let key = if matches!(rule.evaluator, Evaluator::StaleDriPrime) {
+                crate::collection::graphics_config::Key::DriPrime
+            } else {
+                crate::collection::graphics_config::Key::MesaDevice
+            };
+            let setting = crate::collection::graphics_config::settings(r)
+                .into_iter()
+                .find(|s| s.key == key)?;
+            Some(graphics::stale_selector(r, &setting, &mut f)?)
+        }
+        Evaluator::CpuPriorityOverlap => {
+            use crate::collection::controllers;
+            if !controllers::gamemode::removable_request(r) {
+                return None;
+            }
+            let (renice, values) = controllers::priority_comparison(r)?;
+            if values.iter().all(|n| i16::from(*n) == -i16::from(renice)) {
+                return None;
+            }
+            f.basis.push(format!("Steam launch options request gamemoderun; saved GameMode renice={renice} requests nice=-{renice}. Exact rule-name matches against installed game files request nice={}. ananicy-cpp's process name was observed and saved rule/niceness gates are enabled.", values.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")));
+            Some(action(
+                Operation::RemoveDeclaration,
+                "gamemoderun",
+                None,
+                "If ananicy-cpp is your intended priority manager for this game, remove the gamemoderun wrapper from this game's Steam Properties → Launch Options. Keep %command% and all other options. Do not disable ananicy-cpp system-wide.",
+                &[
+                    "The matching installed-file rule belongs to a process the game uses, and the daemon uses the collected /etc/ananicy.d rules with niceness and rule loading enabled.",
+                    "GameMode's collected renice setting applies; no daemon working-directory or environment override changes it. A saved mismatch does not prove active contention.",
+                    "Keep GameMode if its other CPU/GPU, I/O, screensaver or custom-hook behavior is required. Removing its wrapper gives up all changes made through that request; choose the controller deliberately.",
+                    "Keep the wrapper if GAMEMODERUNEXEC supplies needed GPU offload or another required wrapper. That environment override is not collected here.",
+                    "A game can request GameMode internally. Removing the launch wrapper only removes this explicit request and does not guarantee that every client is disabled.",
+                ],
+                Some(
+                    "Save the original Steam launch options before editing. Restore gamemoderun in its original position to undo the change.",
+                ),
+            ))
+        }
+        Evaluator::CpuPowerOverlap | Evaluator::FalcondOverlap => {
+            use crate::collection::controllers;
+            if !controllers::gamemode::removable_request(r) {
+                return None;
+            }
+            let falcond = matches!(rule.evaluator, Evaluator::FalcondOverlap);
+            if falcond {
+                let config = controllers::falcond::overlap(r)?;
+                f.basis.push(format!("Steam launch options request gamemoderun. A falcond process name was observed; enable_performance_mode=true and {} installed-file profile match(es) explicitly request performance_mode=true. The profile and game-file inventories completed.",config.matches.len()));
+                f.basis.extend(controllers::falcond::facts(r));
+            } else {
+                controllers::power::overlap(r)?;
+                f.basis.push("Steam launch options request gamemoderun; the collected configuration explicitly sets desiredgov=performance. game-performance is also requested, its standard-path script matches the reviewed source, and a power-profiles-daemon process name was observed. Every collected CPU policy uses intel_pstate with an EPP interface.".into());
+                f.basis.extend(controllers::power::facts(r));
+            }
+            let mut conditions = vec![
+                "The observed daemon is the intended controller and uses the reviewed behavior and collected configuration; installed version, reload state, custom builds and overrides remain unverified.",
+                "Keep GameMode if its other CPU/GPU, I/O, screensaver or custom-hook behavior is required. Removing gamemoderun gives up all behavior requested through that wrapper.",
+                "Keep the wrapper if GAMEMODERUNEXEC supplies required GPU offload or another wrapper. Game-internal GameMode clients remain separate from this explicit launch request.",
+            ];
+            if falcond {
+                conditions.push("A matching installed-file profile belongs to a process this game actually uses. The daemon uses the collected standard paths and selected mode; generic Proton fallback and idle daemon presence alone are excluded.");
+            } else {
+                conditions.push("game-performance resolves to the collected script and uses powerprofilesctl with power-profiles-daemon's Intel P-state driver. The performance profile is available; this is not a TLP, tuned, custom backend or container-path case.");
+                conditions.push("GameMode's desiredgov=performance applies without a daemon working-directory/environment override. The reviewed Intel power-profile driver keeps the scaling governor at powersave to use EPP; AMD's different behavior is excluded.");
+            }
+            Some(action(
+                Operation::RemoveDeclaration,
+                "gamemoderun",
+                None,
+                if falcond {
+                    "If falcond is intended to manage this game, remove gamemoderun from this game's Steam Properties → Launch Options. Keep %command% and all other options. Leave shared services and falcond profiles unchanged."
                 } else {
-                    tokens.push("no_upload_hvv".into());
-                    tokens.sort();
-                }
-                Some(action(
-                    Operation::Trial,
-                    "VKD3D_CONFIG",
-                    Some(Value::Tokens(tokens)),
-                    if enabled {
-                        "Compare the same scene without the no_upload_hvv token. Keep other VKD3D_CONFIG tokens unchanged; remove the variable only if no tokens remain."
-                    } else {
-                        "If Space Marine 2 has poor GPU utilization or CPU-bound performance, compare the same scene with no_upload_hvv added to VKD3D_CONFIG. Merge it into one comma-separated value, preserving other tokens."
-                    },
-                    &[
-                        "Confirm the reported symptom first. Skip this trial when the game is already performing well.",
-                        "Check inherited/wrapper VKD3D_CONFIG values before editing. The proposed token list reflects collected launcher declarations only.",
-                        "Use the same scene and graphics settings; compare both CPU-heavy and GPU-heavy scenes. Stop the game before changing settings.",
-                    ],
-                    Some(
-                        "Restore the original VKD3D_CONFIG value if performance or stability worsens; do not retain the workaround solely because an older report recommended it.",
-                    ),
-                ))
-            }
+                    "If game-performance and your power-profile service are intended to manage this game's CPU power policy, remove gamemoderun from this game's Steam Properties → Launch Options. Keep game-performance (or its enabled GOverlay control), %command% and all other options."
+                },
+                &conditions,
+                Some(
+                    "Save the original Steam launch options before editing. Restore gamemoderun in its original position to undo the change.",
+                ),
+            ))
         }
     };
+    let proposed = proposed.map(|mut proposed| {
+        if matches!(rule.evaluator, Evaluator::CpuPriorityOverlap | Evaluator::CpuPowerOverlap | Evaluator::FalcondOverlap) {
+            use crate::collection::controllers::gamemode;
+            if gamemode::per_game_switch_on(r) {
+                f.basis.push("The selected per-game GOverlay profile also saves gamemode=1. This checkbox and the Steam gamemoderun entry describe the same request, not two CPU controllers.".into());
+                f.basis.push(gamemode::SOURCE.into());
+                proposed.instruction.push_str(" In that game's GOverlay profile, turn off GameMode (#gamemode; saved as gamemode=0) and save. Compare its generated command with Steam Launch Options so gamemoderun is removed there too, preserving %command% and unrelated options. Changing the checkbox alone does not edit an already saved Steam command.");
+                proposed.conditions.push("The selected per-game profile is the one you edit, and installed GOverlay follows the reviewed command-generation behavior. Keep the Tweaks gate and unrelated controls unchanged; turning Tweaks off does not remove gamemoderun from Steam.".into());
+                proposed.rollback = Some("Before editing, save the original Steam launch options and GOverlay GameMode checkbox state. To undo, restore gamemode=1 through that per-game checkbox and restore the original Steam launch options, including gamemoderun in its original position.".into());
+            } else if !r.goverlay_profiles.is_empty() {
+                proposed.conditions.push("If GOverlay generates a new launch command later, check whether it adds gamemoderun again. Leave shared/global GOverlay profiles unchanged when editing this one game's Steam request.".into());
+            }
+        }
+        proposed
+    });
     Some((f, proposed))
 }
 
@@ -381,29 +501,52 @@ fn compare_case(c: &catalog::Case, r: &AutomaticReport) -> RelatedCase {
 fn assess_with(r: &AutomaticReport, catalog: &Catalog, preview: bool) -> Report {
     let mut findings = Vec::new();
     if let Some(context) = &r.advice_context {
-        // Never infer a game identity from a title, a manual label or a key string.
-        if r.integration.launcher == Launcher::Steam {
-            for rule in &catalog.rules {
-                if let Some((mut f, candidate)) = evaluate(r, context, rule, catalog) {
-                    if r.guard.state != GuardState::Completed {
-                        f.status = Status::CollectionIncomplete;
-                        f.missing.push("Completed collection guard.".into());
-                    } else if !f.missing.is_empty() {
-                        f.status = Status::NeedsEvidence;
-                    } else if rule.review.is_none() {
-                        if preview {
-                            f.proposed_action = candidate;
-                        }
-                    } else if let Some(action) = candidate {
-                        f.status = if action.conditions.is_empty() {
-                            Status::Recommended
-                        } else {
-                            Status::Conditional
-                        };
-                        f.action = Some(action);
-                    }
-                    findings.push(f);
+        for rule in &catalog.rules {
+            let supported = match r.integration.launcher {
+                Launcher::Steam => true,
+                Launcher::Lutris => {
+                    matches!(
+                        rule.evaluator,
+                        Evaluator::StaleDriPrime
+                            | Evaluator::StaleMesaDevice
+                            | Evaluator::MesaShaderCache
+                            | Evaluator::MesaSoftwareRendering
+                            | Evaluator::VulkanDriverFilter
+                            | Evaluator::Vkd3dDescriptorHeap
+                            | Evaluator::Proactive
+                    ) || rule.id == "proton.renderer_default"
                 }
+                Launcher::Heroic | Launcher::Faugus => matches!(
+                    rule.evaluator,
+                    Evaluator::StaleDriPrime
+                        | Evaluator::StaleMesaDevice
+                        | Evaluator::MesaShaderCache
+                        | Evaluator::MesaSoftwareRendering
+                        | Evaluator::VulkanDriverFilter
+                        | Evaluator::Vkd3dDescriptorHeap
+                        | Evaluator::Proactive
+                ),
+                Launcher::Manual => false,
+            };
+            if supported && let Some((mut f, candidate)) = evaluate(r, context, rule, catalog) {
+                if r.guard.state != GuardState::Completed {
+                    f.status = Status::CollectionIncomplete;
+                    f.missing.push("Completed collection guard.".into());
+                } else if !f.missing.is_empty() {
+                    f.status = Status::NeedsEvidence;
+                } else if rule.review.is_none() {
+                    if preview {
+                        f.proposed_action = candidate;
+                    }
+                } else if let Some(action) = candidate {
+                    f.status = if action.conditions.is_empty() {
+                        Status::Recommended
+                    } else {
+                        Status::Conditional
+                    };
+                    f.action = Some(action);
+                }
+                findings.push(f);
             }
         }
     }
@@ -421,5 +564,39 @@ pub fn assess(r: &AutomaticReport, preview: bool) -> Result<Report, &'static str
     Ok(assess_with(r, &Catalog::builtin()?, preview))
 }
 
+/// Recreate review proposals from captured facts, never from captured action text.
+/// An older catalog needs an explicit reassessment rather than a silent UI upgrade.
+pub(crate) fn review_preview(r: &AutomaticReport) -> Option<Report> {
+    let captured = r.advice.as_ref()?;
+    let catalog = Catalog::builtin().ok()?;
+    if captured.catalog_sha256 != Catalog::hash() || captured.catalog_version != catalog.version {
+        return None;
+    }
+    Some(assess_with(r, &catalog, true))
+}
+
+pub(crate) fn display_metadata(report: &AutomaticReport) -> (Vec<Source>, Vec<String>) {
+    let Ok(catalog) = Catalog::builtin() else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut prose: Vec<_> = catalog
+        .rules
+        .iter()
+        .flat_map(|rule| std::iter::once(rule.rationale.clone()).chain(rule.limitations.clone()))
+        .collect();
+    // Public action wording is produced by the embedded evaluator. Captured
+    // instructions are allowed only when they match this trusted text exactly.
+    if let Some(context) = &report.advice_context {
+        for rule in &catalog.rules {
+            if let Some((_, Some(action))) = evaluate(report, context, rule, &catalog) {
+                prose.push(action.instruction);
+                prose.extend(action.conditions);
+                prose.extend(action.rollback);
+            }
+        }
+    }
+    (catalog.sources, prose)
+}
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

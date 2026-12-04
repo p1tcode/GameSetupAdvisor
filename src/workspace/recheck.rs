@@ -1,0 +1,877 @@
+//! Verify a requested edit against a fresh assessment of the same installation.
+use super::{ReportView, cards};
+use crate::{
+    advice::{Action, Operation, Value, steam_wrappers},
+    collection::{
+        self, AutomaticReport, Launcher, Wrapper, environment, graphics_config, proton_config,
+    },
+    model::{EnvironmentKey, SettingValue},
+};
+
+#[derive(Clone)]
+pub(super) struct Recheck {
+    key: String,
+    original_attempt: super::AttemptToken,
+    target: Target,
+}
+
+#[derive(Clone)]
+enum Target {
+    Fields(Vec<Field>),
+    SteamWrapper(steam_wrappers::Edit),
+}
+
+#[derive(Clone)]
+struct Field {
+    name: String,
+    expected: Option<String>,
+    original_source: Option<&'static str>,
+    goverlay_scope: Option<environment::GoverlayScope>,
+}
+
+struct Reading {
+    value: Option<String>,
+    source: &'static str,
+    disabled: bool,
+}
+const FGMOD: &str = "The selected GOverlay fgmod script";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RecheckStatus {
+    Confirmed,
+    Different,
+    Unverified,
+}
+
+impl RecheckStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Confirmed => "Change confirmed",
+            Self::Different => "Setting still differs",
+            Self::Unverified => "Couldn’t verify this change",
+        }
+    }
+}
+
+impl ReportView {
+    pub fn can_recheck(&self, card_id: &str) -> bool {
+        self.recheck_for(card_id).is_some()
+    }
+    pub(super) fn recheck_for(&self, card_id: &str) -> Option<Recheck> {
+        if !self.finalizable() {
+            return None;
+        }
+        let report = &self._captured;
+        let findings = &report.advice.as_ref()?.findings;
+        let index = card_id
+            .strip_prefix(&format!(
+                "{}:{}:advice:",
+                self.installation.key, self.token.0
+            ))?
+            .parse::<usize>()
+            .ok()?;
+        let finding = findings.get(index)?;
+        finding.review.as_ref()?;
+        let action = finding.action.as_ref()?;
+        let target = if matches!(
+            finding.rule_id.as_str(),
+            steam_wrappers::PLACEMENT | steam_wrappers::OVERLAY
+        ) {
+            let edit = steam_wrappers::Edit::from_capture(report, &finding.rule_id)?;
+            if action.operation != Operation::Set || action.target != edit.target() {
+                return None;
+            }
+            Target::SteamWrapper(edit)
+        } else {
+            Target::Fields(fields_for(report, action)?)
+        };
+        Some(Recheck {
+            key: self.installation.key.clone(),
+            original_attempt: self.token,
+            target,
+        })
+    }
+}
+
+fn fields_for(report: &AutomaticReport, action: &Action) -> Option<Vec<Field>> {
+    let (names, expected) = match (&action.operation, &action.value) {
+        (Operation::Set, Some(Value::Boolean(false))) if action.target == "FrameGeneration" => {
+            (vec![action.target.clone()], Some("Off".into()))
+        }
+        (Operation::Set, Some(Value::Integer(2)))
+            if action.target == "DLSS_MultiFrameGeneration" =>
+        {
+            (vec![action.target.clone()], Some("2×".into()))
+        }
+        (Operation::Set, Some(value)) => (
+            vec![action.target.clone()],
+            Some(cards::advice_literal(value)?),
+        ),
+        (Operation::RemoveDeclaration, Some(Value::Tokens(keys)))
+            if action.target == "cs2.per_game_proton_declarations" =>
+        {
+            (keys.clone(), None)
+        }
+        (Operation::RemoveDeclaration, None) => (vec![action.target.clone()], None),
+        _ => return None,
+    };
+    if names.is_empty() || !names.iter().all(|n| supported(n)) {
+        return None;
+    }
+    let fields = names
+        .into_iter()
+        .map(|name| {
+            let original_source = read(report, &name, expected.is_none()).map(|r| r.source);
+            let goverlay_scope = original_source
+                .filter(|s| *s == collection::pacing::Origin::GoverlayConfig.label())
+                .and_then(|_| report.goverlay_profiles.first().map(|p| p.scope));
+            Field {
+                name,
+                expected: expected.clone(),
+                original_source,
+                goverlay_scope,
+            }
+        })
+        .collect();
+    Some(fields)
+}
+
+fn supported(name: &str) -> bool {
+    proton_config::Key::from_name(name).is_some()
+        || graphics_config::Key::from_name(name).is_some()
+        || matches!(
+            name,
+            "gamemoderun"
+                | "VKD3D_LOW_LATENCY_OFFSET"
+                | "cs2.r_low_latency"
+                | "FrameGeneration"
+                | "DLSS_MultiFrameGeneration"
+        )
+}
+
+impl Recheck {
+    pub(super) fn verify(&self, view: Option<&ReportView>) -> (RecheckStatus, String) {
+        let view = view.filter(|v| {
+            v.token.0 > self.original_attempt.0 && v.installation.key == self.key && v.finalizable()
+        });
+        let fields = match &self.target {
+            Target::SteamWrapper(edit) => return verify_wrapper(*edit, view),
+            Target::Fields(fields) => fields,
+        };
+        let mut status = RecheckStatus::Confirmed;
+        let lines = fields.iter()
+            .map(|field| {
+                let reading = view.and_then(|v| {
+                    let report = &v._captured;
+                    if field.original_source == Some(FGMOD) && !report.launch_chain.wrappers.contains(&Wrapper::GoverlayFgmod) {
+                        return None;
+                    }
+                    if field.goverlay_scope.is_some()
+                        && report.goverlay_profiles.first().map(|p| p.scope) != field.goverlay_scope
+                    {
+                        return None;
+                    }
+                    read(report, &field.name, field.expected.is_none())
+                });
+                let Some(current) = reading else {
+                    status = RecheckStatus::Unverified;
+                    let reason = match view {
+                        None => "A completed assessment for this change is unavailable.",
+                        Some(v) if v._captured.coverage.iter().any(|g| g.source == "goverlay.fgmod.dynamic_exports_omitted") =>
+                            "The GOverlay script has assignments whose values or names could not be read.",
+                        Some(_) if field.original_source == Some(FGMOD) =>
+                            "The original GOverlay script’s export block could not be verified.",
+                        Some(_) if field.goverlay_scope.is_some() =>
+                            "The original GOverlay profile and its selected value could not be verified.",
+                        Some(_) => "The selected settings could not be read with known source order.",
+                    };
+                    return format!("{} · {reason}", field.name);
+                };
+                let exact_source = field.original_source.is_none_or(|s| s == current.source);
+                let matches = !current.disabled && current.value == field.expected;
+                let result = match (&current.value, &field.expected) {
+                    (Some(value), _) if current.disabled => format!(
+                        "{}={value} is still saved in {} with its settings disabled.",
+                        field.name, current.source
+                    ),
+                    (Some(value), Some(wanted)) if value != wanted => format!(
+                        "{} supplies {}={value}. Expected {}={wanted}.",
+                        current.source, field.name, field.name
+                    ),
+                    (Some(value), None) if field.name == "gamemoderun" => format!("{} still contains {value}.", current.source),
+                    (Some(value), None) => {
+                        format!("{} still contains {}={value}.", current.source, field.name)
+                    }
+                    (Some(value), _) => format!("{}={} · {}", field.name, value, current.source),
+                    (None, Some(wanted)) => format!(
+                        "{} is unset in {}. Expected {}={wanted}.",
+                        field.name, current.source, field.name
+                    ),
+                    (None, None) => format!("{} is absent from {}.", field.name, current.source),
+                };
+                if !matches {
+                    status = status.max(RecheckStatus::Different);
+                }
+                if matches && !exact_source && current.value.is_some() {
+                    status = status.max(RecheckStatus::Unverified);
+                    return format!("{result}. The value matches in a different source.");
+                }
+                result
+            })
+            .collect::<Vec<_>>();
+        (status, lines.join("\n"))
+    }
+}
+
+fn verify_wrapper(
+    edit: steam_wrappers::Edit,
+    view: Option<&ReportView>,
+) -> (RecheckStatus, String) {
+    use RecheckStatus::*;
+    let Some(r) = view.map(|v| &v._captured).filter(|r| {
+        environment::selected_steam_sources_read(r)
+            && (r.launch_chain.steam_wrapper_argument.is_none()
+                || (r.launch_chain.wrappers.is_empty() && r.launch_chain.gamescope.is_empty()))
+    }) else {
+        return (
+            Unverified,
+            "A fresh assessment with readable Steam launch options is needed.".into(),
+        );
+    };
+    match edit {
+        steam_wrappers::Edit::Place(argument) => {
+            let wrapper = argument.wrapper();
+            let name = collection::wrappers::name(wrapper);
+            if r.launch_chain.wrappers.contains(&wrapper) {
+                (
+                    Confirmed,
+                    format!("Steam now places {name} before the game command."),
+                )
+            } else if let Some(saved) = r.launch_chain.steam_wrapper_argument {
+                (
+                    Different,
+                    format!(
+                        "Steam still saves {}. Expected {}.",
+                        saved.saved_line(),
+                        argument.corrected_line()
+                    ),
+                )
+            } else {
+                (
+                    Different,
+                    format!("The selected Steam command does not request {name} before the game."),
+                )
+            }
+        }
+        steam_wrappers::Edit::Overlay { .. } => {
+            let (status, message) = match steam_wrappers::overlay_choices(r) {
+                Some((false, true)) => (
+                    Confirmed,
+                    "Steam requests Gamescope’s --mangoapp overlay and the separate mangohud wrapper is absent.",
+                ),
+                Some((true, _)) => (
+                    Different,
+                    "Steam still requests the standalone mangohud wrapper alongside Gamescope.",
+                ),
+                Some((false, false)) => (Different, "Gamescope is saved without --mangoapp."),
+                None if !r.launch_chain.wrappers.contains(&Wrapper::Gamescope) => (
+                    Different,
+                    "The selected Steam command does not request Gamescope.",
+                ),
+                None => (
+                    Unverified,
+                    "The selected Gamescope invocation and its overlay options could not be verified.",
+                ),
+            };
+            (status, message.into())
+        }
+    }
+}
+
+fn read(r: &AutomaticReport, name: &str, removal: bool) -> Option<Reading> {
+    let observed = |value: String, source| {
+        Some(Reading {
+            value: Some(value),
+            source,
+            disabled: false,
+        })
+    };
+    if name == "cs2.r_low_latency" {
+        if r.advice_context.as_ref()?.steam_app_id != Some(730) || !r.native_scope() {
+            return None;
+        }
+        let SettingValue::Integer(n) =
+            r.game_declarations.get("cs2.saved.setting.r_low_latency")?
+        else {
+            return None;
+        };
+        return observed(n.to_string(), "CS2 advanced video settings");
+    }
+    if matches!(name, "FrameGeneration" | "DLSS_MultiFrameGeneration") {
+        let saved = collection::cyberpunk::saved(r)?;
+        return observed(saved.value_for(name)?.into(), "Cyberpunk graphics settings");
+    }
+    if r.launch_chain.wrappers.contains(&Wrapper::GoverlayFgmod) {
+        return removal.then(|| legacy_declaration(r, name)).flatten();
+    }
+    let scope = match r.integration.launcher {
+        Launcher::Steam if environment::selected_steam_sources_read(r) => {
+            if r.launch_chain.wrappers.contains(&Wrapper::Goverlay) {
+                "Steam launch options and the selected GOverlay profile"
+            } else {
+                "the selected Steam launch settings"
+            }
+        }
+        Launcher::Lutris
+            if collection::launcher_config::saved_order_known(r)
+                && collection::launcher_config::indexed_lutris_profile(r) =>
+        {
+            "the selected Lutris settings"
+        }
+        _ => return None,
+    };
+    let absent = || {
+        Some(Reading {
+            value: None,
+            source: scope,
+            disabled: false,
+        })
+    };
+    if name == "gamemoderun" {
+        if r.launch_chain.wrappers.contains(&Wrapper::Gamemode) {
+            return observed("gamemoderun".into(), "Steam launch options");
+        }
+        if collection::controllers::gamemode::per_game_switch_on(r) {
+            return observed("gamemode=1".into(), "GOverlay selected config");
+        }
+        if r.goverlay_profiles
+            .iter()
+            .any(|p| p.selected.gamemode == Some(environment::GoverlayGamemode::OtherValue))
+        {
+            return None;
+        }
+        return absent();
+    }
+    if name == "VKD3D_LOW_LATENCY_OFFSET" {
+        let key = EnvironmentKey::LowLatencyOffset;
+        if environment::unset_in_selected_sources(r, key) {
+            return absent();
+        }
+        let declarations = environment::declarations(r, key);
+        let (source, SettingValue::Integer(n)) = declarations.last()? else {
+            return None;
+        };
+        return observed(n.to_string(), source.label());
+    }
+    if let Some(key) = graphics_config::Key::from_name(name) {
+        if r.graphics_configuration.iter().any(|d| d.issue.is_some()) {
+            return None;
+        }
+        if let Some(s) = graphics_config::settings(r)
+            .into_iter()
+            .find(|s| s.key == key)
+        {
+            if !s.resolved && !s.disabled {
+                return None;
+            }
+            return Some(Reading {
+                value: Some(s.value?),
+                source: s.origin?.label(),
+                disabled: s.disabled,
+            });
+        }
+        return absent();
+    }
+    let key = proton_config::Key::from_name(name)?;
+    if r.proton_configuration.iter().any(|d| d.issue.is_some()) {
+        return None;
+    }
+    if let Some(s) = proton_config::settings(r)
+        .into_iter()
+        .find(|s| s.key == key)
+    {
+        if !s.resolved && !s.disabled {
+            return None;
+        }
+        return Some(Reading {
+            value: Some(s.value?),
+            source: s.origin?.label(),
+            disabled: s.disabled,
+        });
+    }
+    // Absence must agree with the other projections of the same launch settings.
+    if r.advice_context.as_ref()?.environment.contains_key(name) {
+        return None;
+    }
+    absent()
+}
+
+// Legacy fgmod exports are evidence of saved lines. A removal can be checked
+// without inferring which branch executes or declaring an effective value.
+fn legacy_declaration(r: &AutomaticReport, name: &str) -> Option<Reading> {
+    if !collection::fgmod::public_key(name)
+        || !environment::selected_steam_files_read(r)
+        || r.launch_chain.status != collection::ChainStatus::Supported
+        || r.facts.diagnostics.iter().any(|d| {
+            matches!(
+                d,
+                crate::model::Diagnostic::InputTooLarge
+                    | crate::model::Diagnostic::UnsupportedLaunchSyntax
+            )
+        })
+        || r.launch_chain
+            .wrappers
+            .iter()
+            .filter(|w| **w == Wrapper::GoverlayFgmod)
+            .count()
+            != 1
+        || !r.observations.iter().any(|o| {
+            o.source == "goverlay.fgmod.script"
+                && o.method == collection::Method::Configuration
+                && o.sha256.is_some()
+        })
+        || r.coverage
+            .iter()
+            .any(|g| g.source == "goverlay.fgmod.script")
+    {
+        return None;
+    }
+    if let Some(value) = r
+        .configured_tools
+        .get(&format!("goverlay.fgmod.export.{name}"))
+    {
+        return Some(Reading {
+            value: Some(environment::scalar(value)?),
+            source: FGMOD,
+            disabled: false,
+        });
+    }
+    if let Some(d) = r.advice_context.as_ref()?.environment.get(name) {
+        let source = match d.source.as_str() {
+            "steam.launch_options" => "Steam launch options",
+            "goverlay.selected_config" => "GOverlay selected config",
+            _ => return None,
+        };
+        return Some(Reading {
+            value: Some(cards::advice_literal(&d.value)?),
+            source,
+            disabled: false,
+        });
+    }
+    if r.coverage
+        .iter()
+        .any(|g| g.source == "goverlay.fgmod.dynamic_exports_omitted")
+        || r.proton_configuration
+            .iter()
+            .any(|d| d.issue.is_some() || d.key.name() == name)
+    {
+        return None;
+    }
+    Some(Reading {
+        value: None,
+        source: "the selected launch settings and the GOverlay script’s export block",
+        disabled: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        advice,
+        collection::{Method, Observation, pacing::Selection},
+        model::FactKind,
+        workspace::*,
+    };
+
+    fn view(mut r: AutomaticReport, token: u64) -> ReportView {
+        r.advice = Some(advice::assess(&r, false).unwrap());
+        ReportView::project(r, AttemptToken(token)).unwrap()
+    }
+
+    #[test]
+    fn steam_wrapper_edits_show_the_saved_value_and_recheck_the_actual_command() {
+        use crate::collection::steam_wrapper_report as capture;
+        for (saved, current, suggested, corrected, rule) in [
+            (
+                "gamemoderun",
+                "gamemoderun",
+                "gamemoderun %command%",
+                "gamemoderun %command%",
+                steam_wrappers::PLACEMENT,
+            ),
+            (
+                "%command% mangohud",
+                "%command% mangohud",
+                "mangohud %command%",
+                "mangohud %command% -novid",
+                steam_wrappers::PLACEMENT,
+            ),
+            (
+                "gamescope",
+                "gamescope",
+                "gamescope -- %command%",
+                "gamescope -- %command%",
+                steam_wrappers::PLACEMENT,
+            ),
+            (
+                "%command% gamescope --",
+                "%command% gamescope --",
+                "gamescope -- %command%",
+                "gamescope -f -- %command%",
+                steam_wrappers::PLACEMENT,
+            ),
+            (
+                "mangohud gamescope -f -- %command% -novid",
+                "mangohud wrapper",
+                "--mangoapp",
+                "gamescope -f --mangoapp -- %command% -novid",
+                steam_wrappers::OVERLAY,
+            ),
+            (
+                "gamescope --mangoapp -- mangohud --dlsym %command%",
+                "mangohud wrapper + --mangoapp",
+                "--mangoapp",
+                "gamescope --mangoapp -- %command%",
+                steam_wrappers::OVERLAY,
+            ),
+        ] {
+            let original = capture(saved);
+            let advice = original.advice.as_ref().unwrap();
+            let index = advice
+                .findings
+                .iter()
+                .position(|f| f.rule_id == rule)
+                .expect(saved);
+            let finding = &advice.findings[index];
+            assert_eq!(finding.status, advice::Status::Conditional);
+            assert!(finding.action.as_ref().unwrap().rollback.is_some());
+            if rule == steam_wrappers::PLACEMENT {
+                assert!(
+                    original.launch_chain.wrappers.is_empty() && original.wrapper_files.is_empty()
+                );
+                assert!(advice::text(advice).contains(suggested));
+            }
+            let original = view(original, 10);
+            let id = format!("{}:10:advice:{index}", original.installation.key);
+            let row = original
+                .settings
+                .iter()
+                .find(|row| row.detail.id == id)
+                .unwrap();
+            assert_eq!(row.priority, FindingPriority::Medium);
+            assert_eq!(
+                row.reviewed_values(row.reviewed_change().unwrap()),
+                (current.into(), suggested.into())
+            );
+            let check = original.recheck_for(&id).unwrap();
+            assert_eq!(check.verify(Some(&original)).0, RecheckStatus::Unverified);
+            assert_eq!(
+                check.verify(Some(&view(capture(saved), 11))).0,
+                RecheckStatus::Different
+            );
+            assert_eq!(
+                check.verify(Some(&view(capture("-novid"), 12))).0,
+                RecheckStatus::Different
+            );
+            let fresh = capture(corrected);
+            assert!(
+                !fresh
+                    .advice
+                    .as_ref()
+                    .unwrap()
+                    .findings
+                    .iter()
+                    .any(|f| f.rule_id == rule)
+            );
+            let (status, message) = check.verify(Some(&view(fresh.clone(), 13)));
+            assert_eq!(status, RecheckStatus::Confirmed, "{corrected}: {message}");
+            let mut unread = fresh;
+            unread
+                .observations
+                .retain(|o| o.source != "steam.launch_options");
+            assert_eq!(
+                check.verify(Some(&view(unread, 14))).0,
+                RecheckStatus::Unverified
+            );
+        }
+    }
+
+    #[test]
+    fn steam_wrapper_rules_exclude_unrelated_arguments_unresolved_sources_and_old_captures() {
+        use steam_wrappers::{OVERLAY, PLACEMENT};
+        let no_edits = |r: &AutomaticReport| {
+            assert!(
+                !advice::assess(r, true)
+                    .unwrap()
+                    .findings
+                    .iter()
+                    .any(|f| matches!(f.rule_id.as_str(), PLACEMENT | OVERLAY))
+            );
+        };
+        for saved in [
+            "",
+            "-novid",
+            "%command% -novid mangohud",
+            "gamemoderun -novid",
+            "'mangohud'",
+            "MANGOHUD=1",
+            "/private/example/mangohud",
+            "gamescope -- gamescope -- mangohud %command%",
+            "mangohud mangohud gamescope -- %command%",
+            "mangohud gamescope --mangoapp -- %command% %command%",
+            "mangohud; gamescope",
+            "gamescope --mangoapp -- %command%",
+        ] {
+            let r = collection::steam_wrapper_report(saved);
+            no_edits(&r);
+            assert!(
+                !serde_json::to_string(&r)
+                    .unwrap()
+                    .contains("/private/example")
+            );
+        }
+        for saved in ["mangohud", "gamescope -- mangohud %command%"] {
+            let base = collection::steam_wrapper_report(saved);
+            let mut old: serde_json::Value = serde_json::to_value(&base).unwrap();
+            old["launch_chain"]
+                .as_object_mut()
+                .unwrap()
+                .remove("steam_wrapper_argument");
+            old["launch_chain"]
+                .as_object_mut()
+                .unwrap()
+                .remove("gamescope");
+            no_edits(&serde_json::from_value(old).unwrap());
+            let mut r = base.clone();
+            r.integration.launcher = Launcher::Lutris;
+            no_edits(&r);
+            let mut r = base.clone();
+            r.guard.state = crate::guard::GuardState::Aborted;
+            no_edits(&r);
+            let mut r = base;
+            r.coverage.push(collection::Gap {
+                area: collection::Area::Launcher,
+                source: "steam.account_selection".into(),
+                issue: collection::CollectionIssue::Ambiguous,
+            });
+            no_edits(&r);
+        }
+    }
+
+    fn target(view: &ReportView, name: &str) -> String {
+        view.settings
+            .iter()
+            .find(|row| {
+                row.control.as_ref().is_some_and(|c| c.name == name)
+                    && row.reviewed_change().is_some()
+            })
+            .unwrap()
+            .detail
+            .id
+            .clone()
+    }
+
+    #[test]
+    fn recheck_reads_the_winning_steam_or_goverlay_value_and_rejects_stale_or_unread_inputs() {
+        let key = "PROTON_VKD3D_LOWLATENCY";
+        let mut r = collection::low_latency::tests::space_marine_with_frame_generation();
+        for source in ["steam.launch_options", "goverlay.selected_config"] {
+            r.observations.push(Observation {
+                source: source.into(),
+                method: Method::Configuration,
+                kind: FactKind::Configured,
+                sha256: Some("c".repeat(64)),
+            });
+        }
+        proton_config::record(
+            &mut r.proton_configuration,
+            key,
+            "1",
+            "steam.launch_options",
+            Selection::Configured,
+        );
+        let original = view(r.clone(), 10);
+        let id = target(&original, key);
+        let check = original
+            .recheck_for(&id)
+            .expect("reviewed Space Marine 2 card");
+        assert_eq!(check.verify(Some(&original)).0, RecheckStatus::Unverified);
+        assert!(!original.can_recheck("another-game:10:advice:0"));
+        r.proton_configuration.clear();
+        proton_config::record(
+            &mut r.proton_configuration,
+            key,
+            "0",
+            "steam.launch_options",
+            Selection::Configured,
+        );
+        let (status, detail) = check.verify(Some(&view(r.clone(), 11)));
+        assert_eq!(status, RecheckStatus::Confirmed);
+        assert!(detail.contains("PROTON_VKD3D_LOWLATENCY=0") && detail.contains("Steam"));
+        r.launch_chain.wrappers.push(Wrapper::Goverlay);
+        r.goverlay_profiles = graphics_config::tests::example().goverlay_profiles;
+        proton_config::record(
+            &mut r.proton_configuration,
+            key,
+            "1",
+            "goverlay.selected_config",
+            Selection::Configured,
+        );
+        let (status, detail) = check.verify(Some(&view(r.clone(), 12)));
+        assert_eq!(status, RecheckStatus::Different);
+        assert!(
+            detail.contains("GOverlay") && detail.contains("PROTON_VKD3D_LOWLATENCY=1"),
+            "{detail}"
+        );
+        r.observations
+            .retain(|o| o.source != "goverlay.selected_config");
+        assert_eq!(
+            check.verify(Some(&view(r.clone(), 13))).0,
+            RecheckStatus::Unverified
+        );
+        r.guard.state = crate::guard::GuardState::Aborted;
+        assert_eq!(
+            check.verify(Some(&view(r, 14))).0,
+            RecheckStatus::Unverified
+        );
+    }
+
+    #[test]
+    fn native_cs2_rechecks_static_fgmod_exports_with_partial_script_coverage() {
+        let mut r = advice::defaults::tests::clean();
+        let name = "PROTON_ENABLE_WAYLAND";
+        r.advice_context.as_mut().unwrap().steam_app_id = Some(730);
+        r.execution.as_mut().unwrap().platform = collection::LaunchPlatform::NativeLinux;
+        r.launch_chain.wrappers = vec![Wrapper::GoverlayFgmod, Wrapper::DlssSwapper];
+        r.facts
+            .diagnostics
+            .insert(crate::model::Diagnostic::WrapperEffectsUnverified);
+        r.observations.push(Observation {
+            source: "goverlay.fgmod.script".into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some("f".repeat(64)),
+        });
+        let export = format!("goverlay.fgmod.export.{name}");
+        r.configured_tools
+            .insert(export.clone(), SettingValue::Integer(1));
+        r.coverage.push(collection::Gap {
+            area: collection::Area::Tools,
+            source: "goverlay.fgmod.dynamic_exports_omitted".into(),
+            issue: collection::CollectionIssue::NotCollected,
+        });
+        let original = view(r.clone(), 30);
+        let row = original
+            .settings
+            .iter()
+            .find(|s| s.title == "Native game · Proton declarations")
+            .unwrap();
+        let target = original.recheck_for(&row.detail.id).unwrap();
+        let (status, message) = target.verify(Some(&view(r.clone(), 31)));
+        assert_eq!(status, RecheckStatus::Different);
+        assert!(
+            message.contains("GOverlay fgmod script")
+                && message.contains("PROTON_ENABLE_WAYLAND=1")
+        );
+        r.configured_tools.remove(&export);
+        assert_eq!(
+            target.verify(Some(&view(r.clone(), 32))).0,
+            RecheckStatus::Unverified
+        );
+        r.coverage
+            .retain(|g| g.source != "goverlay.fgmod.dynamic_exports_omitted");
+        assert_eq!(
+            target.verify(Some(&view(r.clone(), 33))).0,
+            RecheckStatus::Confirmed
+        );
+        r.launch_chain.wrappers.clear();
+        assert_eq!(
+            target.verify(Some(&view(r, 34))).0,
+            RecheckStatus::Unverified
+        );
+    }
+
+    #[test]
+    fn session_recheck_dispatches_a_fresh_assessment_and_never_uses_the_previous_result_on_failure()
+    {
+        let mut r = advice::defaults::tests::clean();
+        proton_config::record(
+            &mut r.proton_configuration,
+            "PROTON_LOG",
+            "1",
+            "steam.launch_options",
+            Selection::Configured,
+        );
+        let mut session = WorkspaceSession::default();
+        session.intent(SessionIntent::Refresh).unwrap();
+        let initial = view(r.clone(), 2);
+        let key = initial.installation.key.clone();
+        let card = target(&initial, "PROTON_LOG");
+        let discovery = DiscoveryView {
+            installations: vec![initial.installation.clone()],
+            gaps: vec![],
+            integrations: vec![],
+            excluded_support_tools: 0,
+            withheld_installations: 0,
+        };
+        session.apply(JobEvent::Discovered {
+            token: AttemptToken(1),
+            result: Ok(discovery),
+        });
+        session.intent(SessionIntent::Activate(key.clone()));
+        session.intent(SessionIntent::Assess).unwrap();
+        session.apply(JobEvent::Finished {
+            token: initial.token,
+            key: key.clone(),
+            result: Ok(Box::new(initial)),
+        });
+        let intent = |token| SessionIntent::Recheck {
+            token: AttemptToken(token),
+            card: card.clone(),
+        };
+        assert!(session.intent(intent(1)).is_none());
+        assert!(matches!(
+            session.intent(intent(2)),
+            Some(JobRequest::Assess {
+                token: AttemptToken(3),
+                log: None,
+                ..
+            })
+        ));
+        assert!(session.intent(intent(2)).is_none());
+        assert!(session.fail_active(ServiceError::Failed));
+        assert_eq!(
+            session
+                .installation(&key)
+                .unwrap()
+                .recheck_result()
+                .unwrap()
+                .0,
+            RecheckStatus::Unverified
+        );
+        session.intent(SessionIntent::Retry).unwrap();
+        r.proton_configuration.clear();
+        session.apply(JobEvent::Finished {
+            token: AttemptToken(4),
+            key: key.clone(),
+            result: Ok(Box::new(view(r, 4))),
+        });
+        let (status, detail) = session
+            .installation(&key)
+            .unwrap()
+            .recheck_result()
+            .unwrap();
+        assert_eq!(status, RecheckStatus::Confirmed);
+        assert!(detail.contains("PROTON_LOG is absent"));
+        assert_eq!(session.report(&key).unwrap().token, AttemptToken(4));
+        session.intent(SessionIntent::Assess).unwrap();
+        assert!(
+            session
+                .installation(&key)
+                .unwrap()
+                .recheck_result()
+                .is_none()
+        );
+    }
+}

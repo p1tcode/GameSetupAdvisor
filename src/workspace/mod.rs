@@ -1,7 +1,27 @@
 //! Toolkit-independent, single-operation desktop service and safe display projection.
 //! Private game handles never leave the worker; captured reports are not widget text.
+mod cards;
+pub mod goverlay_export;
+mod graphics;
+pub mod history;
 mod jobs;
+pub mod launch_builder;
+mod launcher;
+mod proton;
+mod recheck;
+pub use cards::{CardSummary, ControlView};
+pub use launch_builder::{
+    GoverlayAction, GoverlayControlKind, GoverlayItem, GoverlayScopeAdvice, SuggestedLaunch,
+};
+pub use recheck::RecheckStatus;
+mod overview;
+pub use overview::{
+    BinaryComponentDiagnostic, ComponentSummary, DiagnosticsOverview, GameDiagnostics,
+    GpuDiagnostic, HostWrappersDiagnostic, RunnerDiagnostics, SessionCoverage,
+    SettingsSummaryDiagnostic, SystemDiagnostics,
+};
 mod session;
+mod settings;
 use crate::{
     collection::{
         self, AnalysisStage, Area, AutomaticReport, CollectionIssue, GameSummary, InstallationKind,
@@ -14,8 +34,20 @@ use crate::{
 };
 pub use jobs::{Backend, JobEvent, JobRequest, ProductionBackend, ServiceError, WorkspaceService};
 pub use session::{
-    AttemptOutcome, AttemptRecord, DiscoveryState, InstallationSession, ResultAnchor,
-    SessionIntent, ViewAnchor, ViewedResult, WorkspaceSession,
+    AttemptOutcome, AttemptRecord, BatchAssess, BatchProgress, BatchStep, BatchSummary,
+    BatchTarget, DiscoveryState, InstallationSession, ResultAnchor, SessionIntent, ViewAnchor,
+    ViewedResult, WorkspaceSession,
+};
+#[cfg(test)]
+pub(crate) use settings::tests::{
+    gamescope_example, goverlay_profile_example, overlap_example, pacing_example,
+};
+#[cfg(all(test, feature = "desktop"))]
+pub(crate) use settings::tests::{
+    launch_assignment_example, priority_examples, session_log_example,
+};
+pub use settings::{
+    DraftPreview, FindingPriority, FindingState, ManualSteps, SettingView, SuggestedChange,
 };
 use std::{
     sync::{Arc, Mutex},
@@ -151,6 +183,9 @@ pub struct InstallationView {
     pub title: String,
     pub launcher: &'static str,
     pub kind: &'static str,
+    pub manual_profile: Option<String>,
+    #[cfg(feature = "desktop")]
+    pub(crate) cover: Option<collection::artwork::CoverSource>,
 }
 impl InstallationView {
     pub fn from_summary(game: &GameSummary, instance: &Instance) -> Option<Self> {
@@ -175,19 +210,48 @@ impl InstallationView {
         {
             return None;
         }
-        let title = collection::title(&game.title);
+        let mut title = collection::title(&game.title);
+        let mut manual_profile = None;
+        if instance.launcher == Launcher::Manual
+            && let Some((id, profile)) = title.strip_suffix(')').and_then(|s| s.split_once(" ("))
+            && crate::model::GameId::try_from(id.to_owned()).is_ok()
+            && crate::model::GameId::try_from(profile.to_owned()).is_ok()
+        {
+            manual_profile = Some(readable_id(profile));
+            title = readable_id(id);
+        }
         Some(Self {
             key: game.key.clone(),
             title,
             launcher: launcher_label(instance.launcher),
             kind: installation_label(instance.installation),
+            manual_profile,
+            #[cfg(feature = "desktop")]
+            cover: None,
         })
     }
+    pub fn is_manual(&self) -> bool {
+        self.kind == "Manual"
+    }
+    pub fn subtitle(&self) -> String {
+        if self.is_manual() {
+            self.manual_profile.as_ref().map_or_else(
+                || "Saved manual registration".into(),
+                |profile| format!("Saved manual profile · {profile}"),
+            )
+        } else if self.kind == "Flatpak" {
+            format!("{} (Flatpak)", self.launcher)
+        } else {
+            self.launcher.into()
+        }
+    }
     pub fn label(&self) -> String {
-        format!(
-            "{} · {} · {} · {}",
-            self.title, self.launcher, self.kind, self.key
-        )
+        let source = if self.kind == "Native" {
+            format!("{} (native launcher)", self.launcher)
+        } else {
+            self.subtitle()
+        };
+        format!("{} · {source} · {}", self.title, self.key)
     }
     pub fn assess_description(&self) -> String {
         format!(
@@ -201,6 +265,13 @@ impl InstallationView {
             self.title, self.key
         )
     }
+}
+fn readable_id(id: &str) -> String {
+    id.split(['-', '_'])
+        .filter(|word| !word.is_empty())
+        .map(|word| format!("{}{}", word[..1].to_ascii_uppercase(), &word[1..]))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 fn instance_prefix(instance: &Instance) -> Option<&'static str> {
     let prefix = match (instance.launcher, instance.installation) {
@@ -217,7 +288,7 @@ fn instance_prefix(instance: &Instance) -> Option<&'static str> {
     };
     (instance.id == prefix).then_some(prefix)
 }
-fn launcher_label(launcher: Launcher) -> &'static str {
+pub(crate) fn launcher_label(launcher: Launcher) -> &'static str {
     match launcher {
         Launcher::Steam => "Steam",
         Launcher::Faugus => "Faugus",
@@ -414,12 +485,19 @@ pub struct ReportView {
     pub installation: InstallationView,
     pub token: AttemptToken,
     pub status: &'static str,
-    pub explanation: &'static str,
+    pub explanation: String,
     pub guard: &'static str,
     pub recovery: Option<&'static str>,
     pub groups: Vec<GroupView>,
     pub report_wide: Vec<GapView>,
     pub binaries: Vec<EvidenceRow>,
+    pub settings: Vec<SettingView>,
+    pub components: Vec<ComponentSummary>,
+    pub frame_limits: Vec<collection::frame_limits::Limit>,
+    pub frame_goal: collection::frame_limits::Goal,
+    pub session_coverage: Option<SessionCoverage>,
+    pub suggested_launch: Option<SuggestedLaunch>,
+    pub diagnostics: DiagnosticsOverview,
     // Kept for same-capture parity and later drill-down, never passed as widget input.
     _captured: Box<AutomaticReport>,
 }
@@ -429,6 +507,138 @@ impl ReportView {
     pub fn finalizable(&self) -> bool {
         finalizable(&self._captured)
     }
+
+    /// Returns `true` when the captured launch chain includes GOverlay's `bgmod` wrapper.
+    pub fn goverlay_wrapper_active(&self) -> bool {
+        self._captured
+            .launch_chain
+            .wrappers
+            .contains(&collection::Wrapper::Goverlay)
+    }
+
+    pub fn suggested_changes(&self) -> impl Iterator<Item = &SettingView> {
+        self.settings.iter().filter(|s| {
+            self.finalizable() && s.state != FindingState::Keep && s.reviewed_change().is_some()
+        })
+    }
+
+    pub fn game_subtitle(&self) -> String {
+        use collection::{CompatibilityKind, LaunchPlatform};
+        let launcher = self.installation.subtitle();
+        let Some(execution) = self
+            ._captured
+            .execution
+            .as_ref()
+            .filter(|_| self.finalizable() && !self.installation.is_manual())
+        else {
+            return launcher;
+        };
+        let platform = match execution.platform {
+            LaunchPlatform::NativeLinux => "Native Linux game",
+            LaunchPlatform::Windows
+                if self._captured.integration.launcher == Launcher::Lutris
+                    && execution.compatibility == CompatibilityKind::WindowsCompatibility
+                    && matches!(
+                        execution.source.as_deref(),
+                        Some("lutris.library.runner" | "lutris.game.runner")
+                    ) =>
+            {
+                "Windows via Wine"
+            }
+            LaunchPlatform::Windows => "Windows game",
+            LaunchPlatform::Unknown => return launcher,
+        };
+        format!("{launcher} · {platform}")
+    }
+
+    pub fn unmatched_advice_summary(&self) -> &'static str {
+        self.unmatched_advice().1
+    }
+
+    pub(crate) fn unmatched_advice(&self) -> (&'static str, &'static str) {
+        use collection::LaunchPlatform;
+        const NO_MATCH: &str = "No matching recommendation";
+        let report = &self._captured;
+        if report.integration.launcher == Launcher::Lutris {
+            use collection::{graphics_config::Key, launcher_config};
+            let detail = if report.integration.installation != InstallationKind::Native {
+                "The GPU selection check currently covers the native Lutris launcher. Open Settings for the values collected here."
+            } else if !launcher_config::indexed_lutris_profile(report)
+                || !launcher_config::saved_order_known(report)
+                || report
+                    .graphics_configuration
+                    .iter()
+                    .any(|d| d.issue.is_some())
+            {
+                "GSA could not verify the Lutris profiles for this GPU selection check. Open Evidence for the collection details."
+            } else if report
+                .graphics_configuration
+                .iter()
+                .any(|d| matches!(d.key, Key::DriPrime | Key::MesaDevice))
+            {
+                "Open Settings to see the saved Mesa GPU selection and where it comes from."
+            } else if report
+                .launcher_configuration
+                .as_ref()
+                .and_then(|p| p.wine.as_ref())
+                .is_some_and(|wine| wine.layout == collection::lutris_wine::Layout::Proton)
+                && report
+                    .runner_selection
+                    .as_ref()
+                    .is_some_and(|s| s.installation_found)
+            {
+                if report
+                    .proton_configuration
+                    .iter()
+                    .any(|d| d.key == collection::proton_config::Key::UseWined3d)
+                {
+                    "A Proton installation matches the Lutris selection. Open Settings to see the WineD3D request and any saved DXVK choice."
+                } else {
+                    return (
+                        "No renderer or GPU change suggested",
+                        "A Proton installation matches the Lutris selection. The profiles read for this game leave PROTON_USE_WINED3D, DRI_PRIME and MESA_VK_DEVICE_SELECT unset.",
+                    );
+                }
+            } else {
+                return (
+                    "No GPU selection change suggested",
+                    "The saved Lutris profiles leave DRI_PRIME and MESA_VK_DEVICE_SELECT unset for this game.",
+                );
+            };
+            return (NO_MATCH, detail);
+        }
+        if report.integration.launcher != Launcher::Steam {
+            return (
+                NO_MATCH,
+                "GSA can show this launcher's saved settings. Its reviewed per-game recommendations currently cover Steam and Lutris installations.",
+            );
+        }
+        let detail = match report
+            .execution
+            .as_ref()
+            .map(|e| e.platform)
+            .unwrap_or_default()
+        {
+            LaunchPlatform::NativeLinux => {
+                "Steam selects the native Linux version. None of the reviewed checks for this setup matched its saved settings."
+            }
+            LaunchPlatform::Unknown => {
+                "GSA could not confirm whether Steam selects the Windows or Linux version. Open Evidence for the launch details."
+            }
+            LaunchPlatform::Windows
+                if !collection::environment::selected_steam_sources_read(report) =>
+            {
+                "GSA needs a complete view of the selected launch options for its Proton default checks. Open Evidence for collection details."
+            }
+            LaunchPlatform::Windows if collection::proton_defaults_source(report).is_none() => {
+                "GSA could not match the selected Proton script to a reviewed build. Open Evidence for the runner details."
+            }
+            LaunchPlatform::Windows => {
+                "None of the reviewed recommendations matched the settings GSA could verify for this game."
+            }
+        };
+        (NO_MATCH, detail)
+    }
     pub fn analysis_status(&self) -> AnalysisStatus {
         self._captured.status
     }
@@ -437,6 +647,13 @@ impl ReportView {
     }
     pub fn guard_reason(&self) -> Option<GuardReason> {
         self._captured.guard.reason
+    }
+    pub fn insight_detail(&self) -> Option<String> {
+        self._captured
+            .guard
+            .insight
+            .filter(|_| self.guard_reason() == Some(GuardReason::MissingInsight))
+            .map(|detail| detail.text())
     }
     pub fn consistent(&self) -> bool {
         match self.analysis_status() {
@@ -453,9 +670,13 @@ impl ReportView {
         let installation = InstallationView::from_summary(&report.game, &report.integration)
             .ok_or(ServiceError::Unavailable)?;
         let (status, explanation) = match report.status {
+            AnalysisStatus::Partial | AnalysisStatus::Completed if !finalizable(&report) => (
+                "Assessment incomplete",
+                "Collection did not finish successfully. Saved values may be available, but setup verification and advice are withheld. Review the collection reason before retrying.",
+            ),
             AnalysisStatus::Partial => (
                 "Partial result",
-                "Some evidence or assessment coverage is unavailable. Review the gaps in each setup area.",
+                "Collection finished. Some checks are unavailable; collected settings and supported guidance are shown.",
             ),
             AnalysisStatus::Completed => (
                 "Assessment finished",
@@ -481,14 +702,7 @@ impl ReportView {
             GuardState::Aborted => "Guard: Aborted",
             GuardState::Failed => "Guard: Failed",
         };
-        let recovery = report.guard.reason.map(|reason| match reason {
-            GuardReason::TargetRunning if report.status == AnalysisStatus::Blocked && report.guard.state == GuardState::Blocked => "The selected game is running. Close the game, then choose Retry.",
-            GuardReason::TargetRunning => "A game process was detected during collection. Close the game, then choose Retry. Advice from this attempt is withheld.",
-            GuardReason::MissingInsight => "Process visibility is incomplete, so collection cannot safely continue. Check that the application can inspect processes for your user, then choose Retry.",
-            GuardReason::HostVisibility => "Collection is unavailable in this launch environment. Open the installed application directly as your normal user, outside a container, then choose Retry.",
-            GuardReason::MonitorStale => "Game monitoring stopped updating, so collection stopped. Choose Retry to start a new guarded attempt. Advice from this attempt is withheld.",
-            GuardReason::InvalidTarget => "The selected installation could not be validated. Choose Refresh library and select it again.",
-        });
+        let recovery = assessment_recovery(&report);
         let binaries: Vec<_> = report
             .binaries
             .iter()
@@ -589,6 +803,9 @@ impl ReportView {
             (SetupArea::Launcher, &report.configured_tools),
         ] {
             for (index, (key, value)) in values.iter().enumerate() {
+                if key.starts_with("launch.misplaced.") {
+                    continue;
+                }
                 groups[area as usize].evidence.push(row(&format!("{area:?}:declaration:{index}"), declaration_name(key).into(), vec![format!("Value: {}", setting_value(Some(value))), "Evidence: Configured · Collected declaration, not effective runtime state.".into()]));
             }
         }
@@ -612,6 +829,16 @@ impl ReportView {
                 format!("Declared platform: {}", code(&execution.platform)),
                 format!("Compatibility: {}", code(&execution.compatibility)),
             ];
+            if execution.source.as_deref() == Some("lutris.library.runner") {
+                facts.push(format!(
+                    "Selected in the installed Lutris library entry: {}.",
+                    if execution.platform == collection::LaunchPlatform::Windows {
+                        "Windows via Wine"
+                    } else {
+                        "native Linux"
+                    }
+                ));
+            }
             if let Some(runtime) = &execution.steam_runtime {
                 facts.push(format!(
                     "Runtime declaration: {} · installation found: {}",
@@ -626,6 +853,9 @@ impl ReportView {
             ));
         }
         for (index, setting) in report.settings.iter().enumerate() {
+            let key = collection::environment::setting_key(setting.setting);
+            let unset = setting.configured.value.is_none()
+                && collection::environment::unset_in_selected_sources(&report, key);
             let (area, title) = match setting.setting {
                 SettingId::ProtonUseWined3d => (SetupArea::Runner, "PROTON_USE_WINED3D"),
                 SettingId::ProtonVkd3dLowLatency => {
@@ -641,23 +871,73 @@ impl ReportView {
                 ReviewStatus::SourceVerified => "Rule review: source verified",
             };
             let mut facts = vec![
+                format!("Check: {}", collection::environment::check_label(setting)),
+                format!("Option: {}", collection::environment::name(key)),
                 review.into(),
                 format!("Assessment: {}", code(&setting.assessment)),
                 format!(
                     "Configured value: {}",
-                    setting_value(setting.configured.value.as_ref())
+                    if collection::unresolved_launch_setting(&report, setting) {
+                        "Not resolved — launch options could not be interpreted".into()
+                    } else if unset {
+                        format!(
+                            "{} in collected sources",
+                            collection::environment::unset_label(&report, key)
+                        )
+                    } else {
+                        setting_value(setting.configured.value.as_ref())
+                    }
                 ),
-                format!(
-                    "Origin: {} · Evidence: {}",
-                    code(&setting.configured.origin),
-                    code(&setting.configured.kind)
-                ),
+                if unset {
+                    "Collection: Selected configuration read · No enabled override found".into()
+                } else {
+                    format!(
+                        "Origin: {} · Evidence: {}",
+                        code(&setting.configured.origin),
+                        code(&setting.configured.kind)
+                    )
+                },
                 if finalizable(&report) {
                     format!("Recommendation: {}", code(&setting.recommendation))
                 } else {
                     "Advice from this attempt is withheld.".into()
                 },
             ];
+            if !finalizable(&report) {
+                facts.insert(0, incomplete_detail(&report));
+            }
+            if unset {
+                facts.push(collection::environment::unset_detail(&report).into());
+            }
+            for profile in &report.goverlay_profiles {
+                facts.extend(profile.facts(Some(key)));
+            }
+            if collection::unresolved_launch_setting(&report, setting) {
+                facts.push("The launch environment is unresolved. Saved declarations below do not establish runtime use. Recommendation review is a separate step.".into());
+                for (source, value) in collection::environment::declarations(
+                    &report,
+                    collection::environment::setting_key(setting.setting),
+                ) {
+                    facts.push(format!(
+                        "Saved declaration from {}: {}",
+                        source.label(),
+                        collection::environment::value(value)
+                    ));
+                }
+            } else {
+                let source = report.setting_sources.get(&key).map(String::as_str);
+                if let Some(source) = source.and_then(|source| match source {
+                    "steam.launch_options" => Some("Steam launch options"),
+                    "goverlay.selected_config" => Some("GOverlay selected config"),
+                    "faugus.environment" => Some("Faugus environment"),
+                    "faugus.launch_arguments" => Some("Faugus launch arguments"),
+                    "lutris.game" => Some("Lutris game configuration"),
+                    "lutris.system" => Some("Lutris system configuration"),
+                    _ => None,
+                }) {
+                    facts.push(format!("Collected from: {source}. Saved configuration does not establish runtime use."));
+                }
+            }
             facts.extend(
                 setting
                     .reasons
@@ -697,16 +977,11 @@ impl ReportView {
                 ],
             ));
         }
-        for (index, gpu) in report.system.gpus.iter().enumerate() {
-            system.push(row(
-                &format!("gpu:{index}"),
-                "Detected graphics device".into(),
-                vec![
-                    format!("Vendor: {}", code(&gpu.vendor)),
-                    "Evidence: Included · Origin: System detection".into(),
-                    "The active game GPU and runtime capabilities are unknown.".into(),
-                ],
-            ));
+        for (index, gpu) in collection::graphics_config::inventory(&report)
+            .into_iter()
+            .enumerate()
+        {
+            system.push(row(&format!("gpu:{index}"), gpu.title, gpu.facts));
         }
         for (index, version) in report
             .system
@@ -723,16 +998,35 @@ impl ReportView {
                 ],
             ));
         }
+        let settings = settings::project(&report, &installation, token, &groups);
+        let components = overview::components(&report, &installation, token);
+        let frame_limits = if finalizable(&report) {
+            collection::frame_limits::limits(&report)
+        } else {
+            Vec::new()
+        };
+        let session_coverage = overview::session(&report, &installation, token);
+        let suggested_launch = launch_builder::build(&report);
+        let diagnostics = overview::diagnostics(&report, &settings);
         Ok(Self {
             installation,
             token,
             status,
-            explanation,
+            explanation: report
+                .partial_summary()
+                .unwrap_or_else(|| explanation.into()),
             guard,
             recovery,
             groups,
             report_wide,
             binaries,
+            settings,
+            components,
+            frame_limits,
+            frame_goal: collection::frame_limits::Goal::from_report(&report),
+            session_coverage,
+            suggested_launch,
+            diagnostics,
             _captured: Box::new(report),
         })
     }
@@ -744,6 +1038,70 @@ fn finalizable(report: &AutomaticReport) -> bool {
         AnalysisStatus::Partial | AnalysisStatus::Completed
     ) && report.guard.state == GuardState::Completed
         && report.guard.reason.is_none()
+}
+
+fn assessment_recovery(report: &AutomaticReport) -> Option<&'static str> {
+    report.guard.reason.map(|reason| match reason {
+        GuardReason::TargetRunning if report.status == AnalysisStatus::Blocked && report.guard.state == GuardState::Blocked => "The selected game is running. Close the game, then choose Retry.",
+        GuardReason::TargetRunning => "A game process was detected during collection. Close the game, then choose Retry. Advice from this attempt is withheld.",
+        GuardReason::MissingInsight => "A process could not be read consistently, so collection stopped. Choose Retry; if it repeats, copy Assessment details.",
+        GuardReason::HostVisibility => "Collection is unavailable in this launch environment. Open the installed application directly as your normal user, outside a container, then choose Retry.",
+        GuardReason::MonitorStale => "Game monitoring stopped updating, so collection stopped. Choose Retry to start a new guarded attempt. Advice from this attempt is withheld.",
+        GuardReason::InvalidTarget => "The selected installation could not be validated. Choose Refresh library and select it again.",
+    })
+}
+
+/// An interrupted capture can retain a saved value without verifying its setup.
+/// Keep this explanation beside the value and in copies, not only at page top.
+fn incomplete_context(report: &AutomaticReport) -> (&'static str, &'static str) {
+    match report.guard.reason {
+        Some(GuardReason::TargetRunning) => (
+            "Verification stopped · game detected",
+            "Close the game, then choose Retry.",
+        ),
+        Some(GuardReason::MissingInsight) => (
+            "Verification stopped · process visibility incomplete",
+            "Retry; if it repeats, copy Assessment details.",
+        ),
+        Some(GuardReason::HostVisibility) => (
+            "Verification unavailable in this launch environment",
+            "Open the installed GSA directly, then choose Retry.",
+        ),
+        Some(GuardReason::MonitorStale) => (
+            "Verification stopped · game monitoring timed out",
+            "Retry the assessment.",
+        ),
+        Some(GuardReason::InvalidTarget) => (
+            "Verification unavailable · installation not validated",
+            "Refresh the library and select this installation again.",
+        ),
+        None => (
+            "Verification unavailable · assessment unfinished",
+            "Retry; if it repeats, copy Assessment details.",
+        ),
+    }
+}
+
+fn incomplete_detail(report: &AutomaticReport) -> String {
+    let (summary, next) = incomplete_context(report);
+    let mut text = format!(
+        "Setup verification unavailable: {summary}.\nAssessment: {} · Collection guard: {} · Reason: {}.\n{}\nAny saved value below was read during this unfinished attempt. Completed setup verification and recommendations are unavailable. Do not change the option just to resolve this collection issue.",
+        code(&report.status),
+        code(&report.guard.state),
+        report
+            .guard
+            .reason
+            .as_ref()
+            .map_or_else(|| "not recorded".into(), code),
+        assessment_recovery(report).unwrap_or(next),
+    );
+    if report.guard.reason == Some(GuardReason::MissingInsight)
+        && let Some(detail) = report.guard.insight
+    {
+        text.push('\n');
+        text.push_str(&detail.text());
+    }
+    text
 }
 
 fn setting_value(value: Option<&SettingValue>) -> String {
@@ -780,6 +1138,7 @@ fn declaration_name(key: &str) -> &'static str {
         "mangohud.vsync",
         "mangohud.gl_vsync",
         "mangohud.launcher_requested",
+        "gamescope.launcher_requested",
         "gamemode.launcher_requested",
         "unreal.default.bUseVSync",
         "unreal.default.FrameRateLimit",
@@ -805,12 +1164,23 @@ fn known_source(source: &str) -> Option<&'static str> {
         "installation.identity",
         "native_elf_and_script_inspection",
         "real_launch_chains",
+        "launch.assignment_after_wrapper",
+        "launch.literal_syntax",
+        "launch.unsupported_wrapper_or_arguments",
+        "goverlay.selected_config",
+        "goverlay.global_comparison",
         "manual_path_only_saved_facts_not_imported",
         "manual.registry",
         "manual.registration",
         "runner.version",
+        "runner.dxvk_version",
+        "runner.vkd3d_version",
+        "runner.nvapi_version",
         "runner.entry_script",
+        "runner.helper_script",
+        "runner.protonfixes",
         "runner.compatibilitytool",
+        "lutris.wine.installation",
         "prefix",
         "binary_search",
         "component_root",
@@ -822,12 +1192,36 @@ fn known_source(source: &str) -> Option<&'static str> {
         "gpu.vendor",
         "gpu.device_id",
         "gpu.driver_version",
+        "gpu.model_name",
+        "gpu.names.hwdata",
+        "gpu.names.misc",
+        "gpu.names.share",
+        "gpu_user_space_driver_and_runtime_selection",
         "kernel.release",
+        "controllers.gamemode_distribution",
+        "controllers.gamemode_system",
+        "controllers.gamemode_user",
+        "controllers.process_scan",
         "XDG_SESSION_TYPE",
         "vulkan.icd_manifest",
         "dxvk",
         "goverlay",
         "mangohud.explicit_config",
+        "gamescope.version_and_runtime_limits",
+        "mangohud.environment",
+        "mangohud.fps_environment",
+        "mangohud.user_candidate",
+        "mangohud.system_candidate",
+        "mangohud.application_candidate",
+        "mangohud.executable_directory_candidate",
+        "mangohud.explicit_presets",
+        "mangohud.user_presets_candidate",
+        "dxvk.environment",
+        "dxvk.explicit_config",
+        "dxvk.installation_candidate",
+        "pacing.versions_renderer_presets_and_runtime",
+        "pacing.versions_renderer_and_runtime",
+        "pacing.container_file_visibility",
         "unreal.default",
         "unreal.saved_windows",
         "unreal.saved_windows_no_editor",
@@ -855,6 +1249,9 @@ fn gap_owner(area: Area, source: &str) -> Option<SetupArea> {
     if matches!(
         source,
         "binary_search"
+            | "runner.dxvk_version"
+            | "runner.vkd3d_version"
+            | "runner.nvapi_version"
             | "component_root"
             | "component_directory"
             | "runtime_use"
@@ -882,6 +1279,8 @@ pub fn issue_text(issue: CollectionIssue) -> &'static str {
         CollectionIssue::UnsupportedFormat => "Format is outside the supported parser subset",
         CollectionIssue::Cancelled => "Collection stopped by the process guard",
         CollectionIssue::Ambiguous => "Sources are conflicting or ambiguous",
+        CollectionIssue::GameMismatch => "Log belongs to a different game",
+        CollectionIssue::UnexpectedLogHeader => "Unexpected or repeated log header",
         CollectionIssue::UnknownVersion => "Version could not be established",
         CollectionIssue::UnsupportedChain => "Launch chain could not be fully interpreted",
         CollectionIssue::NotCollected => "Not collected in the current scope",
@@ -896,13 +1295,18 @@ pub fn issue_text(issue: CollectionIssue) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{collection::*, guard::GuardSummary, model::*};
     use std::sync::mpsc;
 
-    fn capture() -> AutomaticReport {
+    pub(crate) fn capture() -> AutomaticReport {
         AutomaticReport {
+            cyberpunk: None,
+            runner_components: Vec::new(),
+            runner_app_defaults: None,
+            runner_capabilities: None,
+            anti_cheat_hints: Vec::new(),
             schema_version: AutomaticSchemaVersion::V2,
             envelope: AutomaticEnvelope::AutomaticAssessment,
             tool: Tool::Gamesetupadvisor,
@@ -911,10 +1315,11 @@ mod tests {
             game: GameSummary { key: "steam-native-900000001-0123456789ab".into(), title: "Synthetic Observatory Ω".into(), instance: "steam-native".into(), build: None },
             integration: Instance { id: "steam-native".into(), launcher: Launcher::Steam, installation: InstallationKind::Native, policy: IntegrationPolicy::Auto, detected: true, format: "keyvalues".into() },
             level1_while_running: RunningPolicy::Block,
-            guard: GuardSummary { state: GuardState::Completed, reason: None, transitions: Vec::new(), partial_insight_processes: 0, poll_ms: 100, stale_ms: 250, maximum_scan_ms: 1 },
+            guard: GuardSummary { state: GuardState::Completed, reason: None, transitions: Vec::new(), partial_insight_processes: 0, poll_ms: 100, stale_ms: 250, maximum_scan_ms: 1, insight: None },
             facts: LaunchProfile::default(), launch_chain: LaunchChain::default(), runner_selection: None,
-            execution: None, setting_sources: Default::default(), system: System::default(),
-            configured_tools: Default::default(), game_declarations: Default::default(),
+            execution: None, setting_sources: Default::default(), environment_layers: Vec::new(), goverlay_profiles: Vec::new(), system: System::default(),
+            pacing: Vec::new(), graphics_configuration: Vec::new(), proton_configuration: Vec::new(),
+            launcher_configuration: None, wrapper_files: Vec::new(), session_log: None, controllers: None, target_fps: None, maximum_fps: false, configured_tools: Default::default(), game_declarations: Default::default(),
             observations: Vec::new(), binaries: Vec::new(),
             nvapi: serde_json::from_value(serde_json::json!({
                 "catalog_version":"synthetic", "catalog_sha256":"0".repeat(64),
@@ -1062,8 +1467,8 @@ mod tests {
         assert_eq!(serde_json::to_vec(&view._captured).unwrap(), before);
         assert_eq!(view.installation.title, "Unnamed game");
         let visible = format!(
-            "{:?}{:?}{:?}{:?}",
-            view.installation, view.groups, view.report_wide, view.binaries
+            "{:?}{:?}{:?}{:?}{:?}",
+            view.installation, view.groups, view.report_wide, view.binaries, view.settings
         );
         assert!(!visible.contains("PRIVATE-INSTALL") && !visible.contains("SYNTHETIC_SECRET"));
         assert_eq!(
@@ -1077,6 +1482,32 @@ mod tests {
             "Unknown — unsupported value"
         );
         assert_eq!(setting_value(Some(&SettingValue::Boolean(false))), "false");
+    }
+
+    #[test]
+    fn goverlay_wrapper_active_matches_only_bgmod_wrapper_and_leaks_nothing() {
+        let view = ReportView::project(capture(), AttemptToken(9)).unwrap();
+        assert!(!view.goverlay_wrapper_active());
+
+        let mut fgmod_only = capture();
+        fgmod_only.launch_chain.wrappers = vec![Wrapper::Gamemode, Wrapper::GoverlayFgmod];
+        let view = ReportView::project(fgmod_only, AttemptToken(10)).unwrap();
+        assert!(!view.goverlay_wrapper_active());
+
+        let secret = "/PRIVATE-HOME/SYNTHETIC_SECRET_DO_NOT_EXPORT";
+        let mut bgmod = capture();
+        bgmod.game.title = secret.into();
+        bgmod
+            .configured_tools
+            .insert(secret.into(), SettingValue::Boolean(true));
+        bgmod.launch_chain.wrappers = vec![Wrapper::Gamemode, Wrapper::Goverlay];
+        let view = ReportView::project(bgmod, AttemptToken(11)).unwrap();
+        assert!(view.goverlay_wrapper_active());
+        let visible = format!(
+            "{:?}{:?}{:?}",
+            view.installation, view.groups, view.settings
+        );
+        assert!(!visible.contains("PRIVATE-HOME") && !visible.contains("SYNTHETIC_SECRET"));
     }
 }
 
@@ -1223,6 +1654,7 @@ mod progress_tests {
         };
         service
             .try_submit(JobRequest::Assess {
+                log: None,
                 token: AttemptToken(7),
                 key: event(AnalysisStage::CheckingGame).key.unwrap(),
             })

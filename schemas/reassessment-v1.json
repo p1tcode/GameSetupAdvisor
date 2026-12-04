@@ -899,7 +899,7 @@
           "minimum": 0
         },
         "evidence_strength": {
-          "description": "Weakest referenced source; a source rating does not constitute human rule review.",
+          "description": "Weakest referenced source; a source rating does not constitute rule review.",
           "anyOf": [
             {
               "$ref": "#/$defs/EvidenceStrength"
@@ -1227,6 +1227,23 @@
     },
     "Value": {
       "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "boolean"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
         {
           "type": "object",
           "properties": {

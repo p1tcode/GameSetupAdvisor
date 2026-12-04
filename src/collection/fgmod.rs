@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, path::Path};
 const START: &str = "# Execute the original command";
 const END: &str = "# Filter out leading -- separators (from Steam launch options)";
 
-fn public_key(key: &str) -> bool {
+pub(crate) fn public_key(key: &str) -> bool {
     matches!(
         key,
         "MANGOHUD"

@@ -1,16 +1,26 @@
 //! Native presentation. Only owned workspace projections cross into widget properties.
 mod attempt_view;
+mod detail_view;
+mod goverlay_dialog;
+mod history_view;
 mod library_view;
+mod profiles;
+mod session_log_dialog;
+mod settings_view;
+#[cfg(test)]
+mod tests;
+mod theme;
 use crate::workspace::*;
 use adw::prelude::*;
 use attempt_view::AttemptView;
 use gtk::{accessible::Property, glib};
 pub use library_view::LibraryView;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     time::{Duration, Instant},
 };
+use theme::{ThemePalette, ThemeState};
 
 pub fn run() -> glib::ExitCode {
     gtk::gdk::set_allowed_backends("wayland,x11");
@@ -48,6 +58,7 @@ pub fn run() -> glib::ExitCode {
     let result = app.run_with_args::<&str>(&[]);
     if let Some(controller) = owner.take() {
         controller.remove_source();
+        controller.history.finish();
         if let Some(service) = controller.service.take() {
             // External application shutdown must not leave active collection detached.
             if let Err(_active_service) = service.finish_idle() {
@@ -68,18 +79,37 @@ fn label(text: &str, class: &str) -> gtk::Label {
     widget.add_css_class(class);
     widget
 }
+fn heading(text: &str, class: &str, level: i32) -> gtk::Label {
+    let widget = gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .accessible_role(gtk::AccessibleRole::Heading)
+        .build();
+    widget.add_css_class(class);
+    widget.update_property(&[Property::Level(level)]);
+    widget
+}
 fn column() -> gtk::Box {
     let box_ = gtk::Box::new(gtk::Orientation::Vertical, 16);
-    box_.set_margin_top(24);
+    box_.set_margin_top(20);
     box_.set_margin_bottom(24);
-    box_.set_margin_start(24);
-    box_.set_margin_end(24);
+    box_.set_margin_start(16);
+    box_.set_margin_end(16);
     box_
 }
 fn clear(box_: &gtk::Box) {
     while let Some(child) = box_.first_child() {
         box_.remove(&child);
     }
+}
+fn clamp(child: &impl IsA<gtk::Widget>) -> adw::Clamp {
+    adw::Clamp::builder()
+        .maximum_size(1080)
+        .tightening_threshold(860)
+        .child(child)
+        .build()
 }
 fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     gtk::ScrolledWindow::builder()
@@ -90,16 +120,135 @@ fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
         .build()
 }
 
-fn appearance() -> gtk::MenuButton {
-    let menu = gtk::MenuButton::builder().label("Appearance").build();
+pub(super) fn show_toast(widget: &impl IsA<gtk::Widget>, message: &str) {
+    show_toast_for(widget, message, 2);
+}
+
+fn show_toast_for(widget: &impl IsA<gtk::Widget>, message: &str, timeout: u32) {
+    let Some(overlay) = widget
+        .ancestor(adw::ToastOverlay::static_type())
+        .and_then(|w| w.downcast::<adw::ToastOverlay>().ok())
+    else {
+        return;
+    };
+    let toast = adw::Toast::builder()
+        .title(message)
+        .timeout(timeout)
+        .use_markup(false)
+        .build();
+    overlay.add_toast(toast);
+}
+
+pub(super) fn action_row(title: &str, subtitle: Option<&str>) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .use_markup(false)
+        .title_lines(0)
+        .subtitle_lines(0)
+        .build();
+    if let Some(subtitle) = subtitle {
+        row.set_subtitle(subtitle);
+    }
+    row
+}
+
+pub(super) fn expander_row(title: &str, subtitle: Option<&str>) -> adw::ExpanderRow {
+    let row = adw::ExpanderRow::builder()
+        .title(title)
+        .use_markup(false)
+        .title_lines(0)
+        .subtitle_lines(0)
+        .build();
+    if let Some(subtitle) = subtitle {
+        row.set_subtitle(subtitle);
+    }
+    row
+}
+
+pub(super) fn configure_expander(expander: &gtk::Expander) {
+    let sync = |expander: &gtk::Expander| {
+        if let Some(child) = expander.child() {
+            child.set_visible(expander.is_expanded());
+        }
+    };
+    sync(expander);
+    expander.connect_expanded_notify(sync);
+    expander.connect_child_notify(sync);
+}
+
+pub(super) fn expander(label: &str) -> gtk::Expander {
+    let widget = gtk::Expander::builder().label(label).build();
+    configure_expander(&widget);
+    widget
+}
+
+pub(super) fn entry_row(title: &str) -> adw::EntryRow {
+    adw::EntryRow::builder()
+        .title(title)
+        .use_markup(false)
+        .build()
+}
+
+pub(super) fn preferences_group(title: &str, description: Option<&str>) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title(glib::markup_escape_text(title))
+        .build();
+    if let Some(description) = description {
+        group.set_description(Some(&glib::markup_escape_text(description)));
+    }
+    group
+}
+
+pub(super) fn empty_state(
+    icon_name: &str,
+    title: &str,
+    description: &str,
+    child: Option<&impl IsA<gtk::Widget>>,
+) -> gtk::Box {
+    let container = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    container.add_css_class("gsa-empty-state");
+    container.set_halign(gtk::Align::Fill);
+    container.set_valign(gtk::Align::Center);
+    container.set_hexpand(true);
+    let icon = gtk::Image::builder()
+        .icon_name(icon_name)
+        .pixel_size(48)
+        .halign(gtk::Align::Center)
+        .build();
+    icon.add_css_class("dim-label");
+    container.append(&icon);
+    let heading_label = heading(title, "title-2", 2);
+    heading_label.set_justify(gtk::Justification::Center);
+    heading_label.set_halign(gtk::Align::Center);
+    container.append(&heading_label);
+    if !description.is_empty() {
+        let desc = label(description, "dim-label");
+        desc.set_justify(gtk::Justification::Center);
+        desc.set_halign(gtk::Align::Center);
+        container.append(&desc);
+    }
+    if let Some(child) = child {
+        container.append(child);
+    }
+    container
+}
+
+fn appearance(backend: &str, backend_fallback: bool, theme: &Rc<ThemeState>) -> gtk::MenuButton {
+    let menu = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text("Appearance and display")
+        .build();
+    menu.update_property(&[Property::Label("Appearance")]);
     let popover = gtk::Popover::new();
     let content = column();
+    content.set_spacing(10);
     content.append(&label(
         "Appearance changes apply to this session only.",
         "metadata",
     ));
     let manager = adw::StyleManager::default();
-    manager.set_color_scheme(adw::ColorScheme::Default);
+    let scheme_heading = label("Appearance mode", "gsa-theme-section");
+    content.append(&scheme_heading);
     let system = gtk::CheckButton::with_label("System");
     system.set_active(true);
     let light = gtk::CheckButton::with_label("Light");
@@ -112,10 +261,13 @@ fn appearance() -> gtk::MenuButton {
         (&dark, adw::ColorScheme::ForceDark),
     ] {
         content.append(choice);
-        let manager = manager.clone();
+        theme.register_scheme_button(scheme, choice);
+        let theme = Rc::downgrade(theme);
         choice.connect_toggled(move |choice| {
-            if choice.is_active() {
-                manager.set_color_scheme(scheme);
+            if choice.is_active()
+                && let Some(theme) = theme.upgrade()
+            {
+                theme.set_color_scheme(scheme);
             }
         });
     }
@@ -140,123 +292,616 @@ fn appearance() -> gtk::MenuButton {
         }
     });
     content.append(&fallback);
+
+    content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    content.append(&label("Color theme", "gsa-theme-section"));
+    let mut palette_group: Option<gtk::CheckButton> = None;
+    let active_palette = theme.palette();
+    for palette in ThemePalette::ALL {
+        let choice = gtk::CheckButton::new();
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.set_valign(gtk::Align::Center);
+        let swatch = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        swatch.set_valign(gtk::Align::Center);
+        swatch.add_css_class("gsa-theme-swatch");
+        swatch.add_css_class(palette.swatch_class());
+        row.append(&swatch);
+        let caption = label(palette.label(), "body");
+        caption.set_wrap(false);
+        row.append(&caption);
+        choice.set_child(Some(&row));
+        choice.update_property(&[Property::Label(palette.label())]);
+        if let Some(group) = &palette_group {
+            choice.set_group(Some(group));
+        } else {
+            palette_group = Some(choice.clone());
+        }
+        if palette == active_palette {
+            choice.set_active(true);
+        }
+        theme.register_palette_button(palette, &choice);
+        let theme = Rc::downgrade(theme);
+        choice.connect_toggled(move |choice| {
+            if choice.is_active()
+                && let Some(theme) = theme.upgrade()
+            {
+                theme.set_palette(palette);
+            }
+        });
+        content.append(&choice);
+    }
+
+    content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    content.append(&label(backend, "metadata"));
+    if backend_fallback {
+        content.append(&label(
+            "Wayland could not be opened. Using X11.",
+            "metadata",
+        ));
+    }
     popover.set_child(Some(&content));
     menu.set_popover(Some(&popover));
     menu
 }
 
+fn about_dialog() -> adw::AboutDialog {
+    let icon = gtk::gdk::Display::default()
+        .filter(|display| {
+            gtk::IconTheme::for_display(display).has_icon("io.github.p1tcode.GameSetupAdvisor")
+        })
+        .map_or(
+            "input-gaming-symbolic",
+            |_| "io.github.p1tcode.GameSetupAdvisor",
+        );
+    adw::AboutDialog::builder()
+        .application_name("GameSetupAdvisor")
+        .application_icon(icon)
+        .developer_name("GameSetupAdvisor contributors")
+        .version(env!("CARGO_PKG_VERSION"))
+        .comments("Understand your Linux game's settings and review documented guidance.")
+        .website(env!("CARGO_PKG_REPOSITORY"))
+        .issue_url("https://github.com/p1tcode/GameSetupAdvisor/issues")
+        .license_type(gtk::License::MitX11)
+        .build()
+}
+
+fn about_button(window: &adw::ApplicationWindow) -> gtk::Button {
+    let about = gtk::Button::builder()
+        .icon_name("help-about-symbolic")
+        .tooltip_text("About GameSetupAdvisor")
+        .build();
+    about.update_property(&[Property::Label("About GameSetupAdvisor")]);
+    let parent = window.downgrade();
+    about.connect_clicked(move |_| {
+        if let Some(parent) = parent.upgrade() {
+            about_dialog().present(Some(&parent));
+        }
+    });
+    about
+}
+
+fn has_visible_focusable_descendant(widget: &gtk::Widget) -> bool {
+    let mut child = widget.first_child();
+    while let Some(node) = child {
+        if node.get_visible() && node.get_sensitive() && node.can_focus() {
+            if let Some(banner) = node.downcast_ref::<adw::Banner>() {
+                if banner.is_revealed() && has_visible_focusable_descendant(&node) {
+                    return true;
+                }
+            } else if let Some(revealer) = node.downcast_ref::<gtk::Revealer>() {
+                if revealer.reveals_child() && has_visible_focusable_descendant(&node) {
+                    return true;
+                }
+            } else if let Some(expander) = node.downcast_ref::<gtk::Expander>() {
+                if expander.is_focusable() {
+                    return true;
+                }
+                if expander.is_expanded() && has_visible_focusable_descendant(&node) {
+                    return true;
+                }
+            } else if node.is_focusable() || has_visible_focusable_descendant(&node) {
+                return true;
+            }
+        }
+        child = node.next_sibling();
+    }
+    false
+}
+
+fn sync_banners_state(
+    banners_scroll: &gtk::ScrolledWindow,
+    banners: &gtk::Box,
+    availability: &adw::Banner,
+    attempt_root: &gtk::Box,
+    outcome: &gtk::Box,
+) {
+    let any_banner =
+        availability.is_revealed() || attempt_root.get_visible() || outcome.get_visible();
+    banners_scroll.set_visible(any_banner);
+    banners_scroll
+        .set_can_focus(any_banner && has_visible_focusable_descendant(banners.upcast_ref()));
+}
+
 pub struct DesktopController {
     window: adw::ApplicationWindow,
-    pages: gtk::Stack,
+    nav: adw::NavigationView,
+    workspace_page: adw::NavigationPage,
+    workspace_title: adw::WindowTitle,
+    back: gtk::Button,
     library: LibraryView,
-    identity: gtk::Label,
-    availability: gtk::Label,
+    banners: gtk::Box,
+    banners_scroll: gtk::ScrolledWindow,
+    availability: adw::Banner,
     outcome: gtk::Box,
-    groups: gtk::Box,
-    detail: gtk::Box,
+    settings: settings_view::SettingsView,
+    detail: detail_view::DetailView,
+    history: Rc<history_view::HistoryView>,
     assess: gtk::Button,
+    compact_assess: gtk::Button,
+    inspect: gtk::ToggleButton,
+    more_menu: gtk::MenuButton,
+    more_popover: gtk::Popover,
+    import_log: gtk::Button,
+    collection_details: gtk::Button,
     refresh: gtk::Button,
     attempt: AttemptView,
     library_attempt: AttemptView,
-    workspace_scroll: gtk::ScrolledWindow,
     rendered: RefCell<Option<(String, AttemptToken)>>,
     summary: RefCell<String>,
     selected_item: RefCell<Option<String>>,
     service: RefCell<Option<WorkspaceService>>,
     session: RefCell<WorkspaceSession>,
+    batch: RefCell<Option<BatchAssess>>,
+    /// Kept alive for the window lifetime so theme signals and CSS provider cleanup stay scoped.
+    #[cfg_attr(not(test), allow(dead_code))]
+    theme: Rc<ThemeState>,
     source: RefCell<Option<glib::SourceId>>,
     quit_dialog: RefCell<Option<adw::AlertDialog>>,
+    popping_workspace: Cell<bool>,
+    pending_workspace_push: Cell<bool>,
 }
 impl DesktopController {
     pub fn new(app: &adw::Application, backend: &str, fallback: bool) -> Rc<Self> {
+        Self::with_service(app, backend, fallback, WorkspaceService::spawn().ok())
+    }
+    fn with_service(
+        app: &adw::Application,
+        backend: &str,
+        fallback: bool,
+        service: Option<WorkspaceService>,
+    ) -> Rc<Self> {
+        Self::with_services(
+            app,
+            backend,
+            fallback,
+            service,
+            history::Service::spawn().ok(),
+        )
+    }
+    #[cfg(test)]
+    fn with_test_services(
+        app: &adw::Application,
+        backend: &str,
+        fallback: bool,
+        service: Option<WorkspaceService>,
+        history_service: Option<history::Service>,
+    ) -> Rc<Self> {
+        Self::with_services(app, backend, fallback, service, history_service)
+    }
+    fn with_services(
+        app: &adw::Application,
+        backend: &str,
+        fallback: bool,
+        service: Option<WorkspaceService>,
+        history_service: Option<history::Service>,
+    ) -> Rc<Self> {
+        let display = gtk::gdk::Display::default().expect("initialized display");
         let provider = gtk::CssProvider::new();
-        provider.load_from_string(".gsa-workspace { font-size: 12pt; font-weight: 400; } .gsa-workspace label { line-height: 1.5; } .gsa-workspace .display { font-size: 21pt; font-weight: 600; line-height: 1.2; } .gsa-workspace .heading { font-size: 15pt; font-weight: 600; line-height: 1.2; } .gsa-workspace .metadata { font-size: 10.5pt; } .gsa-workspace button { min-height: 44px; min-width: 44px; } .gsa-workspace row { min-height: 64px; padding: 8px 16px; } .gsa-workspace .installations row { min-height: 72px; }");
+        provider.load_from_string(include_str!("style.css"));
         gtk::style_context_add_provider_for_display(
-            &gtk::gdk::Display::default().expect("initialized display"),
+            &display,
             &provider,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+        let theme = ThemeState::new(&display);
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("GameSetupAdvisor")
             .default_width(1200)
             .default_height(800)
+            .width_request(360)
+            .height_request(360)
             .build();
         window.add_css_class("gsa-workspace");
-        let shell = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let header = adw::HeaderBar::new();
-        let back = gtk::Button::with_label("Library");
-        let refresh = gtk::Button::with_label("Refresh library");
+
+        let back = gtk::Button::builder()
+            .icon_name("go-previous-symbolic")
+            .tooltip_text("Game library")
+            .build();
+        back.update_property(&[Property::Label("Library")]);
+        let refresh = gtk::Button::builder()
+            .icon_name("view-refresh-symbolic")
+            .tooltip_text("Refresh library")
+            .build();
+        refresh.update_property(&[Property::Label("Refresh library")]);
         let assess = gtk::Button::with_label("Assess");
         assess.add_css_class("suggested-action");
         assess.set_sensitive(false);
-        header.pack_start(&back);
-        header.pack_end(&appearance());
-        shell.append(&header);
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        actions.set_margin_start(16);
-        actions.set_margin_end(16);
-        actions.append(&assess);
-        actions.append(&refresh);
-        shell.append(&actions);
-        let backend_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        backend_box.set_margin_start(24);
-        backend_box.set_margin_end(24);
-        backend_box.append(&label(backend, "metadata"));
-        if fallback {
-            backend_box.append(&label(
-                "Wayland could not be opened; using X11.",
-                "metadata",
-            ));
-        }
-        shell.append(&backend_box);
-        let pages = gtk::Stack::new();
-        pages.set_vexpand(true);
+
+        let inspect = gtk::ToggleButton::with_label("Inspect");
+        inspect.set_widget_name("workspace-inspect-toggle");
+        inspect.set_tooltip_text(Some(
+            "Inspect diagnostics, all collected settings, and technical evidence",
+        ));
+        inspect.set_sensitive(false);
+
+        let import_log = gtk::Button::with_label("Import Proton log…");
+        import_log.set_widget_name("import-proton-log");
+        import_log.add_css_class("flat");
+        import_log.set_sensitive(false);
+        import_log.set_tooltip_text(Some("Optional: add context from an existing local Proton log. Assess works without a log; no game is launched and no settings are changed."));
+
+        let library_appearance = appearance(backend, fallback, &theme);
+        let library_about = about_button(&window);
+        let library_header = adw::HeaderBar::new();
+        library_header.set_title_widget(Some(&adw::WindowTitle::new("GameSetupAdvisor", "")));
+        library_header.pack_start(&refresh);
+        library_header.pack_end(&library_appearance);
+        library_header.pack_end(&library_about);
+
         let library = LibraryView::new();
-        // Status is inside each reading scroller, never a tall pinned banner.
         let library_attempt = AttemptView::new();
         library.prepend_status(&library_attempt.root);
-        pages.add_named(&library.root, Some("library"));
-        let workspace = column();
-        let identity = label("", "display");
-        workspace.append(&identity);
-        let availability = label("", "body");
-        workspace.append(&availability);
-        let attempt = AttemptView::new();
-        workspace.append(&attempt.root);
+        let library_toolbar = adw::ToolbarView::new();
+        library_toolbar.add_top_bar(&library_header);
+        library_toolbar.set_content(Some(&library.root));
+        let library_page = adw::NavigationPage::builder()
+            .title("Library")
+            .tag("library")
+            .child(&library_toolbar)
+            .build();
+
+        let history = history_view::HistoryView::with_service(&window, history_service);
+        history.detach_controls();
+        history.save.add_css_class("flat");
+        history.open.add_css_class("flat");
+        history.status.set_margin_top(4);
+        history.status.set_margin_start(8);
+        history.status.set_margin_end(8);
+
+        let collection_details = gtk::Button::with_label("Collection details");
+        collection_details.set_widget_name("collection-details");
+        collection_details.add_css_class("flat");
+        collection_details.set_tooltip_text(Some(
+            "Inspect assessment status, guard diagnostics, and collection summary",
+        ));
+        collection_details.set_sensitive(false);
+
+        let more_content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        more_content.set_margin_top(8);
+        more_content.set_margin_bottom(8);
+        more_content.set_margin_start(8);
+        more_content.set_margin_end(8);
+        more_content.append(&import_log);
+        more_content.append(&history.save);
+        more_content.append(&history.open);
+        more_content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        more_content.append(&collection_details);
+        more_content.append(&history.status);
+
+        let more_popover = gtk::Popover::new();
+        more_popover.set_child(Some(&more_content));
+        let more_menu = gtk::MenuButton::builder()
+            .icon_name("view-more-horizontal-symbolic")
+            .tooltip_text("More actions")
+            .popover(&more_popover)
+            .build();
+        more_menu.update_property(&[Property::Label("More")]);
+        more_menu.set_widget_name("workspace-more-menu");
+
+        let workspace = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        workspace.set_hexpand(true);
+        workspace.set_vexpand(true);
+
+        let banners = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        banners.set_hexpand(true);
+
+        let availability = adw::Banner::builder()
+            .title("Installation unavailable — Choose Refresh library and select the installation again. Your earlier result, if shown, is unchanged.")
+            .use_markup(false)
+            .revealed(false)
+            .build();
+        banners.append(&availability);
+        let mut attempt = AttemptView::new();
+        attempt.set_quiet_on_clean_success(true);
+        attempt.root.set_margin_start(16);
+        attempt.root.set_margin_end(16);
+        attempt.root.set_margin_top(12);
+        banners.append(&attempt.root);
         let outcome = gtk::Box::new(gtk::Orientation::Vertical, 8);
         outcome.set_widget_name("report-summary");
-        workspace.append(&outcome);
-        let groups = gtk::Box::new(gtk::Orientation::Vertical, 24);
-        workspace.append(&groups);
-        let detail = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        workspace.append(&detail);
-        let workspace_scroll = scroll(&workspace);
-        pages.add_named(&workspace_scroll, Some("workspace"));
-        pages.set_visible_child_name("library");
-        shell.append(&pages);
-        window.set_content(Some(&shell));
+        outcome.set_margin_start(16);
+        outcome.set_margin_end(16);
+        outcome.set_margin_top(12);
+        outcome.set_visible(false);
+        banners.append(&outcome);
+
+        let banners_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .propagate_natural_height(true)
+            .min_content_height(0)
+            .hexpand(true)
+            .vexpand(false)
+            .focusable(false)
+            .child(&banners)
+            .build();
+        banners_scroll.set_widget_name("workspace-banners-scroll");
+        let sync_banners = {
+            let banners_scroll = banners_scroll.downgrade();
+            let banners = banners.downgrade();
+            let availability = availability.downgrade();
+            let attempt_root = attempt.root.downgrade();
+            let outcome = outcome.downgrade();
+            move || {
+                if let (Some(scroll), Some(banners), Some(avail), Some(att), Some(out)) = (
+                    banners_scroll.upgrade(),
+                    banners.upgrade(),
+                    availability.upgrade(),
+                    attempt_root.upgrade(),
+                    outcome.upgrade(),
+                ) {
+                    sync_banners_state(&scroll, &banners, &avail, &att, &out);
+                }
+            }
+        };
+        sync_banners();
+        {
+            let sync = sync_banners.clone();
+            availability.connect_revealed_notify(move |_| sync());
+        }
+        {
+            let sync = sync_banners.clone();
+            attempt.root.connect_visible_notify(move |_| sync());
+        }
+        outcome.connect_visible_notify(move |_| sync_banners());
+        workspace.append(&banners_scroll);
+
+        let settings = settings_view::SettingsView::new();
+        settings.root.set_vexpand(true);
+        workspace.append(&settings.root);
+        let detail = detail_view::DetailView::new();
+
+        let workspace_appearance = appearance(backend, fallback, &theme);
+        let workspace_about = about_button(&window);
+        workspace_appearance.set_visible(false);
+        workspace_about.set_visible(false);
+        let workspace_about_slot = adw::Bin::builder().child(&workspace_about).build();
+
+        let workspace_title = adw::WindowTitle::new("", "");
+        let workspace_header = adw::HeaderBar::new();
+        workspace_header.set_show_back_button(false);
+        workspace_header.set_show_title(false);
+        workspace_header.pack_start(&back);
+        workspace_header.pack_start(&workspace_title);
+        workspace_header.pack_end(&workspace_about_slot);
+        workspace_header.pack_end(&workspace_appearance);
+        workspace_header.pack_end(&more_menu);
+        workspace_header.pack_end(&inspect);
+        workspace_header.pack_end(&assess);
+
+        let compact_assess = gtk::Button::with_label("Assess");
+        compact_assess.add_css_class("suggested-action");
+        assess
+            .bind_property("label", &compact_assess, "label")
+            .sync_create()
+            .build();
+        assess
+            .bind_property("sensitive", &compact_assess, "sensitive")
+            .sync_create()
+            .build();
+        assess
+            .bind_property("tooltip-text", &compact_assess, "tooltip-text")
+            .sync_create()
+            .build();
+        let assess_ref = assess.downgrade();
+        compact_assess.connect_clicked(move |_| {
+            if let Some(a) = assess_ref.upgrade() {
+                a.emit_clicked();
+            }
+        });
+
+        let compact_inspect = gtk::ToggleButton::with_label("Inspect");
+        inspect
+            .bind_property("active", &compact_inspect, "active")
+            .bidirectional()
+            .sync_create()
+            .build();
+        inspect
+            .bind_property("sensitive", &compact_inspect, "sensitive")
+            .sync_create()
+            .build();
+        inspect
+            .bind_property("tooltip-text", &compact_inspect, "tooltip-text")
+            .sync_create()
+            .build();
+
+        let compact_about = about_button(&window);
+        compact_about.set_visible(false);
+
+        let compact_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        compact_bar.set_halign(gtk::Align::Center);
+        compact_bar.set_margin_top(6);
+        compact_bar.set_margin_bottom(6);
+        compact_bar.set_margin_start(12);
+        compact_bar.set_margin_end(12);
+        compact_bar.set_visible(false);
+        compact_bar.append(&compact_assess);
+        compact_bar.append(&compact_inspect);
+        compact_bar.append(&compact_about);
+
+        let workspace_toolbar = adw::ToolbarView::new();
+        workspace_toolbar.add_top_bar(&workspace_header);
+        workspace_toolbar.add_bottom_bar(&compact_bar);
+        workspace_toolbar.set_content(Some(&workspace));
+        let workspace_page = adw::NavigationPage::builder()
+            .title("Workspace")
+            .tag("workspace")
+            .child(&workspace_toolbar)
+            .build();
+
+        let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            680.0,
+            adw::LengthUnit::Sp,
+        ));
+        compact.add_setter(
+            &attempt.actions,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        compact.add_setter(
+            &library_attempt.actions,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        let narrow_header = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            560.0,
+            adw::LengthUnit::Sp,
+        ));
+        narrow_header.add_setter(&assess, "visible", Some(&false.to_value()));
+        narrow_header.add_setter(&inspect, "visible", Some(&false.to_value()));
+        narrow_header.add_setter(&workspace_about_slot, "visible", Some(&false.to_value()));
+        narrow_header.add_setter(&compact_bar, "visible", Some(&true.to_value()));
+        narrow_header.add_setter(
+            &attempt.actions,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        narrow_header.add_setter(
+            &library_attempt.actions,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        window.add_breakpoint(compact);
+        window.add_breakpoint(narrow_header);
+
+        let nav = adw::NavigationView::new();
+        nav.set_pop_on_escape(true);
+        nav.add(&library_page);
+        nav.add(&workspace_page);
+
+        let toast_overlay = adw::ToastOverlay::new();
+        toast_overlay.set_child(Some(&nav));
+        window.set_content(Some(&toast_overlay));
+
         let controller = Rc::new(Self {
             window,
-            pages,
+            nav,
+            workspace_page,
+            workspace_title,
+            back: back.clone(),
             library,
-            identity,
+            banners,
+            banners_scroll,
             availability,
             outcome,
-            groups,
+            settings,
             detail,
+            history,
             assess,
+            compact_assess,
+            inspect,
+            more_menu,
+            more_popover,
+            import_log,
+            collection_details,
             refresh,
             attempt,
             library_attempt,
-            workspace_scroll,
             rendered: RefCell::new(None),
             summary: RefCell::new(String::new()),
             selected_item: RefCell::new(None),
-            service: RefCell::new(WorkspaceService::spawn().ok()),
+            service: RefCell::new(service),
             session: RefCell::new(WorkspaceSession::default()),
+            batch: RefCell::new(None),
+            theme,
             source: RefCell::new(None),
             quit_dialog: RefCell::new(None),
+            popping_workspace: Cell::new(false),
+            pending_workspace_push: Cell::new(false),
+        });
+        let weak = Rc::downgrade(&controller);
+        controller.library.assess_all.connect_clicked(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.start_batch();
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        controller.library.assess_stop.connect_clicked(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.stop_batch();
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        controller.library.history.connect_clicked(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.history.open_all();
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        controller
+            .library
+            .manage_profiles
+            .connect_clicked(move |_| {
+                if let Some(c) = weak.upgrade() {
+                    let owner = weak.clone();
+                    profiles::present(&c.window, move || {
+                        if let Some(c) = owner.upgrade() {
+                            c.submit(true);
+                        }
+                    });
+                }
+            });
+        let lib_app = library_appearance.downgrade();
+        let lib_abt = library_about.downgrade();
+        let ws_app = workspace_appearance.downgrade();
+        let ws_abt = workspace_about.downgrade();
+        let cmp_abt = compact_about.downgrade();
+        controller.nav.connect_visible_page_notify(move |nav| {
+            let on_library = nav
+                .visible_page()
+                .and_then(|page| page.tag())
+                .is_none_or(|tag| tag == "library");
+            if let Some(w) = lib_app.upgrade() {
+                w.set_visible(on_library);
+            }
+            if let Some(w) = lib_abt.upgrade() {
+                w.set_visible(on_library);
+            }
+            if let Some(w) = ws_app.upgrade() {
+                w.set_visible(!on_library);
+            }
+            if let Some(w) = ws_abt.upgrade() {
+                w.set_visible(!on_library);
+            }
+            if let Some(w) = cmp_abt.upgrade() {
+                w.set_visible(!on_library);
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        controller.history.connect_changed(move || {
+            if let Some(c) = weak.upgrade() {
+                c.sensitivity();
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        controller.history.connect_library(move |result| {
+            if let Some(c) = weak.upgrade() {
+                c.library.set_saved(result);
+                c.render_library();
+            }
         });
         let weak = Rc::downgrade(&controller);
         controller.library.connect_intent(move |intent| {
@@ -283,7 +928,7 @@ impl DesktopController {
                     c.render_workspace();
                     c.render_attempts();
                     c.sensitivity();
-                    c.pages.set_visible_child_name("workspace");
+                    c.push_workspace();
                 }
             });
         }
@@ -294,16 +939,84 @@ impl DesktopController {
             }
         });
         let weak = Rc::downgrade(&controller);
+        controller.inspect.connect_toggled(move |btn| {
+            if let Some(c) = weak.upgrade()
+                && c.settings.is_inspect_mode() != btn.is_active()
+            {
+                c.settings.set_inspect_mode(btn.is_active());
+            }
+        });
+        let weak_inspect = controller.inspect.downgrade();
+        controller.settings.connect_mode_changed(move |is_inspect| {
+            if let Some(btn) = weak_inspect.upgrade()
+                && btn.is_active() != is_inspect
+            {
+                btn.set_active(is_inspect);
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        controller.import_log.connect_clicked(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.more_popover.popdown();
+                c.choose_log();
+            }
+        });
+        let weak_popover = controller.more_popover.downgrade();
+        controller.history.open.connect_clicked(move |_| {
+            if let Some(popover) = weak_popover.upgrade() {
+                popover.popdown();
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        controller.collection_details.connect_clicked(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.more_popover.popdown();
+                c.show_collection_details();
+            }
+        });
+        let weak = Rc::downgrade(&controller);
         controller.refresh.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.submit(true);
             }
         });
-        let weak = Rc::downgrade(&controller);
+        let nav_back = controller.nav.downgrade();
         back.connect_clicked(move |_| {
+            if let Some(nav) = nav_back.upgrade() {
+                nav.pop();
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        controller.workspace_page.connect_hiding(move |_| {
             if let Some(c) = weak.upgrade() {
+                c.popping_workspace.set(true);
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        controller.workspace_page.connect_showing(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.popping_workspace.set(false);
+                c.pending_workspace_push.set(false);
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        controller.workspace_page.connect_shown(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.focus_workspace();
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        controller.nav.connect_popped(move |_, popped| {
+            if popped.tag().as_deref() == Some("workspace")
+                && let Some(c) = weak.upgrade()
+            {
+                c.popping_workspace.set(false);
+                if c.pending_workspace_push.take() {
+                    c.push_workspace();
+                    c.focus_workspace();
+                    return;
+                }
                 c.remember_reading();
-                c.pages.set_visible_child_name("library");
                 c.session.borrow_mut().intent(SessionIntent::Library);
                 c.render_attempts();
                 let anchor = c.session.borrow().library_anchor();
@@ -383,36 +1096,106 @@ impl DesktopController {
         dialog.present(Some(&self.window));
         glib::Propagation::Stop
     }
+    fn workspace_in_stack(&self) -> bool {
+        let stack = self.nav.navigation_stack();
+        (0..stack.n_items()).any(|idx| {
+            stack
+                .item(idx)
+                .and_then(|obj| obj.downcast::<adw::NavigationPage>().ok())
+                .is_some_and(|page| page.tag().as_deref() == Some("workspace"))
+        })
+    }
+    fn push_workspace(&self) {
+        let on_workspace = self
+            .nav
+            .visible_page()
+            .and_then(|page| page.tag())
+            .as_deref()
+            == Some("workspace");
+        if self.popping_workspace.get() || (!on_workspace && self.workspace_in_stack()) {
+            self.pending_workspace_push.set(true);
+            return;
+        }
+        self.pending_workspace_push.set(false);
+        if !on_workspace {
+            self.nav.push_by_tag("workspace");
+        }
+    }
+    fn focus_workspace(&self) {
+        if self.assess.is_sensitive() && self.assess.is_visible() {
+            self.assess.grab_focus();
+        } else if !self.history.focus_open() {
+            self.back.grab_focus();
+        }
+    }
     fn prepare(self: &Rc<Self>, installation: InstallationView) {
-        self.identity.set_label(&installation.label());
+        self.workspace_title.set_title(&installation.title);
+        self.workspace_title.set_subtitle(&installation.subtitle());
+        self.workspace_page.set_title(&installation.title);
         self.render_workspace();
         self.render_attempts();
-        self.pages.set_visible_child_name("workspace");
-        self.identity.set_focusable(true);
-        self.identity.grab_focus();
         self.sensitivity();
+        let already_workspace = self
+            .nav
+            .visible_page()
+            .and_then(|page| page.tag())
+            .as_deref()
+            == Some("workspace")
+            && !self.popping_workspace.get();
+        self.push_workspace();
+        if already_workspace {
+            self.focus_workspace();
+        }
+    }
+    fn sync_banners(&self) {
+        sync_banners_state(
+            &self.banners_scroll,
+            &self.banners,
+            &self.availability,
+            &self.attempt.root,
+            &self.outcome,
+        );
     }
     fn sensitivity(&self) {
         let session = self.session.borrow().clone();
-        let idle = !session.busy();
+        let batch_active = self.batch.borrow().is_some();
+        self.history
+            .set_collection_busy(session.busy() || batch_active);
+        let idle = !session.busy() && !self.history.busy() && !batch_active;
+        let is_steam = session.selected().is_some_and(|s| s.launcher == "Steam");
         self.assess.set_sensitive(idle && session.can_assess());
+        self.inspect.set_sensitive(idle);
+        self.import_log.set_visible(is_steam);
+        self.import_log
+            .set_sensitive(idle && session.can_assess() && is_steam);
+        self.more_menu.set_sensitive(session.selected().is_some());
+        self.collection_details
+            .set_sensitive(session.selected().is_some());
         let retry = session.retryable();
         self.assess
             .set_label(if retry { "Retry" } else { "Assess" });
         if let Some(installation) = session.selected() {
+            let description = if retry {
+                installation.retry_description()
+            } else {
+                installation.assess_description()
+            };
             self.assess
-                .update_property(&[Property::Description(&if retry {
-                    installation.retry_description()
-                } else {
-                    installation.assess_description()
-                })]);
+                .update_property(&[Property::Description(&description)]);
+            self.compact_assess
+                .update_property(&[Property::Description(&description)]);
         }
-        self.refresh.set_sensitive(!session.busy());
+        self.refresh.set_sensitive(idle);
+        self.library
+            .assess_all
+            .set_sensitive(idle && session.can_assess_any());
+        self.library.manage_profiles.set_sensitive(idle);
+        self.library.history.set_sensitive(idle);
         let unavailable = session
             .selected()
             .is_some_and(|row| !session.available(&row.key));
-        self.availability.set_visible(unavailable);
-        self.availability.set_label(if unavailable { "Installation unavailable\nChoose Refresh library and select the installation again. Your earlier result, if shown, is unchanged." } else { "" });
+        self.availability.set_revealed(unavailable);
+        self.sync_banners();
     }
     fn render_library(&self) {
         // GTK may synchronously emit focus signals while rows are reconciled.
@@ -421,15 +1204,114 @@ impl DesktopController {
         self.library.render(&snapshot);
     }
     fn submit(self: &Rc<Self>, discover: bool) {
-        self.remember_reading();
         let retry = self.session.borrow().retryable();
-        let Some(request) = self.session.borrow_mut().intent(if discover {
+        self.submit_intent(if discover {
             SessionIntent::Refresh
         } else if retry {
             SessionIntent::Retry
         } else {
             SessionIntent::Assess
-        }) else {
+        });
+    }
+    fn choose_log(self: &Rc<Self>) {
+        let Some(selected) = self.session.borrow().selected().cloned() else {
+            return;
+        };
+        let key = selected.key.clone();
+        let app_id = session_log_dialog::steam_app_id_from_key(&key).map(str::to_owned);
+        let weak = Rc::downgrade(self);
+        session_log_dialog::present(
+            &self.window,
+            &selected.title,
+            app_id.as_deref(),
+            move |path| {
+                let Some(c) = weak.upgrade() else {
+                    return;
+                };
+                if c.session.borrow().busy()
+                    || c.history.busy()
+                    || c.batch.borrow().is_some()
+                    || c.session.borrow().selected().is_none_or(|s| s.key != key)
+                {
+                    return;
+                }
+                c.submit_intent(SessionIntent::ImportLog(path));
+            },
+        );
+    }
+    fn show_collection_details(&self) {
+        let details = self.attempt.collection_details(&self.session.borrow());
+        let dialog = adw::Dialog::builder()
+            .title("Collection details")
+            .content_width(600)
+            .content_height(620)
+            .width_request(300)
+            .height_request(360)
+            .build();
+        dialog.set_widget_name("collection-details-dialog");
+
+        let header = adw::HeaderBar::new();
+        header.set_show_end_title_buttons(false);
+        header.set_show_start_title_buttons(false);
+        let close = gtk::Button::with_label("Close");
+        close.set_widget_name("close-collection-details");
+        header.pack_end(&close);
+
+        let body = column();
+        let overview = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        overview.add_css_class("card");
+        overview.add_css_class("gsa-overview");
+        overview.append(&heading(&details.status, "title-4", 2));
+        if let Some(inst) = &details.installation_label {
+            overview.append(&label(inst, "metadata"));
+        }
+        if let Some(meta) = &details.attempt_metadata {
+            overview.append(&label(meta, "metadata"));
+        }
+        if let Some(guard) = &details.guard {
+            overview.append(&label(guard, "metadata"));
+        }
+        body.append(&overview);
+
+        if details.consistent == Some(false) {
+            let notice = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            notice.add_css_class("card");
+            notice.add_css_class("gsa-notice-card");
+            notice.append(&label(
+                "The returned assessment and guard statuses are inconsistent. This attempt is not a finalized result.",
+                "body",
+            ));
+            body.append(&notice);
+        }
+
+        let text_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        text_card.add_css_class("card");
+        text_card.add_css_class("gsa-overview");
+        detail_view::append_text(&text_card, &details.formatted_text(), "assessment");
+        body.append(&text_card);
+
+        let weak_dialog = dialog.downgrade();
+        close.connect_clicked(move |_| {
+            if let Some(d) = weak_dialog.upgrade() {
+                d.close();
+            }
+        });
+
+        let shell = adw::ToolbarView::new();
+        shell.add_top_bar(&header);
+        shell.set_content(Some(&scroll(&body)));
+
+        let toast_overlay = adw::ToastOverlay::new();
+        toast_overlay.set_child(Some(&shell));
+        dialog.set_child(Some(&toast_overlay));
+        dialog.present(Some(&self.window));
+    }
+    fn submit_intent(self: &Rc<Self>, intent: SessionIntent) {
+        if self.history.busy() || self.batch.borrow().is_some() {
+            return;
+        }
+        self.remember_reading();
+        let Some(request) = self.session.borrow_mut().intent(intent) else {
             return;
         };
         // Spawn/disconnection recovery is explicit, never an automatic retry.
@@ -441,17 +1323,94 @@ impl DesktopController {
             .borrow_mut()
             .as_mut()
             .ok_or(ServiceError::Failed)
-            .and_then(|s| s.try_submit(request));
+            .and_then(|s| s.try_submit(request.clone()));
         if let Err(error) = result {
             self.session.borrow_mut().fail_active(error);
-            self.render_library();
         }
         self.render_attempts();
         self.render_workspace();
         self.sensitivity();
-        if discover {
-            self.render_library();
+        self.render_library();
+        self.announce_operation(Some(&request));
+    }
+    fn start_batch(self: &Rc<Self>) {
+        if self.history.busy() || self.session.borrow().busy() || self.batch.borrow().is_some() {
+            return;
         }
+        let targets = self.session.borrow().batch_targets();
+        let Some((batch, first)) = BatchAssess::start(targets) else {
+            return;
+        };
+        let total = batch.total();
+        self.batch.replace(Some(batch));
+        self.announce_message(&format!(
+            "Starting assessment for {total} {}.",
+            if total == 1 { "game" } else { "games" }
+        ));
+        self.dispatch_batch_target(first);
+    }
+    fn stop_batch(&self) {
+        if let Some(batch) = self.batch.borrow_mut().as_mut() {
+            batch.request_stop();
+        }
+        self.render_batch();
+    }
+    fn dispatch_batch_target(self: &Rc<Self>, target: BatchTarget) {
+        let Some(request) = self
+            .session
+            .borrow_mut()
+            .intent(SessionIntent::AssessKey(target.key))
+        else {
+            if let Some(mut batch) = self.batch.take() {
+                let summary = batch.abort_on_service_error();
+                self.render_workspace();
+                self.render_library();
+                self.finish_batch(summary);
+            }
+            return;
+        };
+        if self.service.borrow().is_none() {
+            self.service.replace(WorkspaceService::spawn().ok());
+        }
+        let result = self
+            .service
+            .borrow_mut()
+            .as_mut()
+            .ok_or(ServiceError::Failed)
+            .and_then(|s| s.try_submit(request));
+        if let Err(error) = result {
+            self.session.borrow_mut().fail_active(error);
+            if let Some(mut batch) = self.batch.take() {
+                let summary = batch.abort_on_service_error();
+                self.render_workspace();
+                self.render_library();
+                self.finish_batch(summary);
+                return;
+            }
+        }
+        self.render_batch();
+        self.render_attempts();
+        self.render_workspace();
+        self.sensitivity();
+        self.render_library();
+    }
+    fn render_batch(&self) {
+        let progress = self.batch.borrow().as_ref().map(BatchAssess::progress);
+        let stage = self
+            .session
+            .borrow()
+            .progress()
+            .map(AttemptProgress::stage_label);
+        self.library.render_batch(progress.as_ref(), stage);
+    }
+    fn finish_batch(&self, summary: BatchSummary) {
+        self.batch.take();
+        self.render_batch();
+        self.render_attempts();
+        self.sensitivity();
+        let message = summary.message();
+        show_toast_for(&self.library.root, &message, 4);
+        self.announce_message(&message);
     }
     fn drain_progress(&self) {
         let event = self
@@ -463,9 +1422,14 @@ impl DesktopController {
         let ticked = self.session.borrow_mut().tick(Instant::now()).is_some();
         if changed || ticked {
             self.render_attempts();
+            if self.batch.borrow().is_some() {
+                self.render_batch();
+            }
         }
     }
     fn drain(self: &Rc<Self>) {
+        self.history.poll();
+        let active = self.session.borrow().active().cloned();
         // Terminal delivery is checked first, never queued behind stage/timer work.
         let result = self
             .service
@@ -485,8 +1449,14 @@ impl DesktopController {
                 }
                 self.service.take();
                 self.render_workspace();
+                if let Some(mut batch) = self.batch.take() {
+                    let summary = batch.abort_on_service_error();
+                    self.finish_batch(summary);
+                    return;
+                }
                 self.render_attempts();
                 self.sensitivity();
+                self.announce_operation(active.as_ref());
                 return;
             }
         };
@@ -502,17 +1472,14 @@ impl DesktopController {
                     .borrow_mut()
                     .apply(JobEvent::Discovered { token, result });
                 self.render_library();
+                self.history.refresh_library();
                 if self.session.borrow().library_visible() && (initial || library_had_focus) {
                     let anchor = self.session.borrow().library_anchor();
                     self.library.restore(&anchor);
                 }
             }
             JobEvent::Finished { token, key, result } => {
-                if self.session.borrow().active()
-                    != Some(&JobRequest::Assess {
-                        token,
-                        key: key.clone(),
-                    })
+                if !matches!(self.session.borrow().active(), Some(JobRequest::Assess { token: active_token, key: active_key, .. }) if *active_token == token && active_key == &key)
                 {
                     return;
                 }
@@ -521,16 +1488,76 @@ impl DesktopController {
                     key: key.clone(),
                     result,
                 });
+                self.render_library();
+                let batch_matches = self
+                    .batch
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|batch| batch.current().key == key);
+                if batch_matches {
+                    let (finalized, has_changes) = {
+                        let session = self.session.borrow();
+                        let report = session
+                            .installation(&key)
+                            .and_then(|s| s.latest_attempt.as_ref())
+                            .and_then(AttemptRecord::report);
+                        match report {
+                            Some(report) if report.finalizable() => {
+                                (true, report.suggested_changes().next().is_some())
+                            }
+                            _ => (false, false),
+                        }
+                    };
+                    let step = {
+                        let session = self.session.borrow();
+                        self.batch.borrow_mut().as_mut().map(|batch| {
+                            batch.finish_current(finalized, has_changes, |k| session.available(k))
+                        })
+                    };
+                    match step {
+                        Some(BatchStep::Next(next)) => {
+                            self.dispatch_batch_target(next);
+                            return;
+                        }
+                        Some(BatchStep::Done(summary)) => {
+                            self.render_workspace();
+                            self.finish_batch(summary);
+                            return;
+                        }
+                        None => {}
+                    }
+                }
             }
         }
-        self.render_workspace();
         self.render_attempts();
+        self.render_workspace();
         self.sensitivity();
+        self.announce_operation(active.as_ref());
+    }
+    fn announce_message(&self, message: &str) {
+        self.window
+            .upcast_ref::<gtk::Widget>()
+            .announce(message, gtk::AccessibleAnnouncementPriority::Medium);
+    }
+    fn announce_operation(&self, request: Option<&JobRequest>) {
+        let message = request.and_then(|request| {
+            attempt_view::operation_announcement(&self.session.borrow(), request)
+        });
+        if let Some(message) = message {
+            // One announcement per accepted start/completion, from the window.
+            // Page changes, duplicate status views and elapsed ticks stay quiet.
+            self.announce_message(&message);
+        }
     }
     fn render_attempts(&self) {
         let session = self.session.borrow().clone();
         self.attempt.render(&session, false);
-        self.library_attempt.render(&session, true);
+        self.sync_banners();
+        if self.batch.borrow().is_some() {
+            self.library_attempt.root.set_visible(false);
+        } else {
+            self.library_attempt.render(&session, true);
+        }
     }
     fn remember_reading(&self) {
         if self.session.borrow().library_visible() {
@@ -538,13 +1565,17 @@ impl DesktopController {
         }
         let rendered = self.rendered.borrow().clone();
         if let Some((_, token)) = rendered {
+            let item = self
+                .settings
+                .selected_advice_item()
+                .or_else(|| self.selected_item.borrow().clone());
             self.session
                 .borrow_mut()
                 .intent(SessionIntent::RememberResult {
                     token,
                     anchor: ResultAnchor {
-                        item: self.selected_item.borrow().clone(),
-                        scroll_y: self.workspace_scroll.vadjustment().value(),
+                        item,
+                        scroll_y: 0.0,
                     },
                 });
         }
@@ -554,151 +1585,112 @@ impl DesktopController {
         let Some(installation) = session.selected() else {
             return;
         };
-        self.identity.set_label(&installation.label());
+        self.workspace_title.set_title(&installation.title);
+        self.workspace_page.set_title(&installation.title);
         let state = session.installation(&installation.key);
-        let summary = attempt_view::summary_text(state);
+        let viewed = state.and_then(|state| state.viewed_result.as_ref());
+        let subtitle = viewed
+            .and_then(|view| view.attempt().report())
+            .map_or_else(|| installation.subtitle(), |report| report.game_subtitle());
+        self.workspace_title.set_subtitle(&subtitle);
+        self.workspace_title
+            .set_tooltip_text(Some(&installation.label()));
+        let clean_finalized = viewed.is_some_and(|view| {
+            matches!(view, ViewedResult::Finalized(attempt)
+            if state.is_some_and(|s| {
+                s.latest_attempt
+                    .as_ref()
+                    .is_none_or(|latest| latest.token == attempt.token)
+            }) && attempt.report().is_some_and(|r| {
+                r.finalizable()
+                    && r.analysis_status() == crate::model::AnalysisStatus::Completed
+                    && r.consistent()
+            }))
+        });
+        let summary = if clean_finalized {
+            String::new()
+        } else {
+            attempt_view::summary_text(state)
+        };
         if *self.summary.borrow() != summary {
             attempt_view::render_summary(&self.outcome, &summary);
             self.summary.replace(summary);
         }
-        let viewed = state.and_then(|state| state.viewed_result.as_ref());
+        self.sync_banners();
+        self.history.set_context(
+            installation.clone(),
+            viewed.map(|view| view.attempt().clone()),
+        );
         let next = viewed.map(|view| (installation.key.clone(), view.attempt().token));
         if *self.rendered.borrow() == next {
             return;
         }
         self.rendered.replace(next);
         self.selected_item.take();
-        clear(&self.groups);
-        clear(&self.detail);
+        clear(&self.detail.root);
         if let Some(view) = viewed {
             let report = view.attempt().report().expect("viewed report");
             self.report(report);
-            self.groups
-                .set_widget_name(if matches!(view, ViewedResult::AttemptEvidence(_)) {
+            self.settings.root.set_widget_name(
+                if matches!(view, ViewedResult::AttemptEvidence(_)) {
                     "attempt-evidence"
                 } else {
                     "setup-groups"
-                });
+                },
+            );
             if let Some(state) = state {
-                if let Some(item) = &state.view_anchor.item {
-                    for row in report
-                        .groups
-                        .iter()
-                        .flat_map(|group| group.findings.iter().chain(&group.evidence))
-                    {
-                        if &row.id == item {
-                            self.show_evidence(row);
-                            break;
-                        }
-                    }
-                    for gap in report
-                        .groups
-                        .iter()
-                        .flat_map(|group| &group.gaps)
-                        .chain(&report.report_wide)
-                    {
-                        let row = gap.row(&report.installation, report.token);
-                        if &row.id == item {
-                            self.show_evidence(&row);
-                            break;
-                        }
-                    }
+                self.selected_item.replace(state.view_anchor.item.clone());
+                if let Some(id) = state.view_anchor.item.as_deref() {
+                    self.settings.select_advice_item(id);
                 }
-                self.workspace_scroll
-                    .vadjustment()
-                    .set_value(state.view_anchor.scroll_y);
             }
+        } else {
+            self.settings.clear_report();
+            self.settings.root.set_widget_name("setup-groups");
         }
     }
     fn report(self: &Rc<Self>, view: &ReportView) {
-        clear(&self.groups);
-        clear(&self.detail);
-        for group in &view.groups {
-            let section = gtk::Box::new(gtk::Orientation::Vertical, 8);
-            section.set_widget_name(&format!("setup-{:?}", group.area));
-            section.append(&label(group.title, "heading"));
-            section.append(&label(
-                &format!(
-                    "{} findings · {} available evidence · {} recorded gaps",
-                    group.findings.len(),
-                    group.evidence.len(),
-                    group.gaps.len()
-                ),
-                "metadata",
-            ));
-            if group.findings.is_empty() {
-                section.append(&label(EMPTY_FINDINGS, "body"));
-                section.append(&label(FINDING_LIMIT, "metadata"));
-            }
-            if group.evidence.is_empty() {
-                section.append(&label(EMPTY_EVIDENCE, "body"));
-                section.append(&label(EVIDENCE_LIMIT, "metadata"));
-            }
-            if group.gaps.is_empty() {
-                section.append(&label(EMPTY_GAPS, "body"));
-                section.append(&label(GAP_LIMIT, "metadata"));
-            }
-            let list = gtk::ListBox::new();
-            for row in group.findings.iter().chain(&group.evidence) {
-                self.append_row(&list, row.clone());
-            }
-            for gap in &group.gaps {
-                self.append_row(&list, gap.row(&view.installation, view.token));
-            }
-            section.append(&list);
-            self.groups.append(&section);
-        }
-        let limits = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        limits.append(&label("Report-wide limits", "heading"));
-        if view.report_wide.is_empty() {
-            limits.append(&label(EMPTY_GAPS, "body"));
-        }
-        limits.append(&label(GAP_LIMIT, "metadata"));
-        let list = gtk::ListBox::new();
-        for gap in &view.report_wide {
-            self.append_row(&list, gap.row(&view.installation, view.token));
-        }
-        limits.append(&list);
-        self.groups.append(&limits);
-        self.detail
-            .append(&label("Select a finding or gap", "heading"));
-        self.detail.append(&label(
-            "Open an item from the overview to read its explanation and available evidence.",
-            "body",
-        ));
-    }
-    fn append_row(self: &Rc<Self>, list: &gtk::ListBox, evidence: EvidenceRow) {
-        let row = gtk::ListBoxRow::new();
-        row.set_widget_name(&evidence.id);
-        let button = gtk::Button::new();
-        button.set_has_frame(false);
-        button.set_child(Some(&label(&evidence.title, "body")));
-        button.update_property(&[Property::Label(&evidence.title)]);
-        row.set_child(Some(&button));
-        row.update_property(&[Property::Label(&evidence.title)]);
         let weak = Rc::downgrade(self);
-        let clicked_evidence = evidence.clone();
-        button.connect_clicked(move |_| {
-            if let Some(c) = weak.upgrade() {
-                c.show_evidence(&clicked_evidence);
-            }
-        });
-        let weak = Rc::downgrade(self);
-        row.connect_activate(move |_| {
-            if let Some(c) = weak.upgrade() {
-                c.show_evidence(&evidence);
-            }
-        });
-        list.append(&row);
+        let recheck = Rc::downgrade(self);
+        self.settings.render_with_recheck(
+            view,
+            move |evidence| {
+                if let Some(controller) = weak.upgrade() {
+                    controller.show_detail(evidence);
+                }
+            },
+            Some((
+                Rc::new(move |token, card| {
+                    if let Some(c) = recheck.upgrade() {
+                        c.submit_intent(SessionIntent::Recheck { token, card });
+                    }
+                }),
+                &self.assess,
+            )),
+        );
     }
-    fn show_evidence(&self, evidence: &EvidenceRow) {
+    fn show_detail(self: &Rc<Self>, content: detail_view::DetailContent) {
+        let evidence = content.evidence();
         self.selected_item.replace(Some(evidence.id.clone()));
-        clear(&self.detail);
-        self.detail.append(&label(&evidence.title, "heading"));
-        for fact in &evidence.facts {
-            let text = label(fact, "metadata");
-            text.set_selectable(true);
-            self.detail.append(&text);
+        self.detail.show(&content, &self.window);
+        if let Some((key, token)) = self.rendered.borrow().as_ref()
+            && self
+                .session
+                .borrow()
+                .installation(key)
+                .and_then(|s| s.viewed_result.as_ref())
+                .and_then(|v| v.attempt().report())
+                .is_some_and(|r| r.can_recheck(&evidence.id))
+        {
+            let (weak, token, card) = (Rc::downgrade(self), *token, evidence.id.clone());
+            self.detail.offer_recheck(&self.assess, move || {
+                if let Some(c) = weak.upgrade() {
+                    c.submit_intent(SessionIntent::Recheck {
+                        token,
+                        card: card.clone(),
+                    });
+                }
+            });
         }
     }
 }

@@ -92,6 +92,46 @@ fn both_collection_levels_fail_closed_without_opening_anything() {
 }
 
 #[test]
+fn failed_scan_retains_only_closed_diagnostics_and_no_process_identity() {
+    struct Failed;
+    impl Scanner for Failed {
+        fn scan(&mut self) -> Result<Snapshot, GuardReason> {
+            Err(GuardReason::MissingInsight)
+        }
+        fn failure_detail(&self) -> Option<InsightDetail> {
+            Some(InsightDetail {
+                stage: InsightStage::CommandLine,
+                issue: InsightIssue::EmptyCommandLine,
+                os_error: None,
+                process_state: Some(InsightState::Running),
+                process_flags: Some(0x400004),
+                process_threads: Some(2),
+            })
+        }
+    }
+    let guard = Guard::with_scanner("/PRIVATE/game".into(), Box::new(Failed));
+    let summary = guard.summary();
+    assert_eq!(summary.state, GuardState::Blocked);
+    assert_eq!(summary.reason, Some(GuardReason::MissingInsight));
+    let detail = summary.insight.unwrap();
+    assert_eq!(detail, Failed.failure_detail().unwrap());
+    let json = serde_json::to_string(&summary).unwrap();
+    assert!(!json.contains("PRIVATE") && !json.contains("pid") && !json.contains("arguments"));
+    let restored: GuardSummary = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored.insight, summary.insight);
+    let mut untrusted = serde_json::to_value(&summary).unwrap();
+    untrusted["insight"]["arguments"] = serde_json::json!(["/PRIVATE/game"]);
+    assert!(serde_json::from_value::<GuardSummary>(untrusted).is_err());
+    assert!(detail.text().contains("command line · empty command line"));
+    assert!(detail.text().contains("state running"));
+    assert!(
+        guard
+            .permit::<()>(CollectionLevel::Files, || panic!("failed scan"))
+            .is_err()
+    );
+}
+
+#[test]
 fn second_scan_closes_the_startup_gap() {
     let running = Snapshot {
         processes: vec![process(99, 1, "/games/target/game.exe", &[])],
@@ -123,6 +163,7 @@ fn pid_reuse_does_not_inherit_identity_and_stale_or_finished_guards_refuse_jobs(
             }),
             Path::new("/games/target"),
             Duration::ZERO,
+            None,
         );
         assert!(shared.tracked.is_empty());
         assert!(shared.summary.reason.is_none());

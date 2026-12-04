@@ -4,6 +4,15 @@ use crate::model::*;
 
 pub const MAX_INPUT: usize = 8192;
 
+/// Preserve decimal spelling. The upstream offset parser accepts base prefixes;
+/// normalizing 0100 to 100 would misrepresent the saved option.
+pub(crate) fn decimal_integer(value: &str) -> Option<i32> {
+    value
+        .parse::<i32>()
+        .ok()
+        .filter(|number| number.to_string() == value)
+}
+
 /// Explicit environment is the inherited layer; literal launch-prefix assignments override it.
 pub fn parse(options: &str, environment: &[String]) -> LaunchProfile {
     let mut profile = LaunchProfile::default();
@@ -66,8 +75,7 @@ fn assignment_value(text: &str, origin: Origin, profile: &mut LaunchProfile) -> 
             "1" => SettingValue::Boolean(true),
             _ => SettingValue::Unknown,
         },
-        EnvironmentKey::LowLatencyOffset => value
-            .parse()
+        EnvironmentKey::LowLatencyOffset => decimal_integer(value)
             .map(SettingValue::Integer)
             .unwrap_or(SettingValue::Unknown),
         EnvironmentKey::CompatConfig => {
@@ -105,12 +113,29 @@ fn assignment_value(text: &str, origin: Origin, profile: &mut LaunchProfile) -> 
     true
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Token {
+    pub(crate) text: String,
+    pub(crate) unquoted_name: bool,
+    pub(crate) plain: bool,
+}
+
 pub(crate) fn tokens(text: &str) -> Option<Vec<(String, bool)>> {
+    Some(
+        tokens_detail(text)?
+            .into_iter()
+            .map(|t| (t.text, t.unquoted_name))
+            .collect(),
+    )
+}
+
+pub(crate) fn tokens_detail(text: &str) -> Option<Vec<Token>> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut quote = None;
     let mut started = false;
     let mut unquoted_name = true;
+    let mut plain = true;
     let mut chars = text.chars();
     while let Some(ch) = chars.next() {
         if ch.is_control() && ch != '\t' {
@@ -126,6 +151,7 @@ pub(crate) fn tokens(text: &str) -> Option<Vec<(String, bool)>> {
                 | '#',
             ) => return None,
             (None, '\'' | '"') => {
+                plain = false;
                 if !word.contains('=') {
                     unquoted_name = false;
                 }
@@ -134,12 +160,18 @@ pub(crate) fn tokens(text: &str) -> Option<Vec<(String, bool)>> {
             }
             (None, ' ' | '\t') => {
                 if started {
-                    words.push((std::mem::take(&mut word), unquoted_name));
+                    words.push(Token {
+                        text: std::mem::take(&mut word),
+                        unquoted_name,
+                        plain,
+                    });
                     started = false;
                     unquoted_name = true;
+                    plain = true;
                 }
             }
             (_, '\\') => {
+                plain = false;
                 if !word.contains('=') {
                     unquoted_name = false;
                 }
@@ -164,7 +196,35 @@ pub(crate) fn tokens(text: &str) -> Option<Vec<(String, bool)>> {
         return None;
     }
     if started {
-        words.push((word, unquoted_name));
+        words.push(Token {
+            text: word,
+            unquoted_name,
+            plain,
+        });
     }
     Some(words)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_detail_marks_quotes_after_equals_as_non_plain() {
+        let parsed = tokens_detail(
+            r#"PROTON_USE_WINED3D="0" %command% foo="(bar)" x="hello world" foo="{a,b}""#,
+        )
+        .unwrap();
+        assert_eq!(parsed.len(), 5);
+        assert!(parsed[0].unquoted_name);
+        assert!(!parsed[0].plain);
+        assert!(parsed[1].plain);
+        assert!(parsed[2].unquoted_name);
+        assert!(!parsed[2].plain);
+        assert_eq!(parsed[2].text, "foo=(bar)");
+        assert!(!parsed[3].plain);
+        assert_eq!(parsed[3].text, "x=hello world");
+        assert!(!parsed[4].plain);
+        assert_eq!(parsed[4].text, "foo={a,b}");
+    }
 }

@@ -26,8 +26,166 @@ fn projection(report: &AutomaticReport) -> Result<Projection, &'static str> {
         };
     }
     put!(Configuration, "game.build", report.game.build);
+    if let Some(saved) = crate::collection::cyberpunk::saved(report) {
+        put!(Configuration, "cyberpunk.frame_generation", saved.display());
+    }
     put!(Configuration, "launch_chain", report.launch_chain);
+    if !report.wrapper_files.is_empty() {
+        put!(Components, "wrapper_files", report.wrapper_files);
+    }
+    if !report.environment_layers.is_empty() {
+        put!(
+            Configuration,
+            "environment_layers",
+            report.environment_layers
+        );
+    }
+    if !report.pacing.is_empty() {
+        put!(Configuration, "pacing", report.pacing);
+    }
+    if !report.graphics_configuration.is_empty() {
+        put!(
+            Configuration,
+            "graphics_configuration",
+            report.graphics_configuration
+        );
+    }
+    if !report.proton_configuration.is_empty() {
+        put!(
+            Configuration,
+            "proton_configuration",
+            report.proton_configuration
+        );
+    }
+    if !report.goverlay_profiles.is_empty() {
+        put!(Configuration, "goverlay_profiles", report.goverlay_profiles);
+    }
+    if report.launcher_configuration.is_some() {
+        put!(
+            Configuration,
+            "launcher_configuration",
+            report.launcher_configuration
+        );
+    }
+    if report.session_log.is_some() {
+        put!(Coverage, "historical_session_log", report.session_log);
+    }
+    if report.target_fps.is_some() {
+        put!(Coverage, "user_goal.target_fps", report.target_fps);
+    }
+    if report.maximum_fps {
+        put!(Coverage, "user_goal.maximum_fps", report.maximum_fps);
+    }
+    if let Some(controllers) = &report.controllers {
+        put!(
+            Configuration,
+            "controllers.gamemode_configs",
+            controllers.gamemode_configs
+        );
+        put!(Coverage, "controllers.observed", controllers.observed);
+        if !controllers.name_only.is_empty() {
+            put!(Coverage, "controllers.name_only", controllers.name_only);
+        }
+        put!(Coverage, "controllers.scan_issue", controllers.scan_issue);
+        if !controllers.ananicy_configs.is_empty() {
+            put!(
+                Configuration,
+                "controllers.ananicy_configs",
+                controllers.ananicy_configs
+            );
+        }
+        if let Some(rules) = &controllers.game_rules {
+            put!(
+                Configuration,
+                "controllers.game_rules.matches",
+                rules.matches
+            );
+            put!(
+                Coverage,
+                "controllers.game_rules.files_read",
+                rules.files_read
+            );
+            put!(
+                Coverage,
+                "controllers.game_rules.rules_issue",
+                rules.rules_issue
+            );
+            put!(
+                Coverage,
+                "controllers.game_rules.game_scan_issue",
+                rules.game_scan_issue
+            );
+        }
+        if let Some(power) = &controllers.power {
+            put!(Configuration, "controllers.power.gamemode", power.gamemode);
+            put!(
+                Components,
+                "controllers.power.game_performance",
+                power.game_performance
+            );
+            put!(
+                System,
+                "controllers.power.cpu_policies",
+                sorted(&power.policies)?
+            );
+            put!(
+                Coverage,
+                "controllers.power.wrapper_issue",
+                power.wrapper_issue
+            );
+            put!(
+                Coverage,
+                "controllers.power.policies_issue",
+                power.policies_issue
+            );
+        }
+        if let Some(falcond) = &controllers.falcond {
+            put!(
+                Configuration,
+                "controllers.falcond.enable_performance_mode",
+                falcond.enable_performance_mode
+            );
+            put!(
+                Configuration,
+                "controllers.falcond.profile_mode",
+                falcond.profile_mode
+            );
+            put!(
+                Configuration,
+                "controllers.falcond.matches",
+                falcond.matches
+            );
+            put!(
+                Configuration,
+                "controllers.falcond.proton_fallback",
+                falcond.proton_fallback
+            );
+            put!(
+                Coverage,
+                "controllers.falcond.files_read",
+                falcond.files_read
+            );
+            put!(
+                Coverage,
+                "controllers.falcond.config_issue",
+                falcond.config_issue
+            );
+            put!(
+                Coverage,
+                "controllers.falcond.profiles_issue",
+                falcond.profiles_issue
+            );
+            put!(
+                Coverage,
+                "controllers.falcond.game_scan_issue",
+                falcond.game_scan_issue
+            );
+        }
+    }
     put!(Configuration, "runner_selection", report.runner_selection);
+    if !report.runner_components.is_empty() {
+        put!(Configuration, "runner_components", report.runner_components);
+    }
     put!(Configuration, "execution", report.execution);
     if let Some(context) = &report.advice_context {
         put!(Configuration, "advice_context", context);
@@ -65,12 +223,43 @@ fn projection(report: &AutomaticReport) -> Result<Projection, &'static str> {
     }
     put!(System, "kernel", report.system.kernel);
     put!(System, "session", report.system.session);
-    put!(System, "gpus", sorted(&report.system.gpus)?);
+    // A PCI name-database update changes labels, not installed hardware or drivers.
+    let mut gpus = report.system.gpus.clone();
+    for gpu in &mut gpus {
+        gpu.name = None;
+    }
+    put!(System, "gpus", sorted(&gpus)?);
+    if let Some(inventory) = &report.system.pci_inventory {
+        put!(Coverage, "pci_inventory", inventory);
+    }
     put!(
         System,
         "vulkan_manifest_api_versions",
         sorted(&report.system.vulkan_manifest_api_versions)?
     );
+    if !report.system.vulkan_devices.is_empty() {
+        put!(
+            System,
+            "vulkan_devices",
+            sorted(&report.system.vulkan_devices)?
+        );
+    }
+    if let Some(defaults) = &report.runner_app_defaults {
+        put!(Components, "runner_app_defaults", defaults);
+    }
+    if let Some(caps) = &report.runner_capabilities {
+        put!(Components, "runner_capabilities", caps);
+    }
+    if let Some(caps) = &report.system.host_capabilities {
+        put!(System, "host_capabilities", caps);
+    }
+    if !report.anti_cheat_hints.is_empty() {
+        put!(
+            Components,
+            "anti_cheat_hints",
+            sorted(&report.anti_cheat_hints)?
+        );
+    }
 
     // Anonymous slots are scan positions, not persistent file identities. Match
     // included inventory by area/role/content hash and preserve multiplicity.

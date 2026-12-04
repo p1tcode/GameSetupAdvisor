@@ -1,0 +1,20 @@
+======================
+Proton: 1800000000 cachyos-11.0-20261015-slr
+SteamGameId: 730
+Command: ['/PRIVATE/game.exe', '--token=SECRET_DO_NOT_EXPORT']
+Options: {'SECRET_DO_NOT_EXPORT'}
+PATH: /PRIVATE/bin
+======================
+info:  DXVK: v3.1.1
+1234.567:00bc:00c0:info:vkd3d-proton:vkd3d_instance_init: vkd3d-proton - build: f4e0518cdd35fee.
+1234.567:00bc:00c0:info:nvapi64:DXVK-NVAPI v0.9.3 NVAPI gcc 15 x64 release (/PRIVATE/game.exe)
+1234.568:00bc:00c0:info:nvapi64:<-NvAPI_D3D_SetSleepMode (Enabled/0us): OK
+1234.569:00bc:00c0:info:nvapi64:<-NvAPI_D3D_Sleep: OK
+1234.570:00bc:00c0:info:nvapi64:<-NvAPI_D3D_SetLatencyMarker: OK
+1234.571:00bc:00c0:trace:loaddll:build_module Loaded L"C:\\PRIVATE\\nvapi64.dll" at 00006FFFF28A0000: native
+1234.572:00bc:00c0:trace:loaddll:build_module Loaded L"C:\\PRIVATE\\d3d12.dll" at 00006FFFF2810000: native
+1234.573:00bc:00c0:trace:loaddll:build_module Loaded L"C:\\PRIVATE\\winevulkan.dll" at 00006FFFF2A00000: builtin
+1234.574:00bc:00c0:info:vkd3d-proton:dxgi_vk_swap_chain_init_sync_objects: Enabling frame latency handles.
+1234.575:00bc:00c0:info:vkd3d-proton:dxgi_vk_swap_chain_low_latency_state_update: chain: 0x1234, low latency mode: ON (+ boost) (10000 us).
+1234.576:00bc:00c0:info:vkd3d-proton:dxgi_vk_swap_chain_Present: Presenting with low latency frame ID: 42.
+1234.600:00bc:00c0:info:vkd3d-proton:sleep: waitable dxgi swapchain present percentage: 99.9%, total frames 4096

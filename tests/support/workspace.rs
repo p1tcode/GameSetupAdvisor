@@ -44,6 +44,11 @@ pub fn discovery(keys: &[&str]) -> DiscoveryReport {
 pub fn automatic_report(key: &str) -> AutomaticReport {
     let discovery = discovery(&[key]);
     AutomaticReport {
+        cyberpunk: None,
+        runner_components: Vec::new(),
+        runner_app_defaults: None,
+        runner_capabilities: None,
+        anti_cheat_hints: Vec::new(),
         schema_version: AutomaticSchemaVersion::V2,
         envelope: AutomaticEnvelope::AutomaticAssessment,
         tool: Tool::Gamesetupadvisor, tool_version: "synthetic".into(),
@@ -51,10 +56,11 @@ pub fn automatic_report(key: &str) -> AutomaticReport {
         game: discovery.games[0].clone(), integration: discovery.instances[0].clone(),
         level1_while_running: RunningPolicy::Block,
         guard: GuardSummary { state: GuardState::Completed, reason: None, transitions: Vec::new(),
-            partial_insight_processes: 0, poll_ms: 100, stale_ms: 250, maximum_scan_ms: 1 },
+            partial_insight_processes: 0, poll_ms: 100, stale_ms: 250, maximum_scan_ms: 1, insight: None },
         facts: LaunchProfile::default(), launch_chain: LaunchChain::default(), runner_selection: None,
-        execution: None, setting_sources: Default::default(), system: System::default(),
-        configured_tools: Default::default(), game_declarations: Default::default(),
+        execution: None, setting_sources: Default::default(), environment_layers: Vec::new(), goverlay_profiles: Vec::new(), system: System::default(),
+        pacing: Vec::new(), graphics_configuration: Vec::new(), proton_configuration: Vec::new(),
+            launcher_configuration: None, wrapper_files: Vec::new(), session_log: None, controllers: None, target_fps: None, maximum_fps: false, configured_tools: Default::default(), game_declarations: Default::default(),
         observations: Vec::new(), binaries: Vec::new(),
         nvapi: serde_json::from_value(serde_json::json!({
             "catalog_version":"synthetic", "catalog_sha256":"0".repeat(64),

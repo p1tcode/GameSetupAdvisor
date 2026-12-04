@@ -16,14 +16,34 @@ const MAX_DATABASE: u64 = 16 * 1024 * 1024;
 pub struct Index {
     pub path: PathBuf,
     pub data_root: PathBuf,
+    pub runner: Option<Runner>,
+    #[cfg(feature = "desktop")]
+    pub cover_slug: Option<String>,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct LibraryGame {
+    pub name: String,
+    pub slug: Option<String>,
+    pub runner: Option<Runner>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Runner {
+    Wine,
+    Linux,
+    Other,
 }
 pub struct Library {
-    pub games: BTreeMap<String, String>,
+    pub games: BTreeMap<String, LibraryGame>,
     pub sha256: String,
 }
 
-/// Only the identity-index path is projected from this mixed launcher file.
-pub fn location(host: &impl Host, config: &Path, data: &Path) -> Result<PathBuf, Issue> {
+/// Only the requested path is read from this mixed launcher file.
+pub(super) fn configured_path(
+    host: &impl Host,
+    config: &Path,
+    field: &str,
+    default: PathBuf,
+) -> Result<PathBuf, Issue> {
     let bytes = match host.read(&config.join("lutris.conf"), MAX_CONFIG) {
         Ok(data) => Some(data.bytes),
         Err(Issue::Missing) => None,
@@ -37,12 +57,12 @@ pub fn location(host: &impl Host, config: &Path, data: &Path) -> Result<PathBuf,
         if text
             .lines()
             .filter_map(|line| line.split_once('='))
-            .any(|(key, value)| key.trim().eq_ignore_ascii_case("pga_path") && value.contains('"'))
+            .any(|(key, value)| key.trim().eq_ignore_ascii_case(field) && value.contains('"'))
         {
             return Err(Issue::UnsupportedFormat);
         }
         for ((section, key), value) in super::tools::ini(&bytes)? {
-            if key.eq_ignore_ascii_case("pga_path") {
+            if key.eq_ignore_ascii_case(field) {
                 if section == "DEFAULT" {
                     return Err(Issue::UnsupportedFormat);
                 }
@@ -52,13 +72,17 @@ pub fn location(host: &impl Host, config: &Path, data: &Path) -> Result<PathBuf,
             }
         }
     }
-    let path = match custom.filter(|s| !s.is_empty()) {
+    Ok(match custom.filter(|s| !s.is_empty()) {
         Some(path) if !path.contains('%') && crate::guard::physical_syntax(Path::new(&path)) => {
             PathBuf::from(path)
         }
         Some(_) => return Err(Issue::UnsafePath),
-        None => data.join("pga.db"),
-    };
+        None => default,
+    })
+}
+
+pub fn location(host: &impl Host, config: &Path, data: &Path) -> Result<PathBuf, Issue> {
+    let path = configured_path(host, config, "pga_path", data.join("pga.db"))?;
     // Known index-directory aliases may be resolved; the database itself may not.
     let parent = host.resolve_root(path.parent().ok_or(Issue::UnsafePath)?)?;
     Ok(parent.join(path.file_name().ok_or(Issue::UnsafePath)?))
@@ -103,7 +127,7 @@ fn sql_error(error: rusqlite::Error) -> Issue {
         _ => Issue::UnsupportedFormat,
     }
 }
-pub fn decode(bytes: &[u8]) -> Result<BTreeMap<String, String>, Issue> {
+pub fn decode(bytes: &[u8]) -> Result<BTreeMap<String, LibraryGame>, Issue> {
     if bytes.len() as u64 > MAX_DATABASE {
         return Err(Issue::TooLarge);
     }
@@ -154,6 +178,8 @@ pub fn decode(bytes: &[u8]) -> Result<BTreeMap<String, String>, Issue> {
     .map_err(sql_error)?;
     db.deserialize_read_exact(MAIN_DB, bytes, bytes.len(), true)
         .map_err(sql_error)?;
+    let mut has_slug = false;
+    let mut has_runner = false;
     for (table, pragma) in [
         ("games", "PRAGMA main.table_xinfo('games')"),
         ("categories", "PRAGMA main.table_xinfo('categories')"),
@@ -179,10 +205,19 @@ pub fn decode(bytes: &[u8]) -> Result<BTreeMap<String, String>, Issue> {
             if row.get::<_, i64>(6).map_err(sql_error)? != 0 {
                 return Err(Issue::UnsupportedFormat);
             }
+            if table == "games" {
+                match row.get::<_, String>(1).map_err(sql_error)?.as_str() {
+                    "slug" => has_slug = true,
+                    "runner" => has_runner = true,
+                    _ => {}
+                }
+            }
         }
     }
+    let slug_column = if has_slug { "g.slug" } else { "NULL" };
+    let runner_column = if has_runner { "g.runner" } else { "NULL" };
     let mut statement = db
-        .prepare("SELECT g.name, g.configpath FROM main.games AS g WHERE g.installed=1 AND NOT EXISTS (SELECT 1 FROM main.games_categories AS gc JOIN main.categories AS c ON c.id=gc.category_id WHERE gc.game_id=g.id AND c.name='.hidden') LIMIT 4097")
+        .prepare(&format!("SELECT g.name, g.configpath, {slug_column}, {runner_column} FROM main.games AS g WHERE g.installed=1 AND NOT EXISTS (SELECT 1 FROM main.games_categories AS gc JOIN main.categories AS c ON c.id=gc.category_id WHERE gc.game_id=g.id AND c.name='.hidden') LIMIT 4097"))
         .map_err(sql_error)?;
     let mut rows = statement.query([]).map_err(sql_error)?;
     let mut games = BTreeMap::new();
@@ -202,7 +237,19 @@ pub fn decode(bytes: &[u8]) -> Result<BTreeMap<String, String>, Issue> {
         {
             return Err(Issue::UnsafePath);
         }
-        if games.insert(format!("{config}.yml"), name).is_some() {
+        let slug = row
+            .get::<_, String>(2)
+            .ok()
+            .filter(|s| !s.is_empty() && s.len() <= 200);
+        let runner = has_runner.then(|| match row.get_ref(3).ok().and_then(|v| v.as_str().ok()) {
+            Some("wine") => Runner::Wine,
+            Some("linux") => Runner::Linux,
+            _ => Runner::Other,
+        });
+        if games
+            .insert(format!("{config}.yml"), LibraryGame { name, slug, runner })
+            .is_some()
+        {
             return Err(Issue::Ambiguous);
         }
     }

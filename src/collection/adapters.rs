@@ -16,13 +16,28 @@ pub(crate) struct Configuration {
     pub identity_changed: bool,
     pub profile: LaunchProfile,
     pub sources: BTreeMap<EnvironmentKey, String>,
+    pub environment_layers: Vec<super::environment::Layer>,
+    pub goverlay_profiles: Vec<super::environment::GoverlayProfile>,
     pub prefix: Option<PathBuf>,
     pub runner: Option<PathBuf>,
+    pub runner_components: Vec<super::graphics::Metadata>,
+    pub runner_app_defaults: Option<RunnerAppDefaults>,
+    pub runner_capabilities: Option<RunnerCapabilities>,
+    pub anti_cheat_hints: Vec<AntiCheatHint>,
     pub tool_paths: BTreeMap<String, PathBuf>,
     pub tool_sources: BTreeMap<String, String>,
+    // Private raw inputs are discarded after allowlisted projection.
+    pub tool_environment: BTreeMap<String, String>,
+    pub pacing: Vec<super::pacing::Layer>,
+    pub pacing_environment: Vec<super::pacing::Layer>,
+    pub graphics_configuration: Vec<super::graphics_config::Declaration>,
+    pub proton_configuration: Vec<super::proton_config::Declaration>,
+    pub launcher_configuration: Option<super::launcher_config::LauncherConfiguration>,
+    pub wrapper_files: Vec<super::wrappers::WrapperFile>,
     pub path_issues: BTreeMap<String, CollectionIssue>,
     pub tools: BTreeMap<String, SettingValue>,
     pub game_declarations: BTreeMap<String, SettingValue>,
+    pub cyberpunk: Option<super::cyberpunk::Settings>,
     pub nvapi_declarations: BTreeMap<String, super::NvapiDeclaration>,
     pub tuning_declarations: BTreeMap<String, crate::advice::Declaration>,
     pub chain: LaunchChain,
@@ -104,6 +119,7 @@ impl<'a, H: Host> Collector<'a, H> {
 }
 
 pub(super) fn env(config: &mut Configuration, assignments: &[String], source: &str) {
+    super::environment::record(&mut config.environment_layers, assignments, source);
     let parsed = launch::parse("", assignments);
     if parsed.diagnostics.contains(&Diagnostic::InputTooLarge) {
         config.profile.diagnostics.extend(parsed.diagnostics);
@@ -117,6 +133,33 @@ pub(super) fn env(config: &mut Configuration, assignments: &[String], source: &s
     }
     for item in assignments {
         if let Some((key, value)) = item.split_once('=') {
+            super::proton_config::record(
+                &mut config.proton_configuration,
+                key,
+                value,
+                source,
+                super::pacing::Selection::Configured,
+            );
+            super::graphics_config::record(
+                &mut config.graphics_configuration,
+                key,
+                value,
+                source,
+                super::pacing::Selection::Configured,
+            );
+            super::pacing::record(
+                &mut config.pacing_environment,
+                key,
+                value,
+                source,
+                super::pacing::Selection::Configured,
+            );
+            if matches!(
+                key,
+                "MANGOHUD_CONFIG" | "MANGOHUD_FPS_LIMIT" | "DXVK_CONFIG"
+            ) {
+                config.tool_environment.insert(key.into(), value.into());
+            }
             super::nvapi::declaration(config, key, value, source);
             if let Some(value) = crate::advice::parse(key, value, source) {
                 config.tuning_declarations.insert(key.into(), value);
@@ -125,7 +168,11 @@ pub(super) fn env(config: &mut Configuration, assignments: &[String], source: &s
         if let Some((key, value)) = item.split_once('=')
             && matches!(
                 key,
-                "MANGOHUD_CONFIGFILE" | "DXVK_CONFIG_FILE" | "WINEPREFIX" | "PROTONPATH"
+                "MANGOHUD_CONFIGFILE"
+                    | "MANGOHUD_PRESETSFILE"
+                    | "DXVK_CONFIG_FILE"
+                    | "WINEPREFIX"
+                    | "PROTONPATH"
             )
         {
             config.tool_paths.remove(key);
@@ -146,6 +193,7 @@ pub(super) fn env(config: &mut Configuration, assignments: &[String], source: &s
         }
     }
 }
+#[cfg(test)]
 pub(super) fn options(config: &mut Configuration, options: &str, source: &str) {
     let parsed = launch::parse(options, &[]);
     let supported = !parsed
@@ -166,9 +214,19 @@ pub(super) fn options(config: &mut Configuration, options: &str, source: &str) {
             .map(|(s, _)| s)
             .filter(|s| {
                 s.starts_with("MANGOHUD_CONFIGFILE=")
+                    || s.starts_with("MANGOHUD_PRESETSFILE=")
+                    || s.starts_with("MANGOHUD_CONFIG=")
+                    || s.starts_with("MANGOHUD_FPS_LIMIT=")
+                    || s.starts_with("DXVK_CONFIG=")
                     || s.starts_with("DXVK_CONFIG_FILE=")
                     || s.starts_with("WINEPREFIX=")
                     || s.starts_with("PROTONPATH=")
+                    || s.starts_with("VKD3D_LOW_LATENCY_OFFSET=")
+                    || s.starts_with("STEAM_COMPAT_CONFIG=")
+                    || s.split_once('=').is_some_and(|(key, _)| {
+                        super::graphics_config::Key::from_name(key).is_some()
+                            || super::proton_config::Key::from_name(key).is_some()
+                    })
                     || s.split_once('=').is_some_and(|(key, _)| {
                         super::nvapi::is_key(key) || crate::advice::is_key(key)
                     })
@@ -217,10 +275,17 @@ pub(crate) fn collect<H: Host>(
     let result = match game.instance.launcher {
         Launcher::Steam => steam(c, paths, game, &mut config),
         Launcher::Faugus => faugus(c, paths, game, &mut config),
-        Launcher::Lutris => lutris(c, game, &mut config),
+        Launcher::Lutris => lutris(c, paths, game, &mut config),
         Launcher::Heroic => heroic(c, game, &mut config),
         Launcher::Manual => Ok(()),
     };
+    if let Some(profile) = &mut config.launcher_configuration {
+        profile.complete = result.is_ok();
+        profile.launch_unresolved = config
+            .profile
+            .diagnostics
+            .contains(&Diagnostic::UnsupportedLaunchSyntax);
+    }
     if let Err(issue) = result {
         gap(&mut c.gaps, Area::Launcher, "selected_configuration", issue);
         if matches!(issue, CollectionIssue::Changed | CollectionIssue::Ambiguous) {
@@ -236,14 +301,24 @@ pub(crate) fn collect<H: Host>(
     }
     if let Some(runner) = config.tool_paths.get("PROTONPATH") {
         config.runner = Some(runner.clone());
-        config.execution = Execution::default();
+        let source = config
+            .tool_sources
+            .get("PROTONPATH")
+            .cloned()
+            .unwrap_or_default();
+        config.execution = Execution {
+            platform: LaunchPlatform::Windows,
+            compatibility: CompatibilityKind::WindowsCompatibility,
+            source: Some(if source.is_empty() {
+                "PROTONPATH".into()
+            } else {
+                format!("{source}.PROTONPATH")
+            }),
+            steam_runtime: None,
+        };
         config.runner_selection = Some(RunnerSelection {
             name: "Explicit PROTONPATH".into(),
-            source: config
-                .tool_sources
-                .get("PROTONPATH")
-                .cloned()
-                .unwrap_or_default(),
+            source,
             installation_found: false,
         });
     }
@@ -506,6 +581,12 @@ fn faugus<H: Host>(
     game: &Game,
     config: &mut Configuration,
 ) -> Result<(), CollectionIssue> {
+    use super::launcher_config::{
+        self, ControlSource, EnvironmentOrder, LauncherConfiguration, LauncherControl,
+    };
+    config.launcher_configuration = Some(LauncherConfiguration::new(
+        EnvironmentOrder::FaugusGlobalLast,
+    ));
     config.identity_changed = true;
     let index = c.doc(&game.index, Area::Launcher, "faugus.game", "json")?;
     let selected: Vec<_> = index
@@ -522,14 +603,45 @@ fn faugus<H: Host>(
         return Err(CollectionIssue::Changed);
     }
     config.identity_changed = false;
-    let global = c
-        .doc(
-            &game.config_root.join("config.json"),
-            Area::Launcher,
-            "faugus.global",
-            "json",
-        )
-        .unwrap_or(Value::Null);
+    let global = match c.doc(
+        &game.config_root.join("config.json"),
+        Area::Launcher,
+        "faugus.global",
+        "json",
+    ) {
+        Ok(value) => value,
+        Err(CollectionIssue::Missing) => Value::Null,
+        Err(issue) => return Err(issue),
+    };
+    // C040: generated settings precede per-game assignments, then envar.json
+    // overrides both. Do not infer child-only GPU variables or execute helpers.
+    for (field, key) in [
+        ("wayland-driver", "PROTON_ENABLE_WAYLAND"),
+        ("wow64-enabled", "PROTON_USE_WOW64"),
+    ] {
+        if formats::string(&global, &[field]) == Some("True") {
+            env(config, &[format!("{key}=1")], "faugus.global_settings");
+        }
+    }
+    if formats::string(selected, &["sdl_enabled"]) == Some("sdl_enabled")
+        || selected.get("sdl_enabled").and_then(Value::as_bool) == Some(true)
+    {
+        env(
+            config,
+            &["PROTON_PREFER_SDL=1".into()],
+            "faugus.game_settings",
+        );
+    }
+    let launch = formats::string(selected, &["launch_arguments"])
+        .unwrap_or("")
+        .replace(['\n', '\r'], " ");
+    super::chain::collect_faugus_arguments(
+        c,
+        config,
+        &launch,
+        &game.installation,
+        "faugus.launch_arguments",
+    );
     match c.doc(
         &game.config_root.join("envar.json"),
         Area::Launcher,
@@ -563,32 +675,17 @@ fn faugus<H: Host>(
         Err(CollectionIssue::Missing) => {}
         Err(issue) => return Err(issue),
     }
-    let launch = formats::string(selected, &["launch_arguments"])
-        .unwrap_or("")
-        .replace(['\n', '\r'], " ");
-    options(
-        config,
-        &format!("{launch} %command%"),
-        "faugus.launch_arguments",
-    );
-    for field in ["pre_launch", "post_launch", "addapp"] {
+    for field in ["pre_launch", "post_launch", "addapp", "addapp_enabled"] {
         if formats::string(selected, &[field]).is_some_and(|v| !v.is_empty()) {
             unclear(config);
         }
     }
     config.prefix = path(formats::string(selected, &["prefix"]));
-    for (field, tool) in [
-        ("mangohud", "mangohud.launcher_requested"),
-        ("gamemode", "gamemode.launcher_requested"),
-    ] {
-        declaration(
-            config,
-            selected
-                .get(field)
-                .filter(|v| v.as_str() != Some("Default"))
-                .or_else(|| global.get(field)),
-            tool,
-        );
+    for key in [LauncherControl::MangoHud, LauncherControl::GameMode] {
+        let field = key.field(Launcher::Faugus);
+        // The reviewed command builder reads this game record's checkbox flags.
+        // Global UI defaults are not an inherited launch-time checkbox value.
+        launcher_config::control(config, key, selected.get(field), ControlSource::FaugusGame);
     }
     let selected_runner = formats::string(selected, &["runner"]).unwrap_or("");
     let runner = if selected_runner == "Default" {
@@ -596,7 +693,25 @@ fn faugus<H: Host>(
     } else {
         selected_runner
     };
-    config.runner = if runner == "Proton-CachyOS (System)" {
+    if runner == "Linux-Native" && !config.tool_sources.contains_key("PROTONPATH") {
+        config.execution = Execution {
+            platform: LaunchPlatform::NativeLinux,
+            compatibility: CompatibilityKind::Unknown,
+            source: Some("faugus.game.runner".into()),
+            steam_runtime: None,
+        };
+        config.prefix = None;
+    } else if runner != "Steam" || config.tool_sources.contains_key("PROTONPATH") {
+        config.execution = Execution {
+            platform: LaunchPlatform::Windows,
+            compatibility: CompatibilityKind::WindowsCompatibility,
+            source: Some("faugus.game.runner".into()),
+            steam_runtime: None,
+        };
+    }
+    config.runner = if runner == "Linux-Native" || runner == "Steam" {
+        None
+    } else if runner == "Proton-CachyOS (System)" {
         c.host
             .resolve_root(
                 &paths
@@ -624,17 +739,27 @@ fn faugus<H: Host>(
 
 fn lutris<H: Host>(
     c: &mut Collector<'_, H>,
+    paths: &Paths,
     game: &Game,
     config: &mut Configuration,
 ) -> Result<(), CollectionIssue> {
+    use super::launcher_config::{
+        self, ControlSource, EnvironmentOrder, LauncherConfiguration, LauncherControl,
+    };
+    config.launcher_configuration =
+        Some(LauncherConfiguration::new(EnvironmentOrder::LutrisCascade));
     config.identity_changed = true;
-    if let Some(index) = &game.library_index {
+    let indexed_runner = if let Some(index) = &game.library_index {
         let path = super::lutris_library::location(c.host, &game.config_root, &index.data_root)?;
         if path != index.path {
             return Err(CollectionIssue::Changed);
         }
         let library = super::lutris_library::read(c.host, &path)?;
-        if !library.games.contains_key(&game.local_id) {
+        let entry = library
+            .games
+            .get(&game.local_id)
+            .ok_or(CollectionIssue::Changed)?;
+        if entry.runner != index.runner {
             return Err(CollectionIssue::Changed);
         }
         c.observations.push(Observation {
@@ -643,6 +768,7 @@ fn lutris<H: Host>(
             kind: FactKind::Included,
             sha256: Some(library.sha256),
         });
+        entry.runner
     } else {
         gap(
             &mut c.gaps,
@@ -650,10 +776,19 @@ fn lutris<H: Host>(
             "lutris.library_membership",
             CollectionIssue::NotCollected,
         );
-    }
+        None
+    };
     let selected = c.doc(&game.index, Area::Launcher, "lutris.game", "yaml")?;
-    let runner =
-        formats::string(&selected, &["runner"]).ok_or(CollectionIssue::UnsupportedFormat)?;
+    use super::lutris_library::Runner;
+    let (runner, source) = match indexed_runner {
+        Some(Runner::Wine) => ("wine", "lutris.library.runner"),
+        Some(Runner::Linux) => ("linux", "lutris.library.runner"),
+        Some(Runner::Other) => return Err(CollectionIssue::UnsupportedFormat),
+        None => (
+            formats::string(&selected, &["runner"]).ok_or(CollectionIssue::UnsupportedFormat)?,
+            "lutris.game.runner",
+        ),
+    };
     if !matches!(runner, "wine" | "linux") {
         return Err(CollectionIssue::UnsupportedFormat);
     }
@@ -669,6 +804,22 @@ fn lutris<H: Host>(
         return Err(CollectionIssue::Changed);
     }
     config.identity_changed = false;
+    config.execution = Execution {
+        platform: if runner == "linux" {
+            LaunchPlatform::NativeLinux
+        } else {
+            LaunchPlatform::Windows
+        },
+        compatibility: if runner == "linux" {
+            CompatibilityKind::None
+        } else {
+            CompatibilityKind::WindowsCompatibility
+        },
+        source: Some(source.into()),
+        steam_runtime: None,
+    };
+    let mut selected_hooks = BTreeMap::new();
+    let mut runner_wine = None;
     for (file, source) in [
         (game.launcher_root.join("system.yml"), "lutris.system"),
         (
@@ -680,18 +831,34 @@ fn lutris<H: Host>(
     ] {
         match c.doc(&file, Area::Launcher, source, "yaml") {
             Ok(value) => {
+                if source == "lutris.runner" {
+                    runner_wine = value.get("wine").cloned();
+                }
                 env(
                     config,
                     &map_env(formats::at(&value, &["system", "env"]))?,
                     source,
                 );
-                if ["prefix_command", "prelaunch_command", "postexit_command"]
-                    .iter()
-                    .any(|field| {
-                        formats::string(&value, &["system", field]).is_some_and(|v| !v.is_empty())
-                    })
-                {
-                    unclear(config);
+                for key in [
+                    LauncherControl::GameMode,
+                    LauncherControl::MangoHud,
+                    LauncherControl::Gamescope,
+                ] {
+                    launcher_config::control(
+                        config,
+                        key,
+                        formats::at(&value, &["system", key.field(Launcher::Lutris)]),
+                        if source == "lutris.system" {
+                            ControlSource::LutrisSystem
+                        } else {
+                            ControlSource::LutrisRunner
+                        },
+                    );
+                }
+                for field in ["prefix_command", "prelaunch_command", "postexit_command"] {
+                    if let Some(value) = formats::at(&value, &["system", field]) {
+                        selected_hooks.insert(field, value.clone());
+                    }
                 }
             }
             Err(CollectionIssue::Missing) => {}
@@ -704,13 +871,39 @@ fn lutris<H: Host>(
         "lutris.game",
     );
     for field in ["prefix_command", "prelaunch_command", "postexit_command"] {
-        if formats::string(&selected, &["system", field]).is_some_and(|v| !v.is_empty()) {
-            unclear(config);
+        if let Some(value) = formats::at(&selected, &["system", field]) {
+            selected_hooks.insert(field, value.clone());
         }
     }
-    config.prefix = path(formats::string(&selected, &["game", "prefix"]));
-    config.runner = path(formats::string(&selected, &["wine", "custom_wine_path"]))
-        .and_then(|p| p.parent()?.parent().map(Path::to_owned));
+    if selected_hooks
+        .values()
+        .any(|v| v.as_str().is_none_or(|v| !v.is_empty()))
+    {
+        unclear(config);
+    }
+    for key in [
+        LauncherControl::GameMode,
+        LauncherControl::MangoHud,
+        LauncherControl::Gamescope,
+    ] {
+        launcher_config::control(
+            config,
+            key,
+            formats::at(&selected, &["system", key.field(Launcher::Lutris)]),
+            ControlSource::LutrisGame,
+        );
+    }
+    if runner == "wine" {
+        config.prefix = path(formats::string(&selected, &["game", "prefix"]));
+        super::lutris_wine::collect(
+            c,
+            paths,
+            game,
+            config,
+            selected.get("wine"),
+            runner_wine.as_ref(),
+        );
+    }
     gap(
         &mut c.gaps,
         Area::Launcher,
@@ -725,6 +918,12 @@ fn heroic<H: Host>(
     game: &Game,
     config: &mut Configuration,
 ) -> Result<(), CollectionIssue> {
+    use super::launcher_config::{
+        self, ControlSource, EnvironmentOrder, LauncherConfiguration, LauncherControl,
+    };
+    config.launcher_configuration = Some(LauncherConfiguration::new(
+        EnvironmentOrder::HeroicGlobalList,
+    ));
     config.identity_changed = true;
     let installed = c.doc(&game.index, Area::Launcher, "heroic.installed", "json")?;
     if path(formats::string(
@@ -775,6 +974,13 @@ fn heroic<H: Host>(
         .and_then(Value::as_object)
         .ok_or(CollectionIssue::UnsupportedFormat)?;
     let get = |key: &str| game_values.get(key).or_else(|| defaults.get(key));
+    if game_values.contains_key("enviromentOptions") {
+        config
+            .launcher_configuration
+            .as_mut()
+            .unwrap()
+            .environment_order = EnvironmentOrder::HeroicGameList;
+    }
     if let Some(value) = get("enviromentOptions") {
         let mut assignments = Vec::new();
         for item in value.as_array().ok_or(CollectionIssue::UnsupportedFormat)? {
@@ -802,11 +1008,18 @@ fn heroic<H: Host>(
         unclear(config);
     }
     config.prefix = path(get("winePrefix").and_then(Value::as_str));
-    for (field, tool) in [
-        ("showMangohud", "mangohud.launcher_requested"),
-        ("useGameMode", "gamemode.launcher_requested"),
-    ] {
-        declaration(config, get(field), tool);
+    for key in [LauncherControl::MangoHud, LauncherControl::GameMode] {
+        let field = key.field(Launcher::Heroic);
+        launcher_config::control(
+            config,
+            key,
+            get(field),
+            if game_values.contains_key(field) {
+                ControlSource::HeroicGame
+            } else {
+                ControlSource::HeroicGlobal
+            },
+        );
     }
     config.runner = path(
         get("wineVersion")
@@ -814,6 +1027,84 @@ fn heroic<H: Host>(
             .and_then(Value::as_str),
     )
     .and_then(|p| p.parent().map(Path::to_owned));
+    let installed_platform = formats::string(&installed, &[&game.local_id, "platform"]);
+    let game_wine_override = game_values
+        .get("wineVersion")
+        .and_then(Value::as_object)
+        .is_some_and(|wine| {
+            wine.get("bin")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+                || wine
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| matches!(t.to_ascii_lowercase().as_str(), "wine" | "proton"))
+        });
+    let wine_version_declared = get("wineVersion")
+        .and_then(Value::as_object)
+        .is_some_and(|wine| {
+            wine.get("bin")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+                || wine
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| matches!(t.to_ascii_lowercase().as_str(), "wine" | "proton"))
+        });
+    let wine_prefix_declared = config.prefix.is_some()
+        || get("winePrefix")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+    if installed_platform.is_some_and(|p| p.eq_ignore_ascii_case("linux"))
+        && !game_wine_override
+        && !config.tool_sources.contains_key("PROTONPATH")
+    {
+        config.execution = Execution {
+            platform: LaunchPlatform::NativeLinux,
+            compatibility: CompatibilityKind::None,
+            source: Some("heroic.installed.platform".into()),
+            steam_runtime: None,
+        };
+        config.prefix = None;
+        config.runner = None;
+    } else if installed_platform.is_some_and(|p| {
+        matches!(
+            p.to_ascii_lowercase().as_str(),
+            "windows" | "win32" | "win64"
+        )
+    }) {
+        config.execution = Execution {
+            platform: LaunchPlatform::Windows,
+            compatibility: CompatibilityKind::WindowsCompatibility,
+            source: Some("heroic.installed.platform".into()),
+            steam_runtime: None,
+        };
+    } else if wine_version_declared
+        || wine_prefix_declared
+        || config.tool_sources.contains_key("PROTONPATH")
+    {
+        let source = if wine_version_declared {
+            if game_values.contains_key("wineVersion") {
+                "heroic.game.wine_version"
+            } else {
+                "heroic.global.wine_version"
+            }
+        } else if wine_prefix_declared {
+            if game_values.contains_key("winePrefix") {
+                "heroic.game.wine_prefix"
+            } else {
+                "heroic.global.wine_prefix"
+            }
+        } else {
+            "heroic.protonpath"
+        };
+        config.execution = Execution {
+            platform: LaunchPlatform::Windows,
+            compatibility: CompatibilityKind::WindowsCompatibility,
+            source: Some(source.into()),
+            steam_runtime: None,
+        };
+    }
     gap(
         &mut c.gaps,
         Area::Launcher,
@@ -846,19 +1137,4 @@ fn runner_metadata<H: Host>(c: &mut Collector<'_, H>, root: &Path, config: &mut 
         "runner.whole_build_and_effective_prefix_copies",
         CollectionIssue::ComponentIdentityUnknown,
     );
-}
-
-fn declaration(config: &mut Configuration, value: Option<&Value>, key: &str) {
-    let value = value.and_then(|v| {
-        v.as_bool().or_else(|| match v.as_str()? {
-            "True" | "true" => Some(true),
-            "False" | "false" => Some(false),
-            _ => None,
-        })
-    });
-    if let Some(value) = value {
-        config
-            .tools
-            .insert(key.into(), SettingValue::Boolean(value));
-    }
 }

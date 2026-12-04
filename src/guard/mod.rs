@@ -1,6 +1,8 @@
 //! Unprivileged process visibility and serialized admission for collection.
 
+mod insight;
 mod procfs;
+pub use insight::{InsightDetail, InsightIssue, InsightStage, InsightState};
 #[cfg(test)]
 mod tests;
 
@@ -63,6 +65,8 @@ pub struct GuardSummary {
     pub poll_ms: u64,
     pub stale_ms: u64,
     pub maximum_scan_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insight: Option<InsightDetail>,
 }
 
 // Intentionally no Debug/Serialize: these contain private process metadata.
@@ -82,6 +86,9 @@ struct Snapshot {
 }
 trait Scanner: Send {
     fn scan(&mut self) -> Result<Snapshot, GuardReason>;
+    fn failure_detail(&self) -> Option<InsightDetail> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -141,6 +148,7 @@ impl Guard {
                     poll_ms: POLL_MS,
                     stale_ms: STALE_MS,
                     maximum_scan_ms: 0,
+                    insight: None,
                 },
                 heartbeat: origin,
                 origin,
@@ -161,7 +169,13 @@ impl Guard {
             let started = Instant::now();
             let scan = scanner.scan();
             let mut state = guard.state.lock().expect("guard lock");
-            record(&mut state, scan, &root, started.elapsed());
+            record(
+                &mut state,
+                scan,
+                &root,
+                started.elapsed(),
+                scanner.failure_detail(),
+            );
             if state.summary.reason.is_some() {
                 drop(state);
                 return guard;
@@ -181,7 +195,13 @@ impl Guard {
                     break;
                 }
                 let mut shared = state.lock().expect("guard lock");
-                record(&mut shared, scan, &root, started.elapsed());
+                record(
+                    &mut shared,
+                    scan,
+                    &root,
+                    started.elapsed(),
+                    scanner.failure_detail(),
+                );
                 if shared.summary.reason.is_some() {
                     break;
                 }
@@ -279,7 +299,13 @@ fn trip(state: &mut Shared, reason: GuardReason) {
         transition(state, terminal);
     }
 }
-fn record(state: &mut Shared, scan: Result<Snapshot, GuardReason>, root: &Path, elapsed: Duration) {
+fn record(
+    state: &mut Shared,
+    scan: Result<Snapshot, GuardReason>,
+    root: &Path,
+    elapsed: Duration,
+    detail: Option<InsightDetail>,
+) {
     if matches!(
         state.summary.state,
         GuardState::Completed | GuardState::Failed | GuardState::Blocked | GuardState::Aborted
@@ -298,6 +324,9 @@ fn record(state: &mut Shared, scan: Result<Snapshot, GuardReason>, root: &Path, 
     let snapshot = match scan {
         Ok(snapshot) => snapshot,
         Err(reason) => {
+            if state.summary.reason.is_none() && reason == GuardReason::MissingInsight {
+                state.summary.insight = detail;
+            }
             trip(state, reason);
             return;
         }
@@ -406,6 +435,7 @@ pub(crate) struct Stat {
     pub(crate) start: u64,
     state: u8,
     flags: u64,
+    threads: u32,
 }
 pub(crate) fn parse_stat(bytes: &[u8]) -> Result<Stat, GuardReason> {
     let end = bytes
@@ -429,6 +459,7 @@ pub(crate) fn parse_stat(bytes: &[u8]) -> Result<Stat, GuardReason> {
             .ok_or(GuardReason::MissingInsight)?,
         parent: u32::try_from(number(1)?).map_err(|_| GuardReason::MissingInsight)?,
         flags: number(6)?,
+        threads: u32::try_from(number(17)?).map_err(|_| GuardReason::MissingInsight)?,
         start: number(19)?,
     })
 }

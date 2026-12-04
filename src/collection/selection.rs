@@ -5,7 +5,7 @@ use super::{
 };
 use crate::guard::Guard;
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -17,6 +17,10 @@ fn role(name: &str) -> Option<&'static str> {
         "nvngx_dlss.dll" | "nvngx_dlssg.dll" | "nvngx_dlssd.dll" => "dlss_component",
         "libxess.dll" | "libxess_fg.dll" => "xess_component",
         "amd_fidelityfx_dx12.dll"
+        | "amd_fidelityfx_vk.dll"
+        | "amd_fidelityfx_upscaler_dx12.dll"
+        | "amd_fidelityfx_framegeneration_dx12.dll"
+        | "amd_fidelityfx_dx12_x64.dll"
         | "ffx_fsr2_api_dx12_x64.dll"
         | "ffx_fsr3upscaler_x64.dll"
         | "ffx_fsr3_x64.dll" => "fsr_component",
@@ -31,6 +35,23 @@ fn role(name: &str) -> Option<&'static str> {
 
 type Candidate = (Area, PathBuf, PathBuf, String);
 
+fn anti_cheat_hint(lower_name: &str) -> Option<AntiCheatHint> {
+    if lower_name == "easyanticheat"
+        || lower_name == "easyanticheat_eos"
+        || lower_name.starts_with("easyanticheat_")
+        || lower_name == "start_protected_game.exe"
+    {
+        Some(AntiCheatHint::EasyAntiCheat)
+    } else if lower_name == "battleye"
+        || lower_name.starts_with("beclient")
+        || lower_name.starts_with("beservice")
+    {
+        Some(AntiCheatHint::BattlEye)
+    } else {
+        None
+    }
+}
+
 fn prioritize(candidates: &mut [Candidate], executable: Option<&Path>) {
     candidates.sort_by_key(|(_, _, path, role)| {
         (
@@ -39,17 +60,69 @@ fn prioritize(candidates: &mut [Candidate], executable: Option<&Path>) {
                 "nvapi_component" => 0,
                 "executable" => 1,
                 "d3d12_component" => 2,
-                _ => 3,
+                "dlss_component" | "fsr_component" | "xess_component" | "streamline_component" => 3,
+                _ => 4,
             },
             path.clone(),
         )
     });
 }
 
+fn component_selection(mut components: Vec<Candidate>) -> (Vec<Candidate>, bool) {
+    prioritize(&mut components, None);
+    let overflow = components.split_off(components.len().min(6));
+    let total = components.len() + overflow.len();
+    // Preserve the existing NVAPI/D3D12 budget. Reserve four additional wrapper
+    // slots across directories so one architecture cannot exclude all DXVK files.
+    // Directory names are selection hints only, never proof of PE architecture.
+    let mut directories: BTreeMap<PathBuf, Vec<Candidate>> = BTreeMap::new();
+    for candidate in overflow {
+        if candidate.3 == "graphics_wrapper" {
+            directories
+                .entry(candidate.2.parent().unwrap().to_owned())
+                .or_default()
+                .push(candidate);
+        }
+    }
+    for group in directories.values_mut() {
+        group.sort_by_key(|c| {
+            (
+                match c
+                    .2
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .as_deref()
+                {
+                    Some("d3d11.dll") => 0,
+                    Some("dxgi.dll") => 1,
+                    Some("d3d9.dll") => 2,
+                    _ => 3,
+                },
+                c.2.clone(),
+            )
+        });
+    }
+    let mut remaining = 4;
+    for index in 0..4 {
+        for group in directories.values() {
+            if remaining == 0 {
+                break;
+            }
+            if let Some(candidate) = group.get(index) {
+                components.push(candidate.clone());
+                remaining -= 1;
+            }
+        }
+    }
+    let truncated = components.len() < total;
+    (components, truncated)
+}
+
 pub(crate) fn collect<H: Host>(
     c: &mut Collector<'_, H>,
     game: &Game,
-    config: &Configuration,
+    config: &mut Configuration,
     guard: &Guard,
 ) -> Vec<Binary> {
     if config.native_scope() {
@@ -93,6 +166,13 @@ pub(crate) fn collect<H: Host>(
         for entry in entries {
             entries_seen += 1;
             let path = directory.join(&entry.name);
+            if let Some(lower) = entry.name.to_str().map(str::to_ascii_lowercase)
+                && let Some(hint) = anti_cheat_hint(&lower)
+                && !config.anti_cheat_hints.contains(&hint)
+            {
+                config.anti_cheat_hints.push(hint);
+                config.anti_cheat_hints.sort();
+            }
             if entry.kind == Kind::Directory {
                 if depth < 4 {
                     pending.push_back((path, depth + 1));
@@ -209,15 +289,14 @@ pub(crate) fn collect<H: Host>(
         }
         // Gather both architectures before capping: alphabetical system32 DLLs
         // must not consume the budget before NVAPI or syswow64 is considered.
-        prioritize(&mut components, None);
-        if components.len() > 6 {
+        let (components, truncated) = component_selection(components);
+        if truncated {
             gap(
                 &mut c.gaps,
                 area,
                 "binary_candidates",
                 CollectionIssue::SelectionLimit,
             );
-            components.truncate(6);
         }
         candidates.extend(components);
     }
@@ -297,6 +376,57 @@ pub(crate) fn collect<H: Host>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn graphics_wrappers_keep_reserved_slots_across_architectures() {
+        let mut input = Vec::new();
+        for directory in ["system32", "syswow64"] {
+            for name in [
+                "nvapi.dll",
+                "nvapi64.dll",
+                "d3d12.dll",
+                "d3d12core.dll",
+                "d3d11.dll",
+                "dxgi.dll",
+                "d3d9.dll",
+                "d3d10core.dll",
+            ] {
+                input.push((
+                    Area::Prefix,
+                    "/prefix".into(),
+                    format!("/prefix/{directory}/{name}").into(),
+                    role(name).unwrap().into(),
+                ));
+            }
+        }
+        let (selected, truncated) = component_selection(input.clone());
+        assert!(truncated);
+        assert_eq!(selected.len(), 10);
+        assert_eq!(
+            selected.iter().filter(|c| c.3 == "nvapi_component").count(),
+            4
+        );
+        for directory in ["system32", "syswow64"] {
+            for file in ["d3d11.dll", "dxgi.dll"] {
+                assert!(
+                    selected
+                        .iter()
+                        .any(|c| c.2 == Path::new(&format!("/prefix/{directory}/{file}")))
+                );
+            }
+        }
+        assert_eq!(
+            selected.iter().map(|c| &c.2).collect::<BTreeSet<_>>().len(),
+            selected.len()
+        );
+        input.reverse();
+        assert_eq!(component_selection(input).0, selected);
+        for count in 0..=6 {
+            let subset = selected[..count].to_vec();
+            let (actual, truncated) = component_selection(subset);
+            assert!(!truncated);
+            assert_eq!(actual.len(), count);
+        }
+    }
     #[test]
     fn limits_preserve_selected_executable_and_nvapi_across_architectures() {
         let mut game: Vec<Candidate> = (0..30)

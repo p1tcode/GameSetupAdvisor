@@ -287,6 +287,16 @@
     "GuardSummary": {
       "type": "object",
       "properties": {
+        "insight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InsightDetail"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "maximum_scan_ms": {
           "type": "integer",
           "format": "uint64",
@@ -337,6 +347,94 @@
         "maximum_scan_ms"
       ]
     },
+    "InsightDetail": {
+      "type": "object",
+      "properties": {
+        "issue": {
+          "$ref": "#/$defs/InsightIssue"
+        },
+        "os_error": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "process_flags": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "process_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InsightState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "process_threads": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "stage": {
+          "$ref": "#/$defs/InsightStage"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "stage",
+        "issue"
+      ]
+    },
+    "InsightIssue": {
+      "type": "string",
+      "enum": [
+        "permission_denied",
+        "invalid_data",
+        "empty_command_line",
+        "limit_exceeded",
+        "read_failed"
+      ]
+    },
+    "InsightStage": {
+      "type": "string",
+      "enum": [
+        "process_list",
+        "process_directory",
+        "identity",
+        "initial_state",
+        "command_line",
+        "control_group",
+        "executable",
+        "working_directory",
+        "final_state",
+        "scan_budget"
+      ]
+    },
+    "InsightState": {
+      "type": "string",
+      "enum": [
+        "running",
+        "sleeping",
+        "disk_sleep",
+        "stopped",
+        "trace_stopped",
+        "zombie",
+        "dead",
+        "idle",
+        "other"
+      ]
+    },
     "Level1Policy": {
       "type": "string",
       "enum": [
@@ -346,9 +444,13 @@
     "Library": {
       "type": "string",
       "enum": [
+        "d3d8",
+        "d3d9",
+        "d3d10",
         "d3d11",
         "d3d12",
         "dxgi",
+        "open_gl",
         "vulkan",
         "nvapi",
         "nvngx",

@@ -1,31 +1,78 @@
 //! Automatic identity discovery and bounded collection under one selected-game guard.
 mod adapters;
 mod appinfo;
+#[cfg(feature = "desktop")]
+pub(crate) mod artwork;
+pub mod binary_comparison;
+pub mod capabilities;
 mod chain;
+pub(crate) use chain::{
+    ASSIGNMENT_FIX, ASSIGNMENT_REASON, launch_assignment_issue, safe_trailing_arg,
+    unresolved_launch_setting,
+};
+pub mod controllers;
 mod cs2;
+pub mod cyberpunk;
 mod discovery;
-mod fgmod;
+pub mod environment;
+pub(crate) mod fgmod;
 mod formats;
+pub mod frame_limits;
+mod gamescope;
+pub(crate) use gamescope::safe_flags as safe_gamescope_flags;
+mod gpu_names;
+pub mod graphics;
+pub mod graphics_config;
 mod io;
+pub mod low_latency;
 mod lutris_library;
+pub mod lutris_wine;
 mod model;
 pub(crate) mod nvapi;
+pub mod pacing;
 pub use nvapi::{
     NvapiCopy, NvapiDeclaration, NvapiFeatureContext, NvapiMatch, NvapiReport, NvapiValue,
 };
+pub mod launcher_config;
 pub mod policy;
 mod presentation;
 mod progress;
+pub mod proton_config;
 pub use progress::{AnalysisObserver, AnalysisStage};
+pub mod renderer;
 mod runner;
+pub(crate) use runner::proton_defaults_source;
 mod selection;
+pub mod session_log;
 mod space_marine_2;
 mod steam;
 mod steam_execution;
 mod system;
-mod tools;
+pub(crate) mod tools;
+pub mod vulkan_probe;
+pub mod wrappers;
 pub use discovery::{INSTANCE_IDS, Policies};
 pub use model::*;
+
+/// Public build context is numeric Steam manifest metadata, never an imported-log identity.
+pub fn current_build(report: &AutomaticReport) -> Option<&str> {
+    report.game.build.as_deref().filter(|s| {
+        report.integration.launcher == Launcher::Steam
+            && !s.is_empty()
+            && s.len() <= 20
+            && s.bytes().all(|b| b.is_ascii_digit())
+            && report
+                .observations
+                .iter()
+                .any(|o| o.source == "steam.manifest")
+            && !report.coverage.iter().any(|g| {
+                matches!(
+                    g.source.as_str(),
+                    "steam.manifest" | "selected_configuration" | "installation.identity"
+                )
+            })
+    })
+}
 
 use crate::{
     guard::{Guard, GuardState},
@@ -128,12 +175,30 @@ pub fn analyze_with_observer(
     analyze_observed_with_guard(game, observer, Guard::start)
 }
 
+/// Import one explicit local Proton log during the same guarded assessment.
+pub fn analyze_with_log(
+    game: &Game,
+    log: &PrivatePath,
+    observer: &mut AnalysisObserver<'_>,
+) -> Result<AutomaticReport, &'static str> {
+    analyze_observed_with_log(game, observer, Guard::start, Some(log.for_guard()))
+}
+
 // Keep construction private: public entry points always use the real process guard.
 // Observer-ordering tests can supply a guard without depending on host visibility.
 fn analyze_observed_with_guard(
     game: &Game,
     observer: &mut AnalysisObserver<'_>,
     start_guard: impl FnOnce(&std::path::Path) -> Guard,
+) -> Result<AutomaticReport, &'static str> {
+    analyze_observed_with_log(game, observer, start_guard, None)
+}
+
+fn analyze_observed_with_log(
+    game: &Game,
+    observer: &mut AnalysisObserver<'_>,
+    start_guard: impl FnOnce(&std::path::Path) -> Guard,
+    log: Option<&std::path::Path>,
 ) -> Result<AutomaticReport, &'static str> {
     observer(AnalysisStage::CheckingInstallation);
     let paths = Paths::environment()?;
@@ -146,13 +211,14 @@ fn analyze_observed_with_guard(
     }
     observer(AnalysisStage::CheckingGame);
     let guard = start_guard(&root);
-    analyze_guarded_observed(
+    analyze_guarded_with_log(
         game,
         &paths,
         &root,
         &guard,
         &ReadOnly::new(Some(&guard)),
         observer,
+        log,
     )
 }
 
@@ -173,6 +239,7 @@ fn analyze_guarded(
     )
 }
 
+#[cfg(test)]
 fn analyze_guarded_observed(
     game: &Game,
     paths: &Paths,
@@ -181,10 +248,24 @@ fn analyze_guarded_observed(
     host: &impl Host,
     observer: &mut AnalysisObserver<'_>,
 ) -> Result<AutomaticReport, &'static str> {
+    analyze_guarded_with_log(game, paths, root, guard, host, observer, None)
+}
+
+fn analyze_guarded_with_log(
+    game: &Game,
+    paths: &Paths,
+    root: &std::path::Path,
+    guard: &Guard,
+    host: &impl Host,
+    observer: &mut AnalysisObserver<'_>,
+    log: Option<&std::path::Path>,
+) -> Result<AutomaticReport, &'static str> {
     let mut c = Collector::new(host);
     let mut config = adapters::Configuration::default();
     let mut system = System::default();
     let mut binaries = Vec::new();
+    let mut imported_log = None;
+    let mut controllers = None;
     if guard.reason().is_none() {
         // Discovery aliases must still identify the same installation.
         if host.resolve_root(&game.installation).ok().as_deref() != Some(root) {
@@ -199,6 +280,15 @@ fn analyze_guarded_observed(
             // Observing this boundary is never a permit for the subsequent reads.
             observer(AnalysisStage::CollectingEvidence);
             config = adapters::collect(&mut c, paths, game);
+            if guard.reason().is_none()
+                && !config.identity_changed
+                && !config.native_scope()
+                && game.instance.launcher == Launcher::Steam
+                && let Some(app_id) = game.local_id.parse::<u32>().ok()
+                && let Some(runner_root) = config.runner.clone()
+            {
+                runner::collect_app_defaults(&mut c, &runner_root, app_id, &mut config);
+            }
             if guard.reason().is_none() && !config.identity_changed {
                 system = system::collect(
                     &mut c,
@@ -217,14 +307,27 @@ fn analyze_guarded_observed(
                 let mut selected = game.clone();
                 selected.installation = root.to_owned();
                 tools::collect(&mut c, &selected, &mut config);
+                pacing::collect(&mut c, paths, &selected, &mut config);
                 space_marine_2::collect(&mut c, &selected, &mut config);
+                cyberpunk::collect(&mut c, &selected, &mut config);
                 cs2::collect(&mut c, &selected, &mut config);
-                binaries = selection::collect(&mut c, &selected, &config, guard);
+                binaries = selection::collect(&mut c, &selected, &mut config, guard);
                 runner::identify_bundled(&mut config, &binaries);
+                if guard.reason().is_none()
+                    && let Some(path) = log
+                {
+                    imported_log = session_log::collect(&mut c, game, path);
+                }
+                if guard.reason().is_none() {
+                    controllers = Some(controllers::collect_game(&mut c, paths, &selected));
+                }
             }
         }
     }
     let summary = guard.finish(false);
+    if summary.state != GuardState::Completed {
+        imported_log = None;
+    }
     let status = match summary.state {
         GuardState::Blocked => AnalysisStatus::Blocked,
         GuardState::Aborted => AnalysisStatus::Aborted,
@@ -284,6 +387,9 @@ fn analyze_guarded_observed(
     }
     assessed.sources.extend(collection_sources());
     assessed.sources.extend(sources);
+    let proton_options_checked = game.instance.launcher == Launcher::Steam
+        && config.execution.platform == LaunchPlatform::Windows
+        && config.chain.status == ChainStatus::Supported;
     let mut report = AutomaticReport {
         schema_version: AutomaticSchemaVersion::V2,
         envelope: AutomaticEnvelope::AutomaticAssessment,
@@ -297,11 +403,27 @@ fn analyze_guarded_observed(
         facts: config.profile,
         launch_chain: config.chain,
         runner_selection: config.runner_selection,
+        runner_components: config.runner_components,
+        runner_app_defaults: config.runner_app_defaults,
+        runner_capabilities: config.runner_capabilities,
+        anti_cheat_hints: config.anti_cheat_hints,
         execution: Some(config.execution),
         setting_sources: config.sources,
+        environment_layers: config.environment_layers,
+        goverlay_profiles: config.goverlay_profiles,
         system,
         configured_tools: config.tools,
+        pacing: config.pacing,
+        graphics_configuration: config.graphics_configuration,
+        proton_configuration: config.proton_configuration,
+        launcher_configuration: config.launcher_configuration,
+        wrapper_files: config.wrapper_files,
+        session_log: imported_log,
+        controllers,
+        target_fps: None,
+        maximum_fps: false,
         game_declarations: config.game_declarations,
+        cyberpunk: config.cyberpunk,
         observations: c.observations,
         binaries,
         nvapi,
@@ -315,6 +437,7 @@ fn analyze_guarded_observed(
                 .then(|| game.local_id.parse::<u32>().ok())
                 .flatten(),
             environment: config.tuning_declarations,
+            proton_options_checked,
         }),
         advice: None,
     };
@@ -338,7 +461,19 @@ pub(crate) fn collection_sources() -> Vec<Source> {
         ("C012","https://github.com/benjamimgois/goverlay/blob/a78db94c1fdd2dd9b6c4e9eb2f19904f03fdf20d/overlayunit.pas","a78db94c1fdd2dd9b6c4e9eb2f19904f03fdf20d","Legacy fgmod export insertion after Execute the original command; literal declarations only, not script identity or evaluated effects"),
         ("C013","https://github.com/CachyOS/CachyOS-Settings/tree/f79b237defab24c45c1d49ad570abd9d3dc03609/usr/bin","f79b237defab24c45c1d49ad570abd9d3dc03609","dlss-swapper and game-performance wrapper names; launcher requests, not local executable identity"),
         ("C014","https://github.com/SteamDatabase/GameTracking-CS2/blob/00037586b57e4f3efabf50076a15ce2a6c2f3004/DumpSource2/convars.txt#L8319-L8320","00037586b57e4f3efabf50076a15ce2a6c2f3004","Mirrored game convar description: r_low_latency 0 off, 1 on, 2 NVIDIA-only on + boost; saved-value label, not runtime support or tuning advice"),
-    ].into_iter().map(|(id,url,revision,location)|Source {id:id.into(),url:url.into(),revision:revision.into(),location:location.into(),checked:if matches!(id,"C009" | "C010" | "C011" | "C012" | "C013" | "C014") {"2026-11-01".into()} else {"2026-10-31".into()},strength:EvidenceStrength::B}).collect()
+        ("C015","https://github.com/ValveSoftware/gamescope/blob/309eee74f967d458cf71836619132010f88ee796/src/main.cpp","309eee74f967d458cf71836619132010f88ee796","src/main.cpp and src/steamcompmgr.cpp: ordered foreground/background and refresh-divisor arguments, mangoapp request; installed version and runtime participation unknown"),
+        ("C016","https://github.com/flightlessmango/MangoHud/tree/992103e4fb744897826de04ea00a2f71e7018214","992103e4fb744897826de04ea00a2f71e7018214","README, data/MangoHud.conf, src/config.cpp and src/overlay_params.cpp (0.8.4): explicit file/environment precedence, selectable caps and initial override; auto-discovered files remain candidates"),
+        ("C017","https://github.com/doitsujin/dxvk/tree/b1a1c99ab52b687cf950d62c88bc2fa316b41663","b1a1c99ab52b687cf950d62c88bc2fa316b41663","README, dxvk.conf and src/util/config/config.cpp (3.1.1): ordered file/environment declarations and executable sections; no installed version, renderer or runtime identity"),
+        ("C018","https://github.com/ValveSoftware/Proton/blob/bc896217ffcd67f892f952b010f898fe7bd0f0a1/proton","bc896217ffcd67f892f952b010f898fe7bd0f0a1","Proton log header and SteamGameId; imported historical statements, not current setup identity"),
+        ("C019","https://github.com/jp7677/dxvk-nvapi/tree/9c0f214cb66b543ed6604ef04c29fde98832dc77/src","9c0f214cb66b543ed6604ef04c29fde98832dc77","nvapi.cpp, nvapi_d3d.cpp, util/util_statuscode.h: build-supplied banner, sleep/mode/marker outcomes, ignored markers and suppressed repeated info results; no downstream success inference"),
+        ("C020","https://github.com/CachyOS/proton-cachyos/blob/26827b131c93a1ef9e29f27e0260f1051fccbff5/utilities.py","26827b131c93a1ef9e29f27e0260f1051fccbff5","log_environment: bounded inherited-environment subsection in Proton logs; values discarded, never runtime evidence"),
+        ("C021","https://github.com/wine-mirror/wine/blob/db11d0fe6a169c457e23d007e20404643d067aa8/dlls/ntdll/loader.c","db11d0fe6a169c457e23d007e20404643d067aa8","Wine 11.0 build_module loaddll trace: allowlisted module names and native/builtin load type; no path export, loaded-byte or process identity"),
+        ("C022","https://github.com/HansKristian-Work/vkd3d-proton/blob/0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506/libs/vkd3d/swapchain.c","0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506","README frame-rate limit: VKD3D_FRAME_RATE positive cap and zero uncapped; swapchain.c waitable handle creation, mode and tagged-present messages, VKD3D_SWAPCHAIN_DEBUG_LATENCY capture flag; not runtime proof"),
+        ("C023","https://github.com/netborg-afps/vkd3d-low-latency/tree/f4e0518cdd35fee0629e25367422bcbc17cbc122/libs/vkd3d","f4e0518cdd35fee0629e25367422bcbc17cbc122","framepacer/framepacer.cpp, framepacer/util/util_log.h and swapchain.c: software-pacer initialization/fallback, independent of NV_low_latency2; standard mode diagnostics omitted"),
+        ("C024","https://github.com/FeralInteractive/gamemode/tree/c54d6d4243b0dd0afcb49f2c9836d432da171a2b","c54d6d4243b0dd0afcb49f2c9836d432da171a2b","README configuration layering and example/gamemode.ini: literal renice declarations only; daemon working-directory overrides, installed version and active policy ownership unresolved"),
+        ("C025","https://github.com/doitsujin/dxvk/releases/tag/v3.0","97fe0c66f89d3c8977578e1b500907306d4af536","Frame rate limiter: DXVK_FRAME_RATE removed in upstream 3.0; older releases and forks unverified; saved declaration only, not an active cap"),
+        ("C026","https://github.com/ValveSoftware/Proton/blob/bc896217ffcd67f892f952b010f898fe7bd0f0a1/Makefile.in","bc896217ffcd67f892f952b010f898fe7bd0f0a1","dxvk, dxvk-nvapi and vkd3d-proton post-source rules: packaged submodule status in files/lib/wine/*/version; reported source metadata, not authenticated or loaded DLL identity"),
+    ].into_iter().map(|(id,url,revision,location)|Source {id:id.into(),url:url.into(),revision:revision.into(),location:location.into(),checked:if matches!(id,"C022" | "C025" | "C026") { "2026-11-09".into() } else if id == "C024" { "2026-11-08".into() } else if matches!(id,"C016" | "C017" | "C018" | "C019" | "C020" | "C021" | "C022" | "C023") { "2026-11-07".into() } else if id == "C015" { "2026-11-06".into() } else if matches!(id,"C009" | "C010" | "C011" | "C012" | "C013" | "C014") {"2026-11-01".into()} else {"2026-10-31".into()},strength:EvidenceStrength::B}).collect()
 }
 
 pub fn schema() -> schemars::Schema {
@@ -351,3 +486,5 @@ pub fn discovery_schema() -> schemars::Schema {
 mod appinfo_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::steam_wrapper_report;

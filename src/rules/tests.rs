@@ -34,16 +34,28 @@ fn hypothetical_catalog() -> Catalog {
 
 fn combination() -> LaunchProfile {
     let catalog = Catalog::builtin().unwrap();
+    let revision = |id| {
+        Revision::try_from(
+            catalog
+                .sources
+                .iter()
+                .find(|s| s.id == id)
+                .unwrap()
+                .revision
+                .clone(),
+        )
+        .unwrap()
+    };
     let mut profile = launch::parse("PROTON_VKD3D_LOWLATENCY=1 %command%", &[]);
     profile.runner = ComponentIdentity {
         family: ComponentFamily::CachyosProton,
-        revision: Some(Revision::try_from(catalog.sources[1].revision.clone()).unwrap()),
+        revision: Some(revision("S002")),
         origin: Origin::Manual,
         ..Default::default()
     };
     profile.vkd3d = ComponentIdentity {
         family: ComponentFamily::Vkd3dLowLatency,
-        revision: Some(Revision::try_from(catalog.sources[2].revision.clone()).unwrap()),
+        revision: Some(revision("S003")),
         origin: Origin::Manual,
         ..Default::default()
     };
@@ -205,7 +217,7 @@ fn review_records_must_cover_all_rule_sources() {
 #[test]
 fn source_revision_changes_invalidate_previous_reviews() {
     let mut catalog = hypothetical_catalog();
-    let source = &mut catalog.sources[2];
+    let source = catalog.sources.iter_mut().find(|s| s.id == "S003").unwrap();
     source.url = source.url.replace(&source.revision, &"a".repeat(40));
     source.revision = "a".repeat(40);
     assert!(catalog.validate().is_err());

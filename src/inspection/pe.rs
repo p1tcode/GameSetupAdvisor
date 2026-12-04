@@ -197,9 +197,14 @@ fn fixed_version(bytes: &[u8]) -> Result<FixedVersion, FileIssue> {
 
 fn library(bytes: &[u8]) -> Option<Library> {
     [
-        (b"d3d11.dll".as_slice(), Library::D3d11),
+        (b"d3d8.dll".as_slice(), Library::D3d8),
+        (b"d3d9.dll", Library::D3d9),
+        (b"d3d10.dll", Library::D3d10),
+        (b"d3d10core.dll", Library::D3d10),
+        (b"d3d11.dll", Library::D3d11),
         (b"d3d12.dll", Library::D3d12),
         (b"dxgi.dll", Library::Dxgi),
+        (b"opengl32.dll", Library::OpenGl),
         (b"vulkan-1.dll", Library::Vulkan),
         (b"nvapi64.dll", Library::Nvapi),
         (b"nvapi.dll", Library::Nvapi),

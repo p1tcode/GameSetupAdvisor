@@ -69,6 +69,40 @@ impl VersionLabel {
                 components.push(update.parse().ok()?);
                 return Some((components, "stable"));
             }
+            ComponentFamily::GeProton => {
+                let rest = self.0.strip_prefix("GE-Proton")?;
+                let (major, minor) = rest.split_once('-')?;
+                if major.is_empty()
+                    || minor.is_empty()
+                    || !major.bytes().all(|b| b.is_ascii_digit())
+                    || !minor.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return None;
+                }
+                return Some((vec![major.parse().ok()?, minor.parse().ok()?], "ge"));
+            }
+            ComponentFamily::ProtonExperimental => {
+                let rest = self.0.strip_prefix("experimental-")?;
+                let (release, date_str) = rest.split_once('-')?;
+                if release.split('.').count() != 2
+                    || !release.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+                    || date_str.len() != 8
+                    || !date_str.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return None;
+                }
+                let date: u32 = date_str.parse().ok()?;
+                if !valid_yyyymmdd(date) {
+                    return None;
+                }
+                let mut components: Vec<u32> = release
+                    .split('.')
+                    .map(str::parse)
+                    .collect::<Result<_, _>>()
+                    .ok()?;
+                components.push(date);
+                return Some((components, "experimental"));
+            }
             ComponentFamily::CachyosProton => self.0.split_once('-')?,
             _ => return None,
         };
@@ -83,18 +117,7 @@ impl VersionLabel {
             .map(str::parse)
             .collect::<Result<_, _>>()
             .ok()?;
-        let date = components[2];
-        let (year, month, day) = (date / 10000, date / 100 % 100, date % 100);
-        let leap =
-            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-        let days = match month {
-            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-            4 | 6 | 9 | 11 => 30,
-            2 if leap => 29,
-            2 => 28,
-            _ => return None,
-        };
-        if !(2000..=9999).contains(&year) || day == 0 || day > days {
+        if !valid_yyyymmdd(components[2]) {
             return None;
         }
         Some((components, channel))
@@ -116,7 +139,9 @@ impl VersionLabel {
 
     fn public_label(&self) -> String {
         if self.parsed(ComponentFamily::ValveProton).is_some()
+            || self.parsed(ComponentFamily::ProtonExperimental).is_some()
             || self.parsed(ComponentFamily::CachyosProton).is_some()
+            || self.parsed(ComponentFamily::GeProton).is_some()
         {
             self.0.clone()
         } else {
@@ -141,5 +166,49 @@ impl From<VersionLabel> for String {
 impl std::fmt::Debug for VersionLabel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.public_label().fmt(f)
+    }
+}
+
+fn valid_yyyymmdd(date: u32) -> bool {
+    let (year, month, day) = (date / 10000, date / 100 % 100, date % 100);
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (2000..=9999).contains(&year) && day > 0 && day <= days
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ge_proton_and_proton_experimental_labels() {
+        let ge1 = VersionLabel::new("GE-Proton9-27").unwrap();
+        let ge2 = VersionLabel::new("GE-Proton10-4").unwrap();
+        assert_eq!(
+            ge1.compare(ComponentFamily::GeProton, &ge2, ComponentFamily::GeProton),
+            Some(Ordering::Less)
+        );
+        assert_eq!(String::from(ge2), "GE-Proton10-4");
+
+        let exp1 = VersionLabel::new("experimental-10.0-20261015").unwrap();
+        let exp2 = VersionLabel::new("experimental-10.0-20261101").unwrap();
+        assert_eq!(
+            exp1.compare(
+                ComponentFamily::ProtonExperimental,
+                &exp2,
+                ComponentFamily::ProtonExperimental
+            ),
+            Some(Ordering::Less)
+        );
+        assert_eq!(String::from(exp2), "experimental-10.0-20261101");
+
+        let bad_date = VersionLabel::new("experimental-10.0-20260230").unwrap();
+        assert_eq!(String::from(bad_date), "unknown");
     }
 }

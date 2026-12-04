@@ -9,6 +9,26 @@ fn main() {
     std::fs::create_dir_all(root.join("tests/golden")).unwrap();
     let schema = serde_json::to_string_pretty(&gamesetupadvisor::reports::schema()).unwrap() + "\n";
     std::fs::write(root.join("schemas/report-v1.json"), schema).unwrap();
+    for (name, schema) in [
+        ("inspection-v1.json", gamesetupadvisor::inspection::schema()),
+        ("automatic-v2.json", gamesetupadvisor::collection::schema()),
+        (
+            "discovery-v1.json",
+            gamesetupadvisor::collection::discovery_schema(),
+        ),
+        ("snapshot-v1.json", gamesetupadvisor::snapshots::schema()),
+        (
+            "comparison-v1.json",
+            gamesetupadvisor::snapshots::comparison_schema(),
+        ),
+        (
+            "reassessment-v1.json",
+            gamesetupadvisor::snapshots::reassessment_schema(),
+        ),
+    ] {
+        let schema = serde_json::to_string_pretty(&schema).unwrap() + "\n";
+        std::fs::write(root.join("schemas").join(name), schema).unwrap();
+    }
     let report = support::report();
     std::fs::write(
         root.join("tests/golden/manual.json"),

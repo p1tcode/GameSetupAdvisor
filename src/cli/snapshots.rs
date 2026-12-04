@@ -25,6 +25,9 @@ pub(super) fn command() -> Command {
         .subcommand_required(true).arg_required_else_help(true)
         .after_help("save GAME uses a discovered key and the normal process guard. Stop the game first.\nSnapshots are immutable, redacted, content-addressed files under $XDG_DATA_HOME/gamesetupadvisor/snapshots (default ~/.local/share).\nUser marks are separate under $XDG_STATE_HOME/gamesetupadvisor/snapshot-marks (default ~/.local/state).\nlist/show/compare/mark/reassess use stored history only and can run while games run.\nA worked-well mark records your experience, not a tool recommendation.\nCompare requires the same game/profile/local instance. Use full 64-character IDs; paths are not accepted.\nsave retains analyze exit codes (3 partial, 4 blocked, 5 aborted); successful history reads/marks return 0; reassess returns 3 for its limited stored-evidence assessment.")
         .subcommand(Command::new("save").about("Collect one discovered game and save its report")
+            .arg(super::session_log_argument())
+            .arg(super::target_fps_argument())
+            .arg(super::maximum_fps_argument())
             .arg(Arg::new("game").required(true).value_name("GAME").help("Exact key from discover" )).arg(json()))
         .subcommand(Command::new("list").about("List snapshots, oldest first, optionally for a game key")
             .arg(Arg::new("game").value_name("GAME")).arg(json()))
@@ -66,7 +69,7 @@ pub(super) fn execute(args: &ArgMatches) -> Result<i32, (i32, &'static str)> {
                 .ok_or(usage(
                     "Game key not found. Run discover and copy an exact GAME key.",
                 ))?;
-            let report = collection::analyze(game).map_err(usage)?;
+            let report = super::analyze_game(game, args)?;
             let status = report.status;
             let snapshot = store.save(report, started).map_err(usage)?;
             emit(&if args.get_flag("json") {

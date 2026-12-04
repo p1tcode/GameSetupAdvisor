@@ -7,6 +7,19 @@ use crate::model::SettingValue;
 use std::collections::BTreeMap;
 
 pub(super) fn ini(bytes: &[u8]) -> Result<BTreeMap<(String, String), String>, CollectionIssue> {
+    parse_ini(bytes, false)
+}
+
+pub(crate) fn goverlay_ini(
+    bytes: &[u8],
+) -> Result<BTreeMap<(String, String), String>, CollectionIssue> {
+    parse_ini(bytes, true)
+}
+
+fn parse_ini(
+    bytes: &[u8],
+    goverlay: bool,
+) -> Result<BTreeMap<(String, String), String>, CollectionIssue> {
     let text = std::str::from_utf8(bytes).map_err(|_| CollectionIssue::UnsupportedFormat)?;
     let mut section = String::new();
     let mut result = BTreeMap::new();
@@ -19,8 +32,17 @@ pub(super) fn ini(bytes: &[u8]) -> Result<BTreeMap<(String, String), String>, Co
             section = line[1..line.len() - 1].into();
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else {
-            return Err(CollectionIssue::UnsupportedFormat);
+        let (key, value) = match line.split_once('=') {
+            Some(pair) => pair,
+            // C006 explicitly handles this bare [Env] wrapper control. It is
+            // configuration syntax, never an environment assignment or command.
+            None if goverlay
+                && section.eq_ignore_ascii_case("Env")
+                && line.eq_ignore_ascii_case("game-performance") =>
+            {
+                (line, "1")
+            }
+            None => return Err(CollectionIssue::UnsupportedFormat),
         };
         if result.len() >= 4096
             || result
@@ -46,78 +68,33 @@ fn scalar(value: &str) -> SettingValue {
     }
 }
 pub(crate) fn collect<H: Host>(c: &mut Collector<'_, H>, game: &Game, config: &mut Configuration) {
-    for (name, path) in [
-        (
-            "dxvk",
-            config
-                .tool_paths
-                .get("DXVK_CONFIG_FILE")
-                .cloned()
-                .unwrap_or_else(|| game.installation.join("dxvk.conf")),
-        ),
-        (
+    // Frame-pacing files are handled separately with source and precedence metadata.
+    if !config.tool_paths.contains_key("GSA_BGMOD_CONFIG")
+        && let Ok(bytes) = c.bytes(
+            &game.installation.join("bgmod.conf"),
+            Area::Tools,
             "goverlay",
-            config
-                .tool_paths
-                .get("GSA_BGMOD_CONFIG")
-                .cloned()
-                .unwrap_or_else(|| game.installation.join("bgmod.conf")),
-        ),
-    ] {
-        if name == "dxvk" && config.native_scope() {
-            continue;
-        }
-        // A selected wrapper's configuration was already projected, in launch order.
-        if name == "goverlay" && config.tool_paths.contains_key("GSA_BGMOD_CONFIG") {
-            continue;
-        }
-        if let Ok(bytes) = c.bytes(&path, Area::Tools, name) {
-            match ini(&bytes) {
-                Ok(values) => {
-                    for ((section, key), value) in values {
-                        let allowed = match name {
-                            "dxvk" => {
-                                section.is_empty()
-                                    && matches!(
-                                        key.as_str(),
-                                        "dxgi.maxFrameLatency"
-                                            | "d3d9.maxFrameLatency"
-                                            | "dxgi.syncInterval"
-                                            | "dxgi.maxFrameRate"
-                                    )
-                            }
-                            _ => {
-                                (section == "Config" && key == "GOVERLAY_TWEAKS")
-                                    || (section == "Env"
-                                        && matches!(
-                                            key.as_str(),
-                                            "PROTON_VKD3D_LOWLATENCY"
-                                                | "PROTON_USE_WINED3D"
-                                                | "VKD3D_LOW_LATENCY_OFFSET"
-                                        ))
-                            }
-                        };
-                        if allowed {
-                            config.tools.insert(format!("{name}.{key}"), scalar(&value));
-                        }
+        )
+    {
+        match goverlay_ini(&bytes) {
+            Ok(values) => {
+                for ((section, key), value) in values {
+                    if (section == "Config" && key == "GOVERLAY_TWEAKS")
+                        || (section == "Env"
+                            && matches!(
+                                key.as_str(),
+                                "PROTON_VKD3D_LOWLATENCY"
+                                    | "PROTON_USE_WINED3D"
+                                    | "VKD3D_LOW_LATENCY_OFFSET"
+                            ))
+                    {
+                        config
+                            .tools
+                            .insert(format!("goverlay.{key}"), scalar(&value));
                     }
                 }
-                Err(issue) => gap(&mut c.gaps, Area::Tools, name, issue),
             }
-        }
-    }
-    if let Some(path) = config.tool_paths.get("MANGOHUD_CONFIGFILE")
-        && let Ok(bytes) = c.bytes(path, Area::Tools, "mangohud.explicit_config")
-        && let Ok(text) = std::str::from_utf8(&bytes)
-    {
-        for line in text.lines() {
-            if let Some((key, value)) = line.split_once('=')
-                && matches!(key.trim(), "fps_limit" | "vsync" | "gl_vsync")
-            {
-                config
-                    .tools
-                    .insert(format!("mangohud.{}", key.trim()), scalar(value.trim()));
-            }
+            Err(issue) => gap(&mut c.gaps, Area::Tools, "goverlay", issue),
         }
     }
     // A narrow Unreal config subset. These are declarations, never a claim about

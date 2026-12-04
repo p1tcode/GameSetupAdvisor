@@ -25,6 +25,10 @@ fn report() -> AutomaticReport {
         .collect();
     let (nvapi, sources) = crate::collection::nvapi::assess(&[], BTreeMap::new()).unwrap();
     AutomaticReport {
+        runner_components: Vec::new(),
+        runner_app_defaults: None,
+        runner_capabilities: None,
+        anti_cheat_hints: Vec::new(),
         schema_version: AutomaticSchemaVersion::V2,
         envelope: AutomaticEnvelope::AutomaticAssessment,
         tool: Tool::Gamesetupadvisor,
@@ -53,14 +57,27 @@ fn report() -> AutomaticReport {
             poll_ms: 100,
             stale_ms: 250,
             maximum_scan_ms: 1,
+            insight: None,
         },
         facts,
         launch_chain: LaunchChain::default(),
         runner_selection: None,
         execution: None,
         setting_sources: BTreeMap::new(),
+        environment_layers: Vec::new(),
+        goverlay_profiles: Vec::new(),
         system: System::default(),
+        pacing: Vec::new(),
+        graphics_configuration: Vec::new(),
+        proton_configuration: Vec::new(),
+        launcher_configuration: None,
+        wrapper_files: Vec::new(),
+        session_log: None,
+        controllers: None,
+        target_fps: None,
+        maximum_fps: false,
         configured_tools: BTreeMap::new(),
+        cyberpunk: None,
         game_declarations: BTreeMap::new(),
         observations: vec![],
         binaries: vec![],
@@ -73,6 +90,362 @@ fn report() -> AutomaticReport {
         advice_context: None,
         advice: None,
     }
+}
+
+#[test]
+fn explicit_removal_is_scoped_and_preserves_other_captures_and_instance() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let state = temp.path().join("state");
+    let store = Store::testing(data.clone(), state.clone());
+    let first = store.save_captured(report(), 1000, 2000).unwrap();
+    let second = store.save_captured(report(), 3000, 4000).unwrap();
+    store.mark(&first.id, UserMark::WorkedWell).unwrap();
+    let snapshots = data.join("gamesetupadvisor/snapshots");
+    let first_path = snapshots.join(format!("{}.json", first.id));
+    let second_path = snapshots.join(format!("{}.json", second.id));
+    let instance = fs::read(snapshots.join("local-instance.json")).unwrap();
+    let retained = fs::read(&second_path).unwrap();
+    assert!(
+        store
+            .remove(
+                &first.id,
+                &GameId::try_from("different-game".to_owned()).unwrap()
+            )
+            .is_err()
+    );
+    assert!(first_path.exists() && store.mark_for(&first.id).unwrap().is_some());
+    assert_eq!(
+        store.remove(&first.id, &first.capture.key.game).unwrap(),
+        None
+    );
+    assert!(!first_path.exists());
+    assert!(
+        !state
+            .join("gamesetupadvisor/snapshot-marks")
+            .join(format!("{}.json", first.id))
+            .exists()
+    );
+    assert_eq!(fs::read(&second_path).unwrap(), retained);
+    assert_eq!(
+        fs::read(snapshots.join("local-instance.json")).unwrap(),
+        instance
+    );
+    assert_eq!(store.list(None).unwrap().len(), 1);
+    assert!(store.remove(&first.id, &first.capture.key.game).is_err());
+    assert_eq!(
+        store.remove(&second.id, &second.capture.key.game).unwrap(),
+        None
+    );
+    assert!(store.list(None).unwrap().is_empty());
+}
+
+#[test]
+fn removal_rejects_corrupt_or_redirected_records_before_deleting() {
+    for hostile_mark in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let state = temp.path().join("state");
+        let store = Store::testing(data.clone(), state.clone());
+        let saved = store.save_captured(report(), 1000, 2000).unwrap();
+        store.mark(&saved.id, UserMark::WorkedWell).unwrap();
+        let capture = data
+            .join("gamesetupadvisor/snapshots")
+            .join(format!("{}.json", saved.id));
+        let mark = state
+            .join("gamesetupadvisor/snapshot-marks")
+            .join(format!("{}.json", saved.id));
+        let attacked = if hostile_mark { &mark } else { &capture };
+        let original = fs::read(attacked).unwrap();
+        fs::write(attacked, b"corrupt").unwrap();
+        assert!(store.remove(&saved.id, &saved.capture.key.game).is_err());
+        assert!(capture.exists() && mark.exists());
+        fs::remove_file(attacked).unwrap();
+        let outside = temp.path().join("unrelated");
+        fs::write(&outside, &original).unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(&outside, attacked).unwrap();
+        assert!(store.remove(&saved.id, &saved.capture.key.game).is_err());
+        assert!(capture.exists() && mark.exists());
+        assert_eq!(fs::read(&outside).unwrap(), original);
+        fs::remove_file(attacked).unwrap();
+        fs::hard_link(&outside, attacked).unwrap();
+        assert!(store.remove(&saved.id, &saved.capture.key.game).is_err());
+        assert!(capture.exists() && mark.exists());
+        assert_eq!(fs::read(&outside).unwrap(), original);
+    }
+}
+
+#[test]
+fn goverlay_gamemode_switch_preserves_old_capture_bytes_and_compares_as_configuration() {
+    let report = crate::collection::controllers::gamemode::example();
+    let current = snapshot(report.clone());
+    let bytes = canonical(&current).unwrap();
+    let restored: Snapshot = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(canonical(&restored).unwrap(), bytes);
+    let mut old_report = report;
+    old_report.goverlay_profiles[0].selected.gamemode = None;
+    old_report.advice = None;
+    let old = snapshot(old_report);
+    let old_bytes = canonical(&old).unwrap();
+    let restored: Snapshot = serde_json::from_slice(&old_bytes).unwrap();
+    assert!(
+        restored.capture.report.goverlay_profiles[0]
+            .selected
+            .gamemode
+            .is_none()
+    );
+    assert_eq!(canonical(&restored).unwrap(), old_bytes);
+    assert!(
+        compare(&old, &current)
+            .unwrap()
+            .changes
+            .iter()
+            .any(|c| { c.field == "goverlay_profiles" && c.area == ChangeArea::Configuration })
+    );
+    assert!(
+        !crate::collection::controllers::gamemode::per_game_switch_on(&restored.capture.report)
+    );
+}
+
+#[test]
+fn controller_policy_evidence_roundtrips_and_old_captures_keep_canonical_bytes() {
+    let current = snapshot(crate::collection::controllers::policy_example());
+    let bytes = canonical(&current).unwrap();
+    let restored: Snapshot = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(canonical(&restored).unwrap(), bytes);
+    let mut old_report = current.capture.report.clone();
+    let controllers = old_report.controllers.as_mut().unwrap();
+    controllers.power = None;
+    controllers.falcond = None;
+    let old = snapshot(old_report);
+    let old_bytes = canonical(&old).unwrap();
+    let restored: Snapshot = serde_json::from_slice(&old_bytes).unwrap();
+    assert_eq!(canonical(&restored).unwrap(), old_bytes);
+    let changes = compare(&old, &current).unwrap();
+    assert!(changes.changes.iter().any(|c| c.field == "controllers.power.gamemode" && c.area == ChangeArea::Configuration));
+    assert!(
+        changes
+            .changes
+            .iter()
+            .any(|c| c.field == "controllers.power.cpu_policies" && c.area == ChangeArea::System)
+    );
+    assert!(
+        changes.changes.iter().any(
+            |c| c.field == "controllers.falcond.matches" && c.area == ChangeArea::Configuration
+        )
+    );
+    let derived = reassess(&old).unwrap();
+    assert!(
+        !derived
+            .advice
+            .as_ref()
+            .unwrap()
+            .findings
+            .iter()
+            .any(|f| matches!(
+                f.rule_id.as_str(),
+                "cpu.gamemode_power_profile" | "cpu.gamemode_falcond"
+            ))
+    );
+    assert_eq!(canonical(&old).unwrap(), old_bytes);
+}
+
+#[test]
+fn saved_controller_policy_changes_are_configuration_not_process_observations() {
+    let before = crate::collection::controllers::example();
+    let mut after = before.clone();
+    after.controllers.as_mut().unwrap().ananicy_configs[0].apply_nice = Some(false);
+    let changes = compare(&snapshot(before), &snapshot(after)).unwrap();
+    assert!(
+        changes
+            .changes
+            .iter()
+            .any(|change| change.area == ChangeArea::Configuration
+                && change.field == "controllers.ananicy_configs")
+    );
+}
+
+#[test]
+fn matched_game_rules_separate_saved_priority_changes_from_scan_coverage() {
+    let before = crate::collection::controllers::overlap_example();
+    let captured = snapshot(before.clone());
+    let bytes = canonical(&captured).unwrap();
+    let restored: Snapshot = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(canonical(&restored).unwrap(), bytes);
+    let mut after = before;
+    let rules = after
+        .controllers
+        .as_mut()
+        .unwrap()
+        .game_rules
+        .as_mut()
+        .unwrap();
+    rules.matches[0].nice = Some(-4);
+    rules.rules_issue = Some(crate::collection::CollectionIssue::Limit);
+    let changes = compare(&captured, &snapshot(after)).unwrap();
+    for (field, area) in [
+        ("controllers.game_rules.matches", ChangeArea::Configuration),
+        ("controllers.game_rules.rules_issue", ChangeArea::Coverage),
+    ] {
+        assert!(
+            changes
+                .changes
+                .iter()
+                .any(|change| change.field == field && change.area == area)
+        );
+    }
+}
+
+#[test]
+fn pci_scan_completeness_is_coverage_not_a_hardware_change() {
+    let before = crate::collection::graphics_config::tests::stale_selector_example();
+    let mut after = before.clone();
+    after.system.pci_inventory.as_mut().unwrap().complete = false;
+    let changes = compare(&snapshot(before), &snapshot(after)).unwrap();
+    assert!(
+        changes.changes.iter().any(|change| {
+            change.area == ChangeArea::Coverage && change.field == "pci_inventory"
+        })
+    );
+    assert!(
+        changes
+            .changes
+            .iter()
+            .all(|change| change.area != ChangeArea::System)
+    );
+}
+
+#[test]
+fn graphics_declarations_keep_source_order_and_compare_as_configuration() {
+    let before = crate::collection::graphics_config::tests::example();
+    let mut after = before.clone();
+    after.graphics_configuration.swap(1, 2);
+    let before = snapshot(before);
+    let encoded = canonical(&before).unwrap();
+    let restored: Snapshot = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(canonical(&restored).unwrap(), encoded);
+    let changes = compare(&before, &snapshot(after)).unwrap();
+    assert!(
+        changes
+            .changes
+            .iter()
+            .any(|c| c.area == ChangeArea::Configuration && c.field == "graphics_configuration")
+    );
+}
+
+#[test]
+fn gpu_names_preserve_old_capture_bytes_and_do_not_create_hardware_changes() {
+    let mut before = crate::collection::graphics_config::tests::example();
+    for gpu in &mut before.system.gpus {
+        gpu.name = None;
+    }
+    let before = snapshot(before);
+    let encoded = canonical(&before).unwrap();
+    let restored: Snapshot = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(canonical(&restored).unwrap(), encoded);
+    let mut after = before.capture.report.clone();
+    after.system.gpus[0].name = Some(crate::collection::GpuName {
+        label: "Updated synthetic name".into(),
+        source: crate::collection::GpuNameSource::Hwdata,
+    });
+    let changes = compare(&before, &snapshot(after)).unwrap();
+    assert!(changes.changes.iter().all(|c| c.field != "gpus"));
+}
+
+#[test]
+fn comparison_goals_and_observed_daemons_are_not_configuration_changes() {
+    let before = report();
+    let bytes = serde_json::to_vec(&before).unwrap();
+    let decoded: AutomaticReport = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(serde_json::to_vec(&decoded).unwrap(), bytes);
+    assert!(!String::from_utf8(bytes).unwrap().contains("target_fps"));
+    assert!(
+        !serde_json::to_string(&decoded)
+            .unwrap()
+            .contains("maximum_fps")
+    );
+    let mut after = before.clone();
+    after.target_fps = Some(120);
+    after.controllers = Some(crate::collection::controllers::Controllers::default());
+    // Same configuration collection on both sides; only observation and goal differ.
+    let mut before = before;
+    before.controllers = after.controllers.clone();
+    after
+        .controllers
+        .as_mut()
+        .unwrap()
+        .observed
+        .push(crate::collection::controllers::Controller::GameMode);
+    let changes = compare(&snapshot(before), &snapshot(after)).unwrap();
+    assert!(!changes.changes.is_empty());
+    assert!(
+        changes
+            .changes
+            .iter()
+            .all(|change| change.area == ChangeArea::Coverage)
+    );
+}
+
+#[test]
+fn maximum_goal_roundtrips_and_does_not_count_as_a_setup_change() {
+    let mut before = report();
+    before.target_fps = Some(120);
+    let legacy_bytes = serde_json::to_vec(&before).unwrap();
+    let legacy: AutomaticReport = serde_json::from_slice(&legacy_bytes).unwrap();
+    assert_eq!(serde_json::to_vec(&legacy).unwrap(), legacy_bytes);
+    assert!(!legacy.maximum_fps);
+    let mut after = before.clone();
+    after.target_fps = None;
+    after.maximum_fps = true;
+    let captured = snapshot(after);
+    let bytes = serde_json::to_vec(&captured).unwrap();
+    let decoded: Snapshot = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(serde_json::to_vec(&decoded).unwrap(), bytes);
+    let changes = compare(&snapshot(before), &decoded).unwrap();
+    assert!(!changes.setup_changed);
+    assert!(
+        changes
+            .changes
+            .iter()
+            .any(|c| c.field == "user_goal.maximum_fps")
+    );
+    assert!(
+        changes
+            .changes
+            .iter()
+            .all(|c| c.area == ChangeArea::Coverage)
+    );
+}
+
+#[test]
+fn session_log_changes_evidence_coverage_without_changing_setup_or_assessment() {
+    let old = report();
+    let old_bytes = serde_json::to_vec(&old).unwrap();
+    assert!(!String::from_utf8_lossy(&old_bytes).contains("session_log"));
+    let mut imported = old.clone();
+    imported.session_log = Some(
+        crate::collection::session_log::parse(
+            include_bytes!("../../tests/fixtures/proton-session.txt"),
+            730,
+            "a".repeat(64),
+            None,
+        )
+        .unwrap(),
+    );
+    let captured = snapshot(imported);
+    let roundtrip: Snapshot =
+        serde_json::from_slice(&serde_json::to_vec(&captured).unwrap()).unwrap();
+    roundtrip.validate().unwrap();
+    let legacy = snapshot(old);
+    let delta = compare(&legacy, &roundtrip).unwrap();
+    assert!(!delta.setup_changed && delta.coverage_changed && !delta.knowledge_changed);
+    assert_eq!(delta.changes.len(), 1);
+    assert_eq!(delta.changes[0].field, "historical_session_log");
+    assert_eq!(
+        serde_json::to_value(reassess(&legacy).unwrap().settings).unwrap(),
+        serde_json::to_value(reassess(&roundtrip).unwrap().settings).unwrap()
+    );
 }
 fn snapshot(report: AutomaticReport) -> Snapshot {
     Snapshot::new(Capture {
@@ -293,12 +666,70 @@ fn earlier_v2_captures_without_platform_metadata_keep_their_hash_and_unknown_sco
     let bytes = canonical(&legacy).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("\"execution\""));
     assert!(!String::from_utf8_lossy(&bytes).contains("\"resolution\""));
+    assert!(!String::from_utf8_lossy(&bytes).contains("\"gamescope\""));
+    assert!(!String::from_utf8_lossy(&bytes).contains("\"pacing\""));
+    assert!(!String::from_utf8_lossy(&bytes).contains("\"runner_components\""));
     let loaded: Snapshot = serde_json::from_slice(&bytes).unwrap();
     loaded.validate().unwrap();
     assert_eq!(canonical(&loaded).unwrap(), bytes);
     assert!(loaded.capture.report.execution.is_none());
+    assert!(loaded.capture.report.launch_chain.gamescope.is_empty());
+    assert!(loaded.capture.report.pacing.is_empty());
+    assert!(loaded.capture.report.runner_components.is_empty());
+    assert!(loaded.capture.report.environment_layers.is_empty());
+    assert!(loaded.capture.report.goverlay_profiles.is_empty());
+    assert!(!String::from_utf8_lossy(&bytes).contains("\"goverlay_profiles\""));
     assert_eq!(reassess(&loaded).unwrap().settings.len(), 4);
     assert!(!reassess(&loaded).unwrap().nvapi.features.is_empty());
+}
+
+#[test]
+fn pacing_changes_are_configuration_changes_and_round_trip_without_mutation() {
+    let old = snapshot(report());
+    let mut current = old.capture.report.clone();
+    current.pacing = crate::workspace::pacing_example().pacing;
+    current.environment_layers = crate::workspace::overlap_example().environment_layers;
+    current.goverlay_profiles = crate::workspace::goverlay_profile_example().goverlay_profiles;
+    current.runner_components = serde_json::from_value(serde_json::json!([{
+        "component":"dxvk", "revision":"0123456789abcdef0123456789abcdef01234567",
+        "tag":{"major":3,"minor":1,"patch":1,"commits_after_tag":null}, "checkout":"recorded"
+    }]))
+    .unwrap();
+    let current = snapshot(current);
+    let delta = compare(&old, &current).unwrap();
+    assert!(delta.setup_changed);
+    assert!(
+        delta
+            .changes
+            .iter()
+            .any(|c| c.area == ChangeArea::Configuration && c.field == "runner_components")
+    );
+    assert!(
+        delta
+            .changes
+            .iter()
+            .any(|c| c.area == ChangeArea::Configuration && c.field == "goverlay_profiles")
+    );
+    assert!(
+        delta
+            .changes
+            .iter()
+            .any(|c| c.area == ChangeArea::Configuration && c.field == "environment_layers")
+    );
+    assert!(
+        delta
+            .changes
+            .iter()
+            .any(|c| c.area == ChangeArea::Configuration && c.field == "pacing")
+    );
+    let bytes = canonical(&current).unwrap();
+    let loaded: Snapshot = serde_json::from_slice(&bytes).unwrap();
+    loaded.validate().unwrap();
+    assert_eq!(canonical(&loaded).unwrap(), bytes);
+    jsonschema::validator_for(&serde_json::to_value(schema()).unwrap())
+        .unwrap()
+        .validate(&serde_json::to_value(&loaded).unwrap())
+        .unwrap();
 }
 
 #[test]

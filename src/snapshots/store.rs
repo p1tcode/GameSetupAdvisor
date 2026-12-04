@@ -1,16 +1,14 @@
 use super::*;
+use crate::storage::atomic::{publish, random_name, sync_directory};
 use crate::{collection::AutomaticReport, model::GameId};
 use rustix::{
     fd::OwnedFd,
-    fs::{
-        AtFlags, Dir, Mode, OFlags, RenameFlags, mkdirat, open, openat, renameat, renameat_with,
-        unlinkat,
-    },
+    fs::{AtFlags, Dir, Mode, OFlags, mkdirat, open, openat, unlinkat},
     io::Errno,
 };
 use std::{
     fs::{DirBuilder, File},
-    io::{Read, Write},
+    io::Read,
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
 };
@@ -23,7 +21,7 @@ pub struct Store {
 }
 impl Store {
     #[cfg(test)]
-    pub(super) fn testing(data: PathBuf, state: PathBuf) -> Self {
+    pub(crate) fn testing(data: PathBuf, state: PathBuf) -> Self {
         Self { data, state }
     }
     pub fn from_environment() -> Result<Self, &'static str> {
@@ -57,6 +55,18 @@ impl Store {
         report: AutomaticReport,
         started_unix_ms: u64,
     ) -> Result<Snapshot, &'static str> {
+        self.save_captured(report, started_unix_ms, now_ms()?)
+    }
+    /// Persist an already completed desktop attempt without changing its capture time.
+    pub(crate) fn save_captured(
+        &self,
+        report: AutomaticReport,
+        started_unix_ms: u64,
+        finished_unix_ms: u64,
+    ) -> Result<Snapshot, &'static str> {
+        if finished_unix_ms < started_unix_ms {
+            return Err("capture interval is invalid");
+        }
         let directory = self
             .directory(false, true)
             .map_err(|_| "cannot open private snapshot storage")?;
@@ -79,7 +89,7 @@ impl Store {
                 profile: GameId::try_from("automatic".to_owned())?,
             },
             started_unix_ms,
-            finished_unix_ms: now_ms()?,
+            finished_unix_ms,
             report,
         })?;
         let bytes = canonical(&snapshot)?;
@@ -103,7 +113,60 @@ impl Store {
             id,
         )
     }
+    /// Explicitly remove one validated capture for the selected installation.
+    /// A warning means the capture was removed, but related cleanup/durability
+    /// could not be confirmed. Never report an ordinary failure after unlinking it.
+    pub(crate) fn remove(
+        &self,
+        id: &Id,
+        game: &GameId,
+    ) -> Result<Option<&'static str>, &'static str> {
+        let directory = self
+            .directory(false, false)
+            .map_err(|_| "snapshot storage unavailable")?;
+        let name = format!("{id}.json");
+        let snapshot = decode(
+            &read(&directory, &name, MAX_SNAPSHOT)?.ok_or("snapshot not found")?,
+            id,
+        )?;
+        if &snapshot.capture.key.game != game {
+            return Err("The saved assessment belongs to a different installation.");
+        }
+        // Validate both records before changing either. Unsafe/corrupt marks
+        // are not silently deleted, and no directory is created by removal.
+        let marks = if self.mark_for(id)?.is_some() {
+            Some(
+                self.directory(true, false)
+                    .map_err(|_| "snapshot mark storage unavailable or unsafe")?,
+            )
+        } else {
+            None
+        };
+        unlinkat(&directory, &name, AtFlags::empty())
+            .map_err(|_| "The saved assessment could not be removed.")?;
+        let mut durable = sync_directory(&directory).is_ok();
+        if let Some(marks) = marks {
+            match unlinkat(&marks, &name, AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => durable &= sync_directory(&marks).is_ok(),
+                Err(_) => {
+                    return Ok(Some(
+                        "The assessment was removed, but its attached history mark could not be removed.",
+                    ));
+                }
+            }
+        }
+        Ok((!durable).then_some(
+            "The assessment was removed, but saving the removal to disk could not be confirmed.",
+        ))
+    }
     pub fn list(&self, game: Option<&GameId>) -> Result<Vec<Entry>, &'static str> {
+        self.list_visiting(game, |_| {})
+    }
+    pub(crate) fn list_visiting(
+        &self,
+        game: Option<&GameId>,
+        mut visit: impl FnMut(&Snapshot),
+    ) -> Result<Vec<Entry>, &'static str> {
         let directory = match self.directory(false, false) {
             Ok(v) => v,
             Err(Errno::NOENT) => return Ok(Vec::new()),
@@ -150,6 +213,7 @@ impl Store {
             if game.is_some_and(|g| g != &snapshot.capture.key.game) {
                 continue;
             }
+            visit(&snapshot);
             entries.push(Entry {
                 mark: self.mark_for(&id)?,
                 id,
@@ -281,59 +345,5 @@ fn read(directory: &OwnedFd, name: &str, limit: u64) -> Result<Option<Vec<u8>>, 
     Ok(Some(bytes))
 }
 fn random_id() -> Result<Id, &'static str> {
-    let mut bytes = [0; 32];
-    File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .map_err(|_| "cannot generate local history identifier")?;
-    Id::try_from(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())
-}
-/// Complete write + fsync + atomic publication. Create-only publication uses
-/// no-replace rename, so races never truncate an existing snapshot or instance ID.
-fn publish(
-    directory: &OwnedFd,
-    name: &str,
-    bytes: &[u8],
-    replace: bool,
-) -> Result<bool, &'static str> {
-    let temporary = format!(".pending-{}.tmp", random_id()?);
-    let fd = openat(
-        directory,
-        &temporary,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::RUSR | Mode::WUSR,
-    )
-    .map_err(|_| "cannot create history write")?;
-    let result = (|| {
-        let mut file = File::from(fd);
-        file.write_all(bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|_| "cannot finish history write")?;
-        let result = if replace {
-            renameat(directory, &temporary, directory, name)
-        } else {
-            renameat_with(
-                directory,
-                &temporary,
-                directory,
-                name,
-                RenameFlags::NOREPLACE,
-            )
-        };
-        match result {
-            Ok(()) => Ok(true),
-            Err(Errno::EXIST) if !replace => Ok(false),
-            Err(_) => Err("cannot publish history file"),
-        }
-    })();
-    let _ = unlinkat(directory, &temporary, AtFlags::empty());
-    if result.is_ok() {
-        File::from(
-            directory
-                .try_clone()
-                .map_err(|_| "cannot sync history directory")?,
-        )
-        .sync_all()
-        .map_err(|_| "cannot sync history directory")?;
-    }
-    result
+    Id::try_from(random_name()?)
 }

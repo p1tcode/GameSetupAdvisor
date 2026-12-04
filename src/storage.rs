@@ -1,15 +1,19 @@
 //! Private registration storage in the application's XDG area.
 
+pub(crate) mod atomic;
 use crate::{model::*, privacy::PrivatePath};
 use rustix::{
     fd::OwnedFd,
-    fs::{AtFlags, Dir, FileType, Mode, OFlags, mkdirat, open, openat, unlinkat},
+    fs::{
+        AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, flock, mkdirat, open, openat,
+        unlinkat,
+    },
     io::Errno,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
-    io::{Read, Write},
+    io::Read,
     os::unix::fs::DirBuilderExt,
     path::PathBuf,
 };
@@ -27,11 +31,19 @@ struct StoredRegistration {
     profile: LaunchProfile,
 }
 
+#[derive(Clone)]
 pub struct Registry {
     directory: PathBuf,
 }
 
 impl Registry {
+    #[cfg(test)]
+    pub(crate) fn testing(base: &std::path::Path) -> Self {
+        Self {
+            directory: base.join(crate::TOOL_ID).join("registrations"),
+        }
+    }
+
     pub fn from_environment() -> Result<Self, &'static str> {
         let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|s| !s.is_empty()) {
             Some(path) => PathBuf::from(path),
@@ -49,73 +61,71 @@ impl Registry {
     }
 
     pub fn register(&self, registration: &Registration) -> Result<(), &'static str> {
-        validate_profile(&registration.profile)?;
-        // No stat, canonicalization, or read of registration.installation is performed.
-        let stored = StoredRegistration {
-            schema_version: SchemaVersion::V1,
-            id: registration.id.clone(),
-            profile_id: registration.profile_id.clone(),
-            installation: registration.installation.for_local_storage().to_owned(),
-            profile: registration.profile.clone(),
-        };
-        let bytes = serde_json::to_vec_pretty(&stored)
-            .map_err(|_| "registration is not representable as JSON")?;
-        if bytes.len() as u64 > MAX_REGISTRATION {
-            return Err("registration is too large");
-        }
+        let bytes = encode(registration)?;
         let directory = self.open_directory(true).map_err(
             |_| "cannot create private registration directory (symlinks are not allowed)",
         )?;
-        let filename = format!("{}.{}.json", registration.id, registration.profile_id);
-        let fd = openat(
+        lock(&directory)?;
+        if !atomic::publish(
             &directory,
-            &filename,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::RUSR | Mode::WUSR,
-        )
-        .map_err(|e| {
-            if e == Errno::EXIST {
-                "registration already exists for this game/profile; use --profile NEW_NAME to save a different input set"
-            } else {
-                "cannot create registration"
-            }
-        })?;
-        let mut file = File::from(fd);
-        if file
-            .write_all(&bytes)
-            .and_then(|()| file.sync_all())
-            .is_err()
-        {
-            let _ = unlinkat(&directory, &filename, AtFlags::empty());
-            return Err("cannot finish writing registration");
+            &format!("{}.{}.json", registration.id, registration.profile_id),
+            &bytes,
+            false,
+        )? {
+            return Err(
+                "registration already exists for this game/profile; choose a different profile ID",
+            );
         }
         Ok(())
+    }
+
+    /// Compare the record the editor opened before replacing or deleting it.
+    pub fn update(
+        &self,
+        original: &Registration,
+        edited: &Registration,
+    ) -> Result<(), &'static str> {
+        if original.id != edited.id || original.profile_id != edited.profile_id {
+            return Err("game and profile IDs cannot be changed by an edit");
+        }
+        let directory = self.checked_directory(original)?;
+        let bytes = encode(edited)?;
+        atomic::publish(
+            &directory,
+            &format!("{}.{}.json", original.id, original.profile_id),
+            &bytes,
+            true,
+        )?;
+        Ok(())
+    }
+
+    pub fn remove(&self, original: &Registration) -> Result<(), &'static str> {
+        let directory = self.checked_directory(original)?;
+        unlinkat(
+            &directory,
+            format!("{}.{}.json", original.id, original.profile_id),
+            AtFlags::empty(),
+        )
+        .map_err(|_| "cannot remove this profile")?;
+        atomic::sync_directory(&directory)
+    }
+
+    fn checked_directory(&self, original: &Registration) -> Result<OwnedFd, &'static str> {
+        let directory = self
+            .open_directory(false)
+            .map_err(|_| "profile directory unavailable")?;
+        lock(&directory)?;
+        if read_profile(&directory, &original.id, &original.profile_id)? != *original {
+            return Err("This profile has changed. Reopen it before editing or removing it.");
+        }
+        Ok(directory)
     }
 
     pub fn load(&self, id: &GameId, profile_id: &GameId) -> Result<Registration, &'static str> {
         let directory = self
             .open_directory(false)
             .map_err(|_| "registration directory unavailable")?;
-        let fd = openat(
-            &directory,
-            format!("{id}.{profile_id}.json"),
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|_| "registration not found or unreadable")?;
-        let bytes = bounded_read(File::from(fd))?;
-        let stored: StoredRegistration = serde_json::from_slice(&bytes)
-            .map_err(|_| "invalid registration or unsupported schema version (expected v1)")?;
-        if &stored.id != id || &stored.profile_id != profile_id {
-            return Err("registration identity does not match its filename");
-        }
-        validate_profile(&stored.profile)?;
-        Ok(Registration {
-            id: stored.id,
-            profile_id: stored.profile_id,
-            installation: PrivatePath::new(stored.installation)?,
-            profile: stored.profile,
-        })
+        read_profile(&directory, id, profile_id)
     }
 
     pub fn list(&self) -> Result<Vec<RegistrationKey>, &'static str> {
@@ -181,6 +191,56 @@ impl Registry {
         }
         Ok(directory)
     }
+}
+
+fn lock(directory: &OwnedFd) -> Result<(), &'static str> {
+    flock(directory, FlockOperation::NonBlockingLockExclusive)
+        .map_err(|_| "Another profile change is in progress. Try again.")
+}
+
+fn encode(registration: &Registration) -> Result<Vec<u8>, &'static str> {
+    validate_profile(&registration.profile)?;
+    // No stat, canonicalization, or read of registration.installation is performed.
+    let stored = StoredRegistration {
+        schema_version: SchemaVersion::V1,
+        id: registration.id.clone(),
+        profile_id: registration.profile_id.clone(),
+        installation: registration.installation.for_local_storage().to_owned(),
+        profile: registration.profile.clone(),
+    };
+    let bytes = serde_json::to_vec_pretty(&stored)
+        .map_err(|_| "registration is not representable as JSON")?;
+    if bytes.len() as u64 > MAX_REGISTRATION {
+        return Err("registration is too large");
+    }
+    Ok(bytes)
+}
+
+fn read_profile(
+    directory: &OwnedFd,
+    id: &GameId,
+    profile_id: &GameId,
+) -> Result<Registration, &'static str> {
+    let fd = openat(
+        directory,
+        format!("{id}.{profile_id}.json"),
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| "registration not found or unreadable")?;
+    let bytes = bounded_read(File::from(fd))?;
+    let stored: StoredRegistration = serde_json::from_slice(&bytes)
+        .map_err(|_| "invalid registration or unsupported schema version (expected v1)")?;
+    if &stored.id != id || &stored.profile_id != profile_id {
+        return Err("registration identity does not match its filename");
+    }
+    validate_profile(&stored.profile)?;
+    Ok(Registration {
+        id: stored.id,
+        profile_id: stored.profile_id,
+        installation: PrivatePath::new(stored.installation)?,
+        profile: stored.profile,
+    })
 }
 
 fn bounded_read(file: File) -> Result<Vec<u8>, &'static str> {
@@ -252,4 +312,41 @@ fn validate_profile(profile: &LaunchProfile) -> Result<(), &'static str> {
         return Err("invalid manual feature provenance");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn edits_and_removal_apply_only_to_the_reviewed_registration() {
+        let temp = tempfile::tempdir().unwrap();
+        let registry = Registry::testing(temp.path());
+        let original = Registration {
+            id: "game".to_owned().try_into().unwrap(),
+            profile_id: "main".to_owned().try_into().unwrap(),
+            installation: PrivatePath::new(temp.path().join("game-folder")).unwrap(),
+            profile: LaunchProfile::default(),
+        };
+        registry.register(&original).unwrap();
+        assert!(registry.register(&original).is_err());
+        let original = registry.load(&original.id, &original.profile_id).unwrap();
+        let mut edited = original.clone();
+        edited.profile.features.graphics_api =
+            Fact::manual(Some(GraphicsApi::D3d12), FactKind::Configured);
+        registry.update(&original, &edited).unwrap();
+        assert!(registry.remove(&original).is_err());
+        assert!(registry.update(&original, &original).is_err());
+        assert_eq!(
+            registry.load(&edited.id, &edited.profile_id).unwrap(),
+            edited
+        );
+        registry.remove(&edited).unwrap();
+        assert!(registry.list().unwrap().is_empty());
+        let file = temp.path().join("outside");
+        fs::write(&file, "untouched").unwrap();
+        std::os::unix::fs::symlink(&file, registry.directory.join("game.main.json")).unwrap();
+        assert!(registry.update(&edited, &original).is_err());
+        assert!(registry.remove(&edited).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"untouched");
+    }
 }

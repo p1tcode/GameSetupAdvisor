@@ -274,3 +274,157 @@ fn multiple_profiles_keep_separate_inputs_and_deterministic_listing() {
     assert_eq!(report["profile_id"], "alternate");
     assert_eq!(report["settings"][0]["configured"]["value"]["value"], true);
 }
+
+#[test]
+fn snapshot_show_redacts_crafted_runner_selection_name_and_system_kernel() {
+    use gamesetupadvisor::{
+        collection::*,
+        model::*,
+        snapshots::{Capture, ComparisonKey, Id, Snapshot},
+    };
+    use std::collections::BTreeMap;
+
+    let sandbox = TempDir::new().unwrap();
+    let data_home = sandbox.path().join("data");
+    let snap_dir = data_home.join("gamesetupadvisor/snapshots");
+    fs::create_dir_all(&snap_dir).unwrap();
+    fs::set_permissions(
+        data_home.join("gamesetupadvisor"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    fs::set_permissions(&snap_dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let nvapi = NvapiReport {
+        catalog_version: "0.2.1".into(),
+        catalog_sha256: "0".repeat(64),
+        reference_release: "0.7.1".into(),
+        copies: vec![],
+        declarations: BTreeMap::new(),
+        features: vec![],
+        effective_copy: gamesetupadvisor::inspection::Unknown::Unknown,
+        runtime_use: gamesetupadvisor::inspection::Unknown::Unknown,
+        recommendation: Recommendation::InsufficientBasis,
+    };
+    let sources = vec![];
+    let report = AutomaticReport {
+        schema_version: AutomaticSchemaVersion::V2,
+        envelope: AutomaticEnvelope::AutomaticAssessment,
+        tool: Tool::Gamesetupadvisor,
+        tool_version: gamesetupadvisor::VERSION.into(),
+        status: AnalysisStatus::Partial,
+        game: GameSummary {
+            key: "steam-native-900000001-0123456789ab".into(),
+            title: "Fixture".into(),
+            instance: "steam-native".into(),
+            build: None,
+        },
+        integration: Instance {
+            id: "steam-native".into(),
+            launcher: Launcher::Steam,
+            installation: InstallationKind::Native,
+            policy: IntegrationPolicy::Auto,
+            detected: true,
+            format: "fixture".into(),
+        },
+        level1_while_running: RunningPolicy::Block,
+        guard: gamesetupadvisor::guard::GuardSummary {
+            state: gamesetupadvisor::guard::GuardState::Completed,
+            reason: None,
+            transitions: vec![],
+            partial_insight_processes: 0,
+            poll_ms: 100,
+            stale_ms: 250,
+            maximum_scan_ms: 1,
+            insight: None,
+        },
+        facts: LaunchProfile::default(),
+        launch_chain: LaunchChain::default(),
+        runner_selection: Some(RunnerSelection {
+            name: "/home/secretuser/Proton@account/$API_TOKEN/<script>".into(),
+            source: "steam.global_mapping".into(),
+            installation_found: true,
+        }),
+        execution: None,
+        setting_sources: BTreeMap::new(),
+        environment_layers: vec![],
+        goverlay_profiles: vec![],
+        system: System {
+            kernel: Some("6.14.0-/PRIVATE-INSTALL/$API_TOKEN".into()),
+            session: Some("/private/session".into()),
+            ..Default::default()
+        },
+        pacing: vec![],
+        graphics_configuration: vec![],
+        proton_configuration: vec![],
+        launcher_configuration: None,
+        wrapper_files: vec![],
+        session_log: None,
+        controllers: None,
+        target_fps: None,
+        maximum_fps: false,
+        configured_tools: BTreeMap::new(),
+        cyberpunk: None,
+        game_declarations: BTreeMap::new(),
+        observations: vec![],
+        binaries: vec![],
+        nvapi,
+        coverage: vec![],
+        settings: vec![],
+        sources,
+        knowledge_version: "0.4.0".into(),
+        knowledge_sha256: String::new(),
+        advice_context: None,
+        advice: None,
+        runner_components: vec![],
+        runner_app_defaults: None,
+        runner_capabilities: None,
+        anti_cheat_hints: vec![],
+    };
+
+    let snapshot = Snapshot::new(Capture {
+        key: ComparisonKey {
+            local_instance: Id::try_from("1".repeat(64)).unwrap(),
+            game: GameId::try_from("steam-native-900000001-0123456789ab".to_owned()).unwrap(),
+            profile: GameId::try_from("automatic".to_owned()).unwrap(),
+        },
+        started_unix_ms: 1,
+        finished_unix_ms: 2,
+        report,
+    })
+    .unwrap();
+    let canonical = serde_json::to_vec(&serde_json::to_value(&snapshot).unwrap()).unwrap();
+    let snap_path = snap_dir.join(format!("{}.json", snapshot.id));
+    fs::write(&snap_path, canonical).unwrap();
+    fs::set_permissions(&snap_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let id_str = snapshot.id.to_string();
+    let out = Command::new(BINARIES[1])
+        .args(["snapshot", "show", &id_str])
+        .env_clear()
+        .env("HOME", sandbox.path().join("home"))
+        .env("XDG_CONFIG_HOME", sandbox.path().join("config"))
+        .env("XDG_DATA_HOME", &data_home)
+        .env("PATH", "")
+        .current_dir(sandbox.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let txt = String::from_utf8(out.stdout).unwrap();
+    for secret in [
+        "secretuser",
+        "@account",
+        "$API_TOKEN",
+        "<script>",
+        "PRIVATE-INSTALL",
+        "/private/session",
+    ] {
+        assert!(!txt.contains(secret), "leaked `{secret}` in:\n{txt}");
+    }
+    assert!(txt.contains("Runner selection: This detail is unavailable."));
+    assert!(txt.contains("System: kernel unknown; session unknown"));
+}

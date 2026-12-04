@@ -216,7 +216,11 @@ fn alternate_component_identity_requires_all_four_exact_hashes_sizes_and_archite
                 }),
                 sha256: Some(f.sha256.clone()),
                 evidence: Some(PeEvidence {
-                    format: PeFormat::Pe32Plus,
+                    format: if f.architecture == Architecture::X86 {
+                        PeFormat::Pe32
+                    } else {
+                        PeFormat::Pe32Plus
+                    },
                     architecture: f.architecture,
                     kind: EvidenceKind::Included,
                     import_count: 0,

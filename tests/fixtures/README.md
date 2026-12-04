@@ -7,6 +7,7 @@ They exercise the implemented, explicitly limited Phase 3 adapter formats.
 | Files | Basis | Limits |
 | --- | --- | --- |
 | `steam/*.vdf`, `steam/*.acf` | Key-name observations and Protontricks 1.13.0 | Client build unknown; explicit mapping only; account consensus tested |
+| `steam/library_capsule.jpg` | Original 32 × 48 gradient | Exercises local portrait loading in the desktop library |
 | `faugus/2.5.4/config.json` | Pinned 2.5.4 paths and configuration | Inheritance/override fixtures; runtime effects unknown |
 | `faugus/2.5.5/config.json` | Pinned 2.5.5 compatible fields | Supported subset only |
 | `faugus/*/games.json` | Pinned record fields and runner semantics | Non-empty synthetic game and literal assignment override |

@@ -118,7 +118,9 @@
       "type": "string",
       "enum": [
         "valve_proton",
+        "proton_experimental",
         "cachyos_proton",
+        "ge_proton",
         "vkd3d_low_latency",
         "unknown"
       ]
@@ -639,7 +641,7 @@
           "minimum": 0
         },
         "evidence_strength": {
-          "description": "Weakest referenced source; a source rating does not constitute human rule review.",
+          "description": "Weakest referenced source; a source rating does not constitute rule review.",
           "anyOf": [
             {
               "$ref": "#/$defs/EvidenceStrength"

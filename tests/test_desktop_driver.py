@@ -9,6 +9,7 @@ import io
 import json
 import os
 import signal
+import socket
 import struct
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,15 +25,20 @@ PID = 1234
 SECRET = '/invented/private/SYNTHETIC_SECRET_DO_NOT_EXPORT'
 
 
+class AccessibleApiError(Exception):
+    """Stand-in for GLib.Error; contracts never initialize GI."""
+
+
 class Accessible:
     def __init__(self, name='Public Ω', description='Public description', *,
-                 children=(), pid=PID, count=None):
+                 children=(), pid=PID, count=None, defunct=False):
         self.name = name
         self.description = description
         self.children = list(children)
         self.pid = pid
         self.count = len(children) if count is None else count
         self.value_reads = 0
+        self.defunct = defunct
 
     def clear_cache(self):
         pass
@@ -51,6 +57,9 @@ class Accessible:
     def get_role(self):
         return 'synthetic-role'
 
+    def get_state_set(self):
+        return SimpleNamespace(contains=lambda _: self.defunct)
+
     def get_child_count(self):
         return self.count
 
@@ -65,6 +74,7 @@ def observer_for(*desktops):
     # Avoid Observer.__init__: these contracts must never initialize host AT-SPI.
     observer = driver.Observer.__new__(driver.Observer)
     observer.pid = PID
+    observer.api_error = AccessibleApiError
     observer.counts = dict(nodes=0, names=0, descriptions=0,
                            nonempty_names=0, nonempty_descriptions=0)
     observer.api = Mock()
@@ -73,6 +83,155 @@ def observer_for(*desktops):
     else:
         observer.api.get_desktop.side_effect = desktops
     return observer
+
+
+class KeyboardReadinessContracts(unittest.TestCase):
+    def rows(self, summary='No matching recommendation'):
+        rows = [
+            (Mock(), 'Partial result', '', 'label'),
+            (Mock(), driver.TITLE, '', 'grouping'),
+            (Mock(), driver.TITLE, '', 'label'),
+        ]
+        node = Mock()
+        node.get_attributes.return_value = {'level': '2'}
+        rows.append((node, summary, '', 'heading'))
+        return rows
+
+    def recommended_rows(self):
+        rec = Mock()
+        rec.get_attributes.return_value = {'level': '3'}
+        detail = Mock()
+        detail.get_attributes.return_value = {'level': '2'}
+        return [
+            (Mock(), 'Partial result', '', 'label'),
+            (Mock(), driver.TITLE, '', 'grouping'),
+            (Mock(), driver.TITLE, '', 'label'),
+            (rec, 'RECOMMENDED CHANGES (2)', '', 'heading'),
+            (detail, 'Enable kernel NTSync synchronization', '', 'heading'),
+        ]
+
+    def overlap_rows(self, *, with_recommended=False):
+        overlap = Mock()
+        overlap.get_attributes.return_value = {'level': '3'}
+        detail = Mock()
+        detail.get_attributes.return_value = {'level': '2'}
+        rows = [
+            (Mock(), 'Partial result', '', 'label'),
+            (Mock(), driver.TITLE, '', 'grouping'),
+            (Mock(), driver.TITLE, '', 'label'),
+        ]
+        if with_recommended:
+            rec = Mock()
+            rec.get_attributes.return_value = {'level': '3'}
+            rows.append((rec, 'RECOMMENDED CHANGES (2)', '', 'heading'))
+        rows.extend([
+            (overlap, 'Overlapping settings', '', 'heading'),
+            (detail, 'Conflicting DXVK override', '', 'heading'),
+        ])
+        return rows
+
+    def observer(self):
+        return SimpleNamespace(
+            api=SimpleNamespace(Role=SimpleNamespace(HEADING='heading', GROUPING='grouping', LABEL='label'))
+        )
+
+    def test_requires_status_and_every_exact_semantic_heading_in_one_sample(self):
+        for summary in ('No matching recommendation', 'Already good · 2 settings'):
+            with self.subTest(summary=summary):
+                rows = self.rows(summary)
+                self.assertTrue(driver.keyboard_assessment_ready(self.observer(), rows))
+                for index in range(len(rows)):
+                    self.assertFalse(driver.keyboard_assessment_ready(self.observer(), rows[:index] + rows[index + 1:]))
+                self.assertFalse(driver.keyboard_assessment_ready(self.observer(), rows + [rows[1]]))
+                self.assertFalse(driver.keyboard_assessment_ready(self.observer(), rows + [rows[3]]))
+                node, name, description, _ = rows[1]
+                rows[1] = node, name, description, 'label'
+                self.assertFalse(driver.keyboard_assessment_ready(self.observer(), rows))
+
+    def test_recommended_changes_split_pane_headings_require_exact_levels(self):
+        rows = self.recommended_rows()
+        self.assertTrue(driver.keyboard_assessment_ready(self.observer(), rows))
+        for index in range(len(rows)):
+            self.assertFalse(driver.keyboard_assessment_ready(self.observer(), rows[:index] + rows[index + 1:]))
+        self.assertFalse(driver.keyboard_assessment_ready(self.observer(), rows + [rows[3]]))
+        self.assertFalse(driver.keyboard_assessment_ready(self.observer(), rows + [rows[4]]))
+        rows[3][0].get_attributes.return_value = {'level': '2'}
+        self.assertFalse(driver.keyboard_assessment_ready(self.observer(), rows))
+        rows[3][0].get_attributes.return_value = {'level': '3'}
+        rows[4][0].get_attributes.return_value = {'level': '3'}
+        self.assertFalse(driver.keyboard_assessment_ready(self.observer(), rows))
+
+    def test_overlap_only_and_combined_headings_require_exact_levels(self):
+        for with_recommended in (False, True):
+            with self.subTest(with_recommended=with_recommended):
+                rows = self.overlap_rows(with_recommended=with_recommended)
+                self.assertTrue(driver.keyboard_assessment_ready(self.observer(), rows))
+                for index in range(len(rows)):
+                    reduced = rows[:index] + rows[index + 1:]
+                    if with_recommended and index in (3, 4):
+                        self.assertTrue(driver.keyboard_assessment_ready(self.observer(), reduced))
+                    else:
+                        self.assertFalse(driver.keyboard_assessment_ready(self.observer(), reduced))
+                if with_recommended:
+                    self.assertFalse(driver.keyboard_assessment_ready(self.observer(), rows[:3] + rows[5:]))
+                self.assertFalse(driver.keyboard_assessment_ready(self.observer(), rows + [rows[-2]]))
+                self.assertFalse(driver.keyboard_assessment_ready(self.observer(), rows + [rows[-1]]))
+                rows[-2][0].get_attributes.return_value = {'level': '2'}
+                self.assertFalse(driver.keyboard_assessment_ready(self.observer(), rows))
+                rows[-2][0].get_attributes.return_value = {'level': '3'}
+                rows[-1][0].get_attributes.return_value = {'level': '3'}
+                self.assertFalse(driver.keyboard_assessment_ready(self.observer(), rows))
+                if with_recommended:
+                    rows[3][0].get_attributes.return_value = {'level': '2'}
+                    rows[-1][0].get_attributes.return_value = {'level': '2'}
+                    self.assertFalse(driver.keyboard_assessment_ready(self.observer(), rows))
+
+    def test_rejects_contradictory_and_stale_ready_to_assess_headings(self):
+        empty = self.rows()
+        rec = self.recommended_rows()
+        overlap = self.overlap_rows()
+        self.assertFalse(driver.keyboard_assessment_ready(self.observer(), empty + rec[3:]))
+        self.assertFalse(driver.keyboard_assessment_ready(self.observer(), empty + overlap[3:]))
+        self.assertFalse(driver.keyboard_assessment_ready(self.observer(), empty + [rec[4]]))
+        stale_heading = Mock()
+        stale_heading.get_attributes.return_value = {'level': '2'}
+        for base in (empty, rec, overlap):
+            self.assertFalse(driver.keyboard_assessment_ready(self.observer(), base + [(stale_heading, 'Ready to assess', '', 'heading')]))
+            self.assertFalse(driver.keyboard_assessment_ready(self.observer(), base + [(Mock(), 'Ready to assess', '', 'label')]))
+
+    def test_wrong_level_waits_but_attribute_api_failure_propagates(self):
+        rows = self.rows()
+        rows[3][0].get_attributes.return_value = {'level': '3'}
+        self.assertFalse(driver.keyboard_assessment_ready(self.observer(), rows))
+        rows[3][0].get_attributes.side_effect = AccessibleApiError('not suppressed')
+        with self.assertRaises(AccessibleApiError):
+            driver.keyboard_assessment_ready(self.observer(), rows)
+
+        rec_rows = self.recommended_rows()
+        rec_rows[4][0].get_attributes.side_effect = AccessibleApiError('not suppressed')
+        with self.assertRaises(AccessibleApiError):
+            driver.keyboard_assessment_ready(self.observer(), rec_rows)
+
+        ov_rows = self.overlap_rows()
+        ov_rows[3][0].get_attributes.side_effect = AccessibleApiError('not suppressed')
+        with self.assertRaises(AccessibleApiError):
+            driver.keyboard_assessment_ready(self.observer(), ov_rows)
+
+    def test_persistent_status_only_sample_expires_with_the_original_wait_budget(self):
+        rows = self.rows()[:1]
+        now = [0.0]
+        observer = driver.Observer.__new__(driver.Observer)
+        observer.api = self.observer().api
+        observer.snapshot = Mock(return_value=rows)
+        with patch.object(driver.time, 'monotonic', lambda: now[0]), \
+             patch.object(driver.time, 'sleep', lambda seconds: now.__setitem__(0, now[0] + seconds)), \
+             patch.object(driver, 'STATE_SECONDS', .1):
+            with self.assertRaisesRegex(AssertionError, 'Required native state absent'):
+                observer.wait(lambda sample: driver.keyboard_assessment_ready(observer, sample), 'keyboard assessment')
+        self.assertAlmostEqual(now[0], .1)
+        self.assertEqual(observer.snapshot.call_count, 2)
+        for call in observer.snapshot.call_args_list:
+            self.assertEqual(call.args, (.1,))
 
 
 class SnapshotContracts(unittest.TestCase):
@@ -167,10 +326,67 @@ class SnapshotContracts(unittest.TestCase):
                 self.assertEqual(observer.api.get_desktop.call_count, 1)
                 self.assertFalse(self.sleeps)
 
+    def test_confirmed_destroyed_owned_widget_discards_whole_sample(self):
+        destroyed = Accessible()
+        destroyed.get_name = Mock(side_effect=AccessibleApiError(SECRET))
+        destroyed.get_state_set = Mock()
+        destroyed.get_state_set.return_value.contains.side_effect = [False, True]
+        matched = Accessible(name='Old matching state')
+        old = Accessible(children=[destroyed, matched])
+        current = Accessible(name='Current state')
+        observer = observer_for(Accessible(children=[old]), Accessible(children=[current]))
+        rows = observer.snapshot(1.0)
+        self.assertEqual([name for _, name, _, _ in rows], ['Current state'])
+        self.assertEqual(matched.value_reads, 2)
+        self.assertEqual(observer.api.get_desktop.call_count, 2)
+        self.assertEqual(destroyed.get_state_set.return_value.contains.call_count, 2)
+        destroyed.get_state_set.return_value.contains.assert_called_with(observer.api.StateType.DEFUNCT)
+
+    def test_negative_child_count_requires_confirmed_destroyed_state(self):
+        destroyed = Accessible(count=-1)
+        destroyed.get_state_set = Mock()
+        destroyed.get_state_set.return_value.contains.side_effect = [False, True]
+        current = Accessible(name='Current state')
+        observer = observer_for(Accessible(children=[destroyed]), Accessible(children=[current]))
+        self.assertEqual([name for _, name, _, _ in observer.snapshot(1.0)], ['Current state'])
+        self.assertEqual(observer.api.get_desktop.call_count, 2)
+
+    def test_unknown_or_failed_destroyed_state_keeps_api_error_fatal(self):
+        for state in (False, None, AccessibleApiError(SECRET)):
+            with self.subTest(state=state):
+                node = Accessible()
+                error = AccessibleApiError(SECRET)
+                node.get_name = Mock(side_effect=error)
+                node.get_state_set = Mock()
+                if state is None:
+                    node.get_state_set.return_value = None
+                elif isinstance(state, Exception):
+                    node.get_state_set.side_effect = state
+                else:
+                    node.get_state_set.return_value.contains.return_value = state
+                observer = observer_for(Accessible(children=[node]))
+                with self.assertRaises(AccessibleApiError):
+                    observer.snapshot(1.0)
+                self.assertEqual(observer.api.get_desktop.call_count, 1)
+                self.assertFalse(self.sleeps)
+
+    def test_persistently_destroyed_widget_never_reaches_predicate_or_extends_deadline(self):
+        node = Accessible()
+        node.get_name = Mock(side_effect=AccessibleApiError(SECRET))
+        node.get_state_set = Mock()
+        node.get_state_set.return_value.contains.return_value = True
+        observer = observer_for(Accessible(children=[node]))
+        predicate = Mock(return_value=True)
+        with patch.object(driver, 'STATE_SECONDS', 0.1), self.assertRaisesRegex(
+                AssertionError, 'Accessibility observation deadline exceeded'):
+            observer.wait(predicate, 'synthetic state')
+        predicate.assert_not_called()
+        self.assertAlmostEqual(self.now, 0.1)
+
     def test_foreign_roots_and_children_rejected_before_value_reads(self):
         for at_root in (True, False):
             with self.subTest(at_root=at_root):
-                foreign = Accessible(name=SECRET, pid=PID + 1)
+                foreign = Accessible(name=SECRET, pid=PID + 1, defunct=True)
                 root = foreign if at_root else Accessible(children=[foreign])
                 observer = observer_for(Accessible(children=[root]))
                 with self.assertRaisesRegex(AssertionError, 'Unexpected application|Unowned accessible node'):
@@ -537,6 +753,41 @@ class DismissalContracts(unittest.TestCase):
                 driver.confirm(observer, discovery=False)
 
 
+class DetailsDismissalContracts(unittest.TestCase):
+    def test_waits_for_departing_branch_before_reading_the_report(self):
+        observer = Mock(pid=PID)
+        observer.api.Role.PUSH_BUTTON = 'button'
+        parent, branch, button = Accessible(), Accessible(), Accessible()
+        branch.get_parent = Mock(return_value=parent)
+        button.get_parent = Mock(return_value=branch)
+        before = [(parent, 'Report', '', 'panel')]
+        opened = [(button, 'Close details', '', 'button')]
+        order = []
+        def activate(*args):
+            order.append('click')
+            branch.get_parent.side_effect = AssertionError('Reading a closing dialog')
+            button.get_parent.side_effect = AssertionError('Reading a disposed child')
+        observer.activate.side_effect = activate
+        observer.wait_removed.side_effect = lambda *args: order.append('removed')
+        def wait(predicate, label):
+            self.assertEqual(order, ['click', 'removed'])
+            self.assertTrue(predicate([(parent, 'Appearance', '', 'button')]))
+            return before
+        observer.wait.side_effect = wait
+        self.assertIs(driver.dismiss_details(observer, before, opened), before)
+        observer.wait_removed.assert_called_once_with(parent, branch)
+        observer.activate.assert_called_once_with(opened, 'Close details', ('button',))
+
+    def test_unowned_parent_is_rejected_before_action(self):
+        observer = Mock(pid=PID)
+        observer.api.Role.PUSH_BUTTON = 'button'
+        button = Accessible()
+        button.get_parent = Mock(return_value=Accessible(pid=PID + 1))
+        with self.assertRaisesRegex(AssertionError, 'no owned ancestor'):
+            driver.dismiss_details(observer, [], [(button, 'Close details', '', 'button')])
+        observer.activate.assert_not_called()
+
+
 class RefreshContracts(unittest.TestCase):
     setUp = SnapshotContracts.setUp
     advance = SnapshotContracts.advance
@@ -669,7 +920,7 @@ class RefreshContracts(unittest.TestCase):
 class AccountingContracts(unittest.TestCase):
     def run_main(self, *, suite='lifecycle', case=None, preflight=None, outcomes=None, empty=False):
         output, errors = io.StringIO(), io.StringIO()
-        argv = ['check_desktop.py', '--suite', suite, '--backend', 'x11']
+        argv = ['check_desktop.py', '--suite', suite]
         if case:
             argv += ['--case', case]
         with ExitStack() as stack:
@@ -690,29 +941,29 @@ class AccountingContracts(unittest.TestCase):
         for error in (driver.RequiredUnavailable(SECRET), FileNotFoundError(SECRET), PermissionError(SECRET)):
             code, counts, binary, launch, _ = self.run_main(preflight=error)
             self.assertEqual(code, 1)
-            self.assertEqual(counts, dict(exercised=0, failed=0, unavailable=6))
+            self.assertEqual(counts, dict(exercised=0, failed=0, unavailable=5))
             binary.assert_not_called()
             launch.assert_not_called()
 
     def test_unexpected_preflight_errors_are_visible_failures_not_only_unavailable(self):
         code, counts, _, launch, _ = self.run_main(preflight=AssertionError(SECRET))
         self.assertEqual(code, 1)
-        self.assertEqual(counts, dict(exercised=0, failed=1, unavailable=6))
+        self.assertEqual(counts, dict(exercised=0, failed=1, unavailable=5))
         launch.assert_not_called()
 
     def test_case_unavailable_failure_success_and_skip_have_distinct_fail_closed_counts(self):
         outcomes = [None, driver.RequiredUnavailable(SECRET), AssertionError('assertion'),
-                    RuntimeError('API error'), None, unittest.SkipTest('cannot skip mandatory positive')]
+                    RuntimeError('API error'), unittest.SkipTest('cannot skip mandatory positive')]
         code, counts, binary, launch, text = self.run_main(outcomes=outcomes)
         self.assertEqual(code, 1)
-        self.assertEqual(counts, dict(exercised=4, failed=2, unavailable=2))
-        self.assertEqual(launch.call_count, 6)
+        self.assertEqual(counts, dict(exercised=3, failed=2, unavailable=2))
+        self.assertEqual(launch.call_count, 5)
         binary.assert_called_once()
         self.assertNotIn('OK (skipped', text)
 
     def test_zero_cases_cannot_pass_and_required_positive_absence_is_not_exercised(self):
         code, counts, _, _, _ = self.run_main(empty=True)
-        self.assertEqual((code, counts), (1, dict(exercised=0, failed=0, unavailable=6)))
+        self.assertEqual((code, counts), (1, dict(exercised=0, failed=0, unavailable=5)))
         code, counts, _, _, _ = self.run_main(suite='guard', case='positive',
                                              outcomes=driver.RequiredUnavailable('positive absent'))
         self.assertEqual((code, counts), (1, dict(exercised=0, failed=0, unavailable=1)))
@@ -720,14 +971,14 @@ class AccountingContracts(unittest.TestCase):
     def test_missing_active_worker_flows_to_unavailable_count_and_nonzero_exit(self):
         child = Mock(pid=PID)
         child.poll.return_value = 0
-        def observe(*args):
+        def observe(*args, **kwargs):
             driver.wait_worker(child, SOURCE)
         with patch.object(driver, 'process_identity', return_value={'start': 1}):
             code, counts, _, _, _ = self.run_main(case='assessment-keep', outcomes=observe)
         self.assertEqual((code, counts), (1, dict(exercised=0, failed=0, unavailable=1)))
 
     def test_negative_guard_and_backend_rejection_cases_are_exercised_not_unavailable(self):
-        for suite, count in [('guard', 7), ('tracer', 3), ('lifecycle', 6)]:
+        for suite, count in [('guard', 7), ('tracer', 3), ('lifecycle', 5)]:
             code, counts, _, launch, _ = self.run_main(suite=suite)
             self.assertEqual((code, counts), (0, dict(exercised=count, failed=0, unavailable=0)))
             self.assertEqual(launch.call_count, count)
@@ -743,16 +994,20 @@ class AccountingContracts(unittest.TestCase):
                                     (0, 'GSA_TEST_RESULT=' + json.dumps(dict(good, exercised=0)), AssertionError),
                                     (0, 'GSA_TEST_RESULT=' + json.dumps(good), None)]:
             with self.subTest(code=code, output=output), ExitStack() as stack:
+                forwarded = io.StringIO()
                 stack.enter_context(patch.object(driver, 'private_environment', return_value={}))
                 stack.enter_context(patch.object(driver, 'private_bus_config', return_value=SOURCE))
                 stack.enter_context(patch.object(driver, 'tool', return_value='/synthetic-tool'))
                 stack.enter_context(patch.object(driver, 'bounded_run', return_value=(code, output)))
-                stack.enter_context(redirect_stdout(io.StringIO()))
+                stack.enter_context(redirect_stdout(forwarded))
                 if error:
                     with self.assertRaises(error):
                         driver.launch_case(SOURCE, 'x11', 'strict-wayland-unavailable', None)
                 else:
                     driver.launch_case(SOURCE, 'x11', 'strict-wayland-unavailable', None)
+                if code != 0 and output == marker:
+                    self.assertEqual(forwarded.getvalue().strip(), marker)
+                self.assertNotIn(SECRET, forwarded.getvalue())
 
     def test_internal_required_unavailable_is_nonzero_and_payload_free(self):
         output = io.StringIO()
@@ -762,6 +1017,147 @@ class AccountingContracts(unittest.TestCase):
             self.assertEqual(driver.main(), 2)
         self.assertNotIn(SECRET, output.getvalue())
         self.assertIn('GSA_TEST_FAILURE=RequiredUnavailable;', output.getvalue())
+
+
+class HeadlessWaylandContracts(unittest.TestCase):
+    def test_private_compositor_environment_and_cleanup_on_success_failure_or_early_exit(self):
+        # A local listening socket models readiness; no compositor, bus or display
+        # is started. The same cleanup must run when the test body is interrupted.
+        for outcome in ('success', 'interrupted', 'exited'):
+            with self.subTest(outcome=outcome), ExitStack() as stack:
+                child = Mock(pid=PID)
+                launched = []
+                def launch(argv, **kwargs):
+                    env = kwargs['env']
+                    launched.append(kwargs)
+                    self.assertIn('--virtual', argv)
+                    self.assertNotIn('--replace', argv)
+                    self.assertNotIn('--drm', argv)
+                    for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET',
+                                'DBUS_SESSION_BUS_ADDRESS', 'AT_SPI_BUS_ADDRESS', 'XAUTHORITY'):
+                        self.assertNotIn(key, env)
+                    self.assertEqual(env['QT_QPA_PLATFORM'], 'offscreen')
+                    self.assertEqual(env['LIBGL_ALWAYS_SOFTWARE'], '1')
+                    self.assertEqual(env['DBUS_SYSTEM_BUS_ADDRESS'],
+                                     'unix:path=' + env['XDG_RUNTIME_DIR'] + '/no-system-bus')
+                    self.assertTrue(kwargs['start_new_session'])
+                    self.assertTrue(kwargs['close_fds'])
+                    listener = stack.enter_context(socket.socket(socket.AF_UNIX))
+                    listener.bind(env['XDG_RUNTIME_DIR'] + '/wayland-test')
+                    listener.listen(1)
+                    return child
+                stack.enter_context(patch.dict(os.environ, {
+                    'DISPLAY': ':host', 'WAYLAND_DISPLAY': 'host-wayland',
+                    'DBUS_SESSION_BUS_ADDRESS': 'host-bus', 'HOME': SECRET,
+                }))
+                stack.enter_context(patch.object(driver, 'tool', side_effect=lambda name: '/synthetic/' + name))
+                stack.enter_context(patch.object(driver.subprocess, 'Popen', side_effect=launch))
+                waiter = stack.enter_context(patch.object(driver.os, 'waitid',
+                                                           return_value=object() if outcome == 'exited' else None))
+                signals = stack.enter_context(patch.object(driver.os, 'killpg'))
+                host = stack.enter_context(patch.object(driver, 'host_wayland_socket', side_effect=AssertionError))
+                expected = {'interrupted': KeyboardInterrupt, 'exited': driver.RequiredUnavailable}.get(outcome)
+                with (self.assertRaises(expected) if expected else ExitStack()):
+                    with driver.headless_wayland() as endpoint:
+                        self.assertTrue(Path(endpoint).is_socket())
+                        if outcome == 'interrupted':
+                            raise KeyboardInterrupt
+                host.assert_not_called()
+                waiter.assert_called_with(os.P_PID, PID, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                self.assertEqual(signals.call_args_list, [((PID, signal.SIGTERM),), ((PID, signal.SIGKILL),)])
+                child.wait.assert_called_once_with(timeout=5)
+                self.assertTrue(launched[0]['stdout'].closed)
+                self.assertFalse(Path(launched[0]['cwd']).exists())
+
+    def test_headless_mode_reaches_the_case_and_is_not_reported_as_host_wayland(self):
+        output = io.StringIO()
+        argv = ['check_desktop.py', '--suite', 'guard', '--case', 'target-running',
+                '--backend', 'wayland', '--wayland-display', 'headless']
+        with patch.object(driver.sys, 'argv', argv), redirect_stdout(output), redirect_stderr(io.StringIO()), \
+                patch.object(driver, 'preflight', return_value=None) as preflight, \
+                patch.object(driver, 'resolve_binary', return_value=SOURCE), \
+                patch.object(driver, 'launch_case') as launched:
+            self.assertEqual(driver.main(), 0)
+        preflight.assert_called_once_with('wayland', 'headless')
+        launched.assert_called_once_with(SOURCE, 'wayland', 'target-running', None, 'guard',
+                                         wayland_display='headless')
+        self.assertEqual(json.loads(output.getvalue())['scope'], 'headless-wayland')
+
+
+class AnnouncementContracts(unittest.TestCase):
+    def listener(self):
+        listener = driver.Announcements.__new__(driver.Announcements)
+        listener.observer = SimpleNamespace(pid=PID, api=SimpleNamespace(Live=SimpleNamespace(POLITE=1)))
+        listener.context = Mock()
+        listener.context.pending.return_value = False
+        listener.messages = []
+        listener.error = None
+        return listener
+
+    def event(self, message, *, pid=PID, priority=1):
+        return SimpleNamespace(source=Accessible(pid=pid), type='object:announcement',
+                               detail1=priority, any_data=message)
+
+    def test_callback_errors_propagate_without_retaining_private_or_foreign_payloads(self):
+        for event in (self.event(SECRET), self.event('public', pid=9999),
+                      self.event('public', priority=2)):
+            listener = self.listener()
+            listener.received(event, None)
+            with self.assertRaises(AssertionError):
+                listener.drain()
+            self.assertEqual(listener.messages, [])
+
+    def test_completion_requires_ordered_polite_start_and_result_without_repeats(self):
+        listener = self.listener()
+        self.assertFalse(listener.completed())
+        listener.received(self.event(f'Starting assessment for {driver.TITLE}.'))
+        self.assertFalse(listener.completed())
+        listener.received(self.event(f'{driver.TITLE}. Partial result. Coverage is incomplete.'), None)
+        self.assertTrue(listener.completed())
+        listener.received(self.event('A toast appeared: Evidence copied'), None)
+        self.assertFalse(listener.completed(copied=True))
+        listener.received(self.event('Evidence copied'), None)
+        self.assertTrue(listener.completed(copied=True))
+        listener.received(self.event('Elapsed 00:01'), None)
+        with self.assertRaises(AssertionError):
+            listener.completed()
+
+
+class KeyboardContracts(unittest.TestCase):
+    def test_keyboard_suite_rejects_wayland_before_build_or_launch(self):
+        for display in ('host', 'headless'):
+            argv = ['check_desktop.py', '--suite', 'keyboard', '--backend', 'wayland',
+                    '--wayland-display', display]
+            with patch.object(driver.sys, 'argv', argv), redirect_stdout(io.StringIO()), \
+                    patch.object(driver, 'preflight') as preflight, \
+                    patch.object(driver, 'resolve_binary') as binary, \
+                    patch.object(driver, 'launch_case') as launch:
+                self.assertEqual(driver.main(), 1)
+            preflight.assert_not_called()
+            binary.assert_not_called()
+            launch.assert_not_called()
+
+    def test_key_events_require_matching_private_x11_display(self):
+        for env in ({}, {'DISPLAY': ':1'}, {'DISPLAY': ':1', 'GSA_KEYBOARD_DISPLAY': ':2'},
+                    {'DISPLAY': ':1', 'GSA_KEYBOARD_DISPLAY': ':1', 'WAYLAND_DISPLAY': 'host'}):
+            observer = Mock()
+            with patch.dict(os.environ, env, clear=True), self.assertRaises(AssertionError):
+                driver.Keyboard(observer)
+            observer.api.generate_keyboard_event.assert_not_called()
+
+    def test_modifier_is_released_even_when_key_delivery_fails(self):
+        observer = Mock()
+        with patch.dict(os.environ, {'DISPLAY': ':1', 'GSA_KEYBOARD_DISPLAY': ':1'}, clear=True):
+            keys = driver.Keyboard(observer)
+        observer.api.generate_keyboard_event.side_effect = [True, False, True]
+        with self.assertRaisesRegex(AssertionError, 'Key delivery failed'):
+            keys.press('q', control=True)
+        api = observer.api
+        self.assertEqual(api.generate_keyboard_event.call_args_list, [
+            ((4, None, api.KeySynthType.LOCKMODIFIERS),),
+            ((driver.Keyboard.KEYS['q'], None, api.KeySynthType.SYM),),
+            ((4, None, api.KeySynthType.UNLOCKMODIFIERS),),
+        ])
 
 
 class GuardOutcomeContracts(unittest.TestCase):

@@ -1,0 +1,445 @@
+@define-color gsa_high_ink mix(@window_fg_color, @error_color, 0.72);
+@define-color gsa_medium_ink mix(@window_fg_color, @warning_color, 0.72);
+@define-color gsa_low_ink mix(@window_fg_color, @success_color, 0.72);
+@define-color gsa_action_ink mix(@window_fg_color, @accent_color, 0.72);
+
+.gsa-workspace .display { font-size: 22pt; font-weight: 800; letter-spacing: -0.4px; }
+.gsa-workspace .heading { font-size: 14pt; font-weight: 700; }
+.gsa-workspace .metadata { font-size: 9.5pt; opacity: 0.72; }
+.gsa-workspace flowboxchild { padding: 0; }
+
+.gsa-workspace .gsa-workspace-header {
+  padding: 16px 20px;
+  border-radius: 14px;
+  background: @card_bg_color;
+  border: 1px solid alpha(@window_fg_color, 0.09);
+}
+
+.gsa-workspace .gsa-attempt-card,
+.gsa-workspace .gsa-summary-card {
+  padding: 14px 18px;
+  border-radius: 12px;
+}
+
+.gsa-workspace .gsa-evidence-card {
+  padding: 10px 14px;
+  border-radius: 12px;
+}
+
+.gsa-workspace .gsa-metric { padding: 12px 16px; border-radius: 12px; background: alpha(@window_fg_color, 0.045); }
+.gsa-workspace .gsa-number { font-size: 20pt; font-weight: 700; font-feature-settings: "tnum"; }
+.gsa-workspace .gsa-priority-filter { padding: 8px 12px; border-radius: 10px; background: alpha(@window_fg_color, 0.04); border: 1.5px solid transparent; }
+.gsa-workspace .gsa-filter-count { font-size: 12.5pt; font-weight: 700; font-feature-settings: "tnum"; }
+.gsa-workspace .gsa-priority-filter.gsa-high { color: @gsa_high_ink; background: alpha(@error_bg_color, 0.16); }
+.gsa-workspace .gsa-priority-filter.gsa-medium { color: @gsa_medium_ink; background: alpha(@warning_bg_color, 0.20); }
+.gsa-workspace .gsa-priority-filter.gsa-low { color: @gsa_low_ink; background: alpha(@success_bg_color, 0.16); }
+.gsa-workspace .gsa-priority-filter.gsa-empty { color: @window_fg_color; background: alpha(@window_fg_color, 0.035); }
+.gsa-workspace .gsa-priority-filter:checked { border-color: currentColor; background-image: linear-gradient(alpha(@window_fg_color, 0.06), alpha(@window_fg_color, 0.06)); }
+.gsa-workspace .gsa-priority-filter:hover { background-image: linear-gradient(alpha(@window_fg_color, 0.08), alpha(@window_fg_color, 0.08)); }
+.gsa-workspace .gsa-priority-filter .metadata { color: @window_fg_color; }
+
+.gsa-workspace .gsa-setting {
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: @card_bg_color;
+  box-shadow: 0 1px 2px alpha(black, 0.07);
+  border: 1px solid alpha(@window_fg_color, 0.09);
+  border-left-width: 4px;
+}
+.gsa-workspace .gsa-setting.gsa-high { border-left-color: @error_color; }
+.gsa-workspace .gsa-setting.gsa-medium { border-left-color: @warning_color; }
+.gsa-workspace .gsa-setting.gsa-low { border-left-color: @success_color; }
+.gsa-workspace .gsa-setting.gsa-good { border-left-color: @success_color; }
+.gsa-workspace .gsa-setting:hover { border-top-color: alpha(@accent_color, 0.65); border-right-color: alpha(@accent_color, 0.65); border-bottom-color: alpha(@accent_color, 0.65); }
+.gsa-workspace .gsa-setting-title { font-size: 12pt; font-weight: 600; }
+.gsa-workspace .gsa-setting-main { padding: 10px 12px; border-radius: 10px; background: alpha(@window_fg_color, 0.045); }
+.gsa-workspace .gsa-high .gsa-setting-main, .gsa-workspace .gsa-high .gsa-current {
+  color: @gsa_high_ink; background: mix(@card_bg_color, @error_bg_color, 0.16);
+}
+.gsa-workspace .gsa-medium .gsa-setting-main, .gsa-workspace .gsa-medium .gsa-current {
+  color: @gsa_medium_ink; background: mix(@card_bg_color, @warning_bg_color, 0.20);
+}
+.gsa-workspace .gsa-low .gsa-setting-main, .gsa-workspace .gsa-low .gsa-current,
+.gsa-workspace .gsa-good .gsa-setting-main {
+  color: @gsa_low_ink; background: mix(@card_bg_color, @success_bg_color, 0.15);
+}
+.gsa-workspace .gsa-assignment { font-family: monospace; font-size: 11pt; font-weight: 700; }
+.gsa-workspace .gsa-card-action { font-weight: 600; }
+.gsa-workspace .gsa-setting.gsa-high .gsa-card-action,
+.gsa-workspace .gsa-setting.gsa-medium .gsa-card-action,
+.gsa-workspace .gsa-setting.gsa-low .gsa-card-action { color: @gsa_action_ink; }
+.gsa-workspace .gsa-setting.gsa-good .gsa-card-action { color: @gsa_low_ink; }
+.gsa-workspace .gsa-value-cell { padding: 10px 12px; border-radius: 8px; background: alpha(@window_fg_color, 0.045); }
+.gsa-workspace .gsa-value { font-family: monospace; font-size: 10.5pt; font-weight: 600; }
+.gsa-workspace .gsa-badge { padding: 4px 9px; border-radius: 99px; font-size: 9pt; font-weight: 600; }
+.gsa-workspace .gsa-badge.gsa-neutral { background: alpha(@window_fg_color, 0.08); }
+.gsa-workspace .gsa-priority { padding: 5px 9px; border-radius: 99px; font-size: 9pt; font-weight: 600; }
+.gsa-workspace .gsa-priority.gsa-high, .gsa-workspace .gsa-summary-mark.gsa-high {
+  background: @error_bg_color; color: @error_fg_color;
+}
+.gsa-workspace .gsa-priority.gsa-medium, .gsa-workspace .gsa-summary-mark.gsa-medium {
+  background: @warning_bg_color; color: @warning_fg_color;
+}
+.gsa-workspace .gsa-priority.gsa-low, .gsa-workspace .gsa-priority.gsa-good,
+.gsa-workspace .gsa-summary-mark.gsa-low, .gsa-workspace .gsa-summary-mark.gsa-good {
+  background: mix(@card_bg_color, @success_bg_color, 0.24); color: @gsa_low_ink;
+}
+.gsa-workspace .gsa-priority.gsa-neutral { background: alpha(@window_fg_color, 0.07); color: @window_fg_color; }
+.gsa-workspace .gsa-target { font-family: monospace; font-size: 10pt; }
+.gsa-workspace .gsa-reason { font-size: 10pt; font-weight: 400; }
+.gsa-workspace .gsa-setting .metadata { font-weight: 400; }
+.gsa-workspace .gsa-detail-link { font-size: 9pt; font-weight: 600; }
+.gsa-workspace .gsa-evidence { padding: 4px 0; }
+.gsa-workspace .gsa-detail-section { padding: 14px; border-radius: 12px; background: alpha(@window_fg_color, 0.04); }
+.gsa-workspace .gsa-detail-notice { padding: 10px 14px; border-radius: 10px; background: alpha(@window_fg_color, 0.065); font-weight: 600; }
+.gsa-workspace .gsa-evidence-text { font-size: 10pt; }
+.gsa-workspace .gsa-evidence-text, .gsa-workspace .gsa-evidence-text text { background: transparent; color: @window_fg_color; }
+.gsa-workspace .gsa-overview { padding: 14px 16px; border-radius: 12px; background: @card_bg_color; border: 1px solid alpha(@window_fg_color, 0.10); }
+.gsa-workspace .gsa-component-summary { padding: 12px 16px; border-radius: 10px; background: alpha(@accent_color, 0.055); border: 1px solid alpha(@window_fg_color, 0.11); }
+.gsa-workspace .gsa-component-summary:hover { border-color: @accent_color; }
+.gsa-workspace .gsa-cap-bar progress { background: @accent_color; min-height: 5px; }
+.gsa-workspace .gsa-cap-bar trough { min-height: 5px; }
+
+.gsa-workspace .gsa-cap-row { padding: 12px 14px; border-radius: 10px; background: @card_bg_color; border: 1px solid alpha(@window_fg_color, 0.10); border-left-width: 3px; }
+.gsa-workspace .gsa-cap-row.gsa-goal-attention { border-left-color: @accent_color; background: alpha(@accent_color, 0.05); }
+.gsa-workspace .gsa-cap-row:hover { border-color: @accent_color; }
+.gsa-workspace .gsa-cap-row .metadata { font-weight: 400; }
+.gsa-workspace .gsa-history-entry { padding: 14px 16px; border-radius: 12px; }
+.gsa-workspace .gsa-history-change { padding: 16px; border-radius: 12px; border-left-width: 4px; border-left-color: @accent_color; }
+
+.gsa-workspace .gsa-launch-card {
+  padding: 18px 20px;
+  border-radius: 14px;
+  border-left: 4px solid @accent_color;
+}
+.gsa-workspace .gsa-launch-changes {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: alpha(@window_fg_color, 0.04);
+}
+.gsa-workspace .gsa-code-block {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: alpha(@window_fg_color, 0.055);
+  border: 1px solid alpha(@window_fg_color, 0.10);
+}
+.gsa-workspace .gsa-goverlay-guide {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: alpha(@window_fg_color, 0.035);
+  border: 1px solid alpha(@window_fg_color, 0.09);
+}
+.gsa-workspace .gsa-goverlay-row {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: alpha(@window_fg_color, 0.045);
+  border: 1px solid alpha(@window_fg_color, 0.08);
+}
+.gsa-workspace .gsa-goverlay-copy {
+  min-height: 26px;
+  padding: 2px 10px;
+  font-size: 9.5pt;
+}
+
+.gsa-workspace .gsa-diag-strip {
+  padding: 14px 18px;
+  border-radius: 12px;
+}
+.gsa-workspace .gsa-diag-chip {
+  padding: 3px 9px;
+  border-radius: 99px;
+  font-size: 9pt;
+  font-weight: 600;
+  background: alpha(@window_fg_color, 0.07);
+  color: @window_fg_color;
+}
+.gsa-workspace .gsa-diag-chip.gsa-good {
+  background: mix(@card_bg_color, @success_bg_color, 0.24);
+  color: @gsa_low_ink;
+}
+.gsa-workspace .gsa-diag-chip.gsa-medium {
+  background: @warning_bg_color;
+  color: @warning_fg_color;
+}
+.gsa-workspace .gsa-diag-chip.gsa-accent {
+  background: mix(@card_bg_color, @accent_bg_color, 0.22);
+  color: @gsa_action_ink;
+}
+
+.gsa-workspace .installations { background: transparent; }
+.gsa-workspace .installations child { padding: 5px; background: transparent; }
+.gsa-workspace .gsa-game-card {
+  padding: 0; background: @card_bg_color; color: @window_fg_color;
+  border-radius: 12px; border: 1px solid alpha(@window_fg_color, 0.12);
+  box-shadow: 0 1px 3px alpha(black, 0.11);
+}
+.gsa-workspace .gsa-game-card:hover { border-color: @accent_color; }
+.gsa-workspace .gsa-game-card:focus-visible { outline: 3px solid @accent_color; outline-offset: 1px; }
+.gsa-workspace .gsa-game-caption { padding: 9px 11px 11px; }
+.gsa-workspace .gsa-library-result { padding: 0 11px 10px; }
+.gsa-workspace .gsa-library-result .metadata { font-size: 9pt; font-weight: 400; }
+.gsa-workspace .gsa-library-badge { font-size: 9pt; font-weight: 650; }
+.gsa-workspace .gsa-library-badge.needs-change { background: alpha(@warning_bg_color, 0.20); color: @gsa_medium_ink; padding: 3px 6px; border-radius: 6px; }
+.gsa-workspace .gsa-game-title { min-height: 2.5em; font-weight: 700; font-size: 11pt; }
+.gsa-workspace .gsa-game-caption .metadata { font-weight: 400; font-size: 9pt; }
+.gsa-workspace .gsa-launcher-steam { color: mix(@window_fg_color, #228fde, 0.58); }
+.gsa-workspace .gsa-launcher-lutris { color: mix(@window_fg_color, #dc8b21, 0.54); }
+.gsa-workspace .gsa-launcher-heroic { color: mix(@window_fg_color, #9766d9, 0.60); }
+.gsa-workspace .gsa-launcher-faugus { color: mix(@window_fg_color, #159c86, 0.54); }
+.gsa-workspace .gsa-launcher-manual { color: mix(@window_fg_color, #8291a6, 0.50); }
+.gsa-workspace .gsa-launcher-tag {
+  background: alpha(currentColor, 0.13); border: 1px solid alpha(currentColor, 0.28);
+  border-radius: 99px; padding: 2px 9px; font-weight: 700; font-size: 9pt;
+}
+.gsa-workspace .gsa-launcher-filter {
+  min-height: 28px; padding: 1px 10px; border-radius: 99px;
+  border: 1px solid alpha(currentColor, 0.24); background: alpha(currentColor, 0.05);
+  font-size: 10pt; font-weight: 600;
+}
+.gsa-workspace .gsa-launcher-filter:hover { background: alpha(currentColor, 0.12); }
+.gsa-workspace .gsa-launcher-filter:checked { background: alpha(currentColor, 0.16); border-color: currentColor; }
+.gsa-workspace .gsa-launcher-filter:focus-visible { outline: 2px solid @accent_color; outline-offset: 1px; }
+.gsa-workspace .gsa-launcher-count {
+  background: alpha(currentColor, 0.12); border-radius: 99px; padding: 0 5px;
+  font-size: 9pt; font-feature-settings: "tnum";
+}
+.gsa-workspace .gsa-cover { border-radius: 11px 11px 0 0; }
+.gsa-workspace .gsa-cover-blue { background: linear-gradient(145deg, #394f72, #172638); }
+.gsa-workspace .gsa-cover-plum { background: linear-gradient(145deg, #644862, #302638); }
+.gsa-workspace .gsa-cover-teal { background: linear-gradient(145deg, #386567, #1a3036); }
+.gsa-workspace .gsa-cover-ink { background: linear-gradient(145deg, #505477, #27283f); }
+.gsa-workspace .gsa-cover-monogram { color: #ffffff; font-weight: 800; font-size: 32pt; letter-spacing: -2px; }
+.gsa-workspace .gsa-view-switcher { background: alpha(@window_fg_color, 0.06); border-radius: 12px; padding: 3px; }
+.gsa-workspace .gsa-decision-summary { padding: 6px 0; }
+.gsa-workspace .gsa-summary-mark { padding: 10px; border-radius: 12px; }
+.gsa-workspace .gsa-summary-mark.gsa-neutral { color: @window_fg_color; background: alpha(@window_fg_color, 0.07); }
+.gsa-workspace .gsa-decision, .gsa-workspace .gsa-profile-row {
+  padding: 16px 18px; border-radius: 14px; background: @card_bg_color; border: 1px solid alpha(@window_fg_color, 0.10);
+}
+.gsa-workspace .gsa-decision { border-left-width: 4px; }
+.gsa-workspace .gsa-decision.gsa-high {
+  border-color: alpha(@error_color, 0.42); border-left-color: @error_color; background: mix(@card_bg_color, @error_bg_color, 0.055);
+}
+.gsa-workspace .gsa-decision.gsa-medium {
+  border-color: alpha(@warning_color, 0.42); border-left-color: @warning_color; background: mix(@card_bg_color, @warning_bg_color, 0.065);
+}
+.gsa-workspace .gsa-decision.gsa-low, .gsa-workspace .gsa-decision.gsa-good {
+  border-color: alpha(@success_color, 0.36); border-left-color: @success_color; background: mix(@card_bg_color, @success_bg_color, 0.04);
+}
+.gsa-workspace .gsa-decision:hover { background-image: linear-gradient(alpha(@window_fg_color, 0.045), alpha(@window_fg_color, 0.045)); }
+.gsa-workspace .gsa-decision:focus-visible { outline: 2px solid @accent_color; outline-offset: -3px; }
+.gsa-workspace .gsa-decision-title { font-weight: 700; font-size: 13.5pt; }
+.gsa-workspace .gsa-decision .body, .gsa-workspace .gsa-decision .metadata { font-weight: 400; }
+.gsa-workspace .gsa-inline-undo { padding: 6px 10px; border-radius: 8px; background: alpha(@window_fg_color, 0.045); }
+.gsa-workspace .gsa-value-caption { font-size: 9.5pt; font-weight: 600; }
+.gsa-workspace .gsa-value-cell.gsa-current, .gsa-workspace .gsa-value-cell.gsa-recommended { padding: 10px 12px; }
+.gsa-workspace .gsa-recommended {
+  background: mix(@card_bg_color, @accent_bg_color, 0.18); color: @gsa_action_ink;
+  border: 1px solid alpha(@accent_color, 0.55);
+}
+.gsa-workspace .gsa-recommended .gsa-value { font-weight: 800; }
+.gsa-workspace .gsa-decision-link { color: @gsa_action_ink; }
+.gsa-workspace .gsa-good .gsa-recommended {
+  background: mix(@card_bg_color, @success_bg_color, 0.17); color: @gsa_low_ink; border-color: alpha(@success_color, 0.55);
+}
+.gsa-workspace .gsa-good .gsa-decision-link { color: @gsa_low_ink; }
+.gsa-workspace .gsa-library-shortcut { padding: 6px 8px; background: @card_bg_color; border: 1px solid alpha(@window_fg_color, 0.1); border-radius: 10px; }
+.gsa-workspace .gsa-library-shortcut:hover { border-color: @accent_color; }
+.gsa-workspace .gsa-library-primary { padding: 6px 12px; border-radius: 10px; }
+.gsa-workspace .gsa-batch-card {
+  padding: 14px 18px;
+  border-radius: 12px;
+  border-left: 4px solid @accent_color;
+}
+.gsa-workspace .gsa-recheck { border-radius: 8px; padding: 10px 14px; background: alpha(@window_fg_color, 0.07); }
+.gsa-workspace .gsa-recheck.gsa-good { background: alpha(@success_bg_color, 0.17); }
+.gsa-workspace .gsa-recheck.gsa-medium { background: alpha(@warning_bg_color, 0.17); }
+.gsa-workspace .gsa-empty-state { padding: 36px 20px; }
+.gsa-workspace .gsa-notice-card {
+  padding: 12px 16px;
+  border-radius: 12px;
+  border-left: 4px solid @warning_color;
+  background: mix(@card_bg_color, @warning_bg_color, 0.14);
+}
+.gsa-workspace .gsa-theme-section {
+  font-size: 9.5pt;
+  font-weight: 700;
+  opacity: 0.78;
+}
+.gsa-workspace .gsa-theme-swatch {
+  min-width: 16px;
+  min-height: 16px;
+  border-radius: 99px;
+  border: 1.5px solid alpha(@window_fg_color, 0.24);
+}
+.gsa-workspace .gsa-swatch-midnight {
+  background: linear-gradient(135deg, #0E131D 48%, #38BDF8 52%);
+}
+.gsa-workspace .gsa-swatch-navy {
+  background: linear-gradient(135deg, #101722 48%, #5CA8FF 52%);
+}
+.gsa-workspace .gsa-swatch-teal {
+  background: linear-gradient(135deg, #0D1619 48%, #2DD4BF 52%);
+}
+.gsa-workspace .gsa-swatch-copper {
+  background: linear-gradient(135deg, #141210 48%, #EC9A4C 52%);
+}
+.gsa-workspace .gsa-swatch-neutral {
+  background: linear-gradient(135deg, #303030 48%, #9A9996 52%);
+}
+
+/* Split master-detail workspace (F6) */
+.gsa-workspace .gsa-master-pane {
+  background-color: @window_bg_color;
+  color: @window_fg_color;
+}
+.gsa-workspace .gsa-detail-pane {
+  background-color: @view_bg_color;
+  color: @view_fg_color;
+}
+.gsa-workspace .gsa-pane-divider {
+  min-width: 1px;
+  min-height: 1px;
+  margin: 0;
+  background-color: alpha(@window_fg_color, 0.12);
+}
+
+/* Compact master checklist rows with zero-shift left accent bar */
+.gsa-workspace .gsa-check-row {
+  min-height: 44px;
+  padding: 7px 10px;
+}
+.gsa-workspace .gsa-check-title {
+  font-size: 10.5pt;
+  font-weight: 600;
+}
+.gsa-workspace .gsa-check-subtitle {
+  font-size: 8.8pt;
+  font-weight: 400;
+  opacity: 0.72;
+}
+.gsa-workspace .gsa-check-row:selected {
+  background-color: mix(@card_bg_color, @accent_bg_color, 0.16);
+  box-shadow: inset 3px 0 0 @accent_color;
+}
+.gsa-workspace .gsa-check-row:selected:hover {
+  background-color: mix(@card_bg_color, @accent_bg_color, 0.21);
+  box-shadow: inset 3px 0 0 @accent_color;
+}
+.gsa-workspace .gsa-check-row:focus-visible {
+  outline: 2px solid @accent_color;
+  outline-offset: -2px;
+}
+
+/* Segmented Quick Apply mode toggle (Steam | GOverlay) */
+.gsa-workspace .gsa-mode-toggle {
+  background-color: alpha(@window_fg_color, 0.06);
+  border: 1px solid alpha(@window_fg_color, 0.12);
+  border-radius: 99px;
+  padding: 2px;
+}
+.gsa-workspace .gsa-mode-toggle button {
+  min-height: 26px;
+  padding: 2px 12px;
+  margin: 0;
+  border-radius: 99px;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  color: alpha(@window_fg_color, 0.78);
+  font-size: 9.5pt;
+  font-weight: 600;
+}
+.gsa-workspace .gsa-mode-toggle.linked > button:not(:only-child) {
+  margin: 0;
+  border-radius: 99px;
+  border: none;
+  box-shadow: none;
+}
+.gsa-workspace .gsa-mode-toggle button:hover {
+  background: alpha(@window_fg_color, 0.08);
+  color: @window_fg_color;
+}
+.gsa-workspace .gsa-mode-toggle button:checked {
+  background: @accent_bg_color;
+  color: @accent_fg_color;
+  font-weight: 700;
+}
+.gsa-workspace .gsa-mode-toggle button:checked:hover {
+  background: @accent_bg_color;
+  color: @accent_fg_color;
+}
+.gsa-workspace .gsa-mode-toggle button:focus-visible {
+  outline: 2px solid @accent_color;
+  outline-offset: 1px;
+}
+
+/* Crisp circular priority status dots */
+.gsa-workspace .gsa-priority-dot {
+  min-width: 10px;
+  min-height: 10px;
+  border-radius: 99px;
+  background-color: alpha(@window_fg_color, 0.35);
+}
+.gsa-workspace .gsa-priority-dot.gsa-high {
+  background-color: @error_color;
+}
+.gsa-workspace .gsa-priority-dot.gsa-medium {
+  background-color: @warning_color;
+}
+.gsa-workspace .gsa-priority-dot.gsa-low,
+.gsa-workspace .gsa-priority-dot.gsa-good {
+  background-color: @success_color;
+}
+
+/* Library "Has suggested changes" pill & workspace scope pills */
+.gsa-workspace .gsa-changes-filter {
+  min-height: 28px;
+  padding: 1px 10px;
+  border-radius: 99px;
+  border: 1px solid alpha(@window_fg_color, 0.24);
+  background: alpha(@window_fg_color, 0.05);
+  box-shadow: none;
+  color: @window_fg_color;
+  font-size: 10pt;
+  font-weight: 600;
+}
+.gsa-workspace .gsa-changes-filter:hover {
+  background: alpha(@window_fg_color, 0.11);
+}
+.gsa-workspace .gsa-changes-filter:checked {
+  background: alpha(@accent_bg_color, 0.16);
+  border-color: @accent_color;
+  color: @gsa_action_ink;
+}
+.gsa-workspace .gsa-changes-filter:checked:hover {
+  background: alpha(@accent_bg_color, 0.22);
+}
+.gsa-workspace .gsa-changes-filter:focus-visible {
+  outline: 2px solid @accent_color;
+  outline-offset: 1px;
+}
+.gsa-workspace .gsa-changes-filter check {
+  min-width: 14px;
+  min-height: 14px;
+}
+
+.gsa-workspace .gsa-scope-pill {
+  padding: 3px 10px;
+  border-radius: 99px;
+  font-size: 9pt;
+  font-weight: 600;
+  background: alpha(@window_fg_color, 0.07);
+  color: alpha(@window_fg_color, 0.85);
+  border: 1px solid alpha(@window_fg_color, 0.14);
+}
+.gsa-workspace .gsa-scope-pill.gsa-accent {
+  background: alpha(@accent_bg_color, 0.15);
+  color: @gsa_action_ink;
+  border-color: alpha(@accent_color, 0.30);
+}
+.gsa-workspace .gsa-scope-pill.gsa-neutral {
+  background: alpha(@window_fg_color, 0.07);
+  color: alpha(@window_fg_color, 0.85);
+  border-color: alpha(@window_fg_color, 0.14);
+}

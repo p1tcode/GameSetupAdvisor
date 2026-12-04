@@ -3,12 +3,33 @@ use super::*;
 use crate::model::{EnvironmentKey, SettingValue};
 use serde_json::json;
 
+#[path = "controller_policies_tests.rs"]
+mod controller_policies;
+#[path = "controllers_tests.rs"]
+mod controller_rules;
 #[path = "cs2_tests.rs"]
 mod cs2_coverage;
+#[path = "environment_tests.rs"]
+mod environment_coverage;
+#[path = "gamescope_tests.rs"]
+mod gamescope_coverage;
+#[path = "graphics_tests.rs"]
+mod graphics_coverage;
+#[path = "launcher_config_tests.rs"]
+mod launcher_profiles;
+pub(crate) use launcher_profiles::steam_wrapper_report;
 #[path = "native_tests.rs"]
 mod native;
+#[path = "pacing_tests.rs"]
+mod pacing_coverage;
+#[path = "pci_tests.rs"]
+mod pci_coverage;
 #[path = "recommendation_tests.rs"]
 mod recommendation;
+#[path = "setup_tests.rs"]
+mod setup;
+#[path = "wrappers_tests.rs"]
+mod wrapper_files;
 
 use std::{
     cell::RefCell,
@@ -20,6 +41,7 @@ use std::{
 #[derive(Default)]
 struct Memory {
     files: BTreeMap<PathBuf, Vec<u8>>,
+    executable_modes: BTreeMap<PathBuf, bool>,
     aliases: BTreeMap<PathBuf, PathBuf>,
     opened: RefCell<Vec<PathBuf>>,
 }
@@ -29,6 +51,34 @@ impl Memory {
     }
 }
 impl Host for Memory {
+    fn file_info(&self, path: &Path) -> Result<io::FileInfo, CollectionIssue> {
+        let executable_bits = *self
+            .executable_modes
+            .get(path)
+            .ok_or(CollectionIssue::NotCollected)?;
+        self.opened.borrow_mut().push(path.into());
+        Ok(io::FileInfo {
+            bytes: self.files.get(path).ok_or(CollectionIssue::Missing)?.len() as u64,
+            executable_bits,
+        })
+    }
+    fn stream(
+        &self,
+        path: &Path,
+        consume: &mut io::Consumer<'_>,
+    ) -> Result<io::StreamData, CollectionIssue> {
+        self.opened.borrow_mut().push(path.into());
+        let bytes = self.files.get(path).ok_or(CollectionIssue::Missing)?;
+        for chunk in bytes.chunks(31) {
+            consume(chunk)?;
+        }
+        use sha2::{Digest, Sha256};
+        Ok(io::StreamData {
+            bytes: bytes.len() as u64,
+            hash: format!("{:x}", Sha256::digest(bytes)),
+            modified_unix_ms: Some(1_800_000_000_000),
+        })
+    }
     fn read(&self, path: &Path, limit: u64) -> Result<Data, CollectionIssue> {
         self.opened.borrow_mut().push(path.into());
         let bytes = self.files.get(path).ok_or(CollectionIssue::Missing)?;
@@ -146,6 +196,148 @@ fn steam(host: &mut Memory) {
 }
 
 #[test]
+fn cyberpunk_reads_only_the_selected_users_graphics_file_and_tracks_replacement_clues() {
+    let mut host = Memory::default();
+    steam(&mut host);
+    let mut game = selected(&host, "steam-native");
+    game.local_id = "1091500".into();
+    let prefix = Path::new("/fixture/gameprefix");
+    let mut config = adapters::Configuration {
+        prefix: Some(prefix.into()),
+        execution: Execution {
+            platform: LaunchPlatform::Windows,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let saved = br#"{"data":[{"group_name":"/graphics/presets","options":[{"name":"FrameGeneration","type":"string_list","value":"DLSS"},{"name":"DLSS_MultiFrameGeneration","type":"string_list","value":"x4"}]}]}"#;
+    host.put(
+        game.installation
+            .join("r6/config/settings/platform/pc/options.json"),
+        saved,
+    );
+    host.put(game.installation.join("bin/x64/nvngx_dlssg.dll"), "fixture");
+    host.put(prefix.join("placeholder"), "fixture");
+    let mut c = Collector::new(&host);
+    cyberpunk::collect(&mut c, &game, &mut config);
+    assert!(config.cyberpunk.is_none());
+    assert!(
+        c.gaps
+            .iter()
+            .any(|g| g.source == cyberpunk::SOURCE && g.issue == CollectionIssue::Missing)
+    );
+    let file = prefix.join(
+        "drive_c/users/steamuser/AppData/Local/CD Projekt Red/Cyberpunk 2077/UserSettings.json",
+    );
+    host.put(&file, saved);
+    for replacement in [false, true] {
+        if replacement {
+            host.put(game.installation.join("bin/x64/OptiScaler.ini"), "fixture");
+        }
+        let mut c = Collector::new(&host);
+        cyberpunk::collect(&mut c, &game, &mut config);
+        let settings = config.cyberpunk.take().unwrap();
+        assert_eq!(settings.display(), "DLSS · 4×");
+        assert_eq!(settings.replacement_detected, Some(replacement));
+        assert!(
+            c.observations
+                .iter()
+                .any(|o| o.source == cyberpunk::SOURCE && o.sha256.is_some())
+        );
+    }
+    host.opened.borrow_mut().clear();
+    game.local_id = "730".into();
+    cyberpunk::collect(&mut Collector::new(&host), &game, &mut config);
+    assert!(host.opened.borrow().is_empty());
+}
+
+#[test]
+fn session_log_import_is_explicit_guarded_and_never_promotes_current_facts() {
+    let mut host = Memory::default();
+    steam(&mut host);
+    let game = selected(&host, "steam-native");
+    let path = Path::new("/fixture/PRIVATE/session.txt");
+    host.put(game.installation.join("sentinel"), "fixture");
+    let sample = include_str!("../../tests/fixtures/proton-session.txt").replace(
+        "SteamGameId: 730",
+        &format!("SteamGameId: {}", game.local_id),
+    );
+    host.put(path, sample);
+    let baseline = analyze_guarded_observed(
+        &game,
+        &paths(),
+        &game.installation,
+        &crate::guard::test_guard(None),
+        &host,
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(!host.opened.borrow().contains(&path.into()));
+    let imported = analyze_guarded_with_log(
+        &game,
+        &paths(),
+        &game.installation,
+        &crate::guard::test_guard(None),
+        &host,
+        &mut |_| {},
+        Some(path),
+    )
+    .unwrap();
+    assert!(
+        imported
+            .session_log
+            .as_ref()
+            .unwrap()
+            .reflex
+            .enabled_call_seen
+    );
+    for (a, b) in [
+        (
+            serde_json::to_value(&baseline.facts).unwrap(),
+            serde_json::to_value(&imported.facts).unwrap(),
+        ),
+        (
+            serde_json::to_value(&baseline.settings).unwrap(),
+            serde_json::to_value(&imported.settings).unwrap(),
+        ),
+        (
+            serde_json::to_value(&baseline.advice).unwrap(),
+            serde_json::to_value(&imported.advice).unwrap(),
+        ),
+    ] {
+        assert_eq!(
+            a, b,
+            "historical evidence cannot silently change current conclusions"
+        );
+    }
+    assert!(
+        !serde_json::to_string(&imported)
+            .unwrap()
+            .contains("PRIVATE")
+    );
+    host.opened.borrow_mut().clear();
+    let blocked = analyze_guarded_with_log(
+        &game,
+        &paths(),
+        &game.installation,
+        &crate::guard::test_guard(Some(Duration::ZERO)),
+        &host,
+        &mut |_| {},
+        Some(path),
+    )
+    .unwrap();
+    assert!(blocked.session_log.is_none() && host.opened.borrow().is_empty());
+    let mut collector = Collector::new(&host);
+    let mut wrong_game = game.clone();
+    wrong_game.local_id = "731".into();
+    assert!(session_log::collect(&mut collector, &wrong_game, path).is_none());
+    assert_eq!(
+        collector.gaps.last().unwrap().issue,
+        CollectionIssue::GameMismatch
+    );
+}
+
+#[test]
 fn grammars_reject_ambiguous_or_active_constructs() {
     for bytes in [
         br#"{"x":1,"x":2}"#.as_slice(),
@@ -256,7 +448,7 @@ fn faugus_versions_and_flatpak_preserve_override_provenance() {
             let config = adapters::collect(&mut c, &paths(), &game);
             assert_eq!(
                 value(&config, EnvironmentKey::Vkd3dLowLatency),
-                Some(SettingValue::Boolean(false))
+                Some(SettingValue::Boolean(true))
             );
             assert_eq!(
                 value(&config, EnvironmentKey::LowLatencyOffset),
@@ -264,7 +456,7 @@ fn faugus_versions_and_flatpak_preserve_override_provenance() {
             );
             assert_eq!(
                 config.sources[&EnvironmentKey::Vkd3dLowLatency],
-                "faugus.launch_arguments"
+                "faugus.environment"
             );
             let public = serde_json::to_string(&config.profile).unwrap()
                 + &serde_json::to_string(&c.observations).unwrap();
@@ -399,6 +591,10 @@ fn system_fixtures_cover_three_vendors_without_runtime_probes() {
         }
         host.put(format!("/fixture/sys/module/{driver}/version"), "123.4");
         host.put(
+            "/fixture/share/hwdata/pci.ids",
+            format!("{}  Synthetic vendor\n\t1234  Synthetic GPU\n", &pci[2..]),
+        );
+        host.put(
             "/fixture/proc/sys/kernel/osrelease",
             "7.0.1-private-host-suffix",
         );
@@ -409,10 +605,51 @@ fn system_fixtures_cover_three_vendors_without_runtime_probes() {
         let system = system::collect(&mut Collector::new(&host), &paths(), Some("wayland"));
         assert_eq!(system.gpus.len(), 1);
         assert_eq!(system.gpus[0].vendor, vendor);
+        assert_eq!(system.gpus[0].name.as_ref().unwrap().label, "Synthetic GPU");
+        assert_eq!(system.gpus[0].driver_version.as_deref(), Some("123.4"));
         assert_eq!(system.kernel.as_deref(), Some("7.0.1"));
         assert_eq!(system.vulkan_manifest_api_versions, vec!["1.4.0"]);
         assert!(!serde_json::to_string(&system).unwrap().contains("private"));
     }
+}
+
+#[test]
+fn gpu_names_use_a_bounded_installed_database_and_do_not_merge_ambiguous_sources() {
+    let wanted = [(0x10de, 0x1234)];
+    let mut host = Memory::default();
+    host.put(
+        "/fixture/share/misc/pci.ids",
+        "10de  Synthetic vendor\n\t1234  Synthetic GPU\n",
+    );
+    let mut c = Collector::new(&host);
+    let names = gpu_names::collect(&mut c, &paths(), &wanted);
+    assert_eq!(names[&wanted[0]].source, GpuNameSource::Misc);
+    assert!(
+        c.observations
+            .iter()
+            .any(|o| o.source == "gpu.names.misc" && o.sha256.is_some())
+    );
+    assert!(c.gaps.is_empty());
+
+    host.put(
+        "/fixture/share/hwdata/pci.ids",
+        "10de  Vendor\n\t1234  First\n\t1234  Second\n",
+    );
+    let mut c = Collector::new(&host);
+    assert!(gpu_names::collect(&mut c, &paths(), &wanted).is_empty());
+    assert!(c.gaps.iter().any(|g| g.issue == CollectionIssue::Ambiguous));
+    assert!(!c.observations.iter().any(|o| o.source == "gpu.names.misc"));
+
+    host.put(
+        "/fixture/share/hwdata/pci.ids",
+        vec![b'x'; 4 * 1024 * 1024 + 1],
+    );
+    let mut c = Collector::new(&host);
+    assert!(gpu_names::collect(&mut c, &paths(), &wanted).is_empty());
+    assert!(c.gaps.iter().any(|g| g.issue == CollectionIssue::TooLarge));
+    host.opened.borrow_mut().clear();
+    assert!(gpu_names::collect(&mut Collector::new(&host), &paths(), &[]).is_empty());
+    assert!(host.opened.borrow().is_empty());
 }
 
 #[test]
@@ -423,6 +660,7 @@ fn read_boundary_refuses_symlinks_limits_and_cancelled_guards() {
     std::os::unix::fs::symlink(&file, dir.path().join("link")).unwrap();
     let host = ReadOnly::new(None);
     assert_eq!(host.read(&file, 4).unwrap().bytes, b"safe");
+    assert_eq!(host.file_info(&file).unwrap().bytes, 4);
     assert!(matches!(
         host.read(&file, 3),
         Err(CollectionIssue::TooLarge)
@@ -431,10 +669,22 @@ fn read_boundary_refuses_symlinks_limits_and_cancelled_guards() {
         host.read(&dir.path().join("link"), 4),
         Err(CollectionIssue::UnsafePath)
     ));
+    assert!(matches!(
+        host.file_info(&dir.path().join("link")),
+        Err(CollectionIssue::UnsafePath)
+    ));
     let guard = crate::guard::test_guard(Some(Duration::ZERO));
     assert!(guard.reason().is_some());
     assert!(matches!(
         ReadOnly::new(Some(&guard)).read(&file, 4),
+        Err(CollectionIssue::Cancelled)
+    ));
+    assert!(matches!(
+        ReadOnly::new(Some(&guard)).file_info(&file),
+        Err(CollectionIssue::Cancelled)
+    ));
+    assert!(matches!(
+        ReadOnly::new(Some(&guard)).stream(&file, &mut |_| panic!("blocked guard must not read")),
         Err(CollectionIssue::Cancelled)
     ));
 }
@@ -477,14 +727,14 @@ fn inaccessible_component_layouts_are_not_reported_as_missing() {
     let mut memory = Memory::default();
     steam(&mut memory);
     let game = selected(&memory, "steam-native");
-    let config = adapters::Configuration {
+    let mut config = adapters::Configuration {
         prefix: Some("/fixture/prefix".into()),
         runner: Some("/fixture/runner".into()),
         ..Default::default()
     };
     let guard = crate::guard::test_guard(None);
     let mut c = Collector::new(&UnreadableDirectories);
-    assert!(super::selection::collect(&mut c, &game, &config, &guard).is_empty());
+    assert!(super::selection::collect(&mut c, &game, &mut config, &guard).is_empty());
     let gaps: Vec<_> = c
         .gaps
         .iter()
@@ -971,6 +1221,62 @@ fn quoted_wrapper_sidecars_and_environment_order_are_source_labelled() {
         );
         assert!(!host.opened.borrow().iter().any(|p| p == Path::new(wrapper)));
     }
+    for (cmd, expected) in [
+        ("./fgmod %command%", FgmodInvocation::LocalRelative),
+        (
+            "/home/private/fgmod %command%",
+            FgmodInvocation::ExplicitPathRedacted,
+        ),
+    ] {
+        let host = Memory::default();
+        let mut c = Collector::new(&host);
+        let mut config = adapters::Configuration::default();
+        super::chain::collect(
+            &mut c,
+            &mut config,
+            cmd,
+            Path::new("/fixture/game"),
+            "steam.launch_options",
+        );
+        assert_eq!(config.chain.fgmod_invocation, Some(expected));
+        assert!(
+            !serde_json::to_string(&config.chain)
+                .unwrap()
+                .contains("private")
+        );
+    }
+}
+
+#[test]
+fn proton_default_checks_receive_literal_steam_assignments_in_launch_order() {
+    let host = Memory::default();
+    let mut c = Collector::new(&host);
+    let mut config = adapters::Configuration::default();
+    super::chain::collect(
+        &mut c,
+        &mut config,
+        "PROTON_LOG=1 PROTON_USE_WINED3D11=0 PROTON_NO_FSYNC=1 %command%",
+        Path::new("/fixture/game"),
+        "steam.launch_options",
+    );
+    assert_eq!(config.chain.status, ChainStatus::Supported);
+    let saved: Vec<_> = config
+        .proton_configuration
+        .iter()
+        .map(|d| {
+            assert_eq!(d.origin, Some(pacing::Origin::SteamLaunchOptions));
+            assert_eq!(d.selection, pacing::Selection::Configured);
+            (d.key.name(), d.value.as_deref())
+        })
+        .collect();
+    assert_eq!(
+        saved,
+        [
+            ("PROTON_LOG", Some("1")),
+            ("PROTON_USE_WINED3D11", Some("0")),
+            ("PROTON_NO_FSYNC", Some("1"))
+        ]
+    );
 }
 
 #[test]
@@ -981,7 +1287,7 @@ fn goverlay_tweaks_gate_exports_but_not_mangohud_path_and_inner_env_wins() {
         ("1", "env PROTON_VKD3D_LOWLATENCY=0 ", Some(false)),
     ] {
         let mut host = Memory::default();
-        host.put("/fixture/game/bgmod.conf",format!("[Config]\nGOVERLAY_TWEAKS={gate}\n[Env]\nPROTON_VKD3D_LOWLATENCY=1\nMANGOHUD_CONFIGFILE=/fixture/hud.conf\n"));
+        host.put("/fixture/game/bgmod.conf",format!("[Config]\nGOVERLAY_TWEAKS={gate}\n[Env]\nPROTON_VKD3D_LOWLATENCY=1\ngame-performance\nMANGOHUD_CONFIGFILE=/fixture/hud.conf\n"));
         let mut c = Collector::new(&host);
         let mut config = adapters::Configuration::default();
         super::chain::collect(
@@ -997,6 +1303,217 @@ fn goverlay_tweaks_gate_exports_but_not_mangohud_path_and_inner_env_wins() {
             expected.map(SettingValue::Boolean)
         );
         assert!(config.tool_paths.contains_key("MANGOHUD_CONFIGFILE"));
+        let settings = crate::rules::assess_settings(
+            &config.profile,
+            &crate::catalog::Catalog::builtin().unwrap(),
+        );
+        for setting in settings
+            .iter()
+            .filter(|s| s.setting == crate::model::SettingId::ProtonVkd3dLowLatency)
+        {
+            assert_eq!(setting.review_status, crate::model::ReviewStatus::Draft);
+            assert_eq!(
+                setting.configured.value,
+                expected.map(SettingValue::Boolean),
+                "review must not hide configured values"
+            );
+        }
+        if expected.is_some() {
+            assert_eq!(
+                config.sources[&EnvironmentKey::Vkd3dLowLatency],
+                if inner.is_empty() {
+                    "goverlay.selected_config"
+                } else {
+                    "steam.launch_options"
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn steam_prefix_and_goverlay_config_reach_cards_without_env_command() {
+    for (options, expected, source) in [
+        (
+            "PROTON_VKD3D_LOWLATENCY=1 %command%",
+            true,
+            "steam.launch_options",
+        ),
+        (
+            "PROTON_VKD3D_LOWLATENCY=0 %command%",
+            false,
+            "steam.launch_options",
+        ),
+        (
+            "/fixture/game/bgmod %command%",
+            true,
+            "goverlay.selected_config",
+        ),
+        (
+            "PROTON_VKD3D_LOWLATENCY=0 /fixture/game/bgmod %command%",
+            true,
+            "goverlay.selected_config",
+        ),
+    ] {
+        let mut host = Memory::default();
+        steam(&mut host);
+        host.put(
+            "/fixture/game/bgmod.conf",
+            "[Config]\nGOVERLAY_TWEAKS=1\n[Env]\nPROTON_VKD3D_LOWLATENCY=1\ngame-performance\n",
+        );
+        host.put(
+            "/fixture/data/Steam/userdata/123456/config/localconfig.vdf",
+            include_str!("../../tests/fixtures/steam/localconfig.vdf")
+                .replace("PROTON_VKD3D_LOWLATENCY=1 %command%", options),
+        );
+        let game = selected(&host, "steam-native");
+        let mut collector = Collector::new(&host);
+        let config = adapters::collect(&mut collector, &paths(), &game);
+        assert_eq!(config.chain.status, ChainStatus::Supported, "{options}");
+        assert!(!config.chain.wrappers.contains(&Wrapper::Env));
+        assert_eq!(
+            value(&config, EnvironmentKey::Vkd3dLowLatency),
+            Some(SettingValue::Boolean(expected))
+        );
+        assert_eq!(config.sources[&EnvironmentKey::Vkd3dLowLatency], source);
+        assert!(
+            !collector
+                .gaps
+                .iter()
+                .any(|g| g.source == super::chain::ASSIGNMENT_ISSUE)
+        );
+        let mut report = crate::workspace::tests::capture();
+        report.facts = config.profile;
+        report.setting_sources = config.sources;
+        report.environment_layers = config.environment_layers;
+        report.launch_chain = config.chain;
+        report.settings = crate::rules::assess_settings(
+            &report.facts,
+            &crate::catalog::Catalog::builtin().unwrap(),
+        );
+        let view = crate::workspace::ReportView::project(report, crate::workspace::AttemptToken(1))
+            .unwrap();
+        let row = view
+            .settings
+            .iter()
+            .find(|s| s.title == "Low-latency integration")
+            .unwrap();
+        assert_eq!(row.current, if expected { "On" } else { "Off" });
+        assert_eq!(row.state, crate::workspace::FindingState::Draft);
+    }
+}
+
+#[test]
+fn goverlay_bare_control_is_scoped_and_other_malformed_entries_stay_rejected() {
+    let text = b"[Env]\ngame-performance\nPROTON_VKD3D_LOWLATENCY=1\n";
+    assert!(tools::ini(text).is_err());
+    assert!(tools::goverlay_ini(text).is_ok());
+    for text in [
+        b"[Env]\nprivate-command\n".as_slice(),
+        b"[Config]\ngame-performance\n",
+        b"[Env]\ngame-performance\ngame-performance=1\n",
+    ] {
+        assert!(tools::goverlay_ini(text).is_err());
+    }
+}
+
+#[test]
+fn unresolved_assignments_retain_sidecar_declarations_without_repairing_the_environment() {
+    let mut host = Memory::default();
+    host.put(
+        "/fixture/game/bgmod.conf",
+        "[Config]\nGOVERLAY_TWEAKS=1\n[Env]\nPROTON_VKD3D_LOWLATENCY=0\n",
+    );
+    for options in [
+        "./bgmod PROTON_VKD3D_LOWLATENCY=1 %command%",
+        "gamemoderun /fixture/game/bgmod PROTON_VKD3D_LOWLATENCY=1 TOKEN=SECRET %command%",
+        "./bgmod -- PROTON_VKD3D_LOWLATENCY=1 VKD3D_LOW_LATENCY_OFFSET=7 %command% --literal",
+        "./bgmod TOKEN=SECRET PROTON_VKD3D_LOWLATENCY=1 %command%",
+    ] {
+        let mut c = Collector::new(&host);
+        let mut config = adapters::Configuration::default();
+        super::chain::collect(
+            &mut c,
+            &mut config,
+            options,
+            Path::new("/fixture/game"),
+            "steam.launch_options",
+        );
+        assert_eq!(config.chain.status, ChainStatus::Unsupported);
+        assert!(config.chain.wrappers.is_empty());
+        assert!(config.profile.environment.is_empty());
+        assert!(config.sources.is_empty());
+        assert!(
+            host.opened
+                .borrow()
+                .iter()
+                .all(|path| path == Path::new("/fixture/game")
+                    || path == Path::new("/fixture/game/bgmod.conf")),
+            "only the explicit bounded sidecar may be read"
+        );
+        assert_eq!(
+            config
+                .environment_layers
+                .iter()
+                .filter(|layer| layer.values.contains_key(&EnvironmentKey::Vkd3dLowLatency))
+                .count(),
+            2
+        );
+        assert_eq!(
+            config.environment_layers[0].values[&EnvironmentKey::Vkd3dLowLatency],
+            SettingValue::Boolean(false)
+        );
+        assert_eq!(
+            config.environment_layers[1].values[&EnvironmentKey::Vkd3dLowLatency],
+            SettingValue::Boolean(true)
+        );
+        assert!(
+            !serde_json::to_string(&config.environment_layers)
+                .unwrap()
+                .contains("SECRET")
+        );
+        assert_eq!(
+            config.tools["launch.misplaced.PROTON_VKD3D_LOWLATENCY"],
+            SettingValue::Boolean(true)
+        );
+        assert!(
+            c.gaps
+                .iter()
+                .any(|gap| gap.source == super::chain::ASSIGNMENT_ISSUE)
+        );
+        assert!(
+            !serde_json::to_string(&config.tools)
+                .unwrap()
+                .contains("SECRET")
+        );
+    }
+    for options in [
+        "unknown-wrapper PROTON_VKD3D_LOWLATENCY=1 %command%",
+        "./bgmod PROTON_VKD3D_LOWLATENCY=1 unknown-wrapper %command%",
+        "./bgmod PROTON_VKD3D_LOWLATENCY=1 %command%; touch /private",
+        "./bgmod PROTON_VKD3D_LOWLATENCY=1 '%command%'",
+        "./bgmod PROTON_VKD3D_LOWLATENCY=1 %command% %command%",
+        "./bgmod PROTON_VKD3D_LOWLATENCY=1 gamemoderun VKD3D_LOW_LATENCY_OFFSET=2 %command%",
+    ] {
+        host.opened.borrow_mut().clear();
+        let mut c = Collector::new(&host);
+        let mut config = adapters::Configuration::default();
+        super::chain::collect(
+            &mut c,
+            &mut config,
+            options,
+            Path::new("/fixture/game"),
+            "steam.launch_options",
+        );
+        assert_eq!(config.chain.status, ChainStatus::Unsupported);
+        assert!(
+            !c.gaps
+                .iter()
+                .any(|gap| gap.source == super::chain::ASSIGNMENT_ISSUE),
+            "{options}"
+        );
+        assert!(config.tools.is_empty());
+        assert!(host.opened.borrow().is_empty());
     }
 }
 
@@ -1238,7 +1755,7 @@ fn lutris_database(rows: &[(&str, &str, i64)]) -> Vec<u8> {
     lutris_database_with_hidden(rows, &[])
 }
 fn lutris_database_with_hidden(rows: &[(&str, &str, i64)], hidden: &[&str]) -> Vec<u8> {
-    let db = rusqlite::Connection::open_in_memory().unwrap();
+    let mut db = rusqlite::Connection::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE games(id INTEGER PRIMARY KEY, name TEXT, configpath TEXT, installed INTEGER); CREATE TABLE categories(id INTEGER PRIMARY KEY, name TEXT); CREATE TABLE games_categories(game_id INTEGER, category_id INTEGER); INSERT INTO categories VALUES (1,'.hidden');").unwrap();
     for (name, config, installed) in rows {
         db.execute(
@@ -1255,6 +1772,52 @@ fn lutris_database_with_hidden(rows: &[(&str, &str, i64)], hidden: &[&str]) -> V
         .unwrap();
     }
     db.serialize(rusqlite::MAIN_DB).unwrap().to_vec()
+}
+
+fn lutris_runner_database(runner: &str) -> Vec<u8> {
+    let mut db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE games (id INTEGER PRIMARY KEY, name TEXT, configpath TEXT, installed INTEGER, runner TEXT);
+            CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE games_categories (game_id INTEGER, category_id INTEGER);").unwrap();
+    db.execute(
+        "INSERT INTO games VALUES (1, 'Example', 'active', 1, ?1)",
+        [runner],
+    )
+    .unwrap();
+    db.serialize(rusqlite::MAIN_DB).unwrap().to_vec()
+}
+
+#[test]
+fn lutris_reads_the_installed_runner_and_revalidates_it_before_using_game_settings() {
+    let mut host = Memory::default();
+    let db = "/fixture/data/lutris/pga.db";
+    let yaml = "/fixture/data/lutris/games/active.yml";
+    for (runner, yaml_runner, expected) in [
+        ("wine", "", LaunchPlatform::Windows),
+        ("linux", "runner: wine\n", LaunchPlatform::NativeLinux),
+        ("other", "runner: wine\n", LaunchPlatform::Unknown),
+    ] {
+        host.put(db, lutris_runner_database(runner));
+        host.put(
+            yaml,
+            format!("{yaml_runner}game:\n  exe: /fixture/game/Example.exe\n"),
+        );
+        let game = selected(&host, "lutris-native");
+        let config = adapters::collect(&mut Collector::new(&host), &paths(), &game);
+        assert_eq!(config.execution.platform, expected);
+        if expected != LaunchPlatform::Unknown {
+            assert_eq!(
+                config.execution.source.as_deref(),
+                Some("lutris.library.runner")
+            );
+            assert!(config.launcher_configuration.unwrap().complete);
+        }
+        host.put(db, lutris_runner_database("changed"));
+        let config = adapters::collect(&mut Collector::new(&host), &paths(), &game);
+        if runner != "other" {
+            assert!(config.identity_changed);
+        }
+    }
 }
 
 #[test]
@@ -1487,7 +2050,7 @@ fn lutris_ambiguous_or_unsupported_indexes_do_not_fall_back_to_orphan_files() {
         "CREATE VIEW games AS SELECT 'A' AS name,'active' AS configpath,1 AS installed",
         "CREATE TABLE games(name TEXT,configpath TEXT, installed INTEGER, bad TEXT GENERATED ALWAYS AS (name || 'x'))",
     ] {
-        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
         db.execute_batch(ddl).unwrap();
         assert_eq!(
             super::lutris_library::decode(&db.serialize(rusqlite::MAIN_DB).unwrap()),
@@ -1734,16 +2297,51 @@ fn source_metadata_bytes_and_order_are_unchanged() {
         sources.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
         [
             "C001", "C002", "C003", "C004", "C005", "C006", "C007", "C008", "C009", "C010", "C011",
-            "C012", "C013", "C014"
+            "C012", "C013", "C014", "C015", "C016", "C017", "C018", "C019", "C020", "C021", "C022",
+            "C023", "C024", "C025", "C026"
         ]
     );
+    // Keep the original fourteen sources byte-identical; C015 is an additive reference.
     // Computed from the pre-plan source metadata at d7ec203, not regenerated by tests.
     assert_eq!(
         format!(
             "{:x}",
-            Sha256::digest(serde_json::to_vec(&sources).unwrap())
+            Sha256::digest(serde_json::to_vec(&sources[..14]).unwrap())
         ),
         "17874ffaf572efcfdf220a56d8f3815a5b5824f1c89e7c7ea72053612d544da2"
+    );
+    assert_eq!(
+        sources[14].revision,
+        "309eee74f967d458cf71836619132010f88ee796"
+    );
+    assert_eq!(sources[14].checked, "2026-11-06");
+    assert_eq!(
+        sources[17].revision,
+        "bc896217ffcd67f892f952b010f898fe7bd0f0a1"
+    );
+    assert_eq!(
+        sources[18].revision,
+        "9c0f214cb66b543ed6604ef04c29fde98832dc77"
+    );
+    assert_eq!(
+        sources[19].revision,
+        "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+    );
+    assert!(sources[17..23].iter().all(|s| s.checked
+        == if s.id == "C022" {
+            "2026-11-09" // same-pin README frame-rate semantics checked separately
+        } else {
+            "2026-11-07"
+        }));
+    assert_eq!(sources[23].checked, "2026-11-08");
+    assert_eq!(
+        sources[23].revision,
+        "c54d6d4243b0dd0afcb49f2c9836d432da171a2b"
+    );
+    assert_eq!(sources[24].checked, "2026-11-09");
+    assert_eq!(
+        sources[24].revision,
+        "97fe0c66f89d3c8977578e1b500907306d4af536"
     );
 }
 
@@ -1952,4 +2550,361 @@ fn public_observer_entry_boundaries_use_only_isolated_fixture_environment() {
         Some(crate::guard::GuardReason::TargetRunning)
     );
     assert!(report.observations.is_empty() && report.binaries.is_empty());
+}
+
+#[test]
+fn presentation_text_redacts_crafted_runner_selection_name_and_system_kernel() {
+    let mut report = crate::advice::tests::report(999_999, false);
+    report.runner_selection = Some(RunnerSelection {
+        name: "/home/secretuser/Proton@account/$API_TOKEN/<script>".into(),
+        source: "steam.global_mapping".into(),
+        installation_found: true,
+    });
+    report.system.kernel = Some("6.14.0-/PRIVATE-INSTALL/$API_TOKEN".into());
+    report.system.session = Some("/private/session".into());
+
+    let rendered = super::text(&report);
+    for secret in [
+        "secretuser",
+        "@account",
+        "$API_TOKEN",
+        "<script>",
+        "PRIVATE-INSTALL",
+        "/private/session",
+    ] {
+        assert!(
+            !rendered.contains(secret),
+            "leaked `{secret}` in:\n{rendered}"
+        );
+    }
+    assert!(rendered.contains("Runner selection: This detail is unavailable."));
+    assert!(rendered.contains("System: kernel unknown; session unknown"));
+
+    // Valid values pass through unchanged.
+    report.runner_selection.as_mut().unwrap().name = "cachyos-10.0-slr".into();
+    report.system.kernel = Some("6.14.2".into());
+    report.system.session = Some("wayland".into());
+    let valid = super::text(&report);
+    assert!(valid.contains("Runner selection: cachyos-10.0-slr"));
+    assert!(valid.contains("System: kernel 6.14.2; session wayland"));
+}
+
+fn setup_ntsync_host(host: &mut Memory) {
+    host.put("/fixture/sys/class/misc/ntsync/dev", "10:260\n");
+    host.put(
+        "/fixture/share/steam/compatibilitytools.d/proton-cachyos-slr/version",
+        "1700000000 cachyos-10.0-20261101-slr\n",
+    );
+    host.put(
+        "/fixture/share/steam/compatibilitytools.d/proton-cachyos-slr/proton",
+        "if 'PROTON_USE_NTSYNC' in os.environ and 'PROTON_ENABLE_WAYLAND' in os.environ and 'PROTON_LOCAL_SHADER_CACHE' in os.environ:\n    pass\n",
+    );
+}
+
+#[test]
+fn heroic_and_faugus_and_protonpath_set_windows_platform_and_fire_proton_advice() {
+    let setup_proton_dir = |host: &mut Memory, dir: &str| {
+        host.put(
+            format!("{dir}/version"),
+            "1700000000 cachyos-10.0-20261101-slr\n",
+        );
+        host.put(
+            format!("{dir}/proton"),
+            "if 'PROTON_USE_NTSYNC' in os.environ and 'PROTON_ENABLE_WAYLAND' in os.environ and 'PROTON_LOCAL_SHADER_CACHE' in os.environ:\n    pass\n",
+        );
+    };
+
+    // 1. Heroic Windows game (explicit platform="Windows" + wineVersion) -> Windows + proton.* rules fire
+    {
+        let mut host = Memory::default();
+        setup_ntsync_host(&mut host);
+        setup_proton_dir(&mut host, "/fixture/proton");
+        host.put("/fixture/game/game.exe", "MZ");
+        host.put(
+            "/fixture/config/heroic/legendaryConfig/legendary/installed.json",
+            r#"{"Synthetic":{"title":"Synthetic Game","install_path":"/fixture/game","executable":"game.exe","platform":"Windows"}}"#,
+        );
+        host.put(
+            "/fixture/config/heroic/config.json",
+            r#"{"version":"v0","defaultSettings":{"enviromentOptions":[]}}"#,
+        );
+        host.put(
+            "/fixture/config/heroic/GamesConfig/Synthetic.json",
+            r#"{"version":"v0.1","Synthetic":{"enviromentOptions":[],"wineVersion":{"bin":"/fixture/proton/proton","type":"proton"},"winePrefix":"/fixture/prefix"}}"#,
+        );
+        let game = selected(&host, "heroic-native");
+        let report = analyze_guarded_observed(
+            &game,
+            &paths(),
+            &game.installation,
+            &crate::guard::test_guard(None),
+            &host,
+            &mut |_| {},
+        )
+        .unwrap();
+        let exec = report.execution.as_ref().unwrap();
+        assert_eq!(exec.platform, LaunchPlatform::Windows);
+        assert_eq!(exec.compatibility, CompatibilityKind::WindowsCompatibility);
+        let advice = report.advice.as_ref().unwrap();
+        assert!(
+            advice
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "proton.ntsync" && f.action.is_some()),
+            "expected proton.ntsync on live Heroic Windows report: {:?}",
+            advice.findings
+        );
+        assert!(
+            advice
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "proton.local_shader_cache" && f.action.is_some())
+        );
+    }
+
+    // 2. Heroic without installed platform field but with winePrefix/wineVersion -> Windows;
+    //    Heroic with platform="Linux" and no per-game wineVersion -> NativeLinux
+    {
+        let mut host = Memory::default();
+        host.put("/fixture/game/game.exe", "MZ");
+        host.put(
+            "/fixture/config/heroic/legendaryConfig/legendary/installed.json",
+            r#"{"Synthetic":{"title":"Synthetic Game","install_path":"/fixture/game","executable":"game.exe"}}"#,
+        );
+        host.put(
+            "/fixture/config/heroic/config.json",
+            r#"{"version":"v0","defaultSettings":{"enviromentOptions":[],"winePrefix":"/fixture/global_pfx"}}"#,
+        );
+        host.put(
+            "/fixture/config/heroic/GamesConfig/Synthetic.json",
+            r#"{"version":"v0.1","Synthetic":{"enviromentOptions":[]}}"#,
+        );
+        let game = selected(&host, "heroic-native");
+        let config = adapters::collect(&mut Collector::new(&host), &paths(), &game);
+        assert_eq!(config.execution.platform, LaunchPlatform::Windows);
+
+        host.put(
+            "/fixture/config/heroic/legendaryConfig/legendary/installed.json",
+            r#"{"Synthetic":{"title":"Synthetic Linux","install_path":"/fixture/game","executable":"game.exe","platform":"Linux"}}"#,
+        );
+        let game = selected(&host, "heroic-native");
+        let config = adapters::collect(&mut Collector::new(&host), &paths(), &game);
+        assert_eq!(config.execution.platform, LaunchPlatform::NativeLinux);
+        assert!(config.prefix.is_none());
+    }
+
+    // 3. Faugus Proton runner -> Windows + proton.* rules fire; Linux-Native -> NativeLinux
+    {
+        let mut host = Memory::default();
+        setup_ntsync_host(&mut host);
+        host.put("/fixture/game/game.exe", "MZ");
+        host.put(
+            "/fixture/data/faugus-launcher/games.json",
+            r#"[{"gameid":"synthetic-id","title":"Faugus Proton","path":"/fixture/game/game.exe","prefix":"/fixture/prefix","runner":"Proton-CachyOS (System)","launch_arguments":"PROTON_ENABLE_WAYLAND=1"}]"#,
+        );
+        host.put(
+            "/fixture/config/faugus-launcher/config.json",
+            r#"{"default-runner":"Default"}"#,
+        );
+        let game = selected(&host, "faugus-native");
+        let report = analyze_guarded_observed(
+            &game,
+            &paths(),
+            &game.installation,
+            &crate::guard::test_guard(None),
+            &host,
+            &mut |_| {},
+        )
+        .unwrap();
+        let exec = report.execution.as_ref().unwrap();
+        assert_eq!(exec.platform, LaunchPlatform::Windows);
+        assert_eq!(exec.compatibility, CompatibilityKind::WindowsCompatibility);
+        let advice = report.advice.as_ref().unwrap();
+        assert!(
+            advice
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "proton.ntsync" && f.action.is_some()),
+            "expected proton.ntsync on live Faugus Proton report: {:?}",
+            advice.findings
+        );
+
+        // Default runner without resolved path also reports LaunchPlatform::Windows
+        host.put(
+            "/fixture/data/faugus-launcher/games.json",
+            r#"[{"gameid":"synthetic-id","title":"Faugus Default","path":"/fixture/game/game.exe","prefix":"/fixture/prefix","runner":"Default","launch_arguments":""}]"#,
+        );
+        let game_def = selected(&host, "faugus-native");
+        let cfg_def = adapters::collect(&mut Collector::new(&host), &paths(), &game_def);
+        assert_eq!(cfg_def.execution.platform, LaunchPlatform::Windows);
+    }
+
+    // 4. PROTONPATH override on Steam and on Faugus Linux-Native preserves LaunchPlatform::Windows
+    {
+        let mut host = Memory::default();
+        setup_ntsync_host(&mut host);
+        setup_proton_dir(&mut host, "/fixture/custom_proton");
+        steam(&mut host);
+        host.put("/fixture/game/game.exe", "MZ");
+        host.put(
+            "/fixture/data/Steam/userdata/123456/config/localconfig.vdf",
+            include_str!("../../tests/fixtures/steam/localconfig.vdf").replace(
+                "PROTON_VKD3D_LOWLATENCY=1",
+                "PROTONPATH=/fixture/custom_proton",
+            ),
+        );
+        let game = selected(&host, "steam-native");
+        host.put(game.installation.join("sentinel"), "fixture");
+        let report = analyze_guarded_observed(
+            &game,
+            &paths(),
+            &game.installation,
+            &crate::guard::test_guard(None),
+            &host,
+            &mut |_| {},
+        )
+        .unwrap();
+        let exec = report.execution.as_ref().unwrap();
+        assert_eq!(exec.platform, LaunchPlatform::Windows);
+        assert_eq!(exec.compatibility, CompatibilityKind::WindowsCompatibility);
+        assert!(
+            report
+                .advice
+                .as_ref()
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "proton.ntsync" && f.action.is_some())
+        );
+
+        host.put(
+            "/fixture/data/faugus-launcher/games.json",
+            r#"[{"gameid":"synthetic-id","title":"Faugus Overridden","path":"/fixture/game/game.exe","runner":"Linux-Native","launch_arguments":"PROTONPATH=/fixture/custom_proton -novid"}]"#,
+        );
+        host.put("/fixture/config/faugus-launcher/config.json", "{}");
+        let f_game = selected(&host, "faugus-native");
+        let f_report = analyze_guarded_observed(
+            &f_game,
+            &paths(),
+            &f_game.installation,
+            &crate::guard::test_guard(None),
+            &host,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            f_report.execution.as_ref().unwrap().platform,
+            LaunchPlatform::Windows
+        );
+        assert!(
+            f_report
+                .advice
+                .as_ref()
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "proton.ntsync" && f.action.is_some())
+        );
+    }
+}
+
+#[test]
+fn faugus_launch_arguments_parses_flags_wrappers_and_rejects_unsafe_syntax() {
+    let make_faugus_report = |launch_arguments: &str| {
+        let mut host = Memory::default();
+        setup_ntsync_host(&mut host);
+        host.put("/fixture/game/game.exe", "MZ");
+        host.put(
+            "/fixture/data/faugus-launcher/games.json",
+            serde_json::to_string(&serde_json::json!([{
+                "gameid": "synthetic-id",
+                "title": "Faugus Args",
+                "path": "/fixture/game/game.exe",
+                "prefix": "/fixture/prefix",
+                "runner": "Proton-CachyOS (System)",
+                "launch_arguments": launch_arguments,
+                "gamemode": false,
+                "mangohud": false
+            }]))
+            .unwrap(),
+        );
+        host.put(
+            "/fixture/config/faugus-launcher/config.json",
+            r#"{"default-runner":"Proton-CachyOS (System)"}"#,
+        );
+        let game = selected(&host, "faugus-native");
+        analyze_guarded_observed(
+            &game,
+            &paths(),
+            &game.installation,
+            &crate::guard::test_guard(None),
+            &host,
+            &mut |_| {},
+        )
+        .unwrap()
+    };
+
+    // Case 1: env vars + trailing game flags without %command%
+    let r_flags = make_faugus_report("PROTON_USE_NTSYNC=1 -novid -dx12");
+    assert!(
+        !r_flags
+            .facts
+            .diagnostics
+            .contains(&Diagnostic::UnsupportedLaunchSyntax)
+    );
+    assert_eq!(r_flags.launch_chain.status, ChainStatus::NotCollected);
+    assert_eq!(r_flags.launch_chain.trailing_args, vec!["-novid", "-dx12"]);
+    assert!(super::launcher_config::saved_order_known(&r_flags));
+    assert!(
+        super::proton_config::settings(&r_flags)
+            .iter()
+            .any(|s| s.key == super::proton_config::Key::UseNtsync
+                && s.resolved
+                && s.value.as_deref() == Some("1"))
+    );
+    let built_flags = crate::workspace::launch_builder::build(&r_flags).unwrap();
+    assert_eq!(
+        built_flags.launcher_label.as_deref(),
+        Some("Faugus Launch Arguments")
+    );
+    let faugus_cmd = built_flags.launcher_command.as_deref().unwrap();
+    assert!(faugus_cmd.contains("PROTON_USE_NTSYNC=1"));
+    assert!(faugus_cmd.contains("-novid -dx12"));
+
+    // Case 2: wrappers + %command% + trailing game flags
+    let r_wrappers = make_faugus_report("gamemoderun mangohud %command% -novid");
+    assert!(
+        !r_wrappers
+            .facts
+            .diagnostics
+            .contains(&Diagnostic::UnsupportedLaunchSyntax)
+    );
+    assert_eq!(
+        r_wrappers.launch_chain.wrappers,
+        vec![Wrapper::Gamemode, Wrapper::Mangohud]
+    );
+    assert_eq!(r_wrappers.launch_chain.trailing_args, vec!["-novid"]);
+    assert!(super::launcher_config::saved_order_known(&r_wrappers));
+    let built_wrappers = crate::workspace::launch_builder::build(&r_wrappers).unwrap();
+    let faugus_wrap_cmd = built_wrappers.launcher_command.as_deref().unwrap();
+    assert!(faugus_wrap_cmd.contains("gamemoderun mangohud -novid"));
+
+    // Case 3: shell metacharacters / unbalanced quotes -> UnsupportedLaunchSyntax
+    for unsafe_args in [
+        "PROTON_USE_NTSYNC=1 -novid; touch /tmp/evil",
+        "$(whoami) -novid",
+        "\"unclosed quote -novid",
+        "gamemoderun PROTON_USE_NTSYNC=1 -novid",
+    ] {
+        let r_bad = make_faugus_report(unsafe_args);
+        assert!(
+            r_bad
+                .facts
+                .diagnostics
+                .contains(&Diagnostic::UnsupportedLaunchSyntax),
+            "expected UnsupportedLaunchSyntax for `{unsafe_args}`"
+        );
+        assert_eq!(r_bad.launch_chain.status, ChainStatus::Unsupported);
+        assert!(!super::launcher_config::saved_order_known(&r_bad));
+    }
 }

@@ -21,6 +21,40 @@ fn loaded(keys: &[&str]) -> WorkspaceSession {
 }
 
 #[test]
+fn session_log_request_is_private_one_shot_and_keeps_attempt_identity() {
+    let mut session = loaded(&[A]);
+    session.intent(SessionIntent::Activate(A.into()));
+    let path = gamesetupadvisor::privacy::PrivatePath::new("/PRIVATE/session.log".into()).unwrap();
+    let request = session
+        .intent(SessionIntent::ImportLog(path.clone()))
+        .unwrap();
+    let JobRequest::Assess { token, key, log } = request.clone() else {
+        panic!()
+    };
+    assert_eq!(key, A);
+    assert_eq!(log, Some(path.clone()));
+    assert!(!format!("{request:?}").contains("PRIVATE"));
+    assert!(session.intent(SessionIntent::ImportLog(path)).is_none());
+    assert!(!session.apply(JobEvent::Finished {
+        token: AttemptToken(token.0 + 1),
+        key: key.clone(),
+        result: Err(ServiceError::Failed)
+    }));
+    assert!(session.apply(JobEvent::Finished {
+        token,
+        key,
+        result: Err(ServiceError::Failed)
+    }));
+    assert!(
+        matches!(
+            session.intent(SessionIntent::Retry),
+            Some(JobRequest::Assess { log: None, .. })
+        ),
+        "retry never reopens a log without an explicit import"
+    );
+}
+
+#[test]
 fn library_navigation_is_full_key_and_explicit() {
     for keys in [vec![], vec![A], vec![B, A]] {
         let mut session = loaded(&keys);
@@ -68,6 +102,7 @@ fn library_navigation_is_full_key_and_explicit() {
             assert_eq!(
                 request,
                 Some(JobRequest::Assess {
+                    log: None,
                     token: AttemptToken(2),
                     key: (*key).into()
                 })
@@ -111,6 +146,13 @@ fn library_projection_joins_instances_sorts_and_keeps_complete_safe_identity() {
     }
     assert_eq!(projected.installations[0].launcher, "Heroic");
     assert_eq!(projected.installations[0].kind, "Flatpak");
+    assert_eq!(projected.installations[0].subtitle(), "Heroic (Flatpak)");
+    assert_eq!(projected.installations[1].subtitle(), "Steam");
+    assert!(
+        projected.installations[1]
+            .label()
+            .contains("Steam (native launcher)")
+    );
     let long = "Observatory Ω ".repeat(10);
     report.games[0].title = long.clone();
     report.games[1].title = "/PRIVATE/account@example.invalid".into();
@@ -154,6 +196,77 @@ fn library_projection_joins_instances_sorts_and_keeps_complete_safe_identity() {
             .iter()
             .any(|i| i.key == B)
     );
+}
+
+#[test]
+fn library_manual_profiles_have_readable_names_and_do_not_count_as_installs() {
+    let mut report = discovery(&[A]);
+    report.instances.push(Instance {
+        id: "manual".into(),
+        launcher: Launcher::Manual,
+        installation: InstallationKind::Manual,
+        policy: IntegrationPolicy::Enabled,
+        detected: true,
+        format: "registration-v1".into(),
+    });
+    for (key, profile) in [
+        ("manual-0123456789ab", "default"),
+        ("manual-0123456789ac", "low-latency"),
+    ] {
+        report.games.push(GameSummary {
+            key: key.into(),
+            title: format!("synthetic-observatory-2 ({profile})"),
+            instance: "manual".into(),
+            build: None,
+        });
+    }
+    let view = DiscoveryView::project(&report);
+    let manual: Vec<_> = view
+        .installations
+        .iter()
+        .filter(|row| row.is_manual())
+        .collect();
+    assert_eq!(manual.len(), 2);
+    assert!(
+        manual
+            .iter()
+            .all(|row| row.title == "Synthetic Observatory 2")
+    );
+    assert_eq!(manual[0].manual_profile.as_deref(), Some("Default"));
+    assert_eq!(manual[1].manual_profile.as_deref(), Some("Low Latency"));
+    assert_ne!(manual[0].label(), manual[1].label());
+    let mut session = WorkspaceSession::default();
+    session.intent(SessionIntent::Refresh);
+    session.apply(JobEvent::Discovered {
+        token: AttemptToken(1),
+        result: Ok(view),
+    });
+    assert_eq!(session.heading(), "1 installation");
+    session.intent(SessionIntent::Activate("manual-0123456789ac".into()));
+    assert_eq!(
+        session.selected().unwrap().manual_profile.as_deref(),
+        Some("Low Latency")
+    );
+    assert!(
+        matches!(session.intent(SessionIntent::Assess), Some(JobRequest::Assess { key, .. }) if key == "manual-0123456789ac")
+    );
+    report.games[1].title = "/PRIVATE/id (default)".into();
+    let projected = DiscoveryView::project(&report);
+    let invalid = projected
+        .installations
+        .iter()
+        .find(|row| row.key == "manual-0123456789ab")
+        .unwrap();
+    assert_eq!(invalid.title, "Unnamed game");
+    assert_eq!(invalid.manual_profile, None);
+    report.games.retain(|row| row.instance == "manual");
+    let mut session = WorkspaceSession::default();
+    session.intent(SessionIntent::Refresh);
+    session.apply(JobEvent::Discovered {
+        token: AttemptToken(1),
+        result: Ok(DiscoveryView::project(&report)),
+    });
+    assert_eq!(session.heading(), "Only saved manual profiles found");
 }
 
 #[test]
@@ -365,6 +478,7 @@ fn refresh_service_injection_serializes_rejects_busy_and_revalidates_exact_keys(
     let mut service = created.ok().unwrap();
     assert_eq!(
         service.try_submit(JobRequest::Assess {
+            log: None,
             token: AttemptToken(1),
             key: A.into()
         }),
@@ -386,6 +500,7 @@ fn refresh_service_injection_serializes_rejects_busy_and_revalidates_exact_keys(
         );
         assert_eq!(
             service.try_submit(JobRequest::Assess {
+                log: None,
                 token: AttemptToken(token),
                 key: A.into()
             }),
@@ -407,6 +522,7 @@ fn refresh_service_injection_serializes_rejects_busy_and_revalidates_exact_keys(
     assert!(!control.has_call());
     service
         .try_submit(JobRequest::Assess {
+            log: None,
             token: AttemptToken(104),
             key: B.into(),
         })
@@ -432,6 +548,7 @@ fn refresh_service_injection_serializes_rejects_busy_and_revalidates_exact_keys(
     ));
     service
         .try_submit(JobRequest::Assess {
+            log: None,
             token: AttemptToken(106),
             key: B.into(),
         })
@@ -456,6 +573,7 @@ fn refresh_service_injection_serializes_rejects_busy_and_revalidates_exact_keys(
     receive(&mut service);
     assert_eq!(
         service.try_submit(JobRequest::Assess {
+            log: None,
             token: AttemptToken(108),
             key: B.into()
         }),
@@ -700,7 +818,8 @@ fn continuity_finalization_matrix_preserves_previous_report_identity() {
                     )),
                 });
                 let prior = session.report(A).unwrap();
-                let Some(JobRequest::Assess { token, key }) = session.intent(SessionIntent::Assess)
+                let Some(JobRequest::Assess { token, key, .. }) =
+                    session.intent(SessionIntent::Assess)
                 else {
                     panic!("explicit retry")
                 };
@@ -859,13 +978,13 @@ fn continuity_retry_outcomes_keep_payloads_and_navigation_separate() {
                     assert_eq!(state.can_view_evidence(), payload);
                     if let Some(earlier) = &earlier {
                         assert!(std::sync::Arc::ptr_eq(earlier, &session.report(A).unwrap()));
-                        assert!(
-                            matches!(&state.viewed_result, Some(ViewedResult::Finalized(view)) if view.token == earlier.token)
-                        );
                     } else {
                         assert!(session.report(A).is_none());
-                        assert_eq!(state.viewed_result.is_some(), payload);
                     }
+                    assert_eq!(
+                        state.viewed_result.as_ref().map(|v| v.attempt().token),
+                        payload.then_some(token)
+                    );
                     assert!(session.intent(SessionIntent::ViewAttemptEvidence).is_none());
                     let state = session.installation(A).unwrap();
                     if payload {
@@ -915,7 +1034,7 @@ fn continuity_retry_outcomes_keep_payloads_and_navigation_separate() {
 #[test]
 fn continuity_new_results_do_not_steal_existing_reading_context() {
     let now = Instant::now();
-    for destination in ["previous", "other", "library", "following"] {
+    for destination in ["previous", "other", "library", "following", "default"] {
         let mut session = loaded(&[A, B]);
         let old = assess_at(&mut session, A, now);
         deliver(&mut session, A, old, automatic_report(A), now);
@@ -935,6 +1054,13 @@ fn continuity_new_results_do_not_steal_existing_reading_context() {
             "library" => {
                 session.intent(SessionIntent::Library);
             }
+            "previous" => {
+                session.intent(SessionIntent::ViewPreviousResult);
+                session.intent(SessionIntent::RememberResult {
+                    token: old,
+                    anchor: anchor.clone(),
+                });
+            }
             "following" => {
                 session.intent(SessionIntent::ViewAttempt);
             }
@@ -951,9 +1077,9 @@ fn continuity_new_results_do_not_steal_existing_reading_context() {
         assert_eq!(state.last_finalized.as_ref().unwrap().token, new);
         assert_eq!(
             state.viewed_result.as_ref().unwrap().attempt().token,
-            if destination == "following" { new } else { old }
+            if destination == "previous" { old } else { new }
         );
-        if destination != "following" {
+        if destination == "previous" {
             assert_eq!(state.view_anchor, anchor);
         }
         assert_eq!(
@@ -1039,6 +1165,7 @@ fn continuity_stale_foreign_and_duplicate_events_cannot_finish_or_relabel_work()
     assert_eq!(
         session.active(),
         Some(&JobRequest::Assess {
+            log: None,
             token: next,
             key: B.into()
         })
@@ -1059,7 +1186,7 @@ fn continuity_typed_copy_withholds_interrupted_recommendations_without_mutating_
         ),
         (
             GuardReason::MissingInsight,
-            "Process visibility is incomplete, so collection cannot safely continue. Check that the application can inspect processes for your user, then choose Retry.",
+            "A process could not be read consistently, so collection stopped. Choose Retry; if it repeats, copy Assessment details.",
         ),
         (
             GuardReason::HostVisibility,
@@ -1290,4 +1417,48 @@ fn continuity_unavailable_interrupted_evidence_stays_reachable_without_a_finaliz
     assert_eq!(session.selected().unwrap().key, A);
     assert!(!session.can_assess());
     assert!(session.installation(A).unwrap().can_view_evidence());
+}
+
+#[test]
+fn assess_key_runs_from_library_without_changing_selection_and_populates_viewed_result() {
+    let mut session = loaded(&[A, B]);
+    assert!(session.library_visible());
+    assert!(session.selected().is_none());
+    assert!(session.can_assess_any());
+    assert!(
+        session
+            .intent(SessionIntent::AssessKey("missing-key".into()))
+            .is_none()
+    );
+
+    let now = Instant::now();
+    let Some(JobRequest::Assess { token, key, log }) = session.intent_at(
+        SessionIntent::AssessKey(A.into()),
+        std::time::SystemTime::now(),
+        now,
+    ) else {
+        panic!("expected Assess request for A");
+    };
+    assert_eq!(key, A);
+    assert!(log.is_none());
+    assert!(session.library_visible());
+    assert!(session.selected().is_none());
+    assert!(!session.can_assess_any());
+    assert!(
+        session.intent(SessionIntent::AssessKey(B.into())).is_none(),
+        "single-operation session must reject overlapping batch key"
+    );
+
+    deliver(&mut session, A, token, automatic_report(A), now);
+    assert!(session.library_visible());
+    assert!(session.selected().is_none());
+    assert!(session.can_assess_any());
+    assert!(session.report(A).is_some());
+    assert!(
+        session
+            .installation(A)
+            .and_then(|s| s.viewed_result.as_ref())
+            .is_some(),
+        "activating an assessed game from library should open its finalized result immediately"
+    );
 }

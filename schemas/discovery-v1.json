@@ -77,6 +77,8 @@
         "unsupported_format",
         "cancelled",
         "ambiguous",
+        "game_mismatch",
+        "unexpected_log_header",
         "unknown_version",
         "unsupported_chain",
         "not_collected",

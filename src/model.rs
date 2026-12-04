@@ -58,7 +58,9 @@ vocabulary!(FrameGeneration {
 });
 vocabulary!(ComponentFamily {
     ValveProton,
+    ProtonExperimental,
     CachyosProton,
+    GeProton,
     Vkd3dLowLatency,
     Unknown
 });
@@ -330,7 +332,7 @@ impl std::fmt::Display for GameId {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Registration {
     pub id: GameId,
     pub profile_id: GameId,
@@ -394,7 +396,7 @@ pub struct RuleResolution {
     /// The rule's proposal before same-setting conflict resolution, not final advice.
     pub candidate: Recommendation,
     pub outcome: ResolutionOutcome,
-    /// Weakest referenced source; a source rating does not constitute human rule review.
+    /// Weakest referenced source; a source rating does not constitute rule review.
     pub evidence_strength: Option<EvidenceStrength>,
     /// Dense rank among actionable candidates for this setting; equal strength ties.
     pub evidence_rank: Option<u32>,

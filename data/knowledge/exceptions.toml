@@ -1,0 +1,7 @@
+# Optional, source-pinned exceptions for documented upstream regressions or conflicts.
+# This is NOT a per-game whitelist: games are evaluated from their own collected evidence.
+# Add an entry only when a pinned upstream issue documents a specific incompatibility.
+version = "0.1.0"
+
+sources = []
+entries = []

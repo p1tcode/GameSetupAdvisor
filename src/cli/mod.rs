@@ -53,6 +53,47 @@ pub fn run() {
     }
 }
 
+fn session_log_argument() -> Arg {
+    Arg::new("session-log").long("session-log").value_name("ABSOLUTE_PATH").help("Import one local Proton log (streamed with bounded memory) for this Steam game; historical evidence only")
+}
+
+fn target_fps_argument() -> Arg {
+    Arg::new("target-fps")
+        .long("target-fps")
+        .value_name("1..1000")
+        .value_parser(clap::value_parser!(u16).range(1..=1000))
+        .conflicts_with("maximum-fps")
+        .help(
+            "Compare configured frame caps with your FPS goal; does not change advice or settings",
+        )
+}
+
+fn maximum_fps_argument() -> Arg {
+    Arg::new("maximum-fps")
+        .long("maximum-fps")
+        .action(ArgAction::SetTrue)
+        .help(
+            "Inspect configured caps against a maximum-FPS goal; does not recommend removing caps",
+        )
+}
+
+fn analyze_game(
+    game: &collection::Game,
+    args: &ArgMatches,
+) -> Result<collection::AutomaticReport, (i32, &'static str)> {
+    let mut report = if let Some(path) = args.get_one::<String>("session-log") {
+        let path = PrivatePath::new(PathBuf::from(path))
+            .map_err(|_| usage("Session log path must be absolute and valid."))?;
+        collection::analyze_with_log(game, &path, &mut |_| {})
+    } else {
+        collection::analyze(game)
+    }
+    .map_err(usage)?;
+    report.target_fps = args.get_one::<u16>("target-fps").copied();
+    report.maximum_fps = args.get_flag("maximum-fps");
+    Ok(report)
+}
+
 fn command() -> Command {
     let json = || {
         Arg::new("json")
@@ -96,6 +137,9 @@ fn command() -> Command {
             .arg(json()))
         .subcommand(Command::new("analyze").about("Automatically collect and assess one discovered game")
             .arg(Arg::new("id").required(true).value_name("GAME").help("Exact game key printed by discover; not a path or Steam App ID"))
+            .arg(session_log_argument())
+            .arg(target_fps_argument())
+            .arg(maximum_fps_argument())
             .arg(json())
             .arg(Arg::new("preview-advice").long("preview-advice").action(ArgAction::SetTrue)
                 .help("Show unapproved advice candidates for source/applicability review; does not activate rules"))
@@ -228,7 +272,7 @@ fn execute(matches: &ArgMatches) -> Result<i32, (i32, &'static str)> {
                     2,
                     "Game key not found. Run discover and copy an exact GAME key.",
                 ))?;
-            let mut report = collection::analyze(game).map_err(usage)?;
+            let mut report = analyze_game(game, args)?;
             if args.get_flag("preview-advice") {
                 report.advice =
                     Some(gamesetupadvisor::advice::assess(&report, true).map_err(usage)?);
@@ -366,7 +410,9 @@ fn registration(args: &ArgMatches) -> Result<Registration, &'static str> {
     let family = match get(args, "runner-family") {
         "" | "unknown" => ComponentFamily::Unknown,
         "valve_proton" => ComponentFamily::ValveProton,
+        "proton_experimental" => ComponentFamily::ProtonExperimental,
         "cachyos_proton" => ComponentFamily::CachyosProton,
+        "ge_proton" => ComponentFamily::GeProton,
         _ => return Err("runner family must be valve_proton, cachyos_proton or unknown"),
     };
     profile.runner = ComponentIdentity {

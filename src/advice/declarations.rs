@@ -20,15 +20,46 @@ pub(crate) fn is_key(key: &str) -> bool {
             | "PROTON_NO_ESYNC"
             | "PROTON_NO_FSYNC"
             | "PROTON_USE_NTSYNC"
+            | "PROTON_NO_NTSYNC"
             | "PROTON_HIDE_NVIDIA_GPU"
             | "PROTON_FSR4_UPGRADE"
+            | "PROTON_FSR4_RDNA3_UPGRADE"
             | "PROTON_DLSS_UPGRADE"
+            | "PROTON_XESS_UPGRADE"
+            | "PROTON_USE_OPTISCALER"
+            | "PROTON_DLSS_INDICATOR"
+            | "PROTON_LOCAL_SHADER_CACHE"
+            | "PROTON_USE_WOW64"
+            | "PROTON_USE_PIPEWIRE"
+            | "PROTON_DXVK_D3D8"
+            | "PROTON_FORCE_LARGE_ADDRESS_AWARE"
+            | "PROTON_USE_WAYLAND"
+            | "PROTON_PREFER_SDL"
+            | "PROTON_USE_SDL"
+            | "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"
+            | "AMD_VULKAN_ICD"
+            | "MESA_SHADER_CACHE_MAX_SIZE"
+            | "__GL_SHADER_DISK_CACHE_SIZE"
+            | "PROTON_NVIDIA_LIBS"
+            | "RADV_PERFTEST"
+            | "RADV_DEBUG"
+            | "DXVK_ASYNC"
+            | "DXVK_STATE_CACHE"
+            | "DXVK_HDR"
+            | "DXVK_HUD"
             | "DXVK_ENABLE_NVAPI"
             | "DXVK_NVAPI_VKREFLEX"
             | "DXVK_NVAPI_FAKE_VKREFLEX"
             | "DISABLE_DXVK_NVAPI_VKREFLEX"
             | "LOW_LATENCY_LAYER"
             | "LOW_LATENCY_LAYER_REFLEX"
+            | "WINEDLLOVERRIDES"
+            | "VKD3D_FILTER_DEVICE_NAME"
+            | "PROTON_NO_D3D11"
+            | "PROTON_NO_D3D10"
+            | "WINEFSYNC"
+            | "WINEESYNC"
+            | "WINE_DISABLE_FAST_SYNC"
     )
 }
 
@@ -37,20 +68,42 @@ pub(crate) fn parse(key: &str, raw: &str, source: &str) -> Option<Declaration> {
     if !is_key(key) {
         return None;
     }
-    let value = if key == "VKD3D_CONFIG" {
-        let tokens: Vec<_> = raw.split(',').collect();
-        if tokens.len() <= 16
-            && tokens
-                .iter()
-                .all(|v| matches!(*v, "no_upload_hvv" | "descriptor_heap"))
-        {
-            let mut tokens: Vec<_> = tokens.into_iter().map(str::to_owned).collect();
-            tokens.sort();
-            tokens.dedup();
-            Value::Tokens(tokens)
-        } else {
-            Value::Unknown
-        }
+    let value = if matches!(key, "WINEDLLOVERRIDES" | "VKD3D_FILTER_DEVICE_NAME") {
+        // Only its presence is relevant. DLL names and override text stay private.
+        Value::Unknown
+    } else if key == "VKD3D_CONFIG" {
+        crate::collection::graphics_config::config_tokens(raw)
+            // Preserve the existing advice trigger subset; the configuration
+            // display can explain an empty assignment without broadening a rule.
+            .filter(|tokens| !tokens.is_empty())
+            .map(|tokens| Value::Tokens(tokens.into_iter().map(str::to_owned).collect()))
+            .unwrap_or(Value::Unknown)
+    } else if key == "MESA_SHADER_CACHE_MAX_SIZE" {
+        crate::collection::graphics_config::literal(
+            crate::collection::graphics_config::Key::MesaCacheMaxSize,
+            raw,
+        )
+        .map(|v| Value::Tokens(vec![v]))
+        .unwrap_or(Value::Unknown)
+    } else if key == "__GL_SHADER_DISK_CACHE_SIZE" {
+        crate::collection::graphics_config::literal(
+            crate::collection::graphics_config::Key::NvidiaCacheSize,
+            raw,
+        )
+        .map(|v| Value::Tokens(vec![v]))
+        .unwrap_or(Value::Unknown)
+    } else if key == "AMD_VULKAN_ICD" {
+        crate::collection::graphics_config::literal(
+            crate::collection::graphics_config::Key::AmdVulkanIcd,
+            raw,
+        )
+        .map(|v| Value::Tokens(vec![v]))
+        .unwrap_or(Value::Unknown)
+    } else if key == "VKD3D_LOW_LATENCY_OFFSET" {
+        crate::launch::decimal_integer(raw)
+            .filter(|n| (-1..=65536).contains(n))
+            .map(Value::Integer)
+            .unwrap_or(Value::Unknown)
     } else {
         raw.parse::<i32>()
             .ok()

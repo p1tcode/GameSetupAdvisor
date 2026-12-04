@@ -5,8 +5,14 @@ use std::{collections::BTreeSet, panic::AssertUnwindSafe, sync::mpsc, thread};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JobRequest {
-    Discover { token: AttemptToken },
-    Assess { token: AttemptToken, key: String },
+    Discover {
+        token: AttemptToken,
+    },
+    Assess {
+        token: AttemptToken,
+        key: String,
+        log: Option<crate::privacy::PrivatePath>,
+    },
 }
 pub enum JobEvent {
     Discovered {
@@ -46,11 +52,29 @@ pub trait Backend: Send {
         &mut self,
         observer: &mut AnalysisObserver<'_>,
     ) -> Result<DiscoveryReport, ServiceError>;
+    fn discover_view(
+        &mut self,
+        observer: &mut AnalysisObserver<'_>,
+    ) -> Result<DiscoveryView, ServiceError> {
+        self.discover(observer)
+            .map(|report| DiscoveryView::project(&report))
+    }
     fn assess(
         &mut self,
         key: &str,
         observer: &mut AnalysisObserver<'_>,
     ) -> Result<AutomaticReport, ServiceError>;
+    fn assess_with_log(
+        &mut self,
+        key: &str,
+        log: Option<&crate::privacy::PrivatePath>,
+        observer: &mut AnalysisObserver<'_>,
+    ) -> Result<AutomaticReport, ServiceError> {
+        if log.is_some() {
+            return Err(ServiceError::Failed);
+        }
+        self.assess(key, observer)
+    }
 }
 
 #[derive(Default)]
@@ -68,9 +92,36 @@ impl Backend for ProductionBackend {
         self.games = games;
         Ok(report)
     }
+    #[cfg(feature = "desktop")]
+    fn discover_view(
+        &mut self,
+        observer: &mut AnalysisObserver<'_>,
+    ) -> Result<DiscoveryView, ServiceError> {
+        let report = self.discover(observer)?;
+        let mut view = DiscoveryView::project(&report);
+        let games: std::collections::HashMap<_, _> = self
+            .games
+            .iter()
+            .map(|game| (game.key.as_str(), game))
+            .collect();
+        for row in &mut view.installations {
+            row.cover = games
+                .get(row.key.as_str())
+                .and_then(|game| collection::artwork::CoverSource::for_game(game));
+        }
+        Ok(view)
+    }
     fn assess(
         &mut self,
         key: &str,
+        observer: &mut AnalysisObserver<'_>,
+    ) -> Result<AutomaticReport, ServiceError> {
+        self.assess_with_log(key, None, observer)
+    }
+    fn assess_with_log(
+        &mut self,
+        key: &str,
+        log: Option<&crate::privacy::PrivatePath>,
         observer: &mut AnalysisObserver<'_>,
     ) -> Result<AutomaticReport, ServiceError> {
         let game = self
@@ -79,7 +130,12 @@ impl Backend for ProductionBackend {
             .find(|game| game.key == key)
             .ok_or(ServiceError::Unavailable)?;
         // Existing collection still revalidates root and launcher membership under its guard.
-        collection::analyze_with_observer(game, observer).map_err(|error| match error {
+        let result = if let Some(log) = log {
+            collection::analyze_with_log(game, log, observer)
+        } else {
+            collection::analyze_with_observer(game, observer)
+        };
+        result.map_err(|error| match error {
             "selected installation is unavailable" | "invalid installation root" => {
                 ServiceError::Unavailable
             }
@@ -115,27 +171,27 @@ impl WorkspaceService {
                     let event = match request {
                         JobRequest::Discover { token } => {
                             let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                                let report = backend.discover(&mut |stage| {
+                                backend.discover_view(&mut |stage| {
                                     publisher.publish(JobProgress {
                                         token,
                                         key: None,
                                         stage,
                                     })
-                                })?;
-                                Ok(DiscoveryView::project(&report))
+                                })
                             }))
                             .unwrap_or(Err(ServiceError::Failed));
                             JobEvent::Discovered { token, result }
                         }
-                        JobRequest::Assess { token, key } => {
+                        JobRequest::Assess { token, key, log } => {
                             let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                                let report = backend.assess(&key, &mut |stage| {
-                                    publisher.publish(JobProgress {
-                                        token,
-                                        key: Some(key.clone()),
-                                        stage,
-                                    })
-                                })?;
+                                let report =
+                                    backend.assess_with_log(&key, log.as_ref(), &mut |stage| {
+                                        publisher.publish(JobProgress {
+                                            token,
+                                            key: Some(key.clone()),
+                                            stage,
+                                        })
+                                    })?;
                                 if report.game.key != key {
                                     return Err(ServiceError::Failed);
                                 }

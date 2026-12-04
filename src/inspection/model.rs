@@ -29,9 +29,13 @@ vocabulary!(Architecture {
     Unknown
 });
 vocabulary!(Library {
+    D3d8,
+    D3d9,
+    D3d10,
     D3d11,
     D3d12,
     Dxgi,
+    OpenGl,
     Vulkan,
     Nvapi,
     Nvngx,

@@ -148,6 +148,11 @@ pub fn text(report: &InspectionReport) -> String {
     if let Some(reason) = report.guard.reason {
         text.push_str(&format!(" ({reason:?})"));
     }
+    if report.guard.reason == Some(crate::guard::GuardReason::MissingInsight)
+        && let Some(detail) = report.guard.insight
+    {
+        text.push_str(&format!("\n{}", detail.text()));
+    }
     if report.guard.state == GuardState::Completed {
         text.push_str(" (monitoring finished; file success is reported separately)");
     }

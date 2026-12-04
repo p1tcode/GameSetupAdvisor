@@ -1,6 +1,6 @@
 # Original factual metadata; references point to independently licensed sources.
 # Human review is required before adding a [rules.review] record.
-version = "0.2.1"
+version = "0.2.2"
 
 [[sources]]
 id = "S001"
@@ -51,6 +51,130 @@ relative = "files/lib/wine/vkd3d-low-latency/x86_64-windows/d3d12core.dll"
 architecture = "x86_64"
 size = 6369280
 sha256 = "78e63ad2ff216fbd93cd182e86d37c4ba5b0fde0ce100e72ca85c288a1507dea"
+
+# Standard component DLL references from the same verified archive.
+[[runner_artifacts.components]]
+component = "dxvk"
+source = "G001"
+revision = "a78a467cadb22bee928904290cf8e7921b121851"
+
+[[runner_artifacts.components.files]]
+relative = "files/lib/wine/dxvk/i386-windows/d3d10core.dll"
+architecture = "x86"
+size = 172032
+sha256 = "9be40bb4fafdc02cec40082c2c3e465450cb5af12e16b84581030a7fa549f823"
+
+[[runner_artifacts.components.files]]
+relative = "files/lib/wine/dxvk/i386-windows/d3d11.dll"
+architecture = "x86"
+size = 8249344
+sha256 = "d343f1b50760f86c40093cd82c312e9653aa53cf2cc5679536bf68419d1e0fab"
+
+[[runner_artifacts.components.files]]
+relative = "files/lib/wine/dxvk/i386-windows/d3d9.dll"
+architecture = "x86"
+size = 7917568
+sha256 = "b7df447164a41bf98f0c142acd640247640c1250822d0a183bfaaed90c9038f9"
+
+[[runner_artifacts.components.files]]
+relative = "files/lib/wine/dxvk/i386-windows/dxgi.dll"
+architecture = "x86"
+size = 5984256
+sha256 = "ac5657e84f08ce7f1afd287e6dd72b8db342b40fe35140ad64244ad37f20dfec"
+
+[[runner_artifacts.components.files]]
+relative = "files/lib/wine/dxvk/x86_64-windows/d3d10core.dll"
+architecture = "x86_64"
+size = 135168
+sha256 = "ac52b896d91b3a5f5c70919447030d893478bba2a20a5878fc77bd07b6535527"
+
+[[runner_artifacts.components.files]]
+relative = "files/lib/wine/dxvk/x86_64-windows/d3d11.dll"
+architecture = "x86_64"
+size = 7180288
+sha256 = "6a1b64b446b75fd8a3f4ab06163766ad6fa76191d3da4612d86f363161d10d96"
+
+[[runner_artifacts.components.files]]
+relative = "files/lib/wine/dxvk/x86_64-windows/d3d9.dll"
+architecture = "x86_64"
+size = 6991872
+sha256 = "e4fd53fd1ddee04cc8a45d572fc737767180b7d8827ae811c8f365732afae5bc"
+
+[[runner_artifacts.components.files]]
+relative = "files/lib/wine/dxvk/x86_64-windows/dxgi.dll"
+architecture = "x86_64"
+size = 5259264
+sha256 = "6f7e13a7a6f1e24db7c027020eaf3e93aaa2bbcad51096916d66bbe9f5e4640d"
+
+[[runner_artifacts.components]]
+component = "vkd3d_proton"
+source = "G002"
+revision = "0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506"
+
+[[runner_artifacts.components.files]]
+relative = "files/lib/wine/vkd3d-proton/i386-windows/d3d12.dll"
+architecture = "x86"
+size = 126990
+sha256 = "dc013c0776fd46074345f2dcf781e44d0edbee037603d07abec7014d7849f821"
+
+[[runner_artifacts.components.files]]
+relative = "files/lib/wine/vkd3d-proton/i386-windows/d3d12core.dll"
+architecture = "x86"
+size = 7086094
+sha256 = "9af427bd7b06f665775789ec93614b0454510e90b5e7a5a9fac324b4bdc68b67"
+
+[[runner_artifacts.components.files]]
+relative = "files/lib/wine/vkd3d-proton/x86_64-windows/d3d12.dll"
+architecture = "x86_64"
+size = 118784
+sha256 = "f57548f95969bf03f504548071be0b41a416008a0d6d58fe7c9a41257a8da9a2"
+
+[[runner_artifacts.components.files]]
+relative = "files/lib/wine/vkd3d-proton/x86_64-windows/d3d12core.dll"
+architecture = "x86_64"
+size = 6336512
+sha256 = "b73d1c10d39428c4789dc83c241f644d1616099a75776b213836d531822639e5"
+
+[[runner_artifacts.components]]
+component = "dxvk_nvapi"
+source = "G003"
+revision = "0f26995d8126617d4d99f62c9571715fc7765da1"
+
+[[runner_artifacts.components.files]]
+relative = "files/lib/wine/nvapi/i386-windows/nvapi.dll"
+architecture = "x86"
+size = 2215950
+sha256 = "9157b1ac1e230e3defa6d26d2677ca02db4a670b950916b861b9f0d3ab431cf5"
+
+[[runner_artifacts.components.files]]
+relative = "files/lib/wine/nvapi/x86_64-windows/nvapi64.dll"
+architecture = "x86_64"
+size = 1900544
+sha256 = "7d7bff3557986eb2f902189a78bacd2a46b74376e994a0ecdaf5442c31fe715a"
+
+[[sources]]
+id = "G001"
+url = "https://github.com/doitsujin/dxvk/blob/a78a467cadb22bee928904290cf8e7921b121851/README.md"
+revision = "a78a467cadb22bee928904290cf8e7921b121851"
+location = "Source revision pinned by S002; installed-file identity uses the official runner archive, not this README or a version label"
+checked = "2026-11-18"
+strength = "a"
+
+[[sources]]
+id = "G002"
+url = "https://github.com/HansKristian-Work/vkd3d-proton/blob/0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506/README.md"
+revision = "0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506"
+location = "Source revision pinned by S002; installed-file identity uses the official runner archive, not this README or a version label"
+checked = "2026-11-18"
+strength = "a"
+
+[[sources]]
+id = "G003"
+url = "https://github.com/jp7677/dxvk-nvapi/blob/0f26995d8126617d4d99f62c9571715fc7765da1/README.md"
+revision = "0f26995d8126617d4d99f62c9571715fc7765da1"
+location = "Source revision pinned by S002; installed-file identity uses the official runner archive, not this README or a version label"
+checked = "2026-11-18"
+strength = "a"
 
 [[sources]]
 id = "S003"

@@ -1,0 +1,31 @@
+# Source-pinned component capability thresholds.
+# Distinguishes cryptographically matched DLL revisions from runner-reported version tags.
+version = "0.1.0"
+
+[[sources]]
+id = "CAP001"
+url = "https://github.com/HansKristian-Work/vkd3d-proton/blob/0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506/include/private/config_flag_decl.h"
+revision = "0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506"
+checked = "2026-12-02"
+strength = "a"
+scope = "VKD3D-Proton declares descriptor_heap in config_flag_decl.h and associates it with VK_EXT_descriptor_heap in libs/vkd3d/device.c; formally included in vkd3d-proton v3.1."
+
+[[sources]]
+id = "CAP002"
+url = "https://github.com/netborg-afps/vkd3d-low-latency/blob/f4e0518cdd35fee0629e25367422bcbc17cbc122/include/private/config_flag_decl.h"
+revision = "f4e0518cdd35fee0629e25367422bcbc17cbc122"
+checked = "2026-12-02"
+strength = "a"
+scope = "The pinned vkd3d-low-latency revision also declares the descriptor_heap VKD3D_CONFIG flag."
+
+[[capabilities]]
+id = "vkd3d.descriptor_heap"
+component = "vkd3d_proton"
+min_major = 3
+min_minor = 1
+known_supporting_revisions = [
+  "0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506",
+  "f4e0518cdd35fee0629e25367422bcbc17cbc122",
+]
+required_vulkan_extension = "ext_descriptor_heap"
+sources = ["CAP001", "CAP002"]

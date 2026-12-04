@@ -100,7 +100,7 @@ def control(case):
         observer_type = SyntheticObserver
 
     try:
-        with tempfile.TemporaryDirectory(prefix='gsa-publication-test-', dir='/tmp/opencode') as directory:
+        with tempfile.TemporaryDirectory(prefix='gsa-publication-test-') as directory:
             sandbox = Path(directory)
             env = d.private_environment(sandbox, None)
             binary = sandbox / 'runtime/emitter'
@@ -294,7 +294,7 @@ class CaptureContracts(unittest.TestCase):
     def exercise(self, mode='valid', *, body_error=None, intervention='baseline'):
         output, result = io.StringIO(), {}
         cap = None
-        with tempfile.TemporaryDirectory(prefix='gsa-capture-test-', dir='/tmp/opencode') as directory:
+        with tempfile.TemporaryDirectory(prefix='gsa-capture-test-') as directory:
             root = Path(directory)
             env = p.driver.private_environment(root, None)
             env.update(GDK_BACKEND='wayland', PUBLICATION_FIXTURE=mode)

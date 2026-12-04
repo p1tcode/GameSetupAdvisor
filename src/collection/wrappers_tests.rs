@@ -1,0 +1,209 @@
+use super::*;
+use crate::collection::{
+    adapters::Configuration,
+    io::FileInfo,
+    wrappers::{WrapperFile, WrapperLocation},
+};
+
+struct WithMetadata<'a> {
+    memory: &'a Memory,
+    metadata: BTreeMap<PathBuf, Result<FileInfo, CollectionIssue>>,
+    inspected: RefCell<Vec<PathBuf>>,
+}
+impl Host for WithMetadata<'_> {
+    fn read(&self, path: &Path, limit: u64) -> Result<Data, CollectionIssue> {
+        self.memory.read(path, limit)
+    }
+    fn list(&self, path: &Path) -> Result<Vec<Entry>, CollectionIssue> {
+        self.memory.list(path)
+    }
+    fn resolve_root(&self, path: &Path) -> Result<PathBuf, CollectionIssue> {
+        self.memory.resolve_root(path)
+    }
+    fn file_info(&self, path: &Path) -> Result<FileInfo, CollectionIssue> {
+        self.inspected.borrow_mut().push(path.into());
+        self.metadata
+            .get(path)
+            .copied()
+            .unwrap_or(Err(CollectionIssue::NotCollected))
+    }
+}
+
+#[test]
+fn explicit_wrapper_failures_withhold_setup_but_name_candidates_do_not_establish_selection() {
+    for (command, location, blocks) in [
+        ("/usr/bin/gamemoderun", WrapperLocation::ExplicitPath, true),
+        ("gamemoderun", WrapperLocation::HostCandidate, false),
+    ] {
+        let memory = Memory::default();
+        let host = WithMetadata {
+            memory: &memory,
+            metadata: [(
+                PathBuf::from("/usr/bin/gamemoderun"),
+                Err(CollectionIssue::Missing),
+            )]
+            .into(),
+            inspected: RefCell::new(Vec::new()),
+        };
+        let mut config = Configuration::default();
+        chain::collect(
+            &mut Collector::new(&host),
+            &mut config,
+            &format!("PROTON_VKD3D_LOWLATENCY=1 {command} %command%"),
+            Path::new("/fixture/game"),
+            "steam.launch_options",
+        );
+        assert_eq!(config.wrapper_files.len(), 1);
+        assert_eq!(config.wrapper_files[0].location, location);
+        assert_eq!(config.wrapper_files[0].blocks_setup(), blocks);
+        let mut report = crate::collection::low_latency::tests::example();
+        // The retained file observation is sufficient even when an older/imported
+        // capture does not carry its matching diagnostic.
+        report.wrapper_files = config.wrapper_files;
+        report.launch_chain = config.chain;
+        assert_eq!(
+            low_latency::setup(&report, EnvironmentKey::Vkd3dLowLatency).is_none(),
+            blocks
+        );
+        let view =
+            crate::workspace::ReportView::project(report, crate::workspace::AttemptToken(410))
+                .unwrap();
+        let row = view
+            .settings
+            .iter()
+            .find(|r| r.detail.id.contains(":wrapper-file:"))
+            .unwrap();
+        assert_eq!(row.priority, crate::workspace::FindingPriority::None);
+        assert!(row.change(false).is_none());
+        assert_eq!(row.card_summary(false).status, "Host file check");
+    }
+}
+
+#[test]
+fn relative_wrappers_remain_candidates_and_private_paths_never_enter_reports() {
+    for (command, location, blocks) in [
+        ("./bgmod", WrapperLocation::GameDirectoryCandidate, false),
+        (
+            "/fixture/PRIVATE/bgmod",
+            WrapperLocation::ExplicitPath,
+            true,
+        ),
+    ] {
+        let mut memory = Memory::default();
+        memory.put(
+            "/fixture/PRIVATE/bgmod.conf",
+            "[Config]\nGOVERLAY_TWEAKS=1\n[Env]\nPROTON_VKD3D_LOWLATENCY=1\n",
+        );
+        let host = WithMetadata {
+            memory: &memory,
+            metadata: [(
+                PathBuf::from("/fixture/PRIVATE/bgmod"),
+                Err(CollectionIssue::Missing),
+            )]
+            .into(),
+            inspected: RefCell::new(Vec::new()),
+        };
+        let mut config = Configuration::default();
+        chain::collect(
+            &mut Collector::new(&host),
+            &mut config,
+            &format!("{command} %command%"),
+            Path::new("/fixture/PRIVATE"),
+            "steam.launch_options",
+        );
+        assert_eq!(config.wrapper_files[0].location, location);
+        assert_eq!(config.wrapper_files[0].blocks_setup(), blocks);
+        let serialized = serde_json::to_string(&config.wrapper_files).unwrap();
+        assert!(!serialized.contains("PRIVATE") && !serialized.contains("/fixture"));
+        assert!(
+            !config.wrapper_files[0]
+                .facts()
+                .join("\n")
+                .contains("PRIVATE")
+        );
+    }
+}
+
+#[test]
+fn malformed_or_argument_only_commands_never_probe_candidate_executables() {
+    let memory = Memory::default();
+    let host = WithMetadata {
+        memory: &memory,
+        metadata: BTreeMap::new(),
+        inspected: RefCell::new(Vec::new()),
+    };
+    for text in [
+        "/usr/bin/gamemoderun",
+        "unknown %command%",
+        "gamemoderun PROTON_NO_FSYNC=1 %command%",
+        "$(PRIVATE) %command%",
+    ] {
+        chain::collect(
+            &mut Collector::new(&host),
+            &mut Configuration::default(),
+            text,
+            Path::new("/fixture/game"),
+            "steam.launch_options",
+        );
+        assert!(host.inspected.borrow().is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn metadata_checks_mode_without_reading_or_executing_file_contents() {
+    use std::os::unix::fs::PermissionsExt;
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("unexecuted");
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(8 * 1024 * 1024 * 1024).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let host = ReadOnly::new(None);
+    let info = host.file_info(&path).unwrap();
+    assert_eq!(info.bytes, 8 * 1024 * 1024 * 1024);
+    assert!(!info.executable_bits);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(host.file_info(&path).unwrap().executable_bits);
+    let mut config = Configuration::default();
+    wrappers::collect(
+        &mut Collector::new(&host),
+        &mut config,
+        Wrapper::Goverlay,
+        WrapperLocation::ExplicitPath,
+        &path,
+    );
+    assert!(!config.wrapper_files[0].blocks_setup());
+    assert!(
+        config.wrapper_files[0]
+            .facts()
+            .iter()
+            .any(|f| f.contains("do not prove"))
+    );
+}
+
+#[test]
+fn wrapper_capture_compatibility_and_history_keep_file_changes_separate_from_settings() {
+    use crate::workspace::history::{ComparisonView, DifferenceArea, tests::snapshot};
+    let mut report = crate::workspace::tests::capture();
+    let old = snapshot(report.clone(), 1000);
+    let json = serde_json::to_string(&old).unwrap();
+    assert!(!json.contains("wrapper_files"));
+    report.wrapper_files.push(WrapperFile {
+        wrapper: Wrapper::Goverlay,
+        location: WrapperLocation::ExplicitPath,
+        bytes: None,
+        executable_bits: None,
+        issue: Some(CollectionIssue::Missing),
+    });
+    let before = snapshot(report.clone(), 2000);
+    report.wrapper_files[0].bytes = Some(100);
+    report.wrapper_files[0].executable_bits = Some(true);
+    report.wrapper_files[0].issue = None;
+    let after = snapshot(report, 3000);
+    let json = serde_json::to_vec(&after).unwrap();
+    let restored: crate::snapshots::Snapshot = serde_json::from_slice(&json).unwrap();
+    assert_eq!(serde_json::to_vec(&restored).unwrap(), json);
+    let comparison = ComparisonView::project(&before, &after).unwrap();
+    assert_eq!(comparison.rows.len(), 1);
+    assert_eq!(comparison.rows[0].area, DifferenceArea::Components);
+    assert!(comparison.rows[0].title.contains("bgmod"));
+}
