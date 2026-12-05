@@ -1484,8 +1484,20 @@ class XvfbBridge:
         runtime.mkdir(mode=0o700)
         services = runtime / "services"
         services.mkdir(mode=0o700)
+        atspi_launcher = next(
+            (
+                candidate
+                for candidate in (
+                    "/usr/libexec/at-spi-bus-launcher",
+                    "/usr/lib/at-spi-bus-launcher",
+                    "/usr/lib/at-spi2-core/at-spi-bus-launcher",
+                )
+                if Path(candidate).is_file()
+            ),
+            "/usr/lib/at-spi-bus-launcher",
+        )
         (services / "org.a11y.Bus.service").write_text(
-            "[D-BUS Service]\nName=org.a11y.Bus\nExec=/usr/lib/at-spi-bus-launcher\n"
+            f"[D-BUS Service]\nName=org.a11y.Bus\nExec={atspi_launcher}\n"
         )
         conf = runtime / "session.conf"
         conf.write_text(

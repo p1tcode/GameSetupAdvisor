@@ -1,4 +1,4 @@
-//! Guided Proton session log import dialog with safe local ~/steam-<appid>.log detection.
+//! Guided Proton session log import dialog with safe local `~/steam-<appid>.log` detection.
 use super::label;
 use crate::{guard::physical_syntax, privacy::PrivatePath};
 use adw::prelude::*;

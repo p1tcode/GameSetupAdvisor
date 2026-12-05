@@ -47,6 +47,7 @@ def main():
             run(["cargo", "lint"])
             run([sys.executable, str(ROOT / "scripts/check_rust_lsp.py")])
             run(["cargo", "test-all"])
+            run(["cargo", "build", "--locked", "--workspace", "--all-features", "--bins"])
             run([sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"])
             run(["appstreamcli", "validate", "--no-net", "data/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml"])
             environment = os.environ.copy()
@@ -54,7 +55,6 @@ def main():
                 environment.get("RUSTDOCFLAGS", "") + " -D warnings"
             ).strip()
             run(["cargo", "doc-check"], environment=environment)
-            run(["cargo", "build", "--locked", "--workspace", "--all-features", "--bins"])
             run([sys.executable, str(ROOT / "scripts/check_unprivileged.py")])
             run([sys.executable, str(ROOT / "scripts/generate_pe_fixtures.py"), "--check"])
             run([sys.executable, str(ROOT / "scripts/check_settings.py")])

@@ -1,0 +1,107 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Verify release version
+        id: version
+        shell: python3 {0}
+        run: |
+          import os, pathlib, tomllib
+          version = tomllib.loads(pathlib.Path("Cargo.toml").read_text())["package"]["version"]
+          ref_type = os.environ.get("GITHUB_REF_TYPE", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          if ref_type == "tag":
+              expected = f"v{version}"
+              if ref_name != expected:
+                  raise SystemExit(f"Tag {ref_name!r} does not match Cargo.toml version {version!r} (expected {expected!r})")
+              tag = ref_name
+          else:
+              tag = f"v{version}"
+          prerelease = "true" if "-" in version else "false"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={version}\n")
+              out.write(f"tag={tag}\n")
+              out.write(f"prerelease={prerelease}\n")
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: 1.99.1
+
+      - name: Install native build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            desktop-file-utils \
+            appstream
+
+      - name: Build and package Linux x86_64 release archive
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" python3 scripts/package_release.py
+
+      - name: Verify release archive and metadata
+        run: |
+          python3 -I -B -m unittest discover -s tests -p "test_release_package.py"
+          appstreamcli validate --no-net data/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml
+          ./target/release/gsadvisor --help > /dev/null
+          (cd target/dist && sha256sum -c GameSetupAdvisor-*.tar.gz.sha256)
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          ARCHIVE="target/dist/GameSetupAdvisor-${VERSION}-linux-x86_64.tar.gz"
+          CHECKSUM="${ARCHIVE}.sha256"
+          NOTES_FILE="$(mktemp)"
+          cat > "${NOTES_FILE}" <<EOF
+          ## GameSetupAdvisor ${VERSION} (Linux x86_64)
+
+          Deterministic release archive built on Ubuntu 24.04 (GTK 4.14+ / libadwaita 1.5+).
+
+          ### Verify & Install (no root required)
+          \`\`\`bash
+          sha256sum -c GameSetupAdvisor-${VERSION}-linux-x86_64.tar.gz.sha256
+          tar -xzf GameSetupAdvisor-${VERSION}-linux-x86_64.tar.gz
+          cd GameSetupAdvisor-${VERSION}-linux-x86_64
+          python3 scripts/install_desktop.py --binary bin/gsadvisor-desktop
+          \`\`\`
+
+          Run the CLI directly without installing:
+          \`\`\`bash
+          ./bin/gsadvisor --help
+          \`\`\`
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ARCHIVE}" "${CHECKSUM}" --clobber
+          else
+            EXTRA_FLAGS=()
+            if [ "${PRERELEASE}" = "true" ]; then
+              EXTRA_FLAGS+=(--prerelease)
+            fi
+            gh release create "${TAG}" "${ARCHIVE}" "${CHECKSUM}" \
+              --title "GameSetupAdvisor ${VERSION}" \
+              --notes-file "${NOTES_FILE}" \
+              --generate-notes \
+              "${EXTRA_FLAGS[@]}"
+          fi
