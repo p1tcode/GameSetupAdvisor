@@ -1,0 +1,465 @@
+use super::*;
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn library_view_empty_error_coverage_and_retained_states() {
+    on_gtk_thread(|| {
+        let library = LibraryView::new();
+        let window = adw::Window::builder()
+            .default_width(1000)
+            .default_height(800)
+            .content(&crate::desktop::scroll(&library.root))
+            .build();
+        window.add_css_class("gsa-workspace");
+        window.present();
+        settle();
+
+        // 1. Pending state
+        let mut session = WorkspaceSession::default();
+        let discover_1 = session.intent(SessionIntent::Refresh).unwrap();
+        library.render(&session);
+        let cov_exp = descendants(&library.root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Expander>().ok())
+            .find(|e| e.label().as_deref() == Some("Discovery coverage"))
+            .unwrap();
+        let cov_child = cov_exp.child().unwrap();
+        let labels = all_labels(&cov_child).join("\n");
+        assert!(
+            labels.contains("Discovery coverage is pending."),
+            "Pending labels were:\n{labels}"
+        );
+
+        // 2. Failed discovery state
+        let JobRequest::Discover { token } = discover_1 else {
+            panic!("expected Discover");
+        };
+        assert!(session.apply(JobEvent::Discovered {
+            token,
+            result: Err(ServiceError::Failed),
+        }));
+        library.render(&session);
+        let labels = all_labels(&cov_child).join("\n");
+        assert!(labels.contains("Discovery coverage is unavailable."));
+
+        // 3. Ready(empty) state
+        let JobRequest::Discover { token } = session.intent(SessionIntent::Refresh).unwrap() else {
+            panic!("expected Discover");
+        };
+        assert!(session.apply(JobEvent::Discovered {
+            token,
+            result: Ok(DiscoveryView {
+                installations: vec![],
+                gaps: vec![],
+                integrations: vec![],
+                excluded_support_tools: 0,
+                withheld_installations: 0,
+            }),
+        }));
+        library.render(&session);
+        let empty_box = descendants(&library.root)
+            .into_iter()
+            .find(|w| all_labels(w).iter().any(|t| t == "No games found"))
+            .unwrap();
+        assert!(empty_box.is_visible());
+        let search_entry = descendants(&library.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "library-search")
+            .unwrap();
+        assert!(search_entry.is_sensitive());
+
+        // 4. set_saved(Err) notice
+        library.set_saved(Err("history unavailable"));
+        let labels = all_labels(&library.root).join("\n");
+        assert!(
+            labels
+                .contains("Saved assessment badges are unavailable. Refresh the library to retry.")
+        );
+
+        // 5. Coverage rows (gaps, excluded_support_tools, withheld_installations, integrations) + RefreshFailed + retained_unavailable
+        let mut discovery = multi_launcher_discovery();
+        discovery.games.push(GameSummary {
+            key: "invalid-withheld-key".into(),
+            title: "Withheld Game".into(),
+            instance: "unknown-instance".into(),
+            build: None,
+        });
+        let JobRequest::Discover { token } = session.intent(SessionIntent::Refresh).unwrap() else {
+            panic!("expected Discover");
+        };
+        assert!(session.apply(JobEvent::Discovered {
+            token,
+            result: Ok(DiscoveryView::project(&discovery)),
+        }));
+        // Assess Steam game so it becomes retained when later omitted on refresh
+        session.intent(SessionIntent::Activate(
+            "steam-native-2183900-0123456789ab".into(),
+        ));
+        let JobRequest::Assess { token, key, .. } = session.intent(SessionIntent::Assess).unwrap()
+        else {
+            panic!("expected Assess");
+        };
+        let report = ReportView::project(rich_steam_report(), token).unwrap();
+        assert!(session.apply(JobEvent::Finished {
+            token,
+            key,
+            result: Ok(Box::new(report)),
+        }));
+        session.intent(SessionIntent::Library);
+
+        // Refresh omitting steam game -> retained_unavailable() populated
+        let mut discovery_reduced = multi_launcher_discovery();
+        discovery_reduced
+            .games
+            .retain(|g| g.key != "steam-native-2183900-0123456789ab");
+        discovery_reduced.games.push(GameSummary {
+            key: "invalid-withheld-key".into(),
+            title: "Withheld Game".into(),
+            instance: "unknown-instance".into(),
+            build: None,
+        });
+        let JobRequest::Discover { token } = session.intent(SessionIntent::Refresh).unwrap() else {
+            panic!("expected Discover");
+        };
+        assert!(session.apply(JobEvent::Discovered {
+            token,
+            result: Ok(DiscoveryView::project(&discovery_reduced)),
+        }));
+        // Trigger RefreshFailed
+        let JobRequest::Discover { token } = session.intent(SessionIntent::Refresh).unwrap() else {
+            panic!("expected Discover");
+        };
+        assert!(session.apply(JobEvent::Discovered {
+            token,
+            result: Err(ServiceError::Failed),
+        }));
+
+        library.render(&session);
+        let cov_labels = all_labels(&cov_child).join("\n");
+        for expected in [
+            " · Previous discovery",
+            "1 recorded discovery gaps",
+            "1 support tools excluded from the game library",
+            "1 installation identities could not be safely displayed or selected.",
+            "Launcher integrations",
+            "Retained session results",
+        ] {
+            assert!(
+                cov_labels.contains(expected),
+                "Missing {expected} in {cov_labels}"
+            );
+        }
+
+        // Verify clicking retained unavailable button emits SessionIntent::Activate
+        let emitted = Rc::new(RefCell::new(None));
+        let out = emitted.clone();
+        library.connect_intent(move |intent| {
+            if let SessionIntent::Activate(k) = intent {
+                out.replace(Some(k));
+            }
+        });
+        let cov_exp = descendants(&library.root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Expander>().ok())
+            .find(|e| e.label().as_deref() == Some("Discovery coverage"))
+            .unwrap();
+        cov_exp.set_expanded(true);
+        settle();
+        let retained_btn = descendants(&library.root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| {
+                all_labels(b).iter().any(|t| t.contains("Space Marine 2"))
+                    && !b.has_css_class("gsa-game-card")
+            })
+            .expect("retained button");
+        retained_btn.emit_clicked();
+        assert_eq!(
+            emitted.borrow().as_deref(),
+            Some("steam-native-2183900-0123456789ab")
+        );
+
+        window.close();
+        settle();
+    });
+}
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn library_assess_all_updates_badges_filters_and_supports_stop() {
+    on_gtk_thread(|| {
+        struct BatchBackend {
+            gate: Option<(mpsc::Sender<String>, mpsc::Receiver<()>)>,
+        }
+        impl Backend for BatchBackend {
+            fn discover(
+                &mut self,
+                observer: &mut AnalysisObserver<'_>,
+            ) -> Result<DiscoveryReport, ServiceError> {
+                observer(AnalysisStage::DiscoveringGames);
+                Ok(multi_launcher_discovery())
+            }
+
+            fn assess(
+                &mut self,
+                key: &str,
+                observer: &mut AnalysisObserver<'_>,
+            ) -> Result<AutomaticReport, ServiceError> {
+                observer(AnalysisStage::CheckingGame);
+                observer(AnalysisStage::CollectingEvidence);
+                if let Some((entered, release)) = &self.gate {
+                    let _ = entered.send(key.to_owned());
+                    let _ = release.recv_timeout(Duration::from_secs(10));
+                }
+                let discovery = multi_launcher_discovery();
+                let game = discovery
+                    .games
+                    .into_iter()
+                    .find(|g| g.key == key)
+                    .expect("discovered game");
+                let instance = discovery
+                    .instances
+                    .into_iter()
+                    .find(|i| i.id == game.instance)
+                    .expect("discovered instance");
+                let mut report = rich_steam_report();
+                report.game = game;
+                report.integration = instance;
+                match key {
+                    // Game with suggested changes
+                    "steam-native-2183900-0123456789ab" => Ok(report),
+                    // Simulated running game (guard blocked -> skipped without aborting batch)
+                    "lutris-native-0123456789ab" => {
+                        report.status = AnalysisStatus::Blocked;
+                        report.guard.state = GuardState::Blocked;
+                        report.guard.reason = Some(GuardReason::TargetRunning);
+                        report.advice = None;
+                        Ok(report)
+                    }
+                    // Remaining games: finalized with no suggested changes
+                    _ => {
+                        if let Some(advice) = report.advice.as_mut() {
+                            advice.findings.clear();
+                        }
+                        Ok(report)
+                    }
+                }
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let history = history::Service::with_store(Store::testing(
+            temp.path().join("data"),
+            temp.path().join("state"),
+        ))
+        .unwrap();
+        let service = WorkspaceService::with_backend(BatchBackend { gate: None }).unwrap();
+        let app = adw::Application::builder()
+            .application_id("io.github.p1tcode.GameSetupAdvisor.BatchTest")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let controller = DesktopController::with_test_services(
+            &app,
+            "Display backend: X11",
+            false,
+            Some(service),
+            Some(history),
+        );
+
+        until(|| {
+            controller.window.is_mapped()
+                && !controller.session.borrow().busy()
+                && controller.library.assess_all.is_sensitive()
+        });
+        settle();
+
+        // Full sequential batch run across all 4 discovered installations.
+        controller.library.assess_all.emit_clicked();
+        until(|| {
+            controller.batch.borrow().is_none()
+                && !controller.session.borrow().busy()
+                && controller.library.assess_all.is_sensitive()
+        });
+        settle();
+
+        // Verify library stayed visible and all 4 installations recorded attempts.
+        assert_eq!(
+            controller
+                .nav
+                .visible_page()
+                .and_then(|p| p.tag())
+                .as_deref(),
+            Some("library")
+        );
+        {
+            let session = controller.session.borrow();
+            assert!(
+                session
+                    .report("steam-native-2183900-0123456789ab")
+                    .is_some_and(|r| r.suggested_changes().next().is_some())
+            );
+            assert!(session.report("lutris-native-0123456789ab").is_none());
+            assert!(
+                session
+                    .installation("lutris-native-0123456789ab")
+                    .and_then(|s| s.latest_attempt.as_ref())
+                    .is_some()
+            );
+            assert!(
+                session
+                    .report("heroic-native-0123456789ab")
+                    .is_some_and(|r| r.suggested_changes().next().is_none())
+            );
+            assert!(
+                session
+                    .report("faugus-native-0123456789ab")
+                    .is_some_and(|r| r.suggested_changes().next().is_none())
+            );
+            assert!(
+                session
+                    .report("manual-0123456789ab")
+                    .is_some_and(|r| r.suggested_changes().next().is_none())
+            );
+        }
+
+        // Toggling "Has suggested changes" filters directly to Space Marine 2.
+        let changes_filter = descendants(&controller.library.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "library-changes-filter")
+            .unwrap()
+            .downcast::<gtk::CheckButton>()
+            .unwrap();
+        changes_filter.set_active(true);
+        settle();
+        let labels = all_labels(&controller.library.root);
+        assert!(labels.iter().any(|l| l == "Space Marine 2"));
+        assert!(labels.iter().any(|l| l.contains("suggested change")));
+        assert!(!labels.iter().any(|l| l == "Alan Wake 2"));
+        changes_filter.set_active(false);
+        settle();
+
+        // Clicking an assessed game opens its cached report immediately without re-assessing.
+        controller
+            .session
+            .borrow_mut()
+            .intent(SessionIntent::Activate(
+                "steam-native-2183900-0123456789ab".into(),
+            ));
+        let steam_row = controller.session.borrow().selected().cloned().unwrap();
+        controller.prepare(steam_row);
+        until(|| {
+            controller
+                .nav
+                .visible_page()
+                .and_then(|p| p.tag())
+                .as_deref()
+                == Some("workspace")
+        });
+        assert!(controller.rendered.borrow().is_some());
+        controller.back.emit_clicked();
+        until(|| {
+            controller
+                .nav
+                .visible_page()
+                .and_then(|p| p.tag())
+                .as_deref()
+                == Some("library")
+        });
+        controller.remove_source();
+        controller.history.finish();
+        controller.window.close();
+        until(|| !controller.window.is_visible());
+        assert!(controller.service.take().unwrap().finish_idle().is_ok());
+
+        // Second controller with a gated backend to verify mid-batch progress card, compact layout & Stop.
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let gated_service = WorkspaceService::with_backend(BatchBackend {
+            gate: Some((entered_tx, release_rx)),
+        })
+        .unwrap();
+        let history2 = history::Service::with_store(Store::testing(
+            temp.path().join("data2"),
+            temp.path().join("state2"),
+        ))
+        .unwrap();
+        let controller2 = DesktopController::with_test_services(
+            &app,
+            "Display backend: X11",
+            false,
+            Some(gated_service),
+            Some(history2),
+        );
+        until(|| {
+            controller2.window.is_mapped()
+                && !controller2.session.borrow().busy()
+                && controller2.library.assess_all.is_sensitive()
+        });
+        settle();
+
+        controller2.library.assess_all.emit_clicked();
+        let first_key = entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("first batch assessment started");
+        assert_eq!(first_key, "heroic-native-0123456789ab");
+        settle();
+
+        let batch_card = descendants(&controller2.library.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "library-batch-status")
+            .unwrap();
+        assert!(batch_card.is_visible());
+        assert!(!controller2.library.assess_all.is_sensitive());
+        assert!(controller2.library.assess_stop.is_sensitive());
+
+        // Verify compact 390x800 layout fits while batch progress card is visible & narrow LibraryView invariants hold.
+        resize_and_settle(&controller2.window, 390, 800);
+        assert!(controller2.library.root.width() <= controller2.window.width());
+        let tools = controller2
+            .library
+            .history
+            .parent()
+            .and_downcast::<gtk::Box>()
+            .unwrap();
+        assert_eq!(tools.orientation(), gtk::Orientation::Horizontal);
+        assert!(
+            descendants(&controller2.library.root)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::ScrolledWindow>().ok())
+                .any(|s| s.min_content_height() == 80)
+        );
+
+        // Click Stop while first game is in flight: finishes cleanly without queuing game 2.
+        controller2.library.assess_stop.emit_clicked();
+        settle();
+        assert!(!controller2.library.assess_stop.is_sensitive());
+        release_tx.send(()).unwrap();
+        until(|| controller2.batch.borrow().is_none() && !controller2.session.borrow().busy());
+        settle();
+
+        assert!(!batch_card.is_visible());
+        assert!(controller2.library.assess_all.is_sensitive());
+        assert!(
+            controller2
+                .session
+                .borrow()
+                .report("heroic-native-0123456789ab")
+                .is_some()
+        );
+        assert!(
+            controller2
+                .session
+                .borrow()
+                .installation("lutris-native-0123456789ab")
+                .is_none(),
+            "Stopping mid-batch must not start subsequent games"
+        );
+
+        controller2.remove_source();
+        controller2.history.finish();
+        controller2.window.close();
+        until(|| !controller2.window.is_visible());
+        assert!(controller2.service.take().unwrap().finish_idle().is_ok());
+    });
+}

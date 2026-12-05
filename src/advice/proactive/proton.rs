@@ -1,0 +1,693 @@
+use super::*;
+
+pub(super) fn eval_ntsync(
+    report: &AutomaticReport,
+    context: &Context,
+    finding: &mut Finding,
+) -> Option<Action> {
+    if !is_windows(report) {
+        return None;
+    }
+    let host_caps = report.system.host_capabilities.as_ref()?;
+    let supported = runner_supports(report, "PROTON_USE_NTSYNC");
+    let supported_no = runner_supports(report, "PROTON_NO_NTSYNC");
+    let use_on = proton_enabled(report, PKey::UseNtsync);
+    let no_on = proton_enabled(report, PKey::NoNtsync);
+    let location = edit_location(report)?;
+
+    if use_on && !host_caps.ntsync_device {
+        if no_on {
+            finding.basis.push(
+                "Both PROTON_USE_NTSYNC and PROTON_NO_NTSYNC are set, and kernel ntsync support (sysfs misc ntsync) was not detected on this host."
+                    .into(),
+            );
+            let rollback = format!(
+                "Restore PROTON_USE_NTSYNC and PROTON_NO_NTSYNC in {location} to undo this change."
+            );
+            return Some(action(
+                Operation::RemoveDeclaration,
+                "proton.ntsync_ineffective",
+                Some(Value::Tokens(vec![
+                    "PROTON_USE_NTSYNC".to_owned(),
+                    "PROTON_NO_NTSYNC".to_owned(),
+                ])),
+                &format!(
+                    "This kernel does not expose the ntsync driver and conflicting NTSync flags are set. Remove PROTON_USE_NTSYNC and PROTON_NO_NTSYNC from {location}. Preserve all other options."
+                ),
+                &["Load the ntsync kernel module or upgrade to Linux 6.14+ if you want NTSync."],
+                Some(&rollback),
+            ));
+        }
+        finding.basis.push(
+            "PROTON_USE_NTSYNC is set, but kernel ntsync support (sysfs misc ntsync) was not detected on this host."
+                .into(),
+        );
+        return Some(remove_env_action(
+            "PROTON_USE_NTSYNC",
+            location,
+            "This kernel does not expose the ntsync driver, so PROTON_USE_NTSYNC has no effect.",
+            &["Load the ntsync kernel module or upgrade to Linux 6.14+ if you want NTSync."],
+        ));
+    }
+
+    if use_on && no_on && supported != Some(false) {
+        finding.basis.push(
+            "Both PROTON_USE_NTSYNC and PROTON_NO_NTSYNC are enabled in saved launch settings."
+                .into(),
+        );
+        return Some(remove_env_action(
+            "PROTON_NO_NTSYNC",
+            location,
+            "Conflicting NTSync flags detected.",
+            &["Remove PROTON_NO_NTSYNC if you intend to use kernel NTSync synchronization."],
+        ));
+    }
+
+    if use_on && host_caps.ntsync_device && supported != Some(false) {
+        let mut conflicts = Vec::new();
+        let mut forced_wine_sync = false;
+        if proton_enabled(report, PKey::NoFsync) {
+            conflicts.push("PROTON_NO_FSYNC".to_owned());
+        }
+        if proton_enabled(report, PKey::NoEsync) {
+            conflicts.push("PROTON_NO_ESYNC".to_owned());
+        }
+        for key in ["WINEFSYNC", "WINEESYNC"] {
+            if let Some(decl) = context.environment.get(key)
+                && let Value::Integer(n) = decl.value
+            {
+                if n != 0 {
+                    forced_wine_sync = true;
+                }
+                conflicts.push(key.to_owned());
+            }
+        }
+        if !conflicts.is_empty() {
+            let list = conflicts.join(", ");
+            finding.basis.push(format!(
+                "PROTON_USE_NTSYNC=1 is active alongside conflicting or redundant sync overrides: {list}."
+            ));
+            let target = if conflicts.len() == 1 {
+                conflicts[0].clone()
+            } else {
+                "proton.ntsync_conflicts".into()
+            };
+            let why = if forced_wine_sync {
+                format!(
+                    "WINEFSYNC=1 or WINEESYNC=1 forces legacy Wine sync backends against PROTON_USE_NTSYNC=1, and FSync or ESync disable switches are superseded by NTSync. Remove {list} from {location} while keeping PROTON_USE_NTSYNC=1."
+                )
+            } else {
+                format!(
+                    "PROTON_USE_NTSYNC=1 supersedes FSync and ESync switches ({list}). Remove {list} from {location} while keeping PROTON_USE_NTSYNC=1."
+                )
+            };
+            let rollback = format!("Restore {list} in {location} to undo this change.");
+            return Some(action(
+                Operation::RemoveDeclaration,
+                &target,
+                Some(Value::Tokens(conflicts)),
+                &why,
+                &[
+                    "Keep PROTON_USE_NTSYNC=1 active; remove the conflicting or redundant sync flags only if you intend to use NTSync.",
+                ],
+                Some(&rollback),
+            ));
+        }
+    }
+
+    if host_caps.ntsync_device && !no_on {
+        if supported == Some(true) {
+            finding.basis.push(
+                "Kernel ntsync driver is present and the selected Proton script reads PROTON_USE_NTSYNC."
+                    .into(),
+            );
+            if use_on {
+                return Some(action(
+                    Operation::Keep,
+                    "PROTON_USE_NTSYNC",
+                    None,
+                    "Keep PROTON_USE_NTSYNC=1. Kernel ntsync and runner support are both present.",
+                    &[],
+                    None,
+                ));
+            }
+            let mut conditions = vec![
+                "NTSync reduces Windows thread-synchronization overhead on supported kernels and Proton builds.",
+                "If a specific game exhibits stability issues under NTSync, revert using the undo step.",
+            ];
+            if is_flatpak(report) {
+                conditions.push(
+                    "Flatpak installation: requires ntsync device access in the sandbox permissions.",
+                );
+            }
+            return Some(set_env_action(
+                report,
+                "PROTON_USE_NTSYNC",
+                1,
+                location,
+                &conditions,
+            ));
+        }
+        if !use_on && supported == Some(false) && supported_no == Some(true) {
+            finding.basis.push(
+                "Kernel ntsync driver is present and the selected Proton script exposes PROTON_NO_NTSYNC (NTSync enabled by default)."
+                    .into(),
+            );
+            return Some(action(
+                Operation::Keep,
+                "PROTON_NO_NTSYNC",
+                None,
+                "Leave PROTON_NO_NTSYNC unset. Kernel ntsync is available and this Proton build enables NTSync by default.",
+                &[],
+                None,
+            ));
+        }
+    }
+    None
+}
+
+pub(super) fn eval_wayland(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
+    if !is_windows(report) {
+        return None;
+    }
+    let session = report.system.session.as_deref()?;
+    let supported = runner_supports(report, "PROTON_ENABLE_WAYLAND");
+    let enable_on = proton_enabled(report, PKey::EnableWayland);
+    let use_on = proton_enabled(report, PKey::UseWayland);
+    let any_wayland = enable_on || use_on;
+    let in_gamescope = report.launch_chain.wrappers.contains(&Wrapper::Gamescope);
+    let location = edit_location(report)?;
+
+    if any_wayland && session == "x11" {
+        let var = if enable_on {
+            "PROTON_ENABLE_WAYLAND"
+        } else {
+            "PROTON_USE_WAYLAND"
+        };
+        finding.basis.push(format!(
+            "{var} is enabled, but the collected session type is X11."
+        ));
+        return Some(remove_env_action(
+            var,
+            location,
+            "Native Wine Wayland requires a Wayland session.",
+            &["Keep this variable only if you normally launch this game from a Wayland session."],
+        ));
+    }
+
+    if any_wayland && in_gamescope {
+        let var = if enable_on {
+            "PROTON_ENABLE_WAYLAND"
+        } else {
+            "PROTON_USE_WAYLAND"
+        };
+        finding.basis.push(format!(
+            "{var} is combined with Gamescope in the launch command."
+        ));
+        return Some(remove_env_action(
+            var,
+            location,
+            "Gamescope provides its own nested display bridge and commonly conflicts with PROTON_ENABLE_WAYLAND.",
+            &["Keep it only if you have verified Gamescope with native Wine Wayland on this game."],
+        ));
+    }
+
+    if session == "wayland" && supported == Some(true) && !in_gamescope {
+        finding.basis.push(
+            "Wayland desktop session detected and the selected Proton script supports PROTON_ENABLE_WAYLAND."
+                .into(),
+        );
+        if any_wayland {
+            return Some(action(
+                Operation::Keep,
+                "PROTON_ENABLE_WAYLAND",
+                None,
+                "Keep PROTON_ENABLE_WAYLAND=1 for native Wayland display and lower input latency.",
+                &[],
+                None,
+            ));
+        }
+        // When PROTON_ENABLE_HDR=1 is configured without Wayland, `proton.hdr_prerequisites`
+        // emits the single Set PROTON_ENABLE_WAYLAND=1 action with HDR prerequisite context.
+        if proton_enabled(report, PKey::EnableHdr) {
+            return None;
+        }
+        let mut conditions = vec![
+            "Native Wine Wayland avoids XWayland overhead and is required for native Wayland HDR.",
+            "Some older games, third-party launchers or Steam Overlay features may behave better under XWayland; revert if you notice cursor or overlay issues.",
+        ];
+        if is_flatpak(report) {
+            conditions
+                .push("Flatpak installation: requires Wayland socket permission in the sandbox.");
+        }
+        return Some(set_env_action(
+            report,
+            "PROTON_ENABLE_WAYLAND",
+            1,
+            location,
+            &conditions,
+        ));
+    }
+    None
+}
+
+pub(super) fn eval_hdr(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
+    if !is_windows(report) || !proton_enabled(report, PKey::EnableHdr) {
+        return None;
+    }
+    let session = report.system.session.as_deref()?;
+    let wayland_on =
+        proton_enabled(report, PKey::EnableWayland) || proton_enabled(report, PKey::UseWayland);
+    let in_gamescope = report.launch_chain.wrappers.contains(&Wrapper::Gamescope);
+    if in_gamescope || (session == "wayland" && wayland_on) {
+        return None;
+    }
+    let location = edit_location(report)?;
+    if session == "wayland" && runner_supports(report, "PROTON_ENABLE_WAYLAND") == Some(true) {
+        finding.basis.push(
+            "PROTON_ENABLE_HDR=1 is configured on Wayland without PROTON_ENABLE_WAYLAND=1 or Gamescope."
+                .into(),
+        );
+        let mut conditions = vec![
+            "Proton's native Wayland HDR path requires PROTON_ENABLE_WAYLAND=1 (or launching inside Gamescope with --hdr-enabled).",
+        ];
+        if is_flatpak(report) {
+            conditions
+                .push("Flatpak installation: requires Wayland socket permission in the sandbox.");
+        }
+        return Some(set_env_action(
+            report,
+            "PROTON_ENABLE_WAYLAND",
+            1,
+            location,
+            &conditions,
+        ));
+    }
+    if session == "x11" {
+        finding.basis.push(
+            "PROTON_ENABLE_HDR=1 is configured, but the collected session is X11 without Gamescope."
+                .into(),
+        );
+        return Some(remove_env_action(
+            "PROTON_ENABLE_HDR",
+            location,
+            "HDR in Proton requires a Wayland compositor or Gamescope.",
+            &["Keep this variable only if you switch to a Wayland session when playing."],
+        ));
+    }
+    None
+}
+
+pub(super) fn eval_local_shader_cache(
+    report: &AutomaticReport,
+    finding: &mut Finding,
+) -> Option<Action> {
+    if !is_windows(report) || runner_supports(report, "PROTON_LOCAL_SHADER_CACHE") != Some(true) {
+        return None;
+    }
+    let enabled = proton_enabled(report, PKey::LocalShaderCache);
+    let location = edit_location(report)?;
+    finding.basis.push(
+        "The selected Proton script supports PROTON_LOCAL_SHADER_CACHE for per-game shader caching."
+            .into(),
+    );
+    if enabled {
+        return Some(action(
+            Operation::Keep,
+            "PROTON_LOCAL_SHADER_CACHE",
+            None,
+            "Keep PROTON_LOCAL_SHADER_CACHE=1 to isolate this game's compiled shaders in its prefix.",
+            &[],
+            None,
+        ));
+    }
+    Some(set_env_action(
+        report,
+        "PROTON_LOCAL_SHADER_CACHE",
+        1,
+        location,
+        &[
+            "Keeps compiled shader caches scoped per game so global cache pruning does not trigger re-compilation stutter.",
+            "Uses slightly more disk space inside the game's compatibility prefix; revert if you prefer a shared cache.",
+        ],
+    ))
+}
+
+pub(super) fn eval_wow64_and_laa(
+    report: &AutomaticReport,
+    finding: &mut Finding,
+) -> Option<Action> {
+    if !is_windows(report) {
+        return None;
+    }
+    let exes: Vec<_> = report
+        .binaries
+        .iter()
+        .filter(|b| b.area == Area::Game && b.role == "executable" && b.result.issue.is_none())
+        .filter_map(|b| b.result.evidence.as_ref())
+        .collect();
+    if exes.is_empty() {
+        return None;
+    }
+    let has_32bit = exes.iter().any(|e| e.format == PeFormat::Pe32);
+    let has_64bit = exes.iter().any(|e| e.format == PeFormat::Pe32Plus);
+    let location = edit_location(report)?;
+
+    // 1. Flag unused 32-bit LAA override on strictly 64-bit games.
+    if !has_32bit
+        && has_64bit
+        && game_binary_scan_complete(report)
+        && proton_enabled(report, PKey::LargeAddressAware)
+    {
+        finding.basis.push(
+            "PROTON_FORCE_LARGE_ADDRESS_AWARE is set, but every inspected game executable is 64-bit (PE32+)."
+                .into(),
+        );
+        return Some(remove_env_action(
+            "PROTON_FORCE_LARGE_ADDRESS_AWARE",
+            location,
+            "Large Address Aware only affects 32-bit Windows binaries.",
+            &["Keep this variable only if a separate 32-bit companion binary needs it."],
+        ));
+    }
+
+    // 2. Recommend PROTON_USE_WOW64=1 for 32-bit games when the runner supports it.
+    if has_32bit && !has_64bit && runner_supports(report, "PROTON_USE_WOW64") == Some(true) {
+        finding.basis.push(
+            "Static PE inspection identified 32-bit Windows executable(s) and the selected Proton script supports PROTON_USE_WOW64."
+                .into(),
+        );
+        if proton_enabled(report, PKey::UseWow64) {
+            return Some(action(
+                Operation::Keep,
+                "PROTON_USE_WOW64",
+                None,
+                "Keep PROTON_USE_WOW64=1 for modern 32-bit WoW64 execution.",
+                &[],
+                None,
+            ));
+        }
+        return Some(set_env_action(
+            report,
+            "PROTON_USE_WOW64",
+            1,
+            location,
+            &[
+                "Runs 32-bit Windows binaries through Wine's modern WoW64 layer without relying on legacy 32-bit host libraries.",
+                "Some older 32-bit DRM or mod loaders still prefer traditional multilib Wine; revert if the game fails to start.",
+            ],
+        ));
+    }
+    None
+}
+
+pub(super) fn eval_pipewire(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
+    if !is_windows(report) {
+        return None;
+    }
+    let host_caps = report.system.host_capabilities.as_ref()?;
+    if !host_caps.pipewire_present || runner_supports(report, "PROTON_USE_PIPEWIRE") != Some(true) {
+        return None;
+    }
+    let location = edit_location(report)?;
+    finding.basis.push(
+        "PipeWire is installed on the host and the selected Proton script supports PROTON_USE_PIPEWIRE."
+            .into(),
+    );
+    if proton_enabled(report, PKey::UsePipewire) {
+        return Some(action(
+            Operation::Keep,
+            "PROTON_USE_PIPEWIRE",
+            None,
+            "Keep PROTON_USE_PIPEWIRE=1 for native low-latency PipeWire audio.",
+            &[],
+            None,
+        ));
+    }
+    let mut conditions = vec![
+        "Uses PipeWire audio directly instead of PulseAudio compatibility bridging.",
+        "Revert using the undo step if you hear crackling or missing audio channels in this game.",
+    ];
+    if is_flatpak(report) {
+        conditions.push(
+            "Flatpak installation: requires PipeWire or PulseAudio socket access in the sandbox.",
+        );
+    }
+    Some(set_env_action(
+        report,
+        "PROTON_USE_PIPEWIRE",
+        1,
+        location,
+        &conditions,
+    ))
+}
+
+pub(super) fn eval_unsupported_flag(
+    report: &AutomaticReport,
+    finding: &mut Finding,
+) -> Option<Action> {
+    if !is_windows(report) {
+        return None;
+    }
+    let caps = report.runner_capabilities.as_ref()?;
+    if !caps.script_scanned {
+        return None;
+    }
+    let location = edit_location(report)?;
+    // Find any active, resolved per-game PROTON_* setting not referenced by the selected script.
+    // Skip PROTON_ENABLE_NVAPI when the dedicated cachyos.legacy_nvapi_toggle rule handles it.
+    let cachyos_pinned = super::super::scoped_runner(report);
+    let mut unsupported = Vec::new();
+    for setting in proton_config::settings(report) {
+        if setting.disabled || !setting.resolved {
+            continue;
+        }
+        let name = setting.key.name();
+        if name == "PROTON_LOG" || (cachyos_pinned && name == "PROTON_ENABLE_NVAPI") {
+            continue;
+        }
+        if !caps.supported_vars.iter().any(|v| v == name) {
+            unsupported.push(name.to_owned());
+        }
+    }
+    if unsupported.is_empty() {
+        return None;
+    }
+    let list = unsupported.join(", ");
+    finding.basis.push(format!(
+        "Static scan of the selected runner's proton script did not find references to: {list}."
+    ));
+    let target = if unsupported.len() == 1 {
+        unsupported[0].clone()
+    } else {
+        "proton.unsupported_flags".into()
+    };
+    let instruction = format!(
+        "Your selected Proton build does not appear to read {list}. Remove unused variables from {location} (or switch to a Proton build such as Proton-CachyOS or GE-Proton that implements them)."
+    );
+    let rollback = format!("Restore {list} in {location} if an external wrapper reads them.");
+    Some(action(
+        Operation::RemoveDeclaration,
+        &target,
+        Some(Value::Tokens(unsupported)),
+        &instruction,
+        &[
+            "Confirm no external wrapper script independently consumes these variable names.",
+            "Different Proton forks (Valve, Experimental, CachyOS, GE-Proton) support different PROTON_* flags.",
+        ],
+        Some(&rollback),
+    ))
+}
+
+pub(super) fn eval_dxvk_d3d8(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
+    if !is_windows(report)
+        || proton_enabled(report, PKey::UseWined3d)
+        || proton_enabled(report, PKey::UseWined3d11)
+        || matches!(
+            crate::collection::renderer::wined3d(report),
+            crate::collection::renderer::Wined3d::Requested(_)
+        )
+    {
+        return None;
+    }
+    let location = edit_location(report)?;
+    let d3d8_imported = report.binaries.iter().any(|b| {
+        b.area == Area::Game
+            && b.result.issue.is_none()
+            && b.result
+                .evidence
+                .as_ref()
+                .is_some_and(|e| e.imported_libraries.contains(&Library::D3d8))
+    });
+    let enabled = proton_enabled(report, PKey::DxvkD3d8);
+    let supported = runner_supports(report, "PROTON_DXVK_D3D8");
+
+    if d3d8_imported && supported == Some(true) {
+        finding.basis.push(
+            "Static PE inspection found d3d8.dll imports in this game and the selected Proton script supports PROTON_DXVK_D3D8."
+                .into(),
+        );
+        if enabled {
+            return Some(action(
+                Operation::Keep,
+                "PROTON_DXVK_D3D8",
+                None,
+                "Keep PROTON_DXVK_D3D8=1 to translate Direct3D 8 calls through DXVK.",
+                &[],
+                None,
+            ));
+        }
+        return Some(set_env_action(
+            report,
+            "PROTON_DXVK_D3D8",
+            1,
+            location,
+            &[
+                "Translates Direct3D 8 through DXVK (Vulkan) instead of WineD3D OpenGL.",
+                "Some older Direct3D 8 titles rely on WineD3D quirks; revert using the undo step if rendering issues appear.",
+            ],
+        ));
+    }
+
+    if enabled && !d3d8_imported && game_binary_scan_complete(report) {
+        finding.basis.push(
+            "PROTON_DXVK_D3D8 is enabled, but completed game binary inspection found no d3d8.dll imports."
+                .into(),
+        );
+        return Some(remove_env_action(
+            "PROTON_DXVK_D3D8",
+            location,
+            "This game does not appear to import Direct3D 8 directly.",
+            &["Keep it only if a launcher or plugin loads d3d8.dll dynamically."],
+        ));
+    }
+    None
+}
+
+pub(super) fn eval_nvapi_policy(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
+    if !is_windows(report) {
+        return None;
+    }
+    let location = edit_location(report)?;
+    let has_nvidia = has_vendor(report, GpuVendor::Nvidia);
+    let nvapi_needed = has_game_role(report, "dlss_component")
+        || has_game_role(report, "streamline_component")
+        || has_game_role(report, "nvapi_component")
+        || report.binaries.iter().any(|b| {
+            b.area == Area::Game
+                && b.result.issue.is_none()
+                && b.result.evidence.as_ref().is_some_and(|e| {
+                    e.imported_libraries.contains(&Library::Nvapi)
+                        || e.imported_libraries.contains(&Library::Nvngx)
+                        || e.imported_libraries.contains(&Library::Streamline)
+                })
+        });
+
+    if has_nvidia && nvapi_needed && proton_enabled(report, PKey::DisableNvapi) {
+        finding.basis.push(
+            "PROTON_DISABLE_NVAPI is enabled on an NVIDIA host for a game with DLSS, Streamline, or NVAPI support."
+                .into(),
+        );
+        return Some(remove_env_action(
+            "PROTON_DISABLE_NVAPI",
+            location,
+            "PROTON_DISABLE_NVAPI disables NVIDIA DLSS, Reflex, and NVAPI features for this game.",
+            &[
+                "Keep PROTON_DISABLE_NVAPI only if you intentionally disable NVAPI as a stability workaround.",
+            ],
+        ));
+    }
+
+    if proton_enabled(report, PKey::HideNvidia)
+        && (proton_enabled(report, PKey::DlssUpgrade) || proton_enabled(report, PKey::ForceNvapi))
+    {
+        finding.basis.push(
+            "PROTON_HIDE_NVIDIA_GPU is combined with PROTON_DLSS_UPGRADE or PROTON_FORCE_NVAPI."
+                .into(),
+        );
+        return Some(remove_env_action(
+            "PROTON_HIDE_NVIDIA_GPU",
+            location,
+            "PROTON_HIDE_NVIDIA_GPU hides NVIDIA hardware while DLSS upgrade or forced NVAPI requires NVIDIA GPU visibility.",
+            &[
+                "Remove PROTON_HIDE_NVIDIA_GPU to expose NVIDIA features, or remove the DLSS and NVAPI flags instead.",
+            ],
+        ));
+    }
+
+    if proton_enabled(report, PKey::NvidiaLibs) {
+        if !has_nvidia && !report.system.gpus.is_empty() {
+            finding.basis.push(
+                "PROTON_NVIDIA_LIBS is enabled, but no NVIDIA GPU was detected in the host inventory."
+                    .into(),
+            );
+            return Some(remove_env_action(
+                "PROTON_NVIDIA_LIBS",
+                location,
+                "PROTON_NVIDIA_LIBS supplies NVIDIA PhysX and CUDA compatibility libraries that do not apply on non-NVIDIA hosts.",
+                &["Keep this variable only if you switch to an NVIDIA GPU."],
+            ));
+        }
+        if proton_enabled(report, PKey::UseWow64) {
+            finding.basis.push(
+                "PROTON_NVIDIA_LIBS is combined with PROTON_USE_WOW64=1, which is incompatible in Proton-CachyOS."
+                    .into(),
+            );
+            return Some(remove_env_action(
+                "PROTON_NVIDIA_LIBS",
+                location,
+                "PROTON_NVIDIA_LIBS is incompatible with PROTON_USE_WOW64=1.",
+                &[
+                    "Keep PROTON_NVIDIA_LIBS only if you disable PROTON_USE_WOW64 and need PhysX or CUDA compatibility libraries.",
+                ],
+            ));
+        }
+    }
+
+    None
+}
+
+pub(super) fn eval_optiscaler_anticheat(
+    report: &AutomaticReport,
+    finding: &mut Finding,
+) -> Option<Action> {
+    if !is_windows(report)
+        || report.anti_cheat_hints.is_empty()
+        || !proton_enabled(report, PKey::UseOptiscaler)
+    {
+        return None;
+    }
+    let location = edit_location(report)?;
+    let ac = anti_cheat_label(&report.anti_cheat_hints);
+    finding.basis.push(format!(
+        "PROTON_USE_OPTISCALER is enabled, and {ac} files were detected in the game installation."
+    ));
+    Some(remove_env_action(
+        "PROTON_USE_OPTISCALER",
+        location,
+        "OptiScaler injects modified upscaler DLLs that can trigger anti-cheat integrity failures or kicks.",
+        &[
+            "Keep PROTON_USE_OPTISCALER only if you confirmed this title runs offline without active anti-cheat enforcement.",
+        ],
+    ))
+}
+
+pub(super) fn eval_sdl_alias(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
+    if !is_windows(report)
+        || !proton_enabled(report, PKey::PreferSdl)
+        || proton_setting(report, PKey::UseSdl).is_none()
+    {
+        return None;
+    }
+    let location = edit_location(report)?;
+    finding.basis.push(
+        "Both PROTON_USE_SDL and PROTON_PREFER_SDL are configured; PROTON_USE_SDL takes precedence in Proton."
+            .into(),
+    );
+    Some(remove_env_action(
+        "PROTON_PREFER_SDL",
+        location,
+        "PROTON_PREFER_SDL is shadowed by PROTON_USE_SDL.",
+        &["Keep PROTON_PREFER_SDL only if an external wrapper reads that name independently."],
+    ))
+}

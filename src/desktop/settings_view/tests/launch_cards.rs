@@ -1,0 +1,789 @@
+use super::*;
+
+pub(super) fn non_steam_launch_card_and_polish_checks() {
+    // 1. Pre-assessment SettingsView must not embed adw::StatusPage or ScrolledWindow traps.
+    let pre_assess = SettingsView::new();
+    assert!(!pre_assess.is_inspect_mode());
+    assert!(
+        descendants(&pre_assess.advice_page)
+            .into_iter()
+            .all(|w| !w.is::<adw::StatusPage>() && !w.is::<gtk::ScrolledWindow>()),
+        "Pre-assessment Advice page must not embed adw::StatusPage or ScrolledWindow"
+    );
+    let stack = result_stack(&pre_assess);
+    for tab in ["diagnostics", "settings", "evidence"] {
+        stack.set_visible_child_name(tab);
+        let child = stack.visible_child().unwrap();
+        assert!(
+            descendants(&child)
+                .into_iter()
+                .all(|w| !w.is::<adw::StatusPage>() && !w.is::<gtk::ScrolledWindow>()),
+            "Pre-assessment tab {tab} must not embed adw::StatusPage or ScrolledWindow"
+        );
+    }
+
+    // 2. Real Launcher::Faugus + Wrapper::Gamemode report must default Quick Apply to launcher
+    //    mode (without %command%) and "Copy launch arguments", never "Copy Steam launch options".
+    let mut faugus_capture = collection::low_latency::tests::space_marine_with_frame_generation();
+    faugus_capture.integration.launcher = collection::Launcher::Faugus;
+    faugus_capture.integration.id = "faugus-native".into();
+    faugus_capture.game.instance = "faugus-native".into();
+    faugus_capture.game.key = "faugus-native-0123456789ab".into();
+    faugus_capture.launch_chain.status = collection::ChainStatus::Supported;
+    faugus_capture.launch_chain.wrappers = vec![collection::Wrapper::Gamemode];
+    faugus_capture.system.host_capabilities = Some(collection::HostCapabilities {
+        ntsync_device: true,
+        ..Default::default()
+    });
+    faugus_capture.runner_capabilities = Some(collection::RunnerCapabilities {
+        script_scanned: true,
+        supported_vars: vec!["PROTON_USE_NTSYNC".into()],
+    });
+    faugus_capture.launcher_configuration =
+        Some(collection::launcher_config::LauncherConfiguration {
+            wine: None,
+            environment_order: collection::launcher_config::EnvironmentOrder::FaugusGlobalLast,
+            complete: true,
+            launch_unresolved: false,
+            controls: Vec::new(),
+        });
+    if let Some(ctx) = faugus_capture.advice_context.as_mut() {
+        ctx.steam_app_id = None;
+    }
+    faugus_capture.advice = Some(crate::advice::assess(&faugus_capture, false).unwrap());
+    let faugus_view = ReportView::project(faugus_capture, AttemptToken(202)).unwrap();
+    let faugus_launch = faugus_view
+        .suggested_launch
+        .as_ref()
+        .expect("Faugus suggested launch");
+    assert!(faugus_launch.steam_command.is_some());
+    assert!(faugus_launch.launcher_command.is_some());
+    assert_eq!(
+        faugus_launch.launcher_label.as_deref(),
+        Some("Faugus Launch Arguments")
+    );
+
+    let faugus_settings = SettingsView::new();
+    faugus_settings.render(&faugus_view, |_| {});
+    let faugus_card = descendants(&faugus_settings.root)
+        .into_iter()
+        .find(|w| w.widget_name() == "suggested-launch-options")
+        .expect("Faugus suggested launch card");
+    let faugus_cmd_exp = descendants(&faugus_card)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Expander>().ok())
+        .find(|e| e.label().as_deref() == Some("View launch command"))
+        .expect("Faugus View launch command expander");
+    assert!(!faugus_cmd_exp.is_expanded());
+    faugus_cmd_exp.set_expanded(true);
+    let faugus_labels = all_labels(&faugus_card).join("\n");
+    faugus_cmd_exp.set_expanded(false);
+    assert!(
+        faugus_labels.contains("Faugus Launch Arguments"),
+        "{faugus_labels}"
+    );
+    assert!(
+        !faugus_labels.contains("%command%"),
+        "Faugus card must not display %command%: {faugus_labels}"
+    );
+    let faugus_buttons: Vec<(String, String)> = descendants(&faugus_card)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .map(|b| {
+            (
+                b.widget_name().to_string(),
+                b.label().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    assert!(
+        faugus_buttons
+            .iter()
+            .any(|(n, l)| n == "copy-launcher-command" && l == "Copy launch arguments"),
+        "Expected Copy launch arguments button, got {faugus_buttons:?}"
+    );
+    assert!(
+        !faugus_buttons
+            .iter()
+            .any(|(n, l)| n == "copy-steam-launch-options" || l == "Copy Steam launch options"),
+        "Faugus card must not expose Copy Steam launch options: {faugus_buttons:?}"
+    );
+
+    // 3. Lutris + wrapper must render GOverlay [Env] without %command% or Steam button.
+    let lutris_launch = SuggestedLaunch {
+        steam_command: Some("PROTON_USE_NTSYNC=1 gamemoderun %command%".into()),
+        goverlay_env: Some("PROTON_USE_NTSYNC=1".into()),
+        goverlay_items: Vec::new(),
+        launcher_label: Some("Lutris Environment Variables".into()),
+        launcher_command: Some("PROTON_USE_NTSYNC=1".into()),
+        changes: vec!["Enable NTSYNC".into()],
+    };
+    let lutris_card = suggested_launch_card(&lutris_launch, "Lutris");
+    let lutris_labels = all_labels(&lutris_card).join("\n");
+    assert!(!lutris_labels.contains("%command%"), "{lutris_labels}");
+    let lutris_buttons: Vec<String> = descendants(&lutris_card)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .map(|b| b.widget_name().to_string())
+        .collect();
+    assert_eq!(lutris_buttons, ["copy-goverlay-env"]);
+    assert!(
+        descendants(&lutris_card)
+            .into_iter()
+            .all(|w| w.widget_name() != "quick-apply-primary-mode")
+    );
+
+    // 3a. Single-env-var Faugus (0 wrappers/trailing args => goverlay_env == launcher_command)
+    //     must still show Faugus | GOverlay mode toggle and Copy launch arguments.
+    let single_var_faugus = SuggestedLaunch {
+        steam_command: None,
+        goverlay_env: Some("PROTON_USE_NTSYNC=1".into()),
+        goverlay_items: vec![GoverlayItem {
+            name: "PROTON_USE_NTSYNC".into(),
+            value: Some("1".into()),
+            control: GoverlayControlKind::PremadeToggle {
+                location: "Tweaks → Proton → NTSync",
+            },
+            scope: GoverlayScopeAdvice::GlobalDefault,
+            action: GoverlayAction::Enable,
+            scope_reason: "Host kernel supports NTSync",
+        }],
+        launcher_label: Some("Faugus Launch Arguments".into()),
+        launcher_command: Some("PROTON_USE_NTSYNC=1".into()),
+        changes: vec!["Set PROTON_USE_NTSYNC=1".into()],
+    };
+    let single_faugus_card = suggested_launch_card(&single_var_faugus, "Faugus");
+    let single_faugus_primary = descendants(&single_faugus_card)
+        .into_iter()
+        .find(|w| w.widget_name() == "quick-apply-primary-mode")
+        .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
+        .expect("Faugus single-var primary mode toggle");
+    assert_eq!(single_faugus_primary.label().as_deref(), Some("Faugus"));
+    assert!(single_faugus_primary.is_active());
+    let single_faugus_goverlay = descendants(&single_faugus_card)
+        .into_iter()
+        .find(|w| w.widget_name() == "quick-apply-goverlay-mode")
+        .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
+        .expect("Faugus single-var GOverlay mode toggle");
+    assert!(!single_faugus_goverlay.is_active());
+    let single_faugus_copy = descendants(&single_faugus_card)
+        .into_iter()
+        .find(|w| w.widget_name() == "copy-launcher-command")
+        .and_then(|w| w.downcast::<gtk::Button>().ok())
+        .expect("Faugus single-var Copy launch arguments button");
+    assert_eq!(
+        single_faugus_copy.label().as_deref(),
+        Some("Copy launch arguments")
+    );
+    let single_faugus_win = adw::Window::builder()
+        .default_width(500)
+        .default_height(400)
+        .content(&single_faugus_card)
+        .build();
+    single_faugus_win.present();
+    crate::desktop::tests::until(|| single_faugus_win.is_mapped());
+    settle();
+    assert!(single_faugus_copy.is_visible());
+    single_faugus_goverlay.set_active(true);
+    settle();
+    assert!(!single_faugus_copy.is_visible());
+    single_faugus_win.close();
+    settle();
+
+    // 3b. Non-Steam launcher with wrapper-only steam_command fallback must never say Steam Launch Options.
+    let lutris_wrapper_only = SuggestedLaunch {
+        steam_command: Some("gamemoderun %command%".into()),
+        goverlay_env: None,
+        goverlay_items: Vec::new(),
+        launcher_label: None,
+        launcher_command: None,
+        changes: vec!["Add gamemoderun wrapper".into()],
+    };
+    let lutris_fallback_card = suggested_launch_card(&lutris_wrapper_only, "Lutris");
+    let fallback_labels = all_labels(&lutris_fallback_card).join("\n");
+    assert!(
+        !fallback_labels.contains("Steam Launch Options"),
+        "Non-Steam fallback must not label as Steam Launch Options: {fallback_labels}"
+    );
+    let fallback_buttons: Vec<String> = descendants(&lutris_fallback_card)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .map(|b| b.widget_name().to_string())
+        .collect();
+    assert_eq!(fallback_buttons, ["copy-wrapper-launch-options"]);
+
+    // 4. Changes-only SuggestedLaunch must not append an empty actions FlowBox.
+    let empty_actions_launch = SuggestedLaunch {
+        steam_command: None,
+        goverlay_env: None,
+        goverlay_items: Vec::new(),
+        launcher_label: None,
+        launcher_command: None,
+        changes: vec!["Remove PROTON_LOG".into()],
+    };
+    let changes_only_card = suggested_launch_card(&empty_actions_launch, "Steam");
+    assert!(
+        descendants(&changes_only_card)
+            .into_iter()
+            .all(|w| !w.is::<gtk::FlowBox>() && !w.is::<gtk::Button>()),
+        "Changes-only launch card must not append empty actions"
+    );
+
+    // 5. Assessed Advice split workspace must traverse focus smoothly between Quick Apply, checklist, and Right Pane.
+    let test_win = adw::Window::builder()
+        .default_width(1100)
+        .default_height(800)
+        .content(&faugus_settings.root)
+        .build();
+    test_win.present();
+    settle();
+    let copy_args_btn = descendants(&faugus_settings.root)
+        .into_iter()
+        .find(|w| w.widget_name() == "copy-launcher-command")
+        .and_then(|w| w.downcast::<gtk::Button>().ok())
+        .expect("Faugus copy-launcher-command button");
+    assert!(copy_args_btn.grab_focus());
+    settle();
+    let mut visited_row = false;
+    for _ in 0..16 {
+        let _ = test_win.child_focus(gtk::DirectionType::TabForward);
+        settle();
+        let focused = gtk::prelude::GtkWindowExt::focus(&test_win).expect("focused widget");
+        if focused.has_css_class("gsa-check-row")
+            || focused
+                .ancestor(gtk::ListBoxRow::static_type())
+                .is_some_and(|r| r.has_css_class("gsa-check-row"))
+        {
+            visited_row = true;
+            break;
+        }
+    }
+    assert!(
+        visited_row,
+        "Forward Tab from Quick Apply must reach checklist rows"
+    );
+    test_win.close();
+    settle();
+}
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn diagnostics_panel_and_multi_launcher_launch_cards_cover_all_paths() {
+    on_gtk_thread(|| {
+        // 1. Rich Steam report inside ToastOverlay: Full diagnostics switch, rich DiagnosticsOverview,
+        //    High/Medium/Low/Keep + Conditions + Undo + combined Steam + GOverlay clipboard & toasts.
+        let mut steam_capture = crate::desktop::tests::rich_steam_report();
+        steam_capture
+            .anti_cheat_hints
+            .push(collection::AntiCheatHint::BattlEye);
+        steam_capture.advice = Some(crate::advice::assess(&steam_capture, false).unwrap());
+        let steam_view = ReportView::project(steam_capture, AttemptToken(301)).unwrap();
+
+        let settings = SettingsView::new();
+        let opened = Rc::new(RefCell::new(None));
+        let opened_sink = opened.clone();
+        settings.render(&steam_view, move |d| {
+            opened_sink.replace(Some(d));
+        });
+
+        let overlay = adw::ToastOverlay::new();
+        overlay.set_child(Some(&settings.root));
+        let window = adw::Window::builder()
+            .default_width(1100)
+            .default_height(850)
+            .content(&overlay)
+            .build();
+        window.add_css_class("gsa-workspace");
+        window.present();
+        crate::desktop::tests::until(|| window.is_mapped());
+        settle();
+
+        // Check Advice split view has High + Medium + Low rows + collapsed Already good (Keep)
+        // without inline Conditions/Undo clutter before expanding.
+        let advice_page = &settings.advice_page;
+        let master_pane = descendants(advice_page)
+            .into_iter()
+            .find(|w| w.has_css_class("gsa-master-pane"))
+            .expect("master pane");
+        let detail_pane = descendants(advice_page)
+            .into_iter()
+            .find(|w| w.has_css_class("gsa-detail-pane"))
+            .expect("detail pane");
+        let detail_labels = all_labels(&detail_pane).join("\n");
+        assert!(!detail_labels.contains("Conditions: "), "{detail_labels}");
+        assert!(!detail_labels.contains("Undo: "), "{detail_labels}");
+        assert!(detail_labels.contains("Where to change"), "{detail_labels}");
+        assert!(
+            all_labels(&master_pane)
+                .iter()
+                .any(|l| l.starts_with("Already good (")),
+            "Expected collapsed Already good disclosure in master pane"
+        );
+        assert!(
+            descendants(&master_pane)
+                .iter()
+                .any(|w| w.has_css_class("gsa-check-row") && w.has_css_class("gsa-high")),
+            "Expected High priority checklist row"
+        );
+        assert!(
+            descendants(&master_pane)
+                .iter()
+                .any(|w| w.has_css_class("gsa-check-row") && w.has_css_class("gsa-medium")),
+            "Expected Medium priority checklist row"
+        );
+        assert!(
+            descendants(&master_pane)
+                .iter()
+                .any(|w| w.has_css_class("gsa-check-row") && w.has_css_class("gsa-low")),
+            "Expected Low priority checklist row"
+        );
+        let keep_exp = descendants(&master_pane)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Expander>().ok())
+            .find(|e| e.widget_name() == "already-good-expander")
+            .expect("Expected Already good expander");
+        assert!(!keep_exp.is_expanded());
+        keep_exp.set_expanded(true);
+        settle();
+        assert!(
+            descendants(&keep_exp)
+                .iter()
+                .any(|w| w.has_css_class("gsa-check-row") && w.has_css_class("gsa-good")),
+            "Expected Keep checklist row inside Already good"
+        );
+        keep_exp.set_expanded(false);
+        settle();
+
+        // Verify Quick Apply Steam + GOverlay clipboard readback & ToastOverlay notifications
+        let copy_steam = descendants(&window)
+            .into_iter()
+            .find(|w| w.widget_name() == "copy-steam-launch-options")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .expect("Steam copy button");
+        copy_steam.emit_clicked();
+        crate::desktop::tests::until(|| {
+            all_labels(&overlay)
+                .iter()
+                .any(|t| t == "Copied Steam launch options")
+        });
+        let clip_steam = read_clipboard_text(&copy_steam).unwrap_or_default();
+        assert!(clip_steam.contains("%command%"), "{clip_steam}");
+
+        let gov_toggle = descendants(&master_pane)
+            .into_iter()
+            .find(|w| w.widget_name() == "quick-apply-goverlay-mode")
+            .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
+            .expect("GOverlay mode toggle");
+        gov_toggle.set_active(true);
+        settle();
+        let gov_exp = descendants(&master_pane)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Expander>().ok())
+            .find(|e| e.label().as_deref() == Some("Manual GOverlay checklist"))
+            .expect("Manual GOverlay checklist expander");
+        gov_exp.set_expanded(true);
+        settle();
+        let copy_gov = descendants(&window)
+            .into_iter()
+            .find(|w| w.widget_name() == "copy-goverlay-env")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .expect("GOverlay copy button");
+        copy_gov.emit_clicked();
+        crate::desktop::tests::until(|| {
+            all_labels(&overlay)
+                .iter()
+                .any(|t| t == "Copied GOverlay [Env]")
+        });
+        let clip_gov = read_clipboard_text(&copy_gov).unwrap_or_default();
+        assert!(
+            !clip_gov.contains("%command%") && clip_gov.contains('='),
+            "{clip_gov}"
+        );
+
+        // Switch to Inspect -> Diagnostics -> verify 2x2 grid + all diagnostic fields + 1-col collapse
+        settings.show_inspect_tab("diagnostics");
+        settle();
+        assert_eq!(
+            result_stack(&settings).visible_child_name().as_deref(),
+            Some("diagnostics")
+        );
+        let diag_child = result_stack(&settings).visible_child().unwrap();
+        let diag_grid = descendants(&diag_child)
+            .into_iter()
+            .find(|w| w.widget_name() == "diagnostics-grid")
+            .and_then(|w| w.downcast::<gtk::Box>().ok())
+            .expect("diagnostics 2x2 grid");
+        assert!(!diag_grid.can_focus());
+        let diag_rows: Vec<gtk::Box> = descendants(&diag_grid)
+            .into_iter()
+            .filter(|w| w.has_css_class("gsa-diag-row"))
+            .filter_map(|w| w.downcast::<gtk::Box>().ok())
+            .collect();
+        assert_eq!(diag_rows.len(), 2);
+        assert!(
+            diag_rows
+                .iter()
+                .all(|r| r.orientation() == gtk::Orientation::Horizontal)
+        );
+        let diag_text = all_labels(&diag_child).join("\n");
+        for expected in [
+            "Game & Binaries",
+            "Proton & Runner",
+            "GPU & Vulkan",
+            "Host Capabilities",
+            "Direct3D 12 (D3D12)",
+            "DLSS",
+            "FSR",
+            "XeSS",
+            "Easy Anti-Cheat (EasyAntiCheat)",
+            "BattlEye",
+            "Anti-cheat present",
+            "PROTON_USE_NTSYNC",
+            "PROTON_DLSS_UPGRADE",
+            "Protonfixes",
+            "descriptor_heap",
+            "Bundled (revision",
+            "CachyOS",
+            "ntsync: Available",
+            "sched_ext: Available",
+            "PipeWire: Available",
+            "game-performance, gamemoderun, mangohud, gamescope",
+            "NVIDIA GeForce RTX 5080",
+            "VK_EXT_descriptor_heap",
+            "VK_NV_low_latency2",
+            "Active Settings",
+            "Conflicts & Cleanup",
+        ] {
+            assert!(
+                diag_text.contains(expected),
+                "Missing {expected} in {diag_text}"
+            );
+        }
+        window.set_default_size(390, 800);
+        settle();
+        assert!(
+            diag_rows
+                .iter()
+                .all(|r| r.orientation() == gtk::Orientation::Vertical),
+            "Diagnostics grid must collapse to 1 column at 390px"
+        );
+        for row in &diag_rows {
+            let mut card = row.first_child();
+            while let Some(child) = card {
+                assert!(
+                    !child.is_focusable(),
+                    "Diagnostics card container must not be focusable"
+                );
+                assert!(
+                    child.width() <= window.width(),
+                    "Diagnostics card {} px exceeds narrow window {} px",
+                    child.width(),
+                    window.width()
+                );
+                card = child.next_sibling();
+            }
+        }
+        window.set_default_size(1100, 850);
+        settle();
+
+        // Test DetailView::show with Keep setting & DetailContent::Evidence + #copy-evidence toast
+        let keep_setting = steam_view
+            .settings
+            .iter()
+            .find(|s| s.state == FindingState::Keep)
+            .expect("Keep setting")
+            .clone();
+        let detail_view = crate::desktop::detail_view::DetailView::new();
+        detail_view.show(
+            &DetailContent::Setting {
+                setting: Box::new(keep_setting),
+                preview: false,
+            },
+            &window,
+        );
+        crate::desktop::tests::until(|| detail_view.root.is_mapped());
+        settle();
+        let detail_labels = all_labels(&detail_view.root).join("\n");
+        assert!(detail_labels.contains("Setting"));
+        assert!(
+            detail_labels.contains("Recommended setup") || detail_labels.contains("Full evidence")
+        );
+        let evidence_exp = descendants(&detail_view.root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Expander>().ok())
+            .find(|e| e.label().as_deref() == Some("Full evidence & sources"))
+            .unwrap();
+        evidence_exp.set_expanded(true);
+        settle();
+        let copy_ev = descendants(&detail_view.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "copy-evidence")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .unwrap();
+        copy_ev.emit_clicked();
+        settle();
+        assert!(all_labels(&detail_view.root).iter().any(|t| t == "Copied"));
+        let ev_clip = read_clipboard_text(&copy_ev).unwrap_or_default();
+        assert!(!ev_clip.is_empty());
+        button_by_label(&window, "Close details").emit_clicked();
+        crate::desktop::tests::until(|| !detail_view.root.is_mapped());
+
+        // Also test DetailContent::Evidence directly via DetailView::show
+        let ev_row = steam_view.binaries.first().cloned().unwrap_or(EvidenceRow {
+            id: "ev-1".into(),
+            title: "Binary evidence".into(),
+            facts: vec!["PE32+ X86_64".into()],
+        });
+        detail_view.show(&DetailContent::Evidence(ev_row), &window);
+        crate::desktop::tests::until(|| detail_view.root.is_mapped());
+        settle();
+        let copy_ev_2 = descendants(&detail_view.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "copy-evidence")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .unwrap();
+        copy_ev_2.emit_clicked();
+        settle();
+        assert!(all_labels(&detail_view.root).iter().any(|t| t == "Copied"));
+        button_by_label(&window, "Close details").emit_clicked();
+        crate::desktop::tests::until(|| !detail_view.root.is_mapped());
+
+        // 2. Diagnostics panel edge cases + Pango markup safety (& < >)
+        let mut edge_view = ReportView::project(
+            crate::desktop::tests::rich_steam_report(),
+            AttemptToken(302),
+        )
+        .unwrap();
+        edge_view.diagnostics.game.binary_scan_complete = false;
+        edge_view.diagnostics.runner.selection_found = false;
+        edge_view.diagnostics.runner.selection_name = Some("Proton & <Experimental>".into());
+        edge_view.diagnostics.runner.script_scanned = false;
+        edge_view.diagnostics.runner.supported_proton_vars.clear();
+        edge_view.diagnostics.system.gpus = vec![
+            GpuDiagnostic {
+                vendor: "AMD",
+                pci_device: "744c".into(),
+                model_name: Some("Radeon & <RX> 7900".into()),
+                kernel_driver: Some("amdgpu"),
+                kernel_driver_version: None,
+                vulkan_driver: Some("RADV"),
+                vulkan_driver_version: Some("25.1".into()),
+                vulkan_api_version: Some("1.4.300".into()),
+                is_hardware: true,
+                ext_descriptor_heap: false,
+                ext_descriptor_buffer: false,
+                ext_nv_low_latency2: false,
+            },
+            GpuDiagnostic {
+                vendor: "Intel",
+                pci_device: "56a0".into(),
+                model_name: None,
+                kernel_driver: None,
+                kernel_driver_version: None,
+                vulkan_driver: None,
+                vulkan_driver_version: None,
+                vulkan_api_version: None,
+                is_hardware: true,
+                ext_descriptor_heap: false,
+                ext_descriptor_buffer: false,
+                ext_nv_low_latency2: false,
+            },
+            GpuDiagnostic {
+                vendor: "Other",
+                pci_device: "0001".into(),
+                model_name: Some("llvmpipe".into()),
+                kernel_driver: None,
+                kernel_driver_version: None,
+                vulkan_driver: None,
+                vulkan_driver_version: None,
+                vulkan_api_version: None,
+                is_hardware: false,
+                ext_descriptor_heap: false,
+                ext_descriptor_buffer: false,
+                ext_nv_low_latency2: false,
+            },
+        ];
+        edge_view.diagnostics.settings_summary.withheld = true;
+        let edge_panel = overview::diagnostics_panel(&edge_view);
+        let edge_labels = all_labels(&edge_panel).join("\n");
+        assert!(edge_labels.contains("Scan incomplete"));
+        assert!(edge_labels.contains("Not found"));
+        assert!(edge_labels.contains("Runner script not scanned"));
+        assert!(edge_labels.contains("Advice withheld"));
+        assert!(edge_labels.contains("Proton & <Experimental>"));
+        assert!(edge_labels.contains("Radeon & <RX> 7900"));
+        let gpu_expanders: Vec<adw::ExpanderRow> = descendants(&edge_panel)
+            .into_iter()
+            .filter_map(|w| w.downcast::<adw::ExpanderRow>().ok())
+            .filter(|e| {
+                let s = e.subtitle();
+                s.contains("AMD") || s.contains("Intel") || s.contains("Other")
+            })
+            .collect();
+        assert_eq!(gpu_expanders.len(), 3);
+        assert!(gpu_expanders.iter().all(|e| !e.is_expanded()));
+
+        edge_view.diagnostics.system.gpus.clear();
+        let no_gpu_panel = overview::diagnostics_panel(&edge_view);
+        assert!(
+            all_labels(&no_gpu_panel)
+                .join("\n")
+                .contains("No GPU or Vulkan probe data")
+        );
+
+        // 3. Multi-launcher ReportView::project -> SettingsView -> ToastOverlay + Clipboard readback
+        //    for Faugus, Lutris, Heroic, and Wrapper-fallback
+        for (launcher, id, instance_id, format, expected_btn, expected_toast, forbid_cmd) in [
+            (
+                collection::Launcher::Faugus,
+                "faugus-native",
+                "faugus-native",
+                "faugus-ini",
+                "copy-launcher-command",
+                "Copied launch arguments",
+                true,
+            ),
+            (
+                collection::Launcher::Lutris,
+                "lutris-native",
+                "lutris-native",
+                "lutris-sqlite",
+                "copy-goverlay-env",
+                "Copied GOverlay [Env]",
+                true,
+            ),
+            (
+                collection::Launcher::Heroic,
+                "heroic-native",
+                "heroic-native",
+                "heroic-json",
+                "copy-goverlay-env",
+                "Copied GOverlay [Env]",
+                true,
+            ),
+        ] {
+            let mut r = crate::desktop::tests::rich_steam_report();
+            r.integration = collection::Instance {
+                id: instance_id.into(),
+                launcher,
+                installation: collection::InstallationKind::Native,
+                policy: collection::IntegrationPolicy::Enabled,
+                detected: true,
+                format: format.into(),
+            };
+            r.game.instance = instance_id.into();
+            r.game.key = format!("{id}-0123456789ab");
+            r.launcher_configuration = Some(collection::launcher_config::LauncherConfiguration {
+                wine: None,
+                environment_order: collection::launcher_config::EnvironmentOrder::FaugusGlobalLast,
+                complete: true,
+                launch_unresolved: false,
+                controls: Vec::new(),
+            });
+            if let Some(ctx) = r.advice_context.as_mut() {
+                ctx.steam_app_id = None;
+            }
+            r.advice = Some(crate::advice::assess(&r, false).unwrap());
+            let projected = ReportView::project(r, AttemptToken(310)).unwrap();
+            assert!(projected.suggested_launch.is_some());
+
+            let launcher_settings = SettingsView::new();
+            launcher_settings.render(&projected, |_| {});
+            let l_overlay = adw::ToastOverlay::new();
+            l_overlay.set_child(Some(&crate::desktop::scroll(&launcher_settings.root)));
+            let l_win = adw::Window::builder()
+                .default_width(960)
+                .default_height(700)
+                .content(&l_overlay)
+                .build();
+            l_win.add_css_class("gsa-workspace");
+            l_win.present();
+            crate::desktop::tests::until(|| l_win.is_mapped());
+            settle();
+
+            if let Some(gov_exp) = descendants(&l_win)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Expander>().ok())
+                .find(|e| e.label().as_deref() == Some("Manual GOverlay checklist"))
+            {
+                assert!(!gov_exp.is_expanded());
+                gov_exp.set_expanded(true);
+                settle();
+            }
+            let btn = descendants(&l_win)
+                .into_iter()
+                .find(|w| w.widget_name() == expected_btn)
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .unwrap_or_else(|| panic!("Missing {expected_btn} for {launcher:?}"));
+            btn.emit_clicked();
+            settle();
+            let clip = read_clipboard_text(&btn).unwrap_or_default();
+            assert!(!clip.is_empty());
+            if forbid_cmd {
+                assert!(!clip.contains("%command%"), "{clip}");
+            }
+            assert!(
+                all_labels(&l_overlay).iter().any(|t| t == expected_toast),
+                "Missing toast {expected_toast:?} for {launcher:?}"
+            );
+            l_win.close();
+            settle();
+        }
+
+        // Wrapper-fallback toast + clipboard
+        let wrapper_card = suggested_launch_card(
+            &SuggestedLaunch {
+                steam_command: Some("gamemoderun %command%".into()),
+                goverlay_env: None,
+                goverlay_items: Vec::new(),
+                launcher_label: None,
+                launcher_command: None,
+                changes: vec!["Add gamemoderun wrapper".into()],
+            },
+            "Lutris",
+        );
+        let w_overlay = adw::ToastOverlay::new();
+        w_overlay.set_child(Some(&wrapper_card));
+        let w_win = adw::Window::builder()
+            .default_width(700)
+            .default_height(400)
+            .content(&w_overlay)
+            .build();
+        w_win.add_css_class("gsa-workspace");
+        w_win.present();
+        crate::desktop::tests::until(|| w_win.is_mapped());
+        settle();
+        let w_btn = descendants(&w_win)
+            .into_iter()
+            .find(|w| w.widget_name() == "copy-wrapper-launch-options")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .unwrap();
+        w_btn.emit_clicked();
+        settle();
+        assert_eq!(
+            read_clipboard_text(&w_btn).as_deref(),
+            Some("gamemoderun %command%")
+        );
+        assert!(
+            all_labels(&w_overlay)
+                .iter()
+                .any(|t| t == "Copied launch options")
+        );
+        w_win.close();
+        settle();
+
+        // 4. Overlapping settings section on Advice tab
+        let overlap_view =
+            ReportView::project(crate::workspace::overlap_example(), AttemptToken(320)).unwrap();
+        let overlap_settings = SettingsView::new();
+        overlap_settings.render(&overlap_view, |_| {});
+        assert!(
+            all_labels(&overlap_settings.root)
+                .iter()
+                .any(|t| t == "Overlapping settings")
+        );
+
+        window.close();
+        settle();
+    });
+}

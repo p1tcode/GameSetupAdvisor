@@ -1,0 +1,174 @@
+use super::*;
+
+pub(super) fn eval_power_wrapper(
+    report: &AutomaticReport,
+    finding: &mut Finding,
+) -> Option<Action> {
+    let host_caps = report.system.host_capabilities.as_ref()?;
+    let location = edit_location(report)?;
+    let launcher_gamemode = report.launcher_configuration.as_ref().and_then(|c| {
+        c.controls
+            .iter()
+            .rev()
+            .find(|ctrl| ctrl.key == launcher_config::LauncherControl::GameMode)
+            .and_then(|ctrl| ctrl.value)
+    });
+    let chain_gamemode = report.launch_chain.wrappers.contains(&Wrapper::Gamemode);
+    let has_gamemode = chain_gamemode || launcher_gamemode == Some(true);
+    let has_game_perf = report
+        .launch_chain
+        .wrappers
+        .contains(&Wrapper::GamePerformance);
+
+    // 1. Bazzite explicitly documents gamemoderun as unsupported.
+    if host_caps.distro == Some(DistroFamily::Bazzite) && has_gamemode {
+        finding.basis.push(
+            "Host distro is Bazzite, where gamemoderun is unsupported, and this game requests GameMode."
+                .into(),
+        );
+        if report.integration.launcher != Launcher::Steam && !chain_gamemode {
+            let toggle_loc =
+                gamemode_toggle_location(report.integration.launcher).unwrap_or(location);
+            return Some(action(
+                Operation::RemoveDeclaration,
+                "launcher.gamemode",
+                None,
+                &format!(
+                    "Turn off GameMode in {toggle_loc}. Bazzite manages performance policies without GameMode."
+                ),
+                &[
+                    "Keep it only if you explicitly installed a custom GameMode setup on this image.",
+                ],
+                Some(&format!(
+                    "Re-enable GameMode in {toggle_loc} to undo this change."
+                )),
+            ));
+        }
+        return Some(action(
+            Operation::RemoveDeclaration,
+            "gamemoderun",
+            None,
+            &format!(
+                "Remove gamemoderun from {location}. Bazzite manages performance policies without GameMode."
+            ),
+            &["Keep it only if you explicitly installed a custom GameMode setup on this image."],
+            Some(&format!(
+                "Restore gamemoderun in {location} to undo this change."
+            )),
+        ));
+    }
+
+    let falcond_observed = report.controllers.as_ref().is_some_and(|c| {
+        c.falcond.is_some()
+            || c.observed
+                .contains(&crate::collection::controllers::Controller::Falcond)
+    });
+    let ananicy_observed = report.controllers.as_ref().is_some_and(|c| {
+        c.observed
+            .contains(&crate::collection::controllers::Controller::AnanicyCpp)
+    });
+
+    // 2. Prefer game-performance when installed (standard on CachyOS and compatible setups).
+    if host_caps.game_performance_installed {
+        if has_game_perf {
+            finding.basis.push(
+                "game-performance wrapper is installed and already requested for this game.".into(),
+            );
+            return Some(action(
+                Operation::Keep,
+                "game-performance",
+                None,
+                "Keep the game-performance wrapper so your power profile switches to performance while playing.",
+                &[],
+                None,
+            ));
+        }
+        if !has_gamemode
+            && !falcond_observed
+            && report.integration.launcher == Launcher::Steam
+            && !is_flatpak(report)
+        {
+            finding.basis.push(
+                "The game-performance wrapper is installed on this host and no CPU power wrapper is currently configured for this game."
+                    .into(),
+            );
+            return Some(action(
+                Operation::Set,
+                "game-performance",
+                Some(Value::Boolean(true)),
+                &format!(
+                    "Add game-performance before %command% in {location} (for example, game-performance %command%) to switch your CPU power profile to performance during play."
+                ),
+                &[
+                    "Requires an active power-profiles-daemon or tuned-ppd service supporting the performance profile.",
+                    "Avoid combining game-performance with gamemoderun on Intel P-state systems.",
+                ],
+                Some(&format!("Remove game-performance from {location} to undo.")),
+            ));
+        }
+    }
+
+    // 3. Otherwise recommend gamemoderun when installed, not Bazzite, and no competing controller is observed.
+    if host_caps.gamemoderun_installed
+        && host_caps.distro != Some(DistroFamily::Bazzite)
+        && !has_game_perf
+        && !ananicy_observed
+        && !falcond_observed
+        && !is_flatpak(report)
+    {
+        if report.integration.launcher == Launcher::Steam {
+            if !has_gamemode {
+                finding.basis.push(
+                    "gamemoderun is installed on this host and neither ananicy-cpp nor falcond was observed managing CPU policies."
+                        .into(),
+                );
+                return Some(action(
+                    Operation::Set,
+                    "gamemoderun",
+                    Some(Value::Boolean(true)),
+                    &format!(
+                        "Add gamemoderun before %command% in {location} (for example, gamemoderun %command%) to apply GameMode performance tuning during play."
+                    ),
+                    &[
+                        "Skip GameMode if you later enable ananicy-cpp or falcond to manage CPU policies.",
+                    ],
+                    Some(&format!("Remove gamemoderun from {location} to undo.")),
+                ));
+            }
+        } else if let Some(toggle_loc) = gamemode_toggle_location(report.integration.launcher) {
+            if launcher_gamemode == Some(true) {
+                finding.basis.push(format!(
+                    "gamemoderun is installed and GameMode is enabled in {toggle_loc}."
+                ));
+                return Some(action(
+                    Operation::Keep,
+                    "launcher.gamemode",
+                    None,
+                    &format!("Keep GameMode enabled in {toggle_loc}."),
+                    &[],
+                    None,
+                ));
+            }
+            if !has_gamemode {
+                finding.basis.push(
+                    "gamemoderun is installed on this host and neither ananicy-cpp nor falcond was observed managing CPU policies."
+                        .into(),
+                );
+                return Some(action(
+                    Operation::Set,
+                    "launcher.gamemode",
+                    Some(Value::Boolean(true)),
+                    &format!(
+                        "Enable GameMode in {toggle_loc} to apply GameMode performance tuning during play."
+                    ),
+                    &[
+                        "Skip GameMode if you later enable ananicy-cpp or falcond to manage CPU policies.",
+                    ],
+                    Some(&format!("Turn off GameMode in {toggle_loc} to undo.")),
+                ));
+            }
+        }
+    }
+
+    None
+}
