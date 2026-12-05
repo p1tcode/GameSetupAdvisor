@@ -453,6 +453,8 @@ fn edit_location_label(report: &AutomaticReport, origin: Option<Origin>) -> Opti
         return Some(match origin {
             Origin::SteamLaunchOptions => "Steam Properties → General → Launch Options",
             Origin::GoverlayConfig => "the selected per-game GOverlay profile (bgmod.conf [Env])",
+            Origin::GsaGlobal => "your GSA global launch profile",
+            Origin::GsaGame => "this game's GSA launch profile",
             Origin::LutrisGame => {
                 "Lutris → Configure this game → System options → Environment variables"
             }

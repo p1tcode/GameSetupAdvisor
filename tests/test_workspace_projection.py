@@ -15,7 +15,7 @@ class WorkspaceProjection(unittest.TestCase):
                                  '--', '--nocapture'], cwd=Path(__file__).resolve().parents[1],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, timeout=120)
-        self.assertIn('running 3 tests', result.stdout, result.stdout)
+        self.assertIn('running 4 tests', result.stdout, result.stdout)
         self.assertEqual(result.returncode, 0, result.stdout)
 
 

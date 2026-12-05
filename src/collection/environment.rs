@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 pub enum Source {
     SteamLaunchOptions,
     GoverlayConfig,
+    GsaGlobal,
+    GsaGame,
     FaugusGlobalSettings,
     FaugusGameSettings,
     FaugusEnvironment,
@@ -26,6 +28,8 @@ impl Source {
         match self {
             Self::SteamLaunchOptions => "Steam launch options",
             Self::GoverlayConfig => "GOverlay config",
+            Self::GsaGlobal => "GSA global profile",
+            Self::GsaGame => "GSA per-game profile",
             Self::FaugusGlobalSettings => "Faugus global switches",
             Self::FaugusGameSettings => "Faugus game switches",
             Self::FaugusEnvironment => "Faugus global environment",
@@ -41,6 +45,8 @@ impl Source {
         match self {
             Self::SteamLaunchOptions => "steam.launch_options",
             Self::GoverlayConfig => "goverlay.selected_config",
+            Self::GsaGlobal => "gsa.global",
+            Self::GsaGame => "gsa.game",
             Self::FaugusGlobalSettings => "faugus.global_settings",
             Self::FaugusGameSettings => "faugus.game_settings",
             Self::FaugusEnvironment => "faugus.environment",
@@ -66,6 +72,8 @@ pub(super) fn record(layers: &mut Vec<Layer>, assignments: &[String], source: &s
     let source = match source {
         "steam.launch_options" => Source::SteamLaunchOptions,
         "goverlay.selected_config" => Source::GoverlayConfig,
+        "gsa.global" => Source::GsaGlobal,
+        "gsa.game" => Source::GsaGame,
         "faugus.global_settings" => Source::FaugusGlobalSettings,
         "faugus.game_settings" => Source::FaugusGameSettings,
         "faugus.environment" => Source::FaugusEnvironment,
@@ -139,7 +147,12 @@ pub(crate) fn selected_steam_files_read(report: &AutomaticReport) -> bool {
         && !report.coverage.iter().any(|g| {
             matches!(
                 g.source.as_str(),
-                "steam.accounts" | "steam.account_selection" | "selected_configuration"
+                "steam.accounts"
+                    | "steam.account_selection"
+                    | "selected_configuration"
+                    | "gsa.launch_profile"
+                    | "gsa.global_profile"
+                    | "gsa.game_profile"
             )
         })
         && (!report.launch_chain.wrappers.contains(&Wrapper::Goverlay)

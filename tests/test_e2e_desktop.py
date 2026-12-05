@@ -181,10 +181,10 @@ def _ensure_quick_apply_mode(bridge: fx.XvfbBridge, pid: int, mode: str) -> list
         if not any(it["name"] == "Copy Steam launch options" for it in items):
             bridge.activate(pid, "Steam", roles=["ATSPI_ROLE_TOGGLE_BUTTON"], description="")
             items = bridge.wait_name(pid, "Copy Steam launch options")
-    elif mode == "GOverlay":
-        if not any(it["name"] == "Manual GOverlay checklist" or it["name"].startswith("Manual GOverlay checklist ") for it in items):
-            bridge.activate(pid, "GOverlay", roles=["ATSPI_ROLE_TOGGLE_BUTTON"], description="")
-            items = bridge.wait_substring(pid, "Manual GOverlay checklist")
+    elif mode == "GSA Profile":
+        if not any(it["name"] == "Apply to GSA Profile…" for it in items):
+            bridge.activate(pid, "GSA Profile", roles=["ATSPI_ROLE_TOGGLE_BUTTON"], description="")
+            items = bridge.wait_name(pid, "Apply to GSA Profile…")
     else:
         raise ValueError(f"Unknown Quick Apply mode: {mode!r}")
     return items
@@ -322,17 +322,17 @@ class TestDesktopTier1Workspace(unittest.TestCase):
             any(it["name"] == "Steam" and it["role"] == "ATSPI_ROLE_TOGGLE_BUTTON" and it["description"] == "" for it in items)
         )
         self.assertTrue(
-            any(it["name"] == "GOverlay" and it["role"] == "ATSPI_ROLE_TOGGLE_BUTTON" for it in items)
+            any(it["name"] == "GSA Profile" and it["role"] == "ATSPI_ROLE_TOGGLE_BUTTON" for it in items)
         )
         items = _ensure_expander_open(self.bridge, self.pid, "View launch command", "%command%")
         text = _all_text(items)
         self.assertIn("%command%", text)
         self.assertIn("PROTON_USE_NTSYNC=1", text)
         try:
-            items = _ensure_quick_apply_mode(self.bridge, self.pid, "GOverlay")
-            self.assertIn("Import to GOverlay…", {it["name"] for it in items})
-            items = _ensure_expander_open(self.bridge, self.pid, "Manual GOverlay checklist", "Copy GOverlay [Env]")
-            self.assertIn("Copy GOverlay [Env]", {it["name"] for it in items})
+            items = _ensure_quick_apply_mode(self.bridge, self.pid, "GSA Profile")
+            self.assertIn("Apply to GSA Profile…", {it["name"] for it in items})
+            items = _ensure_expander_open(self.bridge, self.pid, "One-time wrapper setup", "Copy setup command")
+            self.assertIn("Copy setup command", {it["name"] for it in items})
         finally:
             _ensure_quick_apply_mode(self.bridge, self.pid, "Steam")
 
@@ -345,15 +345,15 @@ class TestDesktopTier1Workspace(unittest.TestCase):
         for secret in fx.PRIVATE_MARKERS:
             self.assertNotIn(secret, clip)
 
-    def test_t1_f7_suggested_launch_copy_goverlay_updates_clipboard(self) -> None:
+    def test_t1_f7_suggested_launch_copy_gsa_setup_updates_clipboard(self) -> None:
         self._ensure_advice_tab()
         try:
-            _ensure_quick_apply_mode(self.bridge, self.pid, "GOverlay")
-            _ensure_expander_open(self.bridge, self.pid, "Manual GOverlay checklist", "Copy GOverlay [Env]")
-            clip = _click_copy(self.bridge, self.pid, "Copy GOverlay [Env]")
-            self.assertIn("PROTON_USE_NTSYNC=1", clip)
-            self.assertIn("PROTON_ENABLE_WAYLAND=1", clip)
-            self.assertNotIn("%command%", clip)
+            _ensure_quick_apply_mode(self.bridge, self.pid, "GSA Profile")
+            _ensure_expander_open(self.bridge, self.pid, "One-time wrapper setup", "Copy setup command")
+            clip = _click_copy(self.bridge, self.pid, "Copy setup command")
+            self.assertIn("gsa-run", clip)
+            self.assertIn("--game", clip)
+            self.assertIn("%command%", clip)
         finally:
             _ensure_quick_apply_mode(self.bridge, self.pid, "Steam")
 
@@ -1750,20 +1750,19 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
                 if pid is not None:
                     self.bridge.close_app(pid)
 
-    def test_t1_f7_quick_apply_goverlay_mode_checklist_and_smart_default(self) -> None:
-        with fx.make_temp_dir("gsa-t1-f7-gov-") as tmp:
+    def test_t1_f7_quick_apply_gsa_profile_mode_preview_and_smart_default(self) -> None:
+        with fx.make_temp_dir("gsa-t1-f7-gsa-") as tmp:
             sb = Path(tmp)
             env = fx.isolated_env(sb)
-            _, key, _ = fx.build_steam_game(sb, title="GOverlaySmartGame", launch_options="bgmod %command%")
+            _, key, _ = fx.build_steam_game(sb, title="GsaSmartGame", launch_options="gsa-run --game steam-native-1-abcd -- %command%")
             fx.build_synthetic_snapshot(
                 self.gsadvisor,
                 env,
                 sb,
                 key,
-                launch_chain={"status": "supported", "wrappers": ["goverlay"]},
+                launch_chain={"status": "supported", "wrappers": ["gsa_run"], "gsa_profile_id": key},
                 observations=[
                     {"source": "steam.launch_options", "method": "configuration", "kind": "configured", "sha256": "0" * 64},
-                    {"source": "goverlay.selected_config", "method": "configuration", "kind": "configured", "sha256": "0" * 64},
                 ],
             )
             before_home = fx.fingerprint(Path(env["HOME"]))
@@ -1772,47 +1771,37 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
             try:
                 self.bridge.wait_name(pid, "Saved assessments")
                 _open_saved_report(self.bridge, pid)
-                items = self.bridge.wait_name(pid, "Import to GOverlay…")
-                gov_toggles = [it for it in items if it["name"] == "GOverlay" and it["role"] == "ATSPI_ROLE_TOGGLE_BUTTON"]
+                items = self.bridge.wait_name(pid, "Apply to GSA Profile…")
+                gsa_toggles = [it for it in items if it["name"] == "GSA Profile" and it["role"] == "ATSPI_ROLE_TOGGLE_BUTTON"]
                 self.assertTrue(
-                    gov_toggles and (gov_toggles[0].get("pressed") or gov_toggles[0].get("checked")),
-                    "GOverlay wrapper must auto-default Quick Apply to GOverlay",
+                    gsa_toggles and (gsa_toggles[0].get("pressed") or gsa_toggles[0].get("checked")),
+                    "gsa-run wrapper must auto-default Quick Apply to GSA Profile",
                 )
                 names = {it["name"] for it in items}
-                self.assertIn("Import to GOverlay…", names)
+                self.assertIn("Apply to GSA Profile…", names)
+                self.assertIn("Manage…", names)
                 self.assertNotIn("Copy Steam launch options", names)
                 self.assertTrue(any("global" in it["name"] or "this game" in it["name"] for it in items))
 
-                # Switch to Steam mode and back to GOverlay mode
+                # Switch to Steam mode and back to GSA Profile mode
                 _ensure_quick_apply_mode(self.bridge, pid, "Steam")
-                self.assertNotIn("Import to GOverlay…", {it["name"] for it in self.bridge.snapshot(pid)})
-                _ensure_quick_apply_mode(self.bridge, pid, "GOverlay")
+                self.assertNotIn("Apply to GSA Profile…", {it["name"] for it in self.bridge.snapshot(pid)})
+                _ensure_quick_apply_mode(self.bridge, pid, "GSA Profile")
 
-                # Expand Manual GOverlay checklist: verify sections, built-in vs custom Copy KEY=VALUE, Copy GOverlay [Env]
-                chk_items = _ensure_expander_open(self.bridge, pid, "Manual GOverlay checklist", "Copy GOverlay [Env]")
+                # Expand View profile settings: verify Global & per-game sections
+                chk_items = _ensure_expander_open(self.bridge, pid, "View profile settings", "Global profile (all games)")
                 chk_text = _all_text(chk_items)
-                self.assertIn("GOverlay setup", chk_text)
-                self.assertIn("Global profile (most games)", chk_text)
-                self.assertIn("This game only (per-game profile)", chk_text)
-                copy_kv_btns = [it for it in chk_items if it["name"] == "Copy KEY=VALUE" and it["role"] == "ATSPI_ROLE_BUTTON"]
-                self.assertTrue(copy_kv_btns, "Expected Copy KEY=VALUE button for custom variables")
-                kv_clip = _click_copy(self.bridge, pid, "Copy KEY=VALUE")
-                self.assertIn("=", kv_clip)
-                self.assertNotIn("%command%", kv_clip)
-                self.assertNotIn("PROTON_USE_NTSYNC", kv_clip)
+                self.assertIn("Global profile (all games)", chk_text)
+                self.assertIn("PROTON_USE_NTSYNC=1", chk_text)
 
-                env_clip = _click_copy(self.bridge, pid, "Copy GOverlay [Env]")
-                self.assertIn("PROTON_USE_NTSYNC=1", env_clip)
-                self.assertNotIn("%command%", env_clip)
-
-                # Open Import to GOverlay… dialog and cancel without writing files
-                self.bridge.click(pid, "Import to GOverlay…")
-                self.bridge.wait_name(pid, "GOverlay location")
+                # Open Apply to GSA Profile… dialog and cancel without writing files
+                self.bridge.click(pid, "Apply to GSA Profile…")
+                self.bridge.wait_name(pid, "Target profiles")
                 self.bridge.click(pid, "Cancel")
-                self.bridge.wait_absent(pid, "GOverlay location")
+                self.bridge.wait_absent(pid, "Target profiles")
                 self.assertEqual(fx.fingerprint(Path(env["HOME"])), before_home)
                 self.assertEqual(fx.fingerprint(sb / "data/Steam"), before_steam)
-                self.assertEqual(list(sb.rglob("bgmod.conf*")), [])
+                self.assertEqual(list(sb.rglob("global.json")), [])
 
                 self.bridge.click(pid, "Close history")
                 self.bridge.click(pid, "Close")
@@ -2258,9 +2247,7 @@ class TestDesktopTier3Pairwise(unittest.TestCase):
                 self.bridge.wait_name(pid, "Saved assessments")
                 _open_saved_report(self.bridge, pid)
                 self.assertTrue(cli_targets)
-                _ensure_quick_apply_mode(self.bridge, pid, "GOverlay")
-                _ensure_expander_open(self.bridge, pid, "Manual GOverlay checklist", "Copy GOverlay [Env]")
-                clip = _click_copy(self.bridge, pid, "Copy GOverlay [Env]")
+                clip = _click_copy(self.bridge, self.pid if hasattr(self, "pid") else pid, "Copy Steam launch options")
                 for target in cli_targets:
                     self.assertIn(target, clip)
                 self.bridge.click(pid, "Close history")

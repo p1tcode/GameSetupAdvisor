@@ -1,7 +1,7 @@
 //! Native presentation. Only owned workspace projections cross into widget properties.
+mod apply_profile_dialog;
 mod attempt_view;
 mod detail_view;
-mod goverlay_dialog;
 mod history_view;
 mod library_view;
 mod profiles;
@@ -1662,6 +1662,7 @@ impl DesktopController {
     fn report(self: &Rc<Self>, view: &ReportView) {
         let weak = Rc::downgrade(self);
         let recheck = Rc::downgrade(self);
+        let reassess = Rc::downgrade(self);
         self.settings.render_with_recheck(
             view,
             move |evidence| {
@@ -1677,6 +1678,11 @@ impl DesktopController {
                 }),
                 &self.assess,
             )),
+            Some(Rc::new(move || {
+                if let Some(c) = reassess.upgrade() {
+                    c.submit_intent(SessionIntent::Assess);
+                }
+            })),
         );
     }
     fn show_detail(self: &Rc<Self>, content: detail_view::DetailContent) {

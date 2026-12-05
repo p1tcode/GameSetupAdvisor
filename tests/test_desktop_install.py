@@ -133,6 +133,19 @@ class DesktopInstall(unittest.TestCase):
             with self.assertRaises(ValueError):
                 installer.desktop_entry(Path(invalid))
 
+    @mock.patch.object(installer, "refresh_menu")
+    def test_install_auto_discovers_and_uninstalls_gsa_run_wrapper(self, _refresh):
+        sibling_wrapper = self.source.parent / "gsa-run"
+        sibling_wrapper.write_text("#!/bin/sh\nexit 0\n")
+        sibling_wrapper.chmod(0o755)
+        installed_wrapper = installer.wrapper_destination(self.binary)
+        installer.install(self.source, self.binary, self.entry)
+        self.assertTrue(installed_wrapper.is_file())
+        self.assertEqual(installed_wrapper.read_bytes(), sibling_wrapper.read_bytes())
+        self.assertEqual(installed_wrapper.stat().st_mode & 0o777, 0o755)
+        installer.uninstall(self.binary, self.entry)
+        self.assertFalse(installed_wrapper.exists())
+
     def test_default_destinations_respect_xdg_data_home(self):
         with mock.patch.object(Path, "home", return_value=self.root), mock.patch.dict(
                 os.environ, {"XDG_DATA_HOME": str(self.root / "data")}, clear=True):

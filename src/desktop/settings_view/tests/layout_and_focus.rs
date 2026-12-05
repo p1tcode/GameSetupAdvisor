@@ -215,17 +215,17 @@ pub(super) fn collapsed_expanders_traverse_focus_without_criticals() {
             "Technical evidence & sources",
         ],
     );
-    if let Some(gov_toggle) = descendants(&settings.advice_page)
+    if let Some(gsa_toggle) = descendants(&settings.advice_page)
         .into_iter()
-        .find(|w| w.widget_name() == "quick-apply-goverlay-mode")
+        .find(|w| w.widget_name() == "quick-apply-gsa-mode")
         .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
     {
-        gov_toggle.set_active(true);
+        gsa_toggle.set_active(true);
         settle();
         assert_expander_focus_sweep(
             &ev_win,
             &settings.advice_page,
-            &["Manual GOverlay checklist"],
+            &["One-time wrapper setup", "View profile settings"],
         );
     }
     ev_win.close();
@@ -327,7 +327,9 @@ fn workspace_master_detail_and_inspect_modes() {
 
         // 1. Steam with GOverlay bgmod wrapper active defaults Quick Apply to GOverlay mode.
         let mut bgmod_capture = crate::desktop::tests::rich_steam_report();
-        bgmod_capture.launch_chain.wrappers = vec![collection::Wrapper::Goverlay];
+        bgmod_capture.launch_chain.wrappers =
+            vec![collection::Wrapper::Goverlay, collection::Wrapper::GsaRun];
+        bgmod_capture.launch_chain.gsa_profile_id = Some(bgmod_capture.game.key.clone());
         bgmod_capture.advice = Some(crate::advice::assess(&bgmod_capture, false).unwrap());
         let bgmod_view = ReportView::project(bgmod_capture, AttemptToken(401)).unwrap();
         assert!(bgmod_view.goverlay_wrapper_active());
@@ -354,20 +356,20 @@ fn workspace_master_detail_and_inspect_modes() {
         crate::desktop::tests::until(|| window.is_mapped());
         settle();
 
-        let gov_btn = descendants(&settings.advice_page)
+        let gsa_btn = descendants(&settings.advice_page)
             .into_iter()
-            .find(|w| w.widget_name() == "quick-apply-goverlay-mode")
+            .find(|w| w.widget_name() == "quick-apply-gsa-mode")
             .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
-            .expect("GOverlay mode button");
+            .expect("GSA Profile mode button");
         assert!(
-            gov_btn.is_active(),
-            "Quick Apply must auto-default to GOverlay when goverlay_wrapper_active() is true"
+            gsa_btn.is_active(),
+            "Quick Apply must auto-default to GSA Profile when gsa-run is active"
         );
-        let import_btn = descendants(&settings.advice_page)
+        let apply_btn = descendants(&settings.advice_page)
             .into_iter()
-            .find(|w| w.widget_name() == "import-to-goverlay")
-            .expect("Import to GOverlay button");
-        assert!(import_btn.is_visible());
+            .find(|w| w.widget_name() == "apply-to-gsa-profile")
+            .expect("Apply to GSA Profile button");
+        assert!(apply_btn.is_visible());
 
         // 2. Auto-selection of row 0, live Up/Down / selection Right Pane updates, and mutual deselection across Already good.
         let master_pane = descendants(&settings.advice_page)

@@ -44,6 +44,10 @@ name = "gsadvisor-desktop"
 path = "src/bin/gsadvisor_desktop.rs"
 required-features = ["desktop"]
 
+[[bin]]
+name = "gsa-run"
+path = "src/bin/gsa_run.rs"
+
 [lints.rust]
 unsafe_code = "forbid"
 

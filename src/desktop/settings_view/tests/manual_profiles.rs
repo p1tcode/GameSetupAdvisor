@@ -622,6 +622,7 @@ pub(super) fn reviewed_defaults_and_edits() {
             }),
             &assess,
         )),
+        None,
     );
     let rechecks: Vec<_> = descendants(&settings.advice_page)
         .into_iter()
@@ -736,24 +737,21 @@ pub(super) fn decisions_and_profile_management() {
             }
             cmd_exp.set_expanded(false);
         }
-        if let Some(gov_exp) = descendants(&launch_card)
+        if let Some(exp) = descendants(&launch_card)
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-            .find(|e| e.label().as_deref() == Some("Manual GOverlay checklist"))
+            .find(|e| e.label().as_deref() == Some("View profile settings"))
         {
-            assert!(!gov_exp.is_expanded());
-            gov_exp.set_expanded(true);
-            let gov_text = all_labels(&gov_exp).join("\n");
+            assert!(!exp.is_expanded());
+            exp.set_expanded(true);
+            let details_text = all_labels(&exp).join("\n");
             for change in &launch.changes {
                 assert!(
-                    gov_text.contains(change),
-                    "F7: GOverlay checklist missing change bullet {change:?} in {gov_text}"
+                    details_text.contains(change),
+                    "F7: Profile settings missing change bullet {change:?} in {details_text}"
                 );
             }
-            if let Some(env_block) = &launch.goverlay_env {
-                assert!(gov_text.contains(env_block));
-            }
-            gov_exp.set_expanded(false);
+            exp.set_expanded(false);
         }
     }
 

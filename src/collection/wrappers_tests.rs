@@ -207,3 +207,103 @@ fn wrapper_capture_compatibility_and_history_keep_file_changes_separate_from_set
     assert_eq!(comparison.rows[0].area, DifferenceArea::Components);
     assert!(comparison.rows[0].title.contains("bgmod"));
 }
+
+#[test]
+fn gsa_run_collects_cascading_profiles_unsets_prior_env_and_fails_closed_on_corrupt_json() {
+    use crate::launch_profile::{GsaLaunchProfile, GsaProfileStore, GsaWrapper};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let xdg_config = tmp.path().join("config");
+    let store = GsaProfileStore::with_root(xdg_config.join("gamesetupadvisor/launch"));
+
+    let mut global = GsaLaunchProfile::new_empty();
+    global.env.insert("PROTON_USE_NTSYNC".into(), "1".into());
+    global.env.insert("PROTON_USE_PIPEWIRE".into(), "1".into());
+    global.wrappers.push(GsaWrapper::GamePerformance);
+    store.save_global(&global).unwrap();
+
+    let mut per_game = GsaLaunchProfile::new_empty();
+    per_game.env.insert("PROTON_USE_NTSYNC".into(), "0".into());
+    per_game.unset.insert("PROTON_USE_WINED3D".into());
+    store.save_game("steam-native-123-abcd", &per_game).unwrap();
+
+    let host = ReadOnly::new(None);
+    let mut c = Collector::new(&host);
+    c.config_dir = Some(xdg_config.clone());
+    c.home_dir = Some(tmp.path().to_path_buf());
+    let mut config = Configuration::default();
+    chain::collect(
+        &mut c,
+        &mut config,
+        "PROTON_USE_WINED3D=1 gsa-run --game steam-native-123-abcd -- %command%",
+        tmp.path(),
+        "steam.launch_options",
+    );
+    assert_eq!(config.chain.status, ChainStatus::Supported);
+    assert!(config.chain.wrappers.contains(&Wrapper::GsaRun));
+    assert!(config.chain.wrappers.contains(&Wrapper::GamePerformance));
+    assert_eq!(
+        config.chain.gsa_profile_id.as_deref(),
+        Some("steam-native-123-abcd")
+    );
+    // Unset cleared PROTON_USE_WINED3D from Steam launch options
+    assert!(
+        !config
+            .profile
+            .environment
+            .contains_key(&crate::model::EnvironmentKey::UseWined3d)
+    );
+    // Per-game override won for PROTON_USE_NTSYNC, global inherited for PROTON_USE_PIPEWIRE
+    let ntsync = config
+        .tuning_declarations
+        .get("PROTON_USE_NTSYNC")
+        .expect("PROTON_USE_NTSYNC collected");
+    assert_eq!(ntsync.source, "gsa.game");
+    assert_eq!(ntsync.value, crate::advice::Value::Integer(0));
+    let pipewire = config
+        .tuning_declarations
+        .get("PROTON_USE_PIPEWIRE")
+        .expect("PROTON_USE_PIPEWIRE collected");
+    assert_eq!(pipewire.source, "gsa.global");
+    assert_eq!(pipewire.value, crate::advice::Value::Integer(1));
+
+    // Lutris/Heroic prefix wrapper syntax parses cleanly
+    let mut prefix_config = Configuration::default();
+    let mut c2 = Collector::new(&host);
+    c2.config_dir = Some(xdg_config.clone());
+    let tokens = crate::launch::tokens_detail("gsa-run --game steam-native-123-abcd --").unwrap();
+    assert!(chain::collect_prefix_wrappers(
+        &mut c2,
+        &mut prefix_config,
+        &tokens,
+        tmp.path(),
+        "lutris.game",
+    ));
+    assert!(prefix_config.chain.wrappers.contains(&Wrapper::GsaRun));
+    assert!(
+        prefix_config
+            .chain
+            .wrappers
+            .contains(&Wrapper::GamePerformance)
+    );
+
+    // Corrupt profile fails closed during collection
+    std::fs::write(store.global_path(), b"{corrupt").unwrap();
+    let mut bad_config = Configuration::default();
+    let mut c3 = Collector::new(&host);
+    c3.config_dir = Some(xdg_config);
+    chain::collect(
+        &mut c3,
+        &mut bad_config,
+        "gsa-run --game steam-native-123-abcd -- %command%",
+        tmp.path(),
+        "steam.launch_options",
+    );
+    assert_eq!(bad_config.chain.status, ChainStatus::Unsupported);
+    assert!(
+        c3.gaps
+            .iter()
+            .any(|g| g.source == "gsa.launch_profile"
+                && g.issue == CollectionIssue::UnsupportedFormat)
+    );
+}

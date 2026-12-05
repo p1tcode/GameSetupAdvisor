@@ -423,6 +423,7 @@ fn shared_origin_location(
             Some("Lutris → Runners → Wine → Configure → System options → Environment variables")
         }
         Origin::HeroicGlobal => Some("Heroic → Settings → Game Defaults"),
+        Origin::GsaGlobal => Some("GSA global profile"),
         Origin::GoverlayConfig
             if report
                 .goverlay_profiles
@@ -464,6 +465,10 @@ pub(crate) fn gamemode_toggle_location(launcher: Launcher) -> Option<&'static st
     }
 }
 
+fn uses_gsa_run(report: &AutomaticReport) -> bool {
+    report.launch_chain.wrappers.contains(&Wrapper::GsaRun)
+}
+
 fn uses_goverlay_per_game(report: &AutomaticReport) -> bool {
     if !report.launch_chain.wrappers.contains(&Wrapper::Goverlay) {
         return false;
@@ -489,7 +494,9 @@ fn edit_location(report: &AutomaticReport) -> Option<&'static str> {
             if crate::collection::environment::resolved(report)
                 && crate::collection::environment::selected_steam_sources_read(report)
             {
-                if uses_goverlay_per_game(report) {
+                if uses_gsa_run(report) {
+                    Some("GSA launch profile")
+                } else if uses_goverlay_per_game(report) {
                     Some("GOverlay (selected profile)")
                 } else {
                     Some("Steam Properties → General → Launch Options")
@@ -500,21 +507,33 @@ fn edit_location(report: &AutomaticReport) -> Option<&'static str> {
         }
         Launcher::Lutris => {
             if launcher_config::indexed_lutris_profile(report) {
-                Some("Lutris → Configure this game → System options → Environment variables")
+                if uses_gsa_run(report) {
+                    Some("GSA launch profile")
+                } else {
+                    Some("Lutris → Configure this game → System options → Environment variables")
+                }
             } else {
                 None
             }
         }
         Launcher::Heroic => {
             if launcher_config::saved_order_known(report) {
-                Some("Heroic → Game settings → Advanced → Environment variables")
+                if uses_gsa_run(report) {
+                    Some("GSA launch profile")
+                } else {
+                    Some("Heroic → Game settings → Advanced → Environment variables")
+                }
             } else {
                 None
             }
         }
         Launcher::Faugus => {
             if launcher_config::saved_order_known(report) {
-                Some("Faugus → Edit game → Launch arguments")
+                if uses_gsa_run(report) {
+                    Some("GSA launch profile")
+                } else {
+                    Some("Faugus → Edit game → Launch arguments")
+                }
             } else {
                 None
             }

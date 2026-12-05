@@ -373,7 +373,8 @@ vocabulary!(Wrapper {
     Goverlay,
     GoverlayFgmod,
     DlssSwapper,
-    GamePerformance
+    GamePerformance,
+    GsaRun
 });
 #[derive(
     Clone, Copy, Default, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord,
@@ -410,6 +411,9 @@ pub struct LaunchChain {
     /// How `fgmod` was invoked (bare name, `./fgmod`, or redacted explicit path).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fgmod_invocation: Option<FgmodInvocation>,
+    /// Target GSA launch profile ID when `gsa-run --game <id>` is present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gsa_profile_id: Option<String>,
 }
 
 vocabulary!(SteamWrapperSpelling {

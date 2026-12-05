@@ -16,6 +16,79 @@ enum Step {
     Gamescope(GamescopeInvocation, bool),
     Goverlay(PathBuf, bool),
     Fgmod(PathBuf, bool, FgmodInvocation),
+    GsaRun {
+        path: Option<PathBuf>,
+        explicit: bool,
+        profile_id: Option<String>,
+    },
+}
+
+fn is_gsa_run_command(word: &str) -> Option<(Option<PathBuf>, bool)> {
+    if word == "gsa-run" {
+        return Some((None, false));
+    }
+    if word.starts_with('/') {
+        let path = PathBuf::from(word);
+        if crate::guard::physical_syntax(&path)
+            && path.file_name().and_then(|n| n.to_str()) == Some("gsa-run")
+        {
+            return Some((Some(path), true));
+        }
+    }
+    None
+}
+
+fn parse_gsa_run_args(words: &[launch::Token], at: &mut usize) -> Option<Option<String>> {
+    let mut profile_id: Option<String> = None;
+    let mut global_only = false;
+    while *at < words.len() {
+        let token = &words[*at];
+        let text = token.text.as_str();
+        if !token.plain {
+            return None;
+        }
+        match text {
+            "--" => {
+                *at += 1;
+                break;
+            }
+            "--global-only" => {
+                if global_only || profile_id.is_some() {
+                    return None;
+                }
+                global_only = true;
+                *at += 1;
+            }
+            "--game" => {
+                if global_only || profile_id.is_some() {
+                    return None;
+                }
+                let next = words.get(*at + 1)?;
+                if crate::launch_profile::validate_profile_id(&next.text).is_err() {
+                    return None;
+                }
+                profile_id = Some(next.text.clone());
+                *at += 2;
+            }
+            other if other.starts_with("--game=") => {
+                if global_only || profile_id.is_some() {
+                    return None;
+                }
+                let value = &other["--game=".len()..];
+                if crate::launch_profile::validate_profile_id(value).is_err() {
+                    return None;
+                }
+                profile_id = Some(value.to_owned());
+                *at += 1;
+            }
+            other if other.starts_with('-') => return None,
+            _ => break,
+        }
+    }
+    if profile_id.is_none() && !global_only {
+        return None;
+    }
+    Some(profile_id)
 }
 
 struct ParsedChain {
@@ -237,6 +310,15 @@ fn parse_words(words: &[launch::Token], game_root: &Path) -> Option<ParsedChain>
                     super::gamescope::parse(words, &mut at)?,
                     explicit,
                 ));
+            }
+            _ if is_gsa_run_command(word).is_some() => {
+                let (path, explicit) = is_gsa_run_command(word)?;
+                let profile_id = parse_gsa_run_args(words, &mut at)?;
+                steps.push(Step::GsaRun {
+                    path,
+                    explicit,
+                    profile_id,
+                });
             }
             _ => {
                 let invocation_kind = if explicit {
@@ -546,6 +628,16 @@ pub(super) fn collect_faugus_arguments<H: Host>(
                     break;
                 }
             }
+            _ if is_gsa_run_command(word).is_some() => {
+                assignments_allowed = false;
+                let mut gsa_at = at + 1;
+                if parse_gsa_run_args(&words, &mut gsa_at).is_some() {
+                    at = gsa_at;
+                } else {
+                    at = words.len();
+                    break;
+                }
+            }
             _ => {
                 let path = if let Some(relative) = word.strip_prefix("./") {
                     root.join(relative)
@@ -652,6 +744,15 @@ pub(super) fn collect_prefix_wrappers<H: Host>(
                 let mut gs_at = at + 1;
                 if super::gamescope::parse(words, &mut gs_at).is_some() {
                     at = gs_at;
+                } else {
+                    return false;
+                }
+            }
+            _ if is_gsa_run_command(word).is_some() => {
+                assignments_allowed = false;
+                let mut gsa_at = at + 1;
+                if parse_gsa_run_args(words, &mut gsa_at).is_some() {
+                    at = gsa_at;
                 } else {
                     return false;
                 }
@@ -896,6 +997,29 @@ fn apply_parsed<H: Host>(
                 if let Err(issue) = goverlay(c, config, &path) {
                     config.chain.status = ChainStatus::Unsupported;
                     gap(&mut c.gaps, Area::Tools, "goverlay.selected_config", issue);
+                    config
+                        .profile
+                        .diagnostics
+                        .insert(Diagnostic::UnsupportedLaunchSyntax);
+                }
+            }
+            Step::GsaRun {
+                path,
+                explicit,
+                profile_id,
+            } => {
+                let binary_path = path.unwrap_or_else(|| {
+                    c.home_dir
+                        .as_ref()
+                        .map(|h| h.join(".local/bin/gsa-run"))
+                        .unwrap_or_else(|| PathBuf::from("/usr/bin/gsa-run"))
+                });
+                wrapper_file(c, config, Wrapper::GsaRun, explicit, &binary_path);
+                config.chain.wrappers.push(Wrapper::GsaRun);
+                config.chain.gsa_profile_id = profile_id.clone();
+                if let Err(issue) = gsa_run_profile(c, config, profile_id.as_deref()) {
+                    config.chain.status = ChainStatus::Unsupported;
+                    gap(&mut c.gaps, Area::Tools, "gsa.launch_profile", issue);
                     config
                         .profile
                         .diagnostics
@@ -1181,4 +1305,121 @@ fn goverlay_saved(values: &GoverlayValues) -> super::environment::GoverlaySaved 
             }
         }),
     }
+}
+
+fn gsa_run_profile<H: Host>(
+    c: &mut Collector<'_, H>,
+    config: &mut Configuration,
+    profile_id: Option<&str>,
+) -> Result<(), CollectionIssue> {
+    use crate::launch_profile::{GsaWrapper, ProfileScope, parse_profile_bytes, resolve};
+
+    let Some(config_dir) = c.config_dir.clone() else {
+        return Ok(());
+    };
+    let launch_dir = config_dir.join(crate::TOOL_ID).join("launch");
+
+    let global = match c.optional_bytes(
+        &launch_dir.join("global.json"),
+        Area::Tools,
+        "gsa.global_profile",
+    )? {
+        Some(bytes) => {
+            Some(parse_profile_bytes(&bytes).map_err(|_| CollectionIssue::UnsupportedFormat)?)
+        }
+        None => None,
+    };
+
+    let per_game = match profile_id {
+        Some(id) => match c.optional_bytes(
+            &launch_dir.join("games").join(format!("{id}.json")),
+            Area::Tools,
+            "gsa.game_profile",
+        )? {
+            Some(bytes) => {
+                Some(parse_profile_bytes(&bytes).map_err(|_| CollectionIssue::UnsupportedFormat)?)
+            }
+            None => None,
+        },
+        None => None,
+    };
+
+    let eff = resolve(global.as_ref(), per_game.as_ref());
+
+    for key in &eff.unset {
+        unset_env_key(config, key);
+    }
+
+    let mut global_assignments = Vec::new();
+    let mut game_assignments = Vec::new();
+    for (key, entry) in &eff.env {
+        let pair = format!("{key}={}", entry.value);
+        match entry.scope {
+            ProfileScope::Global => global_assignments.push(pair),
+            ProfileScope::PerGame => game_assignments.push(pair),
+        }
+    }
+    if !global_assignments.is_empty() {
+        adapters::env(config, &global_assignments, "gsa.global");
+    }
+    if !game_assignments.is_empty() {
+        adapters::env(config, &game_assignments, "gsa.game");
+    }
+
+    for resolved in &eff.wrappers {
+        let wrapper = match resolved.wrapper {
+            GsaWrapper::GamePerformance => Wrapper::GamePerformance,
+            GsaWrapper::Gamemode => Wrapper::Gamemode,
+        };
+        wrapper_file(
+            c,
+            config,
+            wrapper,
+            false,
+            Path::new(resolved.wrapper.host_path()),
+        );
+        if !config.chain.wrappers.contains(&wrapper) {
+            config.chain.wrappers.push(wrapper);
+        }
+    }
+
+    Ok(())
+}
+
+fn unset_env_key(config: &mut Configuration, key: &str) {
+    use crate::model::EnvironmentKey;
+
+    let env_key = match key {
+        "PROTON_USE_WINED3D" => Some(EnvironmentKey::UseWined3d),
+        "PROTON_VKD3D_LOWLATENCY" => Some(EnvironmentKey::Vkd3dLowLatency),
+        "VKD3D_LOW_LATENCY_OFFSET" => Some(EnvironmentKey::LowLatencyOffset),
+        "STEAM_COMPAT_CONFIG" => Some(EnvironmentKey::CompatConfig),
+        _ => None,
+    };
+    if let Some(env_key) = env_key {
+        config.profile.environment.remove(&env_key);
+        config.sources.remove(&env_key);
+        for layer in &mut config.environment_layers {
+            layer.values.remove(&env_key);
+        }
+        config.environment_layers.retain(|l| !l.values.is_empty());
+    }
+    if let Some(pkey) = super::proton_config::Key::from_name(key) {
+        config.proton_configuration.retain(|d| d.key != pkey);
+    }
+    if let Some(gkey) = super::graphics_config::Key::from_name(key) {
+        config.graphics_configuration.retain(|d| d.key != gkey);
+    }
+    if key == "DXVK_FRAME_RATE" {
+        config
+            .pacing_environment
+            .retain(|l| l.source != super::pacing::Source::DxvkFpsEnvironment);
+    } else if key == "VKD3D_FRAME_RATE" {
+        config
+            .pacing_environment
+            .retain(|l| l.source != super::pacing::Source::Vkd3dFpsEnvironment);
+    }
+    config.tuning_declarations.remove(key);
+    config.nvapi_declarations.remove(key);
+    config.tool_environment.remove(key);
 }

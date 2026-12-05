@@ -1,27 +1,28 @@
 //! Synthesizes actionable per-game advice into ready-to-copy Steam Launch Options,
-//! launcher-specific commands/variables, and GOverlay `[Env]` snippets using only
+//! launcher-specific commands/variables, and GSA launch profile items using only
 //! allowlisted keys and literal values.
 use super::finalizable;
 use crate::{
     advice::{Operation, Value, steam_wrappers},
     collection::{
-        AutomaticReport, FgmodInvocation, Launcher, NvapiValue, Wrapper, graphics_config, pacing,
-        proton_config,
+        AutomaticReport, FgmodInvocation, InstallationKind, Launcher, NvapiValue, Wrapper,
+        graphics_config, pacing, proton_config,
     },
+    launch_profile::{ApplyOperation, GsaWrapper, resolve_gsa_run_command, validate_profile_id},
 };
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum GoverlayScopeAdvice {
-    /// Good baseline for most games on this PC — set once in GOverlay's Global profile
-    /// and disable per game only for exceptions.
+pub enum ProfileScopeAdvice {
+    /// Good baseline for most games on this PC — set once in GSA's Global profile
+    /// and override or unset per game only for exceptions.
     GlobalDefault,
     /// Specific to this game's API, binary, anti-cheat, or current override —
     /// configure in this game's Per-Game profile only.
     PerGameOnly,
 }
 
-impl GoverlayScopeAdvice {
+impl ProfileScopeAdvice {
     pub const fn label(self) -> &'static str {
         match self {
             Self::GlobalDefault => "All games (global)",
@@ -31,69 +32,87 @@ impl GoverlayScopeAdvice {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum GoverlayAction {
+pub enum ProfileAction {
     Enable,
     Disable,
     Keep,
 }
 
-impl GoverlayAction {
-    pub const fn toggle_verb(self) -> &'static str {
+impl ProfileAction {
+    pub const fn label(self) -> &'static str {
         match self {
-            Self::Enable => "Turn on",
-            Self::Disable => "Turn off",
-            Self::Keep => "Keep on",
-        }
-    }
-
-    pub const fn variable_verb(self) -> &'static str {
-        match self {
-            Self::Enable => "Add",
-            Self::Disable => "Remove",
+            Self::Enable => "Set",
+            Self::Disable => "Remove / Turn off",
             Self::Keep => "Keep",
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GoverlayControlKind {
-    /// Built-in switch in GOverlay's UI — flip the toggle instead of typing a custom variable.
-    PremadeToggle { location: &'static str },
-    /// No built-in switch in GOverlay — add one by one as a custom environment variable.
-    CustomVariable,
-}
-
-impl GoverlayControlKind {
-    pub const fn is_premade(self) -> bool {
-        matches!(self, Self::PremadeToggle { .. })
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GoverlayItem {
+pub struct ProfileItem {
     /// Environment variable name or wrapper command (e.g. `PROTON_USE_NTSYNC` or `game-performance`).
     pub name: String,
     /// Literal value for env vars (e.g. `1`, `descriptor_heap`), or `None` for wrapper/removal.
     pub value: Option<String>,
-    /// Whether GOverlay exposes a built-in toggle or requires adding a custom variable manually.
-    pub control: GoverlayControlKind,
     /// Programmatic recommendation: set globally for most games vs only for this game.
-    pub scope: GoverlayScopeAdvice,
+    pub scope: ProfileScopeAdvice,
     /// Enable, Disable/Remove, or Keep.
-    pub action: GoverlayAction,
+    pub action: ProfileAction,
     /// Short, plain-language explanation of the scope decision.
     pub scope_reason: &'static str,
+}
+
+impl ProfileItem {
+    /// Convert this advice item into a structured GSA launch-profile operation.
+    pub fn to_apply_operation(&self) -> Option<ApplyOperation> {
+        if let Some(wrapper) = GsaWrapper::from_name(&self.name) {
+            return Some(match self.action {
+                ProfileAction::Disable => ApplyOperation::DisableWrapper { wrapper },
+                ProfileAction::Enable | ProfileAction::Keep => {
+                    ApplyOperation::EnableWrapper { wrapper }
+                }
+            });
+        }
+        if !crate::launch_profile::is_allowed_env_key(&self.name) {
+            return None;
+        }
+        match self.action {
+            ProfileAction::Disable => match &self.value {
+                Some(val) => Some(ApplyOperation::SetEnv {
+                    key: self.name.clone(),
+                    value: val.clone(),
+                }),
+                None => Some(ApplyOperation::RemoveEnv {
+                    key: self.name.clone(),
+                }),
+            },
+            ProfileAction::Enable | ProfileAction::Keep => {
+                self.value.as_ref().map(|val| ApplyOperation::SetEnv {
+                    key: self.name.clone(),
+                    value: val.clone(),
+                })
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SuggestedLaunch {
     /// Complete copy-ready Steam launch options line (env assignments + wrappers + `%command%`).
     pub steam_command: Option<String>,
-    /// Copy-ready `[Env]` key=value lines for GOverlay `bgmod.conf`, Lutris, or Heroic.
+    /// Copy-ready `KEY=VALUE` lines for manual environment-variable setup.
     pub goverlay_env: Option<String>,
-    /// Structured GOverlay setup items split by Global vs Per-game scope and built-in toggle vs custom variable.
-    pub goverlay_items: Vec<GoverlayItem>,
-    /// Launcher-specific heading when formatting launcher-scoped output.
+    /// Structured GSA launch profile items split by Global vs Per-game scope.
+    pub profile_items: Vec<ProfileItem>,
+    /// True when `gsa-run` is already configured in this game's launch chain.
+    pub gsa_wrapper_active: bool,
+    /// Launcher-specific heading for the one-time `gsa-run` setup command.
+    pub gsa_setup_label: Option<String>,
+    /// Copy-ready one-time `gsa-run` setup command (for native launchers only; `None` for Flatpak).
+    pub gsa_setup_command: Option<String>,
+    /// Plain-language note explaining how to add `gsa-run` (including alongside GOverlay `bgmod`).
+    pub gsa_setup_note: Option<String>,
+    /// Launcher-specific heading when formatting manual launcher-scoped output.
     pub launcher_label: Option<String>,
     /// Copy-ready command/arguments/environment snippet tailored to the game's launcher.
     pub launcher_command: Option<String>,
@@ -101,77 +120,16 @@ pub struct SuggestedLaunch {
     pub changes: Vec<String>,
 }
 
-/// Classify whether GOverlay exposes a built-in UI toggle for `name` (and optional `value`)
-/// or whether the user must add it one-by-one as a custom environment variable.
-pub fn goverlay_control_kind(name: &str, value: Option<&str>) -> GoverlayControlKind {
-    match name {
-        "game-performance" => GoverlayControlKind::PremadeToggle {
-            location: "Tweaks → Performance → game-performance",
-        },
-        "gamemoderun" => GoverlayControlKind::PremadeToggle {
-            location: "Tweaks → Performance → GameMode",
-        },
-        "mangohud" => GoverlayControlKind::PremadeToggle {
-            location: "MangoHud → Enabled",
-        },
-        "PROTON_USE_NTSYNC" => GoverlayControlKind::PremadeToggle {
-            location: "Tweaks → Proton → NTSync",
-        },
-        "PROTON_ENABLE_WAYLAND" => GoverlayControlKind::PremadeToggle {
-            location: "Tweaks → Proton → Wayland",
-        },
-        "PROTON_ENABLE_HDR" => GoverlayControlKind::PremadeToggle {
-            location: "Tweaks → Proton → HDR",
-        },
-        "PROTON_USE_WOW64" => GoverlayControlKind::PremadeToggle {
-            location: "Tweaks → Proton → WoW64",
-        },
-        "PROTON_FORCE_LARGE_ADDRESS_AWARE" => GoverlayControlKind::PremadeToggle {
-            location: "Tweaks → Proton → Large Address Aware",
-        },
-        "PROTON_LOCAL_SHADER_CACHE" => GoverlayControlKind::PremadeToggle {
-            location: "Tweaks → Proton → Local Shader Cache",
-        },
-        "PROTON_DLSS_UPGRADE" => GoverlayControlKind::PremadeToggle {
-            location: "Tweaks → Upscaling → DLSS Upgrade",
-        },
-        "PROTON_FSR4_UPGRADE" => GoverlayControlKind::PremadeToggle {
-            location: "Tweaks → Upscaling → FSR4 Upgrade",
-        },
-        "PROTON_XESS_UPGRADE" => GoverlayControlKind::PremadeToggle {
-            location: "Tweaks → Upscaling → XeSS Upgrade",
-        },
-        "PROTON_VKD3D_LOWLATENCY" => GoverlayControlKind::PremadeToggle {
-            location: "Tweaks → Low Latency → VKD3D Low Latency",
-        },
-        "VKD3D_CONFIG" if value == Some("descriptor_heap") => GoverlayControlKind::PremadeToggle {
-            location: "Tweaks → Experimental → VKD3D Descriptor Heap",
-        },
-        "PROTON_ENABLE_NVAPI" => GoverlayControlKind::PremadeToggle {
-            location: "Tweaks → NVIDIA → NVAPI",
-        },
-        "PROTON_DISABLE_NVAPI" => GoverlayControlKind::PremadeToggle {
-            location: "Tweaks → NVIDIA → Disable NVAPI",
-        },
-        "PROTON_HIDE_NVIDIA_GPU" => GoverlayControlKind::PremadeToggle {
-            location: "Tweaks → NVIDIA → Hide NVIDIA GPU",
-        },
-        "PROTON_USE_WINED3D" => GoverlayControlKind::PremadeToggle {
-            location: "Tweaks → Renderer → WineD3D",
-        },
-        _ => GoverlayControlKind::CustomVariable,
-    }
-}
-
-/// Programmatically decide whether an item belongs in GOverlay's Global profile (recommended for
-/// most games on this system, disabled per game on exceptions) or in this game's Per-Game profile.
-pub fn classify_goverlay_scope(
+/// Programmatically decide whether an item belongs in GSA's Global profile (recommended for
+/// most games on this system, overridden or unset per game on exceptions) or in this game's
+/// Per-Game profile.
+pub fn classify_profile_scope(
     name: &str,
-    action: GoverlayAction,
+    action: ProfileAction,
     report: &AutomaticReport,
-) -> (GoverlayScopeAdvice, &'static str) {
+) -> (ProfileScopeAdvice, &'static str) {
     let has_anticheat = !report.anti_cheat_hints.is_empty();
-    if action == GoverlayAction::Disable {
+    if action == ProfileAction::Disable {
         if has_anticheat
             && matches!(
                 name,
@@ -182,98 +140,98 @@ pub fn classify_goverlay_scope(
             )
         {
             return (
-                GoverlayScopeAdvice::PerGameOnly,
+                ProfileScopeAdvice::PerGameOnly,
                 "Anti-cheat hints detected — turn off for this game only",
             );
         }
         return (
-            GoverlayScopeAdvice::PerGameOnly,
+            ProfileScopeAdvice::PerGameOnly,
             "Removes or disables an override specific to this game",
         );
     }
 
     match name {
         "PROTON_USE_NTSYNC" => (
-            GoverlayScopeAdvice::GlobalDefault,
-            "Host kernel supports NTSync — good default for most Proton games; turn off per game if needed",
+            ProfileScopeAdvice::GlobalDefault,
+            "Host kernel supports NTSync — good default for most Proton games; override per game if needed",
         ),
         "PROTON_ENABLE_WAYLAND" => (
-            GoverlayScopeAdvice::GlobalDefault,
-            "Wayland session default — disable per game only if a title has cursor or focus quirks",
+            ProfileScopeAdvice::GlobalDefault,
+            "Wayland session default — unset per game only if a title has cursor or focus quirks",
         ),
         "PROTON_LOCAL_SHADER_CACHE" => (
-            GoverlayScopeAdvice::GlobalDefault,
+            ProfileScopeAdvice::GlobalDefault,
             "Safe default for most Proton games to isolate per-game shader caches",
         ),
         "PROTON_USE_PIPEWIRE" => (
-            GoverlayScopeAdvice::GlobalDefault,
-            "Host uses PipeWire — good default for most Proton games; turn off per game if a title has audio quirks",
+            ProfileScopeAdvice::GlobalDefault,
+            "Host uses PipeWire — good default for most Proton games; unset per game if a title has audio quirks",
         ),
         "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP" | "__GL_SHADER_DISK_CACHE_SIZE" => (
-            GoverlayScopeAdvice::GlobalDefault,
+            ProfileScopeAdvice::GlobalDefault,
             "NVIDIA driver shader cache baseline — helps most games on this GPU",
         ),
         "MESA_SHADER_CACHE_MAX_SIZE" => (
-            GoverlayScopeAdvice::GlobalDefault,
+            ProfileScopeAdvice::GlobalDefault,
             "Mesa shader cache baseline — helps most games on this GPU",
         ),
         "AMD_VULKAN_ICD" => (
-            GoverlayScopeAdvice::GlobalDefault,
+            ProfileScopeAdvice::GlobalDefault,
             "Host AMD Vulkan driver default — applies cleanly across games",
         ),
         "game-performance" | "gamemoderun" => (
-            GoverlayScopeAdvice::GlobalDefault,
-            "Good performance default for most games — turn off per game if another controller manages it",
+            ProfileScopeAdvice::GlobalDefault,
+            "Good performance default for most games — disable per game if another controller manages it",
         ),
         "PROTON_DLSS_UPGRADE" | "PROTON_FSR4_UPGRADE" | "PROTON_XESS_UPGRADE" => {
             if has_anticheat {
                 (
-                    GoverlayScopeAdvice::PerGameOnly,
+                    ProfileScopeAdvice::PerGameOnly,
                     "Anti-cheat hints detected — configure per game only after checking compatibility",
                 )
             } else {
                 (
-                    GoverlayScopeAdvice::GlobalDefault,
-                    "Good default for single-player games — turn off per game for strict anti-cheat titles",
+                    ProfileScopeAdvice::GlobalDefault,
+                    "Good default for single-player games — unset per game for strict anti-cheat titles",
                 )
             }
         }
         "VKD3D_CONFIG" => (
-            GoverlayScopeAdvice::PerGameOnly,
+            ProfileScopeAdvice::PerGameOnly,
             "Specific to Direct3D 12 games on compatible VKD3D and Vulkan driver combinations",
         ),
         "PROTON_USE_WOW64" | "PROTON_FORCE_LARGE_ADDRESS_AWARE" => (
-            GoverlayScopeAdvice::PerGameOnly,
+            ProfileScopeAdvice::PerGameOnly,
             "Specific to 32-bit Windows game executables",
         ),
         "PROTON_DXVK_D3D8" => (
-            GoverlayScopeAdvice::PerGameOnly,
+            ProfileScopeAdvice::PerGameOnly,
             "Specific to legacy Direct3D 8 games",
         ),
         "PROTON_ENABLE_HDR" => (
-            GoverlayScopeAdvice::PerGameOnly,
+            ProfileScopeAdvice::PerGameOnly,
             "Enable per game only on titles that support HDR output",
         ),
         "PROTON_VKD3D_LOWLATENCY" | "VKD3D_LOW_LATENCY_OFFSET" => (
-            GoverlayScopeAdvice::PerGameOnly,
+            ProfileScopeAdvice::PerGameOnly,
             "Per-game latency tuning — can conflict with frame generation on some titles",
         ),
         "MANGOHUD_CONFIG" | "MANGOHUD_FPS_LIMIT" | "DXVK_CONFIG" => (
-            GoverlayScopeAdvice::PerGameOnly,
+            ProfileScopeAdvice::PerGameOnly,
             "Per-game frame pacing and display limit",
         ),
         _ => (
-            GoverlayScopeAdvice::PerGameOnly,
+            ProfileScopeAdvice::PerGameOnly,
             "Specific to this game's compatibility or launch configuration",
         ),
     }
 }
 
-fn push_goverlay_item(
-    items: &mut Vec<GoverlayItem>,
+fn push_profile_item(
+    items: &mut Vec<ProfileItem>,
     name: &str,
     value: Option<String>,
-    action: GoverlayAction,
+    action: ProfileAction,
     report: &AutomaticReport,
 ) {
     if items
@@ -282,16 +240,74 @@ fn push_goverlay_item(
     {
         return;
     }
-    let control = goverlay_control_kind(name, value.as_deref());
-    let (scope, scope_reason) = classify_goverlay_scope(name, action, report);
-    items.push(GoverlayItem {
+    let (scope, scope_reason) = classify_profile_scope(name, action, report);
+    items.push(ProfileItem {
         name: name.to_owned(),
         value,
-        control,
         scope,
         action,
         scope_reason,
     });
+}
+
+fn gsa_setup_details(
+    report: &AutomaticReport,
+    has_bgmod: bool,
+) -> (Option<String>, Option<String>, Option<String>) {
+    if report.integration.installation != InstallationKind::Native
+        || validate_profile_id(&report.game.key).is_err()
+    {
+        return (None, None, None);
+    }
+    let gsa_cmd = resolve_gsa_run_command();
+    let key = &report.game.key;
+    match report.integration.launcher {
+        Launcher::Steam => {
+            if has_bgmod {
+                (
+                    Some("Steam → Properties → Launch Options (add before %command%)".into()),
+                    Some(format!("{gsa_cmd} --game {key} --")),
+                    Some(
+                        "GOverlay is active on this game. Keep your existing bgmod command first and paste this right before %command% so GSA layers cleanly on top of GOverlay."
+                            .into(),
+                    ),
+                )
+            } else {
+                (
+                    Some("Steam → Properties → General → Launch Options".into()),
+                    Some(format!("{gsa_cmd} --game {key} -- %command%")),
+                    Some(
+                        "Paste this once into Steam Launch Options. After that, clicking Apply in GSA updates this game automatically without editing Steam again."
+                            .into(),
+                    ),
+                )
+            }
+        }
+        Launcher::Lutris => (
+            Some("Lutris → Configure → System options → Command prefix".into()),
+            Some(format!("{gsa_cmd} --game {key} --")),
+            Some(
+                "Paste this once into Command prefix in Lutris. After that, clicking Apply in GSA updates this game automatically."
+                    .into(),
+            ),
+        ),
+        Launcher::Heroic => (
+            Some("Heroic → Game settings → Advanced → Wrapper".into()),
+            Some(format!("{gsa_cmd} --game {key} --")),
+            Some(format!(
+                "In Heroic Wrapper settings, set Wrapper to `{gsa_cmd}` and Arguments to `--game {key} --`. After that, clicking Apply in GSA updates this game automatically."
+            )),
+        ),
+        Launcher::Faugus => (
+            Some("Faugus → Edit game → Launch arguments".into()),
+            Some(format!("{gsa_cmd} --game {key} --")),
+            Some(
+                "Paste this once into Launch arguments in Faugus. After that, clicking Apply in GSA updates this game automatically."
+                    .into(),
+            ),
+        ),
+        Launcher::Manual => (None, None, None),
+    }
 }
 
 fn format_action_value(target: &str, value: &Value) -> Option<String> {
@@ -352,6 +368,7 @@ enum WrapperStep {
         mangoapp: bool,
     },
     Fgmod(FgmodInvocation),
+    GsaRun(Option<String>),
 }
 
 impl WrapperStep {
@@ -381,6 +398,17 @@ impl WrapperStep {
             Self::Fgmod(FgmodInvocation::LocalRelative) => out.push("./fgmod".into()),
             Self::Fgmod(FgmodInvocation::Bare | FgmodInvocation::ExplicitPathRedacted) => {
                 out.push("fgmod".into())
+            }
+            Self::GsaRun(Some(id)) => {
+                out.push("gsa-run".into());
+                out.push("--game".into());
+                out.push(id.clone());
+                out.push("--".into());
+            }
+            Self::GsaRun(None) => {
+                out.push("gsa-run".into());
+                out.push("--global-only".into());
+                out.push("--".into());
             }
         }
     }
@@ -647,6 +675,14 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
             Wrapper::Goverlay => {
                 has_bgmod = true;
             }
+            Wrapper::GsaRun => {
+                let id = report
+                    .launch_chain
+                    .gsa_profile_id
+                    .clone()
+                    .filter(|id| validate_profile_id(id).is_ok());
+                wrappers.push(WrapperStep::GsaRun(id));
+            }
             Wrapper::Env => (),
         }
     }
@@ -662,8 +698,8 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
 
     let mut changes = Vec::new();
     let mut keep_notes = Vec::new();
-    let mut goverlay_mod_items = Vec::new();
-    let mut goverlay_keep_items = Vec::new();
+    let mut profile_mod_items = Vec::new();
+    let mut profile_keep_items = Vec::new();
     for finding in actionable {
         let Some(act) = &finding.action else {
             continue;
@@ -740,11 +776,11 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
                             wrappers.push(WrapperStep::Named(target.to_owned()));
                         }
                     }
-                    push_goverlay_item(
-                        &mut goverlay_mod_items,
+                    push_profile_item(
+                        &mut profile_mod_items,
                         target,
                         None,
-                        GoverlayAction::Enable,
+                        ProfileAction::Enable,
                         report,
                     );
                     changes.push(format!("Add {target} wrapper"));
@@ -764,18 +800,16 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
                         val
                     };
                     env.insert(target.to_owned(), formatted.clone());
-                    let gov_action = if formatted == "0"
-                        && goverlay_control_kind(target, Some(&formatted)).is_premade()
-                    {
-                        GoverlayAction::Disable
+                    let item_action = if formatted == "0" {
+                        ProfileAction::Disable
                     } else {
-                        GoverlayAction::Enable
+                        ProfileAction::Enable
                     };
-                    push_goverlay_item(
-                        &mut goverlay_mod_items,
+                    push_profile_item(
+                        &mut profile_mod_items,
                         target,
                         Some(formatted.clone()),
-                        gov_action,
+                        item_action,
                         report,
                     );
                     changes.push(format!("Set {target}={formatted}"));
@@ -786,11 +820,11 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
                     changes.push("Disable GameMode in launcher settings".into());
                 } else if is_wrapper_target(target) {
                     wrappers.retain(|w| !w.is_named(target));
-                    push_goverlay_item(
-                        &mut goverlay_mod_items,
+                    push_profile_item(
+                        &mut profile_mod_items,
                         target,
                         None,
-                        GoverlayAction::Disable,
+                        ProfileAction::Disable,
                         report,
                     );
                     changes.push(format!("Remove {target} wrapper"));
@@ -798,11 +832,11 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
                     for token in tokens {
                         if is_env_target(token) {
                             env.remove(token);
-                            push_goverlay_item(
-                                &mut goverlay_mod_items,
+                            push_profile_item(
+                                &mut profile_mod_items,
                                 token,
                                 None,
-                                GoverlayAction::Disable,
+                                ProfileAction::Disable,
                                 report,
                             );
                             changes.push(format!("Remove {token}"));
@@ -810,11 +844,11 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
                     }
                 } else if is_env_target(target) {
                     env.remove(target);
-                    push_goverlay_item(
-                        &mut goverlay_mod_items,
+                    push_profile_item(
+                        &mut profile_mod_items,
                         target,
                         None,
-                        GoverlayAction::Disable,
+                        ProfileAction::Disable,
                         report,
                     );
                     changes.push(format!("Remove {target}"));
@@ -822,31 +856,31 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
             }
             Operation::Keep => {
                 if let Some(val) = env.get(target) {
-                    push_goverlay_item(
-                        &mut goverlay_keep_items,
+                    push_profile_item(
+                        &mut profile_keep_items,
                         target,
                         Some(val.clone()),
-                        GoverlayAction::Keep,
+                        ProfileAction::Keep,
                         report,
                     );
                     keep_notes.push(format!("Verified baseline: keep {target}={val}"));
                 } else if wrappers.iter().any(|w| w.is_named(target)) {
-                    push_goverlay_item(
-                        &mut goverlay_keep_items,
+                    push_profile_item(
+                        &mut profile_keep_items,
                         target,
                         None,
-                        GoverlayAction::Keep,
+                        ProfileAction::Keep,
                         report,
                     );
                     keep_notes.push(format!("Verified baseline: keep {target} wrapper"));
                 } else if target == "game-performance"
                     && crate::collection::environment::goverlay_game_performance_enabled(report)
                 {
-                    push_goverlay_item(
-                        &mut goverlay_keep_items,
+                    push_profile_item(
+                        &mut profile_keep_items,
                         target,
                         None,
-                        GoverlayAction::Keep,
+                        ProfileAction::Keep,
                         report,
                     );
                     keep_notes.push("Verified baseline: keep game-performance (GOverlay)".into());
@@ -977,24 +1011,24 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
         Launcher::Manual => (None, None),
     };
 
-    let mut goverlay_items = if has_modifications {
-        goverlay_mod_items
+    let mut profile_items = if has_modifications {
+        profile_mod_items
     } else {
-        goverlay_keep_items
+        profile_keep_items
     };
-    goverlay_items.sort_by(|a, b| {
-        (a.scope, !a.control.is_premade(), a.action, &a.name).cmp(&(
-            b.scope,
-            !b.control.is_premade(),
-            b.action,
-            &b.name,
-        ))
-    });
+    profile_items.sort_by(|a, b| (a.scope, a.action, &a.name).cmp(&(b.scope, b.action, &b.name)));
+
+    let gsa_wrapper_active = report.launch_chain.wrappers.contains(&Wrapper::GsaRun);
+    let (gsa_setup_label, gsa_setup_command, gsa_setup_note) = gsa_setup_details(report, has_bgmod);
 
     Some(SuggestedLaunch {
         steam_command,
         goverlay_env,
-        goverlay_items,
+        profile_items,
+        gsa_wrapper_active,
+        gsa_setup_label,
+        gsa_setup_command,
+        gsa_setup_note,
         launcher_label,
         launcher_command,
         changes,

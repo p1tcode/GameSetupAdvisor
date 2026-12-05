@@ -211,6 +211,8 @@ impl Recheck {
                                 | ("Lutris runner config", "Lutris game config")
                                 | ("Lutris system settings", "Lutris game settings")
                                 | ("Lutris runner settings", "Lutris game settings")
+                                | ("GSA global profile", "GSA per-game profile")
+                                | (_, "GSA global profile" | "GSA per-game profile" | "GSA launch profile")
                         )
                 });
                 let value_matches = current.value == field.expected
@@ -366,7 +368,13 @@ fn read(r: &AutomaticReport, name: &str, removal: bool) -> Option<Reading> {
     }
     let scope = match r.integration.launcher {
         Launcher::Steam if environment::selected_steam_sources_read(r) => {
-            if r.launch_chain.wrappers.contains(&Wrapper::Goverlay) {
+            if r.launch_chain.wrappers.contains(&Wrapper::GsaRun)
+                && r.launch_chain.wrappers.contains(&Wrapper::Goverlay)
+            {
+                "Steam launch options, GOverlay, and your GSA launch profile"
+            } else if r.launch_chain.wrappers.contains(&Wrapper::GsaRun) {
+                "Steam launch options and your GSA launch profile"
+            } else if r.launch_chain.wrappers.contains(&Wrapper::Goverlay) {
                 "Steam launch options and the selected GOverlay profile"
             } else {
                 "the selected Steam launch settings"
@@ -393,12 +401,16 @@ fn read(r: &AutomaticReport, name: &str, removal: bool) -> Option<Reading> {
             disabled: false,
         })
     };
-    let wrapper_source = match r.integration.launcher {
-        Launcher::Steam => "Steam launch options",
-        Launcher::Lutris => "Lutris prefix command",
-        Launcher::Heroic => "Heroic wrapper options",
-        Launcher::Faugus => "Faugus launch arguments",
-        Launcher::Manual => "launch options",
+    let wrapper_source = if r.launch_chain.wrappers.contains(&Wrapper::GsaRun) {
+        "GSA launch profile"
+    } else {
+        match r.integration.launcher {
+            Launcher::Steam => "Steam launch options",
+            Launcher::Lutris => "Lutris prefix command",
+            Launcher::Heroic => "Heroic wrapper options",
+            Launcher::Faugus => "Faugus launch arguments",
+            Launcher::Manual => "launch options",
+        }
     };
     if name == "launcher.gamemode" {
         let profile = r.launcher_configuration.as_ref()?;

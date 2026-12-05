@@ -118,14 +118,14 @@ pub(super) fn eval_power_wrapper(
         }
         if !has_gamemode
             && !falcond_observed
-            && report.integration.launcher == Launcher::Steam
+            && (report.integration.launcher == Launcher::Steam || uses_gsa_run(report))
             && !is_flatpak(report)
         {
             finding.basis.push(
                 "The game-performance wrapper is installed on this host and no CPU power wrapper is currently configured for this game."
                     .into(),
             );
-            let instruction = if uses_goverlay_per_game(report) {
+            let instruction = if uses_gsa_run(report) || uses_goverlay_per_game(report) {
                 format!(
                     "Enable game-performance in {location} to switch your CPU power profile to performance during play."
                 )
@@ -156,13 +156,13 @@ pub(super) fn eval_power_wrapper(
         && !falcond_observed
         && !is_flatpak(report)
     {
-        if report.integration.launcher == Launcher::Steam {
+        if report.integration.launcher == Launcher::Steam || uses_gsa_run(report) {
             if !has_gamemode {
                 finding.basis.push(
                     "gamemoderun is installed on this host and neither ananicy-cpp nor falcond was observed managing CPU policies."
                         .into(),
                 );
-                let instruction = if uses_goverlay_per_game(report) {
+                let instruction = if uses_gsa_run(report) || uses_goverlay_per_game(report) {
                     format!(
                         "Enable GameMode in {location} to apply GameMode performance tuning during play."
                     )

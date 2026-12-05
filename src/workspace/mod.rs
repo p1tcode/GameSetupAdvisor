@@ -1,7 +1,6 @@
 //! Toolkit-independent, single-operation desktop service and safe display projection.
 //! Private game handles never leave the worker; captured reports are not widget text.
 mod cards;
-pub mod goverlay_export;
 mod graphics;
 pub mod history;
 mod jobs;
@@ -10,9 +9,7 @@ mod launcher;
 mod proton;
 mod recheck;
 pub use cards::{CardSummary, ControlView};
-pub use launch_builder::{
-    GoverlayAction, GoverlayControlKind, GoverlayItem, GoverlayScopeAdvice, SuggestedLaunch,
-};
+pub use launch_builder::{ProfileAction, ProfileItem, ProfileScopeAdvice, SuggestedLaunch};
 pub use recheck::RecheckStatus;
 mod overview;
 pub use overview::{

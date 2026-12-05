@@ -376,13 +376,14 @@ impl SettingsView {
     }
 
     pub fn render(&self, view: &ReportView, open: impl Fn(DetailContent) + 'static) {
-        self.render_with_recheck(view, open, None);
+        self.render_with_recheck(view, open, None, None);
     }
     pub fn render_with_recheck(
         &self,
         view: &ReportView,
         open: impl Fn(DetailContent) + 'static,
         recheck: Option<(RecheckAction, &gtk::Button)>,
+        on_reassess: Option<Rc<dyn Fn()>>,
     ) {
         clear(&self.advice_page);
         clear(&self.settings_page);
@@ -404,6 +405,7 @@ impl SettingsView {
             open.clone(),
             recheck,
             on_open_inspect,
+            on_reassess,
             self.quick_apply_goverlay.clone(),
         );
         self.advice_page.append(&advice.root);

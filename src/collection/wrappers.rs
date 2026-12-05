@@ -45,6 +45,7 @@ pub fn name(wrapper: Wrapper) -> &'static str {
         Wrapper::GoverlayFgmod => "fgmod",
         Wrapper::DlssSwapper => "dlss-swapper",
         Wrapper::GamePerformance => "game-performance",
+        Wrapper::GsaRun => "gsa-run",
     }
 }
 impl WrapperFile {

@@ -53,13 +53,27 @@ pub(crate) struct Collector<'a, H> {
     pub host: &'a H,
     pub observations: Vec<Observation>,
     pub gaps: Vec<Gap>,
+    pub config_dir: Option<PathBuf>,
+    pub home_dir: Option<PathBuf>,
 }
 impl<'a, H: Host> Collector<'a, H> {
+    #[cfg(test)]
     pub fn new(host: &'a H) -> Self {
         Self {
             host,
             observations: Vec::new(),
             gaps: Vec::new(),
+            config_dir: None,
+            home_dir: None,
+        }
+    }
+    pub fn with_paths(host: &'a H, paths: &Paths) -> Self {
+        Self {
+            host,
+            observations: Vec::new(),
+            gaps: Vec::new(),
+            config_dir: Some(paths.config.clone()),
+            home_dir: Some(paths.home.clone()),
         }
     }
     pub fn bytes(

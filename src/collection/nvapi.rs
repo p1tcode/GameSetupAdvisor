@@ -151,7 +151,7 @@ pub struct NvapiReport {
     pub recommendation: Recommendation,
 }
 
-pub(super) fn is_key(key: &str) -> bool {
+pub(crate) fn is_key(key: &str) -> bool {
     matches!(
         key,
         "PROTON_FORCE_NVAPI"

@@ -109,11 +109,15 @@ pub(super) fn non_steam_launch_card_and_polish_checks() {
         "Faugus card must not expose Copy Steam launch options: {faugus_buttons:?}"
     );
 
-    // 3. Lutris must render Lutris Environment Variables without %command%, Steam button, or GOverlay import.
+    // 3. Lutris without GSA profile items renders Lutris Environment Variables without %command% or Steam button.
     let lutris_launch = SuggestedLaunch {
         steam_command: Some("PROTON_USE_NTSYNC=1 gamemoderun %command%".into()),
         goverlay_env: Some("PROTON_USE_NTSYNC=1".into()),
-        goverlay_items: Vec::new(),
+        profile_items: Vec::new(),
+        gsa_wrapper_active: false,
+        gsa_setup_label: None,
+        gsa_setup_command: None,
+        gsa_setup_note: None,
         launcher_label: Some("Lutris Environment Variables".into()),
         launcher_command: Some("PROTON_USE_NTSYNC=1".into()),
         changes: vec!["Enable NTSYNC".into()],
@@ -133,21 +137,21 @@ pub(super) fn non_steam_launch_card_and_polish_checks() {
             .all(|w| w.widget_name() != "quick-apply-primary-mode")
     );
 
-    // 3a. Single-env-var Faugus (0 wrappers/trailing args => goverlay_env == launcher_command)
-    //     must still show Faugus | GOverlay mode toggle and Copy launch arguments.
+    // 3a. Single-env-var Faugus must show Faugus | GSA Profile mode toggle and Copy launch arguments.
     let single_var_faugus = SuggestedLaunch {
         steam_command: None,
         goverlay_env: Some("PROTON_USE_NTSYNC=1".into()),
-        goverlay_items: vec![GoverlayItem {
+        profile_items: vec![ProfileItem {
             name: "PROTON_USE_NTSYNC".into(),
             value: Some("1".into()),
-            control: GoverlayControlKind::PremadeToggle {
-                location: "Tweaks → Proton → NTSync",
-            },
-            scope: GoverlayScopeAdvice::GlobalDefault,
-            action: GoverlayAction::Enable,
+            scope: ProfileScopeAdvice::GlobalDefault,
+            action: ProfileAction::Enable,
             scope_reason: "Host kernel supports NTSync",
         }],
+        gsa_wrapper_active: false,
+        gsa_setup_label: Some("Faugus → Edit game → Launch arguments".into()),
+        gsa_setup_command: Some("gsa-run --game faugus-native-abcd --".into()),
+        gsa_setup_note: Some("Paste this once into Launch arguments in Faugus.".into()),
         launcher_label: Some("Faugus Launch Arguments".into()),
         launcher_command: Some("PROTON_USE_NTSYNC=1".into()),
         changes: vec!["Set PROTON_USE_NTSYNC=1".into()],
@@ -160,12 +164,12 @@ pub(super) fn non_steam_launch_card_and_polish_checks() {
         .expect("Faugus single-var primary mode toggle");
     assert_eq!(single_faugus_primary.label().as_deref(), Some("Faugus"));
     assert!(single_faugus_primary.is_active());
-    let single_faugus_goverlay = descendants(&single_faugus_card)
+    let single_faugus_gsa = descendants(&single_faugus_card)
         .into_iter()
-        .find(|w| w.widget_name() == "quick-apply-goverlay-mode")
+        .find(|w| w.widget_name() == "quick-apply-gsa-mode")
         .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
-        .expect("Faugus single-var GOverlay mode toggle");
-    assert!(!single_faugus_goverlay.is_active());
+        .expect("Faugus single-var GSA Profile mode toggle");
+    assert!(!single_faugus_gsa.is_active());
     let single_faugus_copy = descendants(&single_faugus_card)
         .into_iter()
         .find(|w| w.widget_name() == "copy-launcher-command")
@@ -184,7 +188,7 @@ pub(super) fn non_steam_launch_card_and_polish_checks() {
     crate::desktop::tests::until(|| single_faugus_win.is_mapped());
     settle();
     assert!(single_faugus_copy.is_visible());
-    single_faugus_goverlay.set_active(true);
+    single_faugus_gsa.set_active(true);
     settle();
     assert!(!single_faugus_copy.is_visible());
     single_faugus_win.close();
@@ -194,7 +198,11 @@ pub(super) fn non_steam_launch_card_and_polish_checks() {
     let lutris_wrapper_only = SuggestedLaunch {
         steam_command: Some("gamemoderun %command%".into()),
         goverlay_env: None,
-        goverlay_items: Vec::new(),
+        profile_items: Vec::new(),
+        gsa_wrapper_active: false,
+        gsa_setup_label: None,
+        gsa_setup_command: None,
+        gsa_setup_note: None,
         launcher_label: None,
         launcher_command: None,
         changes: vec!["Add gamemoderun wrapper".into()],
@@ -216,7 +224,11 @@ pub(super) fn non_steam_launch_card_and_polish_checks() {
     let empty_actions_launch = SuggestedLaunch {
         steam_command: None,
         goverlay_env: None,
-        goverlay_items: Vec::new(),
+        profile_items: Vec::new(),
+        gsa_wrapper_active: false,
+        gsa_setup_label: None,
+        gsa_setup_command: None,
+        gsa_setup_note: None,
         launcher_label: None,
         launcher_command: None,
         changes: vec!["Remove PROTON_LOG".into()],
@@ -369,35 +381,35 @@ fn diagnostics_panel_and_multi_launcher_launch_cards_cover_all_paths() {
         let clip_steam = read_clipboard_text(&copy_steam).unwrap_or_default();
         assert!(clip_steam.contains("%command%"), "{clip_steam}");
 
-        let gov_toggle = descendants(&master_pane)
+        let gsa_toggle = descendants(&master_pane)
             .into_iter()
-            .find(|w| w.widget_name() == "quick-apply-goverlay-mode")
+            .find(|w| w.widget_name() == "quick-apply-gsa-mode")
             .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
-            .expect("GOverlay mode toggle");
-        gov_toggle.set_active(true);
+            .expect("GSA Profile mode toggle");
+        gsa_toggle.set_active(true);
         settle();
-        let gov_exp = descendants(&master_pane)
+        let setup_exp = descendants(&master_pane)
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-            .find(|e| e.label().as_deref() == Some("Manual GOverlay checklist"))
-            .expect("Manual GOverlay checklist expander");
-        gov_exp.set_expanded(true);
+            .find(|e| e.label().as_deref() == Some("One-time wrapper setup"))
+            .expect("One-time wrapper setup expander");
+        setup_exp.set_expanded(true);
         settle();
-        let copy_gov = descendants(&window)
+        let copy_setup = descendants(&window)
             .into_iter()
-            .find(|w| w.widget_name() == "copy-goverlay-env")
+            .find(|w| w.widget_name() == "copy-gsa-setup-command")
             .and_then(|w| w.downcast::<gtk::Button>().ok())
-            .expect("GOverlay copy button");
-        copy_gov.emit_clicked();
+            .expect("Copy gsa-run setup button");
+        copy_setup.emit_clicked();
         crate::desktop::tests::until(|| {
             all_labels(&overlay)
                 .iter()
-                .any(|t| t == "Copied GOverlay [Env]")
+                .any(|t| t == "Copied gsa-run setup command")
         });
-        let clip_gov = read_clipboard_text(&copy_gov).unwrap_or_default();
+        let clip_setup = read_clipboard_text(&copy_setup).unwrap_or_default();
         assert!(
-            !clip_gov.contains("%command%") && clip_gov.contains('='),
-            "{clip_gov}"
+            clip_setup.contains("gsa-run") && clip_setup.contains("--game"),
+            "{clip_setup}"
         );
 
         // Switch to Inspect -> Diagnostics -> verify 2x2 grid + all diagnostic fields + 1-col collapse
@@ -701,13 +713,13 @@ fn diagnostics_panel_and_multi_launcher_launch_cards_cover_all_paths() {
             crate::desktop::tests::until(|| l_win.is_mapped());
             settle();
 
-            if let Some(gov_exp) = descendants(&l_win)
+            if let Some(exp) = descendants(&l_win)
                 .into_iter()
                 .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-                .find(|e| e.label().as_deref() == Some("Manual GOverlay checklist"))
+                .find(|e| e.label().as_deref() == Some("View profile settings"))
             {
-                assert!(!gov_exp.is_expanded());
-                gov_exp.set_expanded(true);
+                assert!(!exp.is_expanded());
+                exp.set_expanded(true);
                 settle();
             }
             let btn = descendants(&l_win)
@@ -735,7 +747,11 @@ fn diagnostics_panel_and_multi_launcher_launch_cards_cover_all_paths() {
             &SuggestedLaunch {
                 steam_command: Some("gamemoderun %command%".into()),
                 goverlay_env: None,
-                goverlay_items: Vec::new(),
+                profile_items: Vec::new(),
+                gsa_wrapper_active: false,
+                gsa_setup_label: None,
+                gsa_setup_command: None,
+                gsa_setup_note: None,
                 launcher_label: None,
                 launcher_command: None,
                 changes: vec!["Add gamemoderun wrapper".into()],

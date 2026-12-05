@@ -12,7 +12,7 @@ use std::{
 #[derive(Clone)]
 struct InspectorItem {
     setting: SettingView,
-    scope: Option<GoverlayScopeAdvice>,
+    scope: Option<ProfileScopeAdvice>,
     can_recheck: bool,
     token: AttemptToken,
 }
@@ -49,6 +49,7 @@ pub(super) fn build(
     open: OpenDetail,
     recheck: Option<(RecheckAction, &gtk::Button)>,
     on_open_inspect: Rc<dyn Fn()>,
+    on_reassess: Option<Rc<dyn Fn()>>,
     quick_apply_modes: super::QuickApplyModes,
 ) -> WorkspaceAdvice {
     let left_content = gtk::Box::new(gtk::Orientation::Vertical, 14);
@@ -115,8 +116,7 @@ pub(super) fn build(
             view.installation.launcher,
             &view.installation.title,
             &view.installation.key,
-            view.goverlay_wrapper_active(),
-            view.goverlay_active_scope(),
+            on_reassess,
             Some(quick_apply_modes),
         ));
     }
@@ -156,7 +156,7 @@ pub(super) fn build(
     let mut list_data: Vec<(gtk::ListBox, Vec<InspectorItem>)> = Vec::new();
     let to_item = |setting: &SettingView| InspectorItem {
         setting: setting.clone(),
-        scope: matching_goverlay_scope(view, setting),
+        scope: matching_profile_scope(view, setting),
         can_recheck: setting.state != FindingState::Keep && view.can_recheck(&setting.detail.id),
         token: view.token,
     };
@@ -368,10 +368,7 @@ fn checklist_box() -> gtk::ListBox {
     list
 }
 
-fn matching_goverlay_scope(
-    view: &ReportView,
-    setting: &SettingView,
-) -> Option<GoverlayScopeAdvice> {
+fn matching_profile_scope(view: &ReportView, setting: &SettingView) -> Option<ProfileScopeAdvice> {
     let launch = view.suggested_launch.as_ref()?;
     let control_name = setting.control.as_ref().map(|c| c.name);
     let targets = setting
@@ -379,7 +376,7 @@ fn matching_goverlay_scope(
         .map(|c| c.targets.as_slice())
         .unwrap_or(&[]);
     launch
-        .goverlay_items
+        .profile_items
         .iter()
         .find(|item| {
             control_name == Some(item.name.as_str())
@@ -424,8 +421,8 @@ fn check_row(item: &InspectorItem) -> gtk::ListBoxRow {
     text_col.append(&headline);
 
     let scope_short = match item.scope {
-        Some(GoverlayScopeAdvice::GlobalDefault) => "All games",
-        Some(GoverlayScopeAdvice::PerGameOnly) => "This game",
+        Some(ProfileScopeAdvice::GlobalDefault) => "All games",
+        Some(ProfileScopeAdvice::PerGameOnly) => "This game",
         None => setting.area.title(),
     };
     let target_text = setting
@@ -487,7 +484,7 @@ fn render_inspector(
     bar.append(&priority_badge(badge_text, tone, icon));
     if let Some(scope) = item.scope {
         let scope_pill = label(scope.label(), "gsa-scope-pill");
-        scope_pill.add_css_class(if scope == GoverlayScopeAdvice::GlobalDefault {
+        scope_pill.add_css_class(if scope == ProfileScopeAdvice::GlobalDefault {
             "gsa-accent"
         } else {
             "gsa-neutral"
@@ -652,7 +649,7 @@ fn render_empty_right(
 
 #[cfg(test)]
 pub(super) fn suggested_launch_card(launch: &SuggestedLaunch, launcher: &str) -> gtk::Box {
-    quick_apply_card(launch, launcher, "Game", "", false, None, None)
+    quick_apply_card(launch, launcher, "Game", "steam-native-1-abcd", None, None)
 }
 
 fn quick_apply_card(
@@ -660,8 +657,7 @@ fn quick_apply_card(
     launcher: &str,
     game_title: &str,
     game_key: &str,
-    goverlay_wrapper_active: bool,
-    goverlay_active_scope: Option<crate::collection::environment::GoverlayScope>,
+    on_reassess: Option<Rc<dyn Fn()>>,
     saved_modes: Option<super::QuickApplyModes>,
 ) -> gtk::Box {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
@@ -690,15 +686,14 @@ fn quick_apply_card(
 
     let has_primary =
         show_steam || show_launcher_args || show_launcher_env || show_wrapper_fallback;
-    let has_goverlay = (!is_env_only_launcher || goverlay_wrapper_active)
-        && (!launch.goverlay_items.is_empty() || launch.goverlay_env.is_some());
-    let default_goverlay = if has_primary && has_goverlay {
+    let has_gsa_profile = !launch.profile_items.is_empty() && launch.gsa_setup_command.is_some();
+    let default_gsa_profile = if has_primary && has_gsa_profile {
         saved_modes
             .as_ref()
             .and_then(|modes| modes.borrow().get(game_key).copied())
-            .unwrap_or(goverlay_wrapper_active)
+            .unwrap_or(launch.gsa_wrapper_active)
     } else {
-        has_goverlay
+        has_gsa_profile
     };
 
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -708,7 +703,7 @@ fn quick_apply_card(
     header.append(&title);
 
     let mut mode_buttons = None;
-    if has_primary && has_goverlay {
+    if has_primary && has_gsa_profile {
         let toggle_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         toggle_box.add_css_class("linked");
         toggle_box.add_css_class("gsa-mode-toggle");
@@ -719,18 +714,18 @@ fn quick_apply_card(
         } else if show_launcher_args || show_launcher_env {
             launcher
         } else {
-            "Launch"
+            "Manual"
         };
         let primary_btn = gtk::ToggleButton::with_label(primary_label);
         primary_btn.set_widget_name("quick-apply-primary-mode");
-        let goverlay_btn = gtk::ToggleButton::with_label("GOverlay");
-        goverlay_btn.set_widget_name("quick-apply-goverlay-mode");
-        goverlay_btn.set_group(Some(&primary_btn));
+        let gsa_btn = gtk::ToggleButton::with_label("GSA Profile");
+        gsa_btn.set_widget_name("quick-apply-gsa-mode");
+        gsa_btn.set_group(Some(&primary_btn));
 
         toggle_box.append(&primary_btn);
-        toggle_box.append(&goverlay_btn);
+        toggle_box.append(&gsa_btn);
         header.append(&toggle_box);
-        mode_buttons = Some((primary_btn, goverlay_btn));
+        mode_buttons = Some((primary_btn, gsa_btn));
     }
     card.append(&header);
 
@@ -829,142 +824,168 @@ fn quick_apply_card(
             primary_box.append(&cmd_exp);
         }
 
-        primary_box.set_visible(!default_goverlay);
+        primary_box.set_visible(!default_gsa_profile);
         card.append(&primary_box);
         primary_box_opt = Some(primary_box);
     }
 
-    let mut goverlay_box_opt = None;
-    if has_goverlay {
-        let goverlay_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let mut gsa_box_opt = None;
+    if has_gsa_profile {
+        let gsa_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
 
-        if !launch.goverlay_items.is_empty() {
-            let import_btn = gtk::Button::with_label("Import to GOverlay…");
-            import_btn.set_widget_name("import-to-goverlay");
-            import_btn.add_css_class("suggested-action");
-            import_btn.set_hexpand(true);
-            import_btn.set_tooltip_text(Some(
-                "Review and apply Global and Per-game settings directly to GOverlay's bgmod.conf",
-            ));
-            let items_owned = launch.goverlay_items.clone();
-            let launcher_owned = launcher.to_owned();
-            let title_owned = game_title.to_owned();
-            let key_owned = game_key.to_owned();
-            import_btn.connect_clicked(move |btn| {
-                let host = btn.clone();
-                super::super::goverlay_dialog::present(
-                    btn,
-                    &launcher_owned,
-                    &title_owned,
-                    &key_owned,
-                    goverlay_active_scope,
-                    items_owned.clone(),
-                    move |outcome| {
-                        let count = outcome.written_files.len();
-                        let backup_note = if outcome.backup_files.is_empty() {
-                            ""
-                        } else {
-                            " · backup saved"
-                        };
-                        show_toast(
-                            &host,
-                            &format!(
-                                "Imported to GOverlay ({count} profile{}{backup_note})",
-                                if count == 1 { "" } else { "s" }
-                            ),
-                        );
-                    },
-                );
-            });
-            goverlay_box.append(&import_btn);
-
-            let global_count = launch
-                .goverlay_items
-                .iter()
-                .filter(|it| it.scope == GoverlayScopeAdvice::GlobalDefault)
-                .count();
-            let game_count = launch.goverlay_items.len() - global_count;
-            let scope_summary = match (global_count, game_count) {
-                (g, p) if g > 0 && p > 0 => format!("{g} global · {p} this game"),
-                (g, 0) if g > 0 => format!("{g} global"),
-                (_, p) => format!("{p} this game"),
-            };
-            let pill = label(&scope_summary, "gsa-scope-pill");
-            pill.add_css_class("gsa-neutral");
-            pill.set_halign(gtk::Align::Center);
-            goverlay_box.append(&pill);
-
-            let gov_exp = expander("Manual GOverlay checklist");
-            let gov_body = gtk::Box::new(gtk::Orientation::Vertical, 8);
-            gov_body.set_margin_top(6);
-            gov_body.append(&goverlay_setup_guide(&launch.goverlay_items));
-            if let Some(env_block) = &launch.goverlay_env {
-                let copy_env = copy_button_with_feedback(
-                    "Copy GOverlay [Env]",
-                    "copy-goverlay-env",
-                    env_block.clone(),
-                    "Copied GOverlay [Env]",
-                    false,
-                );
-                copy_env.add_css_class("flat");
-                copy_env.set_halign(gtk::Align::Start);
-                copy_env
-                    .set_tooltip_text(Some("Copy raw [Env] lines for editing bgmod.conf directly"));
-                gov_body.append(&copy_env);
-            }
-            if !launch.changes.is_empty() {
-                gov_body.append(&label(
-                    &format!("Included: {}", launch.changes.join(" · ")),
-                    "metadata",
-                ));
-            }
-            gov_exp.set_child(Some(&gov_body));
-            goverlay_box.append(&gov_exp);
-        } else if let Some(env_block) = &launch.goverlay_env {
-            let copy_env = copy_button_with_feedback(
-                "Copy GOverlay [Env]",
-                "copy-goverlay-env",
-                env_block.clone(),
-                "Copied GOverlay [Env]",
-                true,
+        let apply_btn = gtk::Button::with_label("Apply to GSA Profile…");
+        apply_btn.set_widget_name("apply-to-gsa-profile");
+        apply_btn.add_css_class("suggested-action");
+        apply_btn.set_hexpand(true);
+        apply_btn.set_tooltip_text(Some(
+            "Review and save Global and Per-game settings into GSA's cascading launch profiles",
+        ));
+        let items_owned = launch.profile_items.clone();
+        let launcher_owned = launcher.to_owned();
+        let title_owned = game_title.to_owned();
+        let key_owned = game_key.to_owned();
+        let wrapper_active = launch.gsa_wrapper_active;
+        let setup_label_owned = launch.gsa_setup_label.clone();
+        let setup_cmd_owned = launch.gsa_setup_command.clone();
+        let setup_note_owned = launch.gsa_setup_note.clone();
+        let reassess_apply = on_reassess.clone();
+        apply_btn.connect_clicked(move |btn| {
+            let host = btn.clone();
+            let reassess_cb = reassess_apply.clone();
+            super::super::apply_profile_dialog::present(
+                btn,
+                &launcher_owned,
+                &title_owned,
+                &key_owned,
+                wrapper_active,
+                setup_label_owned.as_deref(),
+                setup_cmd_owned.as_deref(),
+                setup_note_owned.as_deref(),
+                items_owned.clone(),
+                move |outcome| {
+                    let count = outcome.written_files.len();
+                    let backup_note = if outcome.backup_files.is_empty() {
+                        ""
+                    } else {
+                        " · backup saved"
+                    };
+                    show_toast(
+                        &host,
+                        &format!(
+                            "Applied to GSA profile ({count} file{}{backup_note})",
+                            if count == 1 { "" } else { "s" }
+                        ),
+                    );
+                    if wrapper_active && let Some(cb) = &reassess_cb {
+                        cb();
+                    }
+                },
             );
-            copy_env.set_hexpand(true);
-            copy_env.set_tooltip_text(Some("Copy raw [Env] lines for editing bgmod.conf directly"));
-            goverlay_box.append(&copy_env);
+        });
+        gsa_box.append(&apply_btn);
 
-            let gov_exp = expander("Manual GOverlay checklist");
-            let gov_body = gtk::Box::new(gtk::Orientation::Vertical, 8);
-            gov_body.set_margin_top(6);
-            let env_title = match (!has_primary, launch.launcher_label.as_deref()) {
-                (true, Some(lbl)) => format!("{lbl} · GOverlay [Env]"),
-                _ => "GOverlay [Env]".to_owned(),
-            };
-            gov_body.append(&code_preview_block(&env_title, env_block));
-            if !launch.changes.is_empty() {
-                gov_body.append(&label(
-                    &format!("Included: {}", launch.changes.join(" · ")),
-                    "metadata",
-                ));
+        let meta_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        meta_row.set_halign(gtk::Align::Center);
+        let global_count = launch
+            .profile_items
+            .iter()
+            .filter(|it| it.scope == ProfileScopeAdvice::GlobalDefault)
+            .count();
+        let game_count = launch.profile_items.len() - global_count;
+        let scope_summary = match (global_count, game_count) {
+            (g, p) if g > 0 && p > 0 => format!("{g} global · {p} this game"),
+            (g, 0) if g > 0 => format!("{g} global"),
+            (_, p) => format!("{p} this game"),
+        };
+        let pill = label(&scope_summary, "gsa-scope-pill");
+        pill.add_css_class(if launch.gsa_wrapper_active {
+            "gsa-good"
+        } else {
+            "gsa-neutral"
+        });
+        meta_row.append(&pill);
+
+        let manage_btn = gtk::Button::with_label("Manage…");
+        manage_btn.set_widget_name("manage-gsa-profiles");
+        manage_btn.add_css_class("flat");
+        manage_btn.add_css_class("gsa-goverlay-copy");
+        manage_btn.set_tooltip_text(Some("Inspect, toggle, or delete saved GSA launch profiles"));
+        let key_mgr = game_key.to_owned();
+        let title_mgr = game_title.to_owned();
+        let reassess_mgr = on_reassess;
+        manage_btn.connect_clicked(move |btn| {
+            let host = btn.clone();
+            let reassess_cb = reassess_mgr.clone();
+            super::super::apply_profile_dialog::present_manager(
+                btn,
+                Some(&key_mgr),
+                Some(&title_mgr),
+                move || {
+                    show_toast(&host, "Updated GSA launch profiles");
+                    if wrapper_active && let Some(cb) = &reassess_cb {
+                        cb();
+                    }
+                },
+            );
+        });
+        meta_row.append(&manage_btn);
+        gsa_box.append(&meta_row);
+
+        if !launch.gsa_wrapper_active
+            && let Some(cmd) = &launch.gsa_setup_command
+        {
+            let setup_exp = expander("One-time wrapper setup");
+            let setup_body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            setup_body.set_margin_top(6);
+            let caption = launch
+                .gsa_setup_label
+                .as_deref()
+                .unwrap_or("Launcher wrapper command");
+            setup_body.append(&code_preview_block(caption, cmd));
+            if let Some(note) = &launch.gsa_setup_note {
+                setup_body.append(&label(note, "metadata"));
             }
-            gov_exp.set_child(Some(&gov_body));
-            goverlay_box.append(&gov_exp);
+            let copy_setup = copy_button_with_feedback(
+                "Copy setup command",
+                "copy-gsa-setup-command",
+                cmd.clone(),
+                "Copied gsa-run setup command",
+                false,
+            );
+            copy_setup.set_halign(gtk::Align::Start);
+            setup_body.append(&copy_setup);
+            setup_exp.set_child(Some(&setup_body));
+            gsa_box.append(&setup_exp);
         }
 
-        goverlay_box.set_visible(default_goverlay);
-        card.append(&goverlay_box);
-        goverlay_box_opt = Some(goverlay_box);
+        let details_exp = expander("View profile settings");
+        let details_body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        details_body.set_margin_top(6);
+        details_body.append(&profile_items_preview(&launch.profile_items));
+        if !launch.changes.is_empty() {
+            details_body.append(&label(
+                &format!("Included: {}", launch.changes.join(" · ")),
+                "metadata",
+            ));
+        }
+        details_exp.set_child(Some(&details_body));
+        gsa_box.append(&details_exp);
+
+        gsa_box.set_visible(default_gsa_profile);
+        card.append(&gsa_box);
+        gsa_box_opt = Some(gsa_box);
     }
 
-    if let (Some((primary_btn, goverlay_btn)), Some(p_box), Some(g_box)) =
-        (mode_buttons, primary_box_opt, goverlay_box_opt)
+    if let (Some((primary_btn, gsa_btn)), Some(p_box), Some(g_box)) =
+        (mode_buttons, primary_box_opt, gsa_box_opt)
     {
-        if default_goverlay {
-            goverlay_btn.set_active(true);
+        if default_gsa_profile {
+            gsa_btn.set_active(true);
         } else {
             primary_btn.set_active(true);
         }
         let mode_key = game_key.to_owned();
-        goverlay_btn.connect_toggled(move |btn| {
+        gsa_btn.connect_toggled(move |btn| {
             let active = btn.is_active();
             p_box.set_visible(!active);
             g_box.set_visible(active);
@@ -972,7 +993,7 @@ fn quick_apply_card(
                 modes.borrow_mut().insert(mode_key.clone(), active);
             }
         });
-    } else if !has_primary && !has_goverlay && !launch.changes.is_empty() {
+    } else if !has_primary && !has_gsa_profile && !launch.changes.is_empty() {
         card.append(&label(
             &format!("Included: {}", launch.changes.join(" · ")),
             "metadata",
@@ -1020,95 +1041,42 @@ fn copy_button_with_feedback(
     button
 }
 
-fn goverlay_copy_button(
-    caption: &str,
-    widget_name: &str,
-    payload: String,
-    toast_msg: String,
-    tooltip: &str,
-) -> gtk::Button {
-    let button = gtk::Button::with_label(caption);
-    button.set_widget_name(widget_name);
-    button.add_css_class("gsa-goverlay-copy");
-    button.set_tooltip_text(Some(tooltip));
-    button.connect_clicked(move |btn| {
-        btn.clipboard().set_text(&payload);
-        show_toast(btn, &toast_msg);
-        btn.announce(&toast_msg, gtk::AccessibleAnnouncementPriority::Medium);
-    });
-    button
-}
-
-fn goverlay_item_row(item: &GoverlayItem) -> gtk::Box {
+fn profile_item_row(item: &ProfileItem) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
     row.add_css_class("gsa-goverlay-row");
 
     let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let assignment = match &item.value {
-        Some(val) => format!("{}={val}", item.name),
-        None => item.name.clone(),
+    let assignment = match (&item.value, item.action) {
+        (Some(val), _) => format!("{}={val}", item.name),
+        (None, ProfileAction::Disable) => format!("unset / disable {}", item.name),
+        (None, _) => item.name.clone(),
     };
-    let (headline_text, sub_text, chip_text, chip_class) = match item.control {
-        GoverlayControlKind::PremadeToggle { location } => (
-            format!("{} · {location}", item.action.toggle_verb()),
-            Some(assignment.clone()),
-            "Built-in toggle",
-            "gsa-good",
-        ),
-        GoverlayControlKind::CustomVariable => {
-            let title = match (&item.value, item.action) {
-                (Some(val), GoverlayAction::Enable | GoverlayAction::Keep) => {
-                    format!("{} {}={val}", item.action.variable_verb(), item.name)
-                }
-                _ => format!("{} {}", item.action.variable_verb(), item.name),
-            };
-            (title, None, "Custom variable", "gsa-medium")
-        }
-    };
-
-    let headline = label(
-        &headline_text,
-        if item.control.is_premade() {
-            "gsa-card-action"
-        } else {
-            "gsa-assignment"
-        },
-    );
+    let headline = label(&assignment, "gsa-assignment");
     headline.set_hexpand(true);
     top.append(&headline);
 
-    let chip = label(chip_text, "gsa-diag-chip");
-    chip.add_css_class(chip_class);
+    let chip = label(item.action.label(), "gsa-diag-chip");
+    chip.add_css_class(match item.action {
+        ProfileAction::Enable => "gsa-good",
+        ProfileAction::Disable => "gsa-medium",
+        ProfileAction::Keep => "gsa-neutral",
+    });
     chip.set_valign(gtk::Align::Start);
     chip.set_wrap(false);
     top.append(&chip);
     row.append(&top);
 
-    if let Some(sub) = sub_text {
-        row.append(&label(&sub, "metadata"));
+    if !item.scope_reason.is_empty() {
+        row.append(&label(item.scope_reason, "metadata"));
     }
-
-    if !item.control.is_premade() && item.action != GoverlayAction::Disable {
-        let copy_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        copy_row.set_halign(gtk::Align::Start);
-        copy_row.append(&goverlay_copy_button(
-            "Copy KEY=VALUE",
-            &format!("copy-goverlay-pair-{}", item.name),
-            assignment.clone(),
-            format!("Copied {assignment}"),
-            "Copy KEY=VALUE to paste into GOverlay's Add Environment Variable dialog",
-        ));
-        row.append(&copy_row);
-    }
-
     row
 }
 
-fn goverlay_scope_section(
+fn profile_scope_section(
     heading_text: &str,
     chip_class: &str,
     note: &str,
-    items: &[&GoverlayItem],
+    items: &[&ProfileItem],
 ) -> gtk::Box {
     let section = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -1128,41 +1096,38 @@ fn goverlay_scope_section(
     section.append(&header);
 
     for item in items {
-        section.append(&goverlay_item_row(item));
+        section.append(&profile_item_row(item));
     }
     section
 }
 
-fn goverlay_setup_guide(items: &[GoverlayItem]) -> gtk::Box {
+fn profile_items_preview(items: &[ProfileItem]) -> gtk::Box {
     let guide = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    guide.set_widget_name("goverlay-setup-guide");
+    guide.set_widget_name("gsa-profile-preview-guide");
     guide.add_css_class("gsa-goverlay-guide");
 
-    let title = label("GOverlay setup", "gsa-value-caption");
-    guide.append(&title);
-
-    let global: Vec<&GoverlayItem> = items
+    let global: Vec<&ProfileItem> = items
         .iter()
-        .filter(|it| it.scope == GoverlayScopeAdvice::GlobalDefault)
+        .filter(|it| it.scope == ProfileScopeAdvice::GlobalDefault)
         .collect();
-    let per_game: Vec<&GoverlayItem> = items
+    let per_game: Vec<&ProfileItem> = items
         .iter()
-        .filter(|it| it.scope == GoverlayScopeAdvice::PerGameOnly)
+        .filter(|it| it.scope == ProfileScopeAdvice::PerGameOnly)
         .collect();
 
     if !global.is_empty() {
-        guide.append(&goverlay_scope_section(
-            "Global profile (most games)",
+        guide.append(&profile_scope_section(
+            "Global profile (all games)",
             "gsa-accent",
-            "Set once globally; turn off per game if needed.",
+            "Inherited automatically by all games using gsa-run.",
             &global,
         ));
     }
     if !per_game.is_empty() {
-        guide.append(&goverlay_scope_section(
-            "This game only (per-game profile)",
+        guide.append(&profile_scope_section(
+            "This game only",
             "",
-            "Per-game profiles do not inherit Global [Env].",
+            "Overrides or unsets settings for this game alone.",
             &per_game,
         ));
     }

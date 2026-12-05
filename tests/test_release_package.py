@@ -60,6 +60,7 @@ class ReleasePackage(unittest.TestCase):
             self.assertTrue(all(member.isfile() and member.uid == member.gid == member.mtime == 0
                                 for member in archive.getmembers()))
             self.assertEqual(archive.getmember(prefix + "/bin/gsadvisor").mode, 0o755)
+            self.assertEqual(archive.getmember(prefix + "/bin/gsa-run").mode, 0o755)
             self.assertIn(prefix + "/licenses/dependency-1.0.0/LICENSE", archive.getnames())
             extracted = self.root / "unpacked"
             archive.extractall(extracted, filter="data")

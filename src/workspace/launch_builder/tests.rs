@@ -384,58 +384,124 @@ fn revalidates_tampered_gamescope_flags_and_trailing_args_at_projection_boundary
 }
 
 #[test]
-fn goverlay_items_classify_premade_toggles_custom_vars_and_global_vs_per_game_scope() {
+fn profile_items_classify_global_vs_per_game_scope_and_convert_to_apply_operations() {
     let mut r = crate::collection::low_latency::tests::space_marine_with_frame_generation();
     r.anti_cheat_hints.clear();
-    assert!(goverlay_control_kind("PROTON_USE_NTSYNC", Some("1")).is_premade());
-    assert!(goverlay_control_kind("PROTON_ENABLE_WAYLAND", Some("1")).is_premade());
-    assert!(goverlay_control_kind("game-performance", None).is_premade());
-    assert!(goverlay_control_kind("VKD3D_CONFIG", Some("descriptor_heap")).is_premade());
-    assert!(!goverlay_control_kind("VKD3D_CONFIG", Some("dxr,force_static_cbv")).is_premade());
-    assert!(!goverlay_control_kind("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP", Some("1")).is_premade());
-    assert!(!goverlay_control_kind("PROTON_DXVK_D3D8", Some("1")).is_premade());
 
     assert_eq!(
-        classify_goverlay_scope("PROTON_USE_NTSYNC", GoverlayAction::Enable, &r).0,
-        GoverlayScopeAdvice::GlobalDefault
+        classify_profile_scope("PROTON_USE_NTSYNC", ProfileAction::Enable, &r).0,
+        ProfileScopeAdvice::GlobalDefault
     );
     assert_eq!(
-        classify_goverlay_scope("PROTON_USE_PIPEWIRE", GoverlayAction::Enable, &r).0,
-        GoverlayScopeAdvice::GlobalDefault
+        classify_profile_scope("PROTON_USE_PIPEWIRE", ProfileAction::Enable, &r).0,
+        ProfileScopeAdvice::GlobalDefault
     );
     assert_eq!(
-        classify_goverlay_scope(
+        classify_profile_scope(
             "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP",
-            GoverlayAction::Enable,
+            ProfileAction::Enable,
             &r
         )
         .0,
-        GoverlayScopeAdvice::GlobalDefault
+        ProfileScopeAdvice::GlobalDefault
     );
     assert_eq!(
-        classify_goverlay_scope("PROTON_DLSS_UPGRADE", GoverlayAction::Enable, &r).0,
-        GoverlayScopeAdvice::GlobalDefault
+        classify_profile_scope("PROTON_DLSS_UPGRADE", ProfileAction::Enable, &r).0,
+        ProfileScopeAdvice::GlobalDefault
     );
     assert_eq!(
-        classify_goverlay_scope("VKD3D_CONFIG", GoverlayAction::Enable, &r).0,
-        GoverlayScopeAdvice::PerGameOnly
+        classify_profile_scope("VKD3D_CONFIG", ProfileAction::Enable, &r).0,
+        ProfileScopeAdvice::PerGameOnly
     );
     assert_eq!(
-        classify_goverlay_scope("PROTON_USE_WOW64", GoverlayAction::Enable, &r).0,
-        GoverlayScopeAdvice::PerGameOnly
+        classify_profile_scope("PROTON_USE_WOW64", ProfileAction::Enable, &r).0,
+        ProfileScopeAdvice::PerGameOnly
     );
     assert_eq!(
-        classify_goverlay_scope("PROTON_USE_NTSYNC", GoverlayAction::Disable, &r).0,
-        GoverlayScopeAdvice::PerGameOnly
+        classify_profile_scope("PROTON_USE_NTSYNC", ProfileAction::Disable, &r).0,
+        ProfileScopeAdvice::PerGameOnly
     );
 
     // Anti-cheat hints switch upscaler upgrade scope from GlobalDefault to PerGameOnly.
     r.anti_cheat_hints
         .push(crate::collection::AntiCheatHint::EasyAntiCheat);
     assert_eq!(
-        classify_goverlay_scope("PROTON_DLSS_UPGRADE", GoverlayAction::Enable, &r).0,
-        GoverlayScopeAdvice::PerGameOnly
+        classify_profile_scope("PROTON_DLSS_UPGRADE", ProfileAction::Enable, &r).0,
+        ProfileScopeAdvice::PerGameOnly
     );
+
+    // Check conversion into ApplyOperation
+    let ntsync = ProfileItem {
+        name: "PROTON_USE_NTSYNC".into(),
+        value: Some("1".into()),
+        scope: ProfileScopeAdvice::GlobalDefault,
+        action: ProfileAction::Enable,
+        scope_reason: "",
+    };
+    assert_eq!(
+        ntsync.to_apply_operation(),
+        Some(ApplyOperation::SetEnv {
+            key: "PROTON_USE_NTSYNC".into(),
+            value: "1".into()
+        })
+    );
+    let remove_var = ProfileItem {
+        name: "PROTON_ENABLE_WAYLAND".into(),
+        value: None,
+        scope: ProfileScopeAdvice::PerGameOnly,
+        action: ProfileAction::Disable,
+        scope_reason: "",
+    };
+    assert_eq!(
+        remove_var.to_apply_operation(),
+        Some(ApplyOperation::RemoveEnv {
+            key: "PROTON_ENABLE_WAYLAND".into()
+        })
+    );
+    let perf = ProfileItem {
+        name: "game-performance".into(),
+        value: None,
+        scope: ProfileScopeAdvice::GlobalDefault,
+        action: ProfileAction::Enable,
+        scope_reason: "",
+    };
+    assert_eq!(
+        perf.to_apply_operation(),
+        Some(ApplyOperation::EnableWrapper {
+            wrapper: GsaWrapper::GamePerformance
+        })
+    );
+}
+
+#[test]
+fn gsa_setup_details_adapt_to_launcher_goverlay_and_flatpak() {
+    let mut r = crate::advice::tests::report(999_993, false);
+    r.game.key = "steam-native-999993-abcd".into();
+    r.integration.launcher = Launcher::Steam;
+    r.integration.installation = InstallationKind::Native;
+
+    let (label, cmd, note) = gsa_setup_details(&r, false);
+    assert!(label.unwrap().contains("Steam"));
+    assert!(
+        cmd.as_deref()
+            .unwrap()
+            .ends_with("--game steam-native-999993-abcd -- %command%")
+    );
+    assert!(note.is_some());
+
+    // With GOverlay active, emits insertable snippet without clobbering bgmod
+    let (_label, cmd_gov, note_gov) = gsa_setup_details(&r, true);
+    assert!(
+        cmd_gov
+            .as_deref()
+            .unwrap()
+            .ends_with("--game steam-native-999993-abcd --")
+    );
+    assert!(note_gov.unwrap().contains("bgmod"));
+
+    // Flatpak omits gsa-run setup cleanly
+    r.integration.installation = InstallationKind::Flatpak;
+    assert_eq!(gsa_setup_details(&r, false), (None, None, None));
 }
 
 #[test]

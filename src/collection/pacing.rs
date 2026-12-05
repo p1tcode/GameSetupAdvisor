@@ -42,6 +42,8 @@ vocabulary!(Selection, "PacingSelection" {
 vocabulary!(Origin, "PacingOrigin" {
     SteamLaunchOptions,
     GoverlayConfig,
+    GsaGlobal,
+    GsaGame,
     FaugusEnvironment,
     FaugusArguments,
     FaugusGlobalSettings,

@@ -974,6 +974,8 @@
       "enum": [
         "steam_launch_options",
         "goverlay_config",
+        "gsa_global",
+        "gsa_game",
         "faugus_global_settings",
         "faugus_game_settings",
         "faugus_environment",
@@ -2268,6 +2270,13 @@
             "$ref": "#/$defs/GamescopeInvocation"
           }
         },
+        "gsa_profile_id": {
+          "description": "Target GSA launch profile ID when `gsa-run --game <id>` is present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "omitted_trailing_args": {
           "description": "True when trailing arguments after `%command%` were omitted for safety or length limits.",
           "type": "boolean"
@@ -2987,6 +2996,8 @@
       "enum": [
         "steam_launch_options",
         "goverlay_config",
+        "gsa_global",
+        "gsa_game",
         "faugus_environment",
         "faugus_arguments",
         "faugus_global_settings",
@@ -4897,7 +4908,8 @@
         "goverlay",
         "goverlay_fgmod",
         "dlss_swapper",
-        "game_performance"
+        "game_performance",
+        "gsa_run"
       ]
     },
     "WrapperFile": {

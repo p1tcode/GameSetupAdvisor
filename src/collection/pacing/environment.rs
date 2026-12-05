@@ -6,6 +6,8 @@ impl Origin {
         Some(match source {
             "steam.launch_options" => Self::SteamLaunchOptions,
             "goverlay.selected_config" => Self::GoverlayConfig,
+            "gsa.global" => Self::GsaGlobal,
+            "gsa.game" => Self::GsaGame,
             "faugus.environment" => Self::FaugusEnvironment,
             "faugus.launch_arguments" => Self::FaugusArguments,
             "faugus.global_settings" => Self::FaugusGlobalSettings,
@@ -22,6 +24,8 @@ impl Origin {
         match self {
             Self::SteamLaunchOptions => "steam.launch_options",
             Self::GoverlayConfig => "goverlay.selected_config",
+            Self::GsaGlobal => "gsa.global",
+            Self::GsaGame => "gsa.game",
             Self::FaugusEnvironment => "faugus.environment",
             Self::FaugusArguments => "faugus.launch_arguments",
             Self::FaugusGlobalSettings => "faugus.global_settings",
@@ -37,6 +41,8 @@ impl Origin {
         match self {
             Self::SteamLaunchOptions => "Steam launch options",
             Self::GoverlayConfig => "GOverlay selected config",
+            Self::GsaGlobal => "GSA global profile",
+            Self::GsaGame => "GSA per-game profile",
             Self::FaugusEnvironment => "Faugus global environment",
             Self::FaugusArguments => "Faugus launch arguments",
             Self::FaugusGlobalSettings => "Faugus global switches",

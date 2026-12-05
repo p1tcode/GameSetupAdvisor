@@ -260,7 +260,7 @@ fn analyze_guarded_with_log(
     observer: &mut AnalysisObserver<'_>,
     log: Option<&std::path::Path>,
 ) -> Result<AutomaticReport, &'static str> {
-    let mut c = Collector::new(host);
+    let mut c = Collector::with_paths(host, paths);
     let mut config = adapters::Configuration::default();
     let mut system = System::default();
     let mut binaries = Vec::new();

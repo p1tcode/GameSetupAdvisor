@@ -751,11 +751,11 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
             .find(|w| w.widget_name() == "quick-apply-primary-mode")
             .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
             .expect("quick-apply-primary-mode");
-        let goverlay_mode = descendants(&controller.settings.root)
+        let gsa_mode = descendants(&controller.settings.root)
             .into_iter()
-            .find(|w| w.widget_name() == "quick-apply-goverlay-mode")
+            .find(|w| w.widget_name() == "quick-apply-gsa-mode")
             .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
-            .expect("quick-apply-goverlay-mode");
+            .expect("quick-apply-gsa-mode");
         assert!(primary_mode.is_active());
 
         let copy_steam = descendants(&controller.settings.root)
@@ -772,41 +772,41 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
         let steam_clip = read_clipboard_text(&copy_steam).unwrap_or_default();
         assert!(steam_clip.contains("%command%"), "{steam_clip}");
 
-        goverlay_mode.set_active(true);
+        gsa_mode.set_active(true);
         settle();
-        let import_goverlay = descendants(&controller.settings.root)
+        let apply_gsa = descendants(&controller.settings.root)
             .into_iter()
-            .find(|w| w.widget_name() == "import-to-goverlay")
-            .expect("import-to-goverlay button");
-        assert!(import_goverlay.is_visible());
-        let manual_gov_exp = descendants(&controller.settings.root)
+            .find(|w| w.widget_name() == "apply-to-gsa-profile")
+            .expect("apply-to-gsa-profile button");
+        assert!(apply_gsa.is_visible());
+        let setup_exp = descendants(&controller.settings.root)
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-            .find(|e| e.label().as_deref() == Some("Manual GOverlay checklist"))
-            .expect("Manual GOverlay checklist expander");
-        assert!(!manual_gov_exp.is_expanded());
-        manual_gov_exp.set_expanded(true);
+            .find(|e| e.label().as_deref() == Some("One-time wrapper setup"))
+            .expect("One-time wrapper setup expander");
+        assert!(!setup_exp.is_expanded());
+        setup_exp.set_expanded(true);
         settle();
-        let copy_goverlay = descendants(&controller.settings.root)
+        let copy_setup = descendants(&controller.settings.root)
             .into_iter()
-            .find(|w| w.widget_name() == "copy-goverlay-env")
+            .find(|w| w.widget_name() == "copy-gsa-setup-command")
             .and_then(|w| w.downcast::<gtk::Button>().ok())
-            .expect("copy-goverlay-env button");
-        copy_goverlay.emit_clicked();
+            .expect("copy-gsa-setup-command button");
+        copy_setup.emit_clicked();
         until(|| {
             all_labels(&overlay)
                 .iter()
-                .any(|t| t == "Copied GOverlay [Env]")
+                .any(|t| t == "Copied gsa-run setup command")
         });
-        let gov_clip = read_clipboard_text(&copy_goverlay).unwrap_or_default();
+        let setup_clip = read_clipboard_text(&copy_setup).unwrap_or_default();
         assert!(
-            !gov_clip.contains("%command%") && gov_clip.contains('='),
-            "{gov_clip}"
+            setup_clip.contains("gsa-run") && setup_clip.contains("--game"),
+            "{setup_clip}"
         );
         until(|| {
             !all_labels(&overlay)
                 .iter()
-                .any(|t| t == "Copied GOverlay [Env]")
+                .any(|t| t == "Copied gsa-run setup command")
         });
         primary_mode.set_active(true);
         settle();

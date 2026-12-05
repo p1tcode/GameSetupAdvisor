@@ -47,12 +47,16 @@ for unfamiliar games with the same setup.
   recommended values side by side. Priority, scope (**All games** or **This game**),
   conditions, undo steps and sources stay one click away, with full-text selection
   and **Copy all**.
-- **Quick apply:** switch between **Steam** and **GOverlay**. Steam mode copies one
-  ready-made launch options line. GOverlay mode marks each item as a built-in
-  toggle or a custom `KEY=VALUE` variable and suggests the global or per-game profile.
-  **Import to GOverlay…** finds Native or Flatpak installs (or a folder you choose),
-  lets you switch off any setting you don't want, previews the exact `bgmod.conf`
-  changes, and writes them only after you confirm, keeping a `.bak` backup.
+- **Quick apply & `gsa-run` launch profiles:** switch between **Manual** copy
+  (Steam launch options, Faugus arguments, Lutris/Heroic env vars) and **GSA Profile**.
+  **Apply to GSA Profile…** saves your chosen recommendations to GSA's own cascading
+  profile store (`~/.config/gamesetupadvisor/launch/global.json` -> `games/<game_key>.json`),
+  where per-game profiles automatically inherit Global defaults and can override or `unset`
+  individual settings without duplicating Global. Add `gsa-run --game <key> --` once to your
+  launcher (Steam, Lutris, Heroic, or Faugus — composable right after GOverlay's `bgmod` so
+  GOverlay keeps overlays while GSA manages inherited tuning); future **Apply** clicks take
+  effect immediately and auto-reassess. **Manage…** lets you inspect, toggle, or delete saved
+  profiles at any time.
 - **Graphics checks:** selected GOverlay profiles and Steam overrides; low-latency
   request recognition; installed DXVK/VKD3D/NVAPI file identity; GPU inventory and
   selectors; renderer, shader-cache and Vulkan driver-filter configuration.

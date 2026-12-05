@@ -61,11 +61,16 @@ def desktop_entry(binary):
     )
 
 
-def check_owned(binary, entry):
-    for path in (binary, entry):
+def wrapper_destination(binary):
+    return binary.parent / "gsa-run"
+
+
+def check_owned(binary, entry, wrapper=None):
+    paths = (binary, entry) if wrapper is None else (binary, entry, wrapper)
+    for path in paths:
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError(f"Refusing to replace or remove a non-regular file: {path}")
-    if binary.exists() or entry.exists():
+    if any(path.exists() for path in paths):
         if not entry.exists() or MARKER not in entry.read_text().splitlines():
             raise ValueError(f"An existing install is not managed by this script: {entry}")
 
@@ -153,11 +158,20 @@ def refresh_menu(entry):
             print("Menu cache refresh failed; the application files are in place.", file=sys.stderr)
 
 
-def install(source, binary, entry):
+def install(source, binary, entry, wrapper_source=None):
     source = Path(source).resolve(strict=True)
     if not source.is_file() or not os.access(source, os.X_OK):
         raise ValueError(f"Desktop binary is not an executable file: {source}")
-    check_owned(binary, entry)
+    if wrapper_source is None:
+        sibling = source.parent / "gsa-run"
+        if sibling.is_file() and not sibling.is_symlink() and os.access(sibling, os.X_OK):
+            wrapper_source = sibling
+    else:
+        wrapper_source = Path(wrapper_source).resolve(strict=True)
+        if not wrapper_source.is_file() or not os.access(wrapper_source, os.X_OK):
+            raise ValueError(f"Launch wrapper binary is not an executable file: {wrapper_source}")
+    wrapper = wrapper_destination(binary)
+    check_owned(binary, entry, wrapper)
     check_assets(entry)
     with tempfile.TemporaryDirectory(prefix="gsa-desktop-") as staging:
         staged_entry = Path(staging) / entry.name
@@ -170,25 +184,32 @@ def install(source, binary, entry):
         staged_receipt.write_text(json.dumps({"schema": 1, "app_id": APP_ID, "files": files},
                                              sort_keys=True, indent=2) + "\n")
         updates = {binary: (source, 0o755)}
+        if wrapper_source is not None:
+            updates[wrapper] = (wrapper_source, 0o755)
         updates.update({entry.parent.parent / name: (path, 0o644) for name, path in ASSETS.items()})
         updates[entry] = (staged_entry, 0o644)
         updates[asset_receipt(entry)] = (staged_receipt, 0o644)
         transaction(updates)
     refresh_menu(entry)
-    print(f"Installed executable: {binary}\nInstalled menu entry: {entry}")
+    message = f"Installed executable: {binary}\nInstalled menu entry: {entry}"
+    if wrapper_source is not None:
+        message += f"\nInstalled launch wrapper: {wrapper}"
+    print(message)
 
 
 def uninstall(binary, entry):
-    check_owned(binary, entry)
+    wrapper = wrapper_destination(binary)
+    check_owned(binary, entry, wrapper)
     owned_assets = check_assets(entry)
-    transaction({}, [binary, entry, *(entry.parent.parent / name for name in owned_assets), asset_receipt(entry)])
+    transaction({}, [binary, wrapper, entry, *(entry.parent.parent / name for name in owned_assets), asset_receipt(entry)])
     refresh_menu(entry)
     print("Removed the local desktop install. Saved app data is unchanged.")
 
 
 def build(debug=False):
     command = ["cargo", "build", "--locked", "--features", "desktop",
-               "--bin", "gsadvisor-desktop", "--message-format=json-render-diagnostics"]
+               "--bin", "gsadvisor-desktop", "--bin", "gsa-run",
+               "--message-format=json-render-diagnostics"]
     if not debug:
         command.append("--release")
     result = subprocess.run(command, cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True)
@@ -204,6 +225,7 @@ def build(debug=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", type=Path, help="Install into PREFIX/bin and PREFIX/share/applications")
+    parser.add_argument("--wrapper-binary", type=Path, help="Optional path to gsa-run wrapper executable")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--debug", action="store_true", help="Build a faster development binary")
     action.add_argument("--binary", type=Path, help="Install an existing executable without building")
@@ -211,12 +233,17 @@ def main():
     args = parser.parse_args()
     try:
         binary, entry = destinations(args.prefix)
-        check_owned(binary, entry)
+        check_owned(binary, entry, wrapper_destination(binary))
         if args.uninstall:
             uninstall(binary, entry)
         else:
             desktop_entry(binary)  # Reject unusable paths before spending time building.
-            install(args.binary if args.binary else build(args.debug), binary, entry)
+            install(
+                args.binary if args.binary else build(args.debug),
+                binary,
+                entry,
+                wrapper_source=args.wrapper_binary,
+            )
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"Desktop installation failed: {error}", file=sys.stderr)
         return 1

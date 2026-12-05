@@ -18,7 +18,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_ID = "io.github.p1tcode.GameSetupAdvisor"
-BINARIES = ("gsadvisor", "gsadvisor-desktop")
+BINARIES = ("gsadvisor", "gsadvisor-desktop", "gsa-run")
 ASSETS = (f"data/icons/{APP_ID}.svg", f"data/metainfo/{APP_ID}.metainfo.xml")
 
 
@@ -131,7 +131,7 @@ def package_files(binary_dir, metadata, version):
                        0o755 if name.endswith(".py") else 0o644)
     instructions = f"""GameSetupAdvisor {version} · Linux {architecture}
 
-This archive contains the desktop app and CLI, with no bundled system libraries.
+This archive contains the desktop app, CLI, and `gsa-run` launch wrapper, with no bundled system libraries.
 It requires GTK 4.14+, libadwaita 1.5+ and compatible system libraries. See the
 per-binary runtime requirements in manifest.json, including required GLIBC symbols.
 A build from a newer distribution may not run on an older distribution.
@@ -139,7 +139,7 @@ Build from source on your system if these requirements are unavailable.
 
 Install/update for your user (Python 3.11+; no root required):
   python3 scripts/install_desktop.py --binary bin/gsadvisor-desktop
-The installer updates the app-menu entry, icon and metadata. It opens no window.
+The installer updates the app-menu entry, icon, metadata, and `gsa-run` wrapper. It opens no window.
 Then launch GameSetupAdvisor from your application menu when convenient.
 
 Run the CLI without installing:
