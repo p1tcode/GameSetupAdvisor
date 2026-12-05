@@ -250,14 +250,15 @@ fn map_env(value: Option<&Value>) -> Result<Vec<String>, CollectionIssue> {
     let map = value
         .as_object()
         .ok_or(CollectionIssue::UnsupportedFormat)?;
-    map.iter()
-        .map(|(key, value)| {
-            value
-                .as_str()
-                .map(|v| format!("{key}={v}"))
-                .ok_or(CollectionIssue::UnsupportedFormat)
-        })
-        .collect()
+    let mut out = Vec::with_capacity(map.len());
+    for (key, value) in map {
+        if value.is_null() {
+            continue;
+        }
+        let val = value.as_str().ok_or(CollectionIssue::UnsupportedFormat)?;
+        out.push(format!("{key}={val}"));
+    }
+    Ok(out)
 }
 fn unclear(config: &mut Configuration) {
     config
@@ -431,6 +432,7 @@ fn steam<H: Host>(
     let mut accounts_incomplete = false;
     for account in accounts {
         if account.kind != Kind::Directory
+            || account.name == "0"
             || !account
                 .name
                 .as_encoded_bytes()
@@ -555,11 +557,15 @@ pub(super) fn find_runner<H: Host>(
             };
             let install = formats::string(tool, &["install_path"])
                 .ok_or(CollectionIssue::UnsupportedFormat)?;
-            if install != "." {
+            let tool_root = if install == "." {
+                root
+            } else if crate::guard::physical_syntax(Path::new(install)) {
+                c.host.resolve_root(Path::new(install))?
+            } else {
                 return Err(CollectionIssue::UnsupportedFormat);
-            }
-            if !matches.iter().any(|(path, _)| path == &root) {
-                matches.push((root, super::steam_execution::declared_platform(tool)));
+            };
+            if !matches.iter().any(|(path, _)| path == &tool_root) {
+                matches.push((tool_root, super::steam_execution::declared_platform(tool)));
                 c.observations.push(Observation {
                     source: "runner.compatibilitytool".into(),
                     method: Method::Configuration,
@@ -615,11 +621,18 @@ fn faugus<H: Host>(
     };
     // C040: generated settings precede per-game assignments, then envar.json
     // overrides both. Do not infer child-only GPU variables or execute helpers.
+    let faugus_flag_on = |doc: &Value, field: &str| {
+        doc.get(field).and_then(Value::as_bool) == Some(true)
+            || matches!(
+                formats::string(doc, &[field]),
+                Some("True" | "true" | "TRUE")
+            )
+    };
     for (field, key) in [
         ("wayland-driver", "PROTON_ENABLE_WAYLAND"),
         ("wow64-enabled", "PROTON_USE_WOW64"),
     ] {
-        if formats::string(&global, &[field]) == Some("True") {
+        if faugus_flag_on(&global, field) {
             env(config, &[format!("{key}=1")], "faugus.global_settings");
         }
     }
@@ -675,10 +688,16 @@ fn faugus<H: Host>(
         Err(CollectionIssue::Missing) => {}
         Err(issue) => return Err(issue),
     }
-    for field in ["pre_launch", "post_launch", "addapp", "addapp_enabled"] {
+    for field in ["pre_launch", "post_launch", "addapp"] {
         if formats::string(selected, &[field]).is_some_and(|v| !v.is_empty()) {
             unclear(config);
         }
+    }
+    if faugus_flag_on(selected, "addapp_enabled")
+        || formats::string(selected, &["addapp_enabled"])
+            .is_some_and(|v| !v.is_empty() && !matches!(v, "False" | "false" | "FALSE" | "0"))
+    {
+        unclear(config);
     }
     config.prefix = path(formats::string(selected, &["prefix"]));
     for key in [LauncherControl::MangoHud, LauncherControl::GameMode] {
@@ -857,7 +876,7 @@ fn lutris<H: Host>(
                 }
                 for field in ["prefix_command", "prelaunch_command", "postexit_command"] {
                     if let Some(value) = formats::at(&value, &["system", field]) {
-                        selected_hooks.insert(field, value.clone());
+                        selected_hooks.insert(field, (value.clone(), source));
                     }
                 }
             }
@@ -872,14 +891,37 @@ fn lutris<H: Host>(
     );
     for field in ["prefix_command", "prelaunch_command", "postexit_command"] {
         if let Some(value) = formats::at(&selected, &["system", field]) {
-            selected_hooks.insert(field, value.clone());
+            selected_hooks.insert(field, (value.clone(), "lutris.game"));
         }
     }
-    if selected_hooks
-        .values()
-        .any(|v| v.as_str().is_none_or(|v| !v.is_empty()))
-    {
-        unclear(config);
+    for (field, (value, hook_source)) in &selected_hooks {
+        if value.is_null() {
+            continue;
+        }
+        let Some(text) = value.as_str() else {
+            unclear(config);
+            continue;
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if *field == "prefix_command" {
+            let parsed_ok = crate::launch::tokens_detail(trimmed).is_some_and(|words| {
+                super::chain::collect_prefix_wrappers(
+                    c,
+                    config,
+                    &words,
+                    &game.installation,
+                    hook_source,
+                )
+            });
+            if !parsed_ok {
+                unclear(config);
+            }
+        } else {
+            unclear(config);
+        }
     }
     for key in [
         LauncherControl::GameMode,
@@ -934,6 +976,7 @@ fn heroic<H: Host>(
         return Err(CollectionIssue::Changed);
     }
     if formats::string(&installed, &[&game.local_id, "executable"])
+        .filter(|exe| !exe.is_empty())
         .map(|exe| game.installation.join(exe))
         != game.executable
     {
@@ -950,7 +993,8 @@ fn heroic<H: Host>(
     if !matches!(formats::string(&global, &["version"]), None | Some("v0")) {
         return Err(CollectionIssue::UnknownVersion);
     }
-    let selected = c.doc(
+    let empty_game_values = serde_json::Map::new();
+    let selected = match c.doc(
         &game
             .config_root
             .join("GamesConfig")
@@ -958,22 +1002,38 @@ fn heroic<H: Host>(
         Area::Launcher,
         "heroic.game",
         "json",
-    )?;
-    if !matches!(
-        formats::string(&selected, &["version"]),
-        None | Some("v0" | "v0.1")
     ) {
-        return Err(CollectionIssue::UnknownVersion);
-    }
-    let game_values = selected
-        .get(&game.local_id)
-        .and_then(Value::as_object)
-        .ok_or(CollectionIssue::UnsupportedFormat)?;
+        Ok(value) => {
+            if !matches!(
+                formats::string(&value, &["version"]),
+                None | Some("v0" | "v0.1")
+            ) {
+                return Err(CollectionIssue::UnknownVersion);
+            }
+            Some(value)
+        }
+        Err(CollectionIssue::Missing) => None,
+        Err(issue) => return Err(issue),
+    };
+    let game_values = match &selected {
+        Some(sel) => sel
+            .get(&game.local_id)
+            .and_then(Value::as_object)
+            .ok_or(CollectionIssue::UnsupportedFormat)?,
+        None => &empty_game_values,
+    };
     let defaults = global
         .get("defaultSettings")
         .and_then(Value::as_object)
         .ok_or(CollectionIssue::UnsupportedFormat)?;
     let get = |key: &str| game_values.get(key).or_else(|| defaults.get(key));
+    let source_for = |key: &str| {
+        if game_values.contains_key(key) {
+            "heroic.game"
+        } else {
+            "heroic.global"
+        }
+    };
     if game_values.contains_key("enviromentOptions") {
         config
             .launcher_configuration
@@ -981,29 +1041,79 @@ fn heroic<H: Host>(
             .unwrap()
             .environment_order = EnvironmentOrder::HeroicGameList;
     }
+    let mut env_assignments = Vec::new();
     if let Some(value) = get("enviromentOptions") {
-        let mut assignments = Vec::new();
         for item in value.as_array().ok_or(CollectionIssue::UnsupportedFormat)? {
-            assignments.push(format!(
-                "{}={}",
-                formats::string(item, &["key"]).ok_or(CollectionIssue::UnsupportedFormat)?,
-                formats::string(item, &["value"]).ok_or(CollectionIssue::UnsupportedFormat)?
-            ));
+            let key = formats::string(item, &["key"])
+                .ok_or(CollectionIssue::UnsupportedFormat)?
+                .trim();
+            let val =
+                formats::string(item, &["value"]).ok_or(CollectionIssue::UnsupportedFormat)?;
+            if key.is_empty() {
+                continue;
+            }
+            env_assignments.push(format!("{key}={val}"));
         }
-        env(
-            config,
-            &assignments,
-            if game_values.contains_key("enviromentOptions") {
-                "heroic.game"
-            } else {
-                "heroic.global"
-            },
-        );
     }
-    if get("wrapperOptions").is_some_and(|v| v.as_array().is_none_or(|v| !v.is_empty()))
-        || get("beforeLaunchScriptPath")
-            .and_then(Value::as_str)
-            .is_some_and(|v| !v.is_empty())
+    let env_has_protonpath = env_assignments.iter().any(|s| s.starts_with("PROTONPATH="));
+    if let Some(wrappers_val) = get("wrapperOptions") {
+        let mut all_ok = true;
+        let mut wrapper_tokens = Vec::new();
+        if let Some(items) = wrappers_val.as_array() {
+            for item in items {
+                let Some(obj) = item.as_object() else {
+                    all_ok = false;
+                    break;
+                };
+                let exe = obj
+                    .get("exe")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let args = obj
+                    .get("args")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if exe.is_empty() && args.is_empty() {
+                    continue;
+                }
+                if exe.is_empty() || exe.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+                    all_ok = false;
+                    break;
+                }
+                wrapper_tokens.push(crate::launch::Token {
+                    text: exe.to_owned(),
+                    unquoted_name: true,
+                    plain: true,
+                });
+                if !args.is_empty() {
+                    let Some(arg_tokens) = crate::launch::tokens_detail(args) else {
+                        all_ok = false;
+                        break;
+                    };
+                    wrapper_tokens.extend(arg_tokens);
+                }
+            }
+        } else {
+            all_ok = false;
+        }
+        if !all_ok
+            || (!wrapper_tokens.is_empty()
+                && !super::chain::collect_prefix_wrappers(
+                    c,
+                    config,
+                    &wrapper_tokens,
+                    &game.installation,
+                    source_for("wrapperOptions"),
+                ))
+        {
+            unclear(config);
+        }
+    }
+    if get("beforeLaunchScriptPath")
+        .and_then(Value::as_str)
+        .is_some_and(|v| !v.is_empty())
     {
         unclear(config);
     }
@@ -1021,12 +1131,64 @@ fn heroic<H: Host>(
             },
         );
     }
+    if let Some(gs_obj) = get("gamescope").and_then(Value::as_object) {
+        let gs_enabled = [
+            "enable",
+            "enableLimiter",
+            "enableUpscaling",
+            "enableForceGrabCursor",
+            "enableHDR",
+            "enableAdaptiveSync",
+        ]
+        .iter()
+        .any(|k| gs_obj.get(*k).and_then(Value::as_bool) == Some(true))
+            || gs_obj
+                .get("additionalOptions")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+        launcher_config::control(
+            config,
+            LauncherControl::Gamescope,
+            Some(&Value::Bool(gs_enabled)),
+            if game_values.contains_key("gamescope") {
+                ControlSource::HeroicGame
+            } else {
+                ControlSource::HeroicGlobal
+            },
+        );
+    }
+    let wine_version_obj = get("wineVersion").and_then(Value::as_object);
     config.runner = path(
-        get("wineVersion")
+        wine_version_obj
             .and_then(|v| v.get("bin"))
             .and_then(Value::as_str),
     )
-    .and_then(|p| p.parent().map(Path::to_owned));
+    .and_then(|p| {
+        let parent = p.parent()?;
+        if parent.file_name().and_then(|n| n.to_str()) == Some("bin")
+            && p.file_name().and_then(|n| n.to_str()) == Some("wine")
+        {
+            parent.parent().map(Path::to_owned)
+        } else {
+            Some(parent.to_owned())
+        }
+    });
+    if let Some(name) = wine_version_obj
+        .and_then(|v| v.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        config.runner_selection = Some(RunnerSelection {
+            name: name.into(),
+            source: if game_values.contains_key("wineVersion") {
+                "heroic.game.wine_version".into()
+            } else {
+                "heroic.global.wine_version".into()
+            },
+            installation_found: false,
+        });
+    }
     let installed_platform = formats::string(&installed, &[&game.local_id, "platform"]);
     let game_wine_override = game_values
         .get("wineVersion")
@@ -1040,25 +1202,109 @@ fn heroic<H: Host>(
                     .and_then(Value::as_str)
                     .is_some_and(|t| matches!(t.to_ascii_lowercase().as_str(), "wine" | "proton"))
         });
-    let wine_version_declared = get("wineVersion")
-        .and_then(Value::as_object)
-        .is_some_and(|wine| {
-            wine.get("bin")
+    let wine_version_declared = wine_version_obj.is_some_and(|wine| {
+        wine.get("bin")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+            || wine
+                .get("type")
                 .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty())
-                || wine
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .is_some_and(|t| matches!(t.to_ascii_lowercase().as_str(), "wine" | "proton"))
-        });
+                .is_some_and(|t| matches!(t.to_ascii_lowercase().as_str(), "wine" | "proton"))
+    });
+    let is_proton_runner = wine_version_obj.is_some_and(|wine| {
+        wine.get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.eq_ignore_ascii_case("proton"))
+            || wine
+                .get("bin")
+                .and_then(Value::as_str)
+                .is_some_and(|b| b.ends_with("/proton"))
+    });
     let wine_prefix_declared = config.prefix.is_some()
         || get("winePrefix")
             .and_then(Value::as_str)
             .is_some_and(|s| !s.is_empty());
-    if installed_platform.is_some_and(|p| p.eq_ignore_ascii_case("linux"))
+    let is_native_linux = installed_platform.is_some_and(|p| p.eq_ignore_ascii_case("linux"))
         && !game_wine_override
-        && !config.tool_sources.contains_key("PROTONPATH")
-    {
+        && !env_has_protonpath
+        && !config.tool_sources.contains_key("PROTONPATH");
+
+    // Apply Heroic's built-in UI toggles before explicit `enviromentOptions` so
+    // explicit user environment overrides always win on key collision.
+    if !is_native_linux {
+        if is_proton_runner {
+            if get("enableWineWayland").and_then(Value::as_bool) == Some(true) {
+                env(
+                    config,
+                    &["PROTON_ENABLE_WAYLAND=1".into()],
+                    source_for("enableWineWayland"),
+                );
+            }
+            if get("enableHDR").and_then(Value::as_bool) == Some(true)
+                || get("hdrMode")
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m.eq_ignore_ascii_case("force"))
+            {
+                let src = if game_values.contains_key("enableHDR")
+                    || game_values.contains_key("hdrMode")
+                {
+                    "heroic.game"
+                } else {
+                    "heroic.global"
+                };
+                env(config, &["PROTON_ENABLE_HDR=1".into()], src);
+            }
+            if get("enableWoW64").and_then(Value::as_bool) == Some(true) {
+                env(
+                    config,
+                    &["PROTON_USE_WOW64=1".into()],
+                    source_for("enableWoW64"),
+                );
+            }
+            if get("enableFsync").and_then(Value::as_bool) == Some(false) {
+                env(
+                    config,
+                    &["PROTON_NO_FSYNC=1".into()],
+                    source_for("enableFsync"),
+                );
+            }
+            if get("enableEsync").and_then(Value::as_bool) == Some(false) {
+                env(
+                    config,
+                    &["PROTON_NO_ESYNC=1".into()],
+                    source_for("enableEsync"),
+                );
+            }
+        }
+        if get("enableDXVKFpsLimit").and_then(Value::as_bool) == Some(true)
+            && let Some(cap) = get("DXVKFpsCap").and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+                    .filter(|n| *n > 0)
+            })
+        {
+            env(
+                config,
+                &[format!("DXVK_FRAME_RATE={cap}")],
+                source_for("enableDXVKFpsLimit"),
+            );
+        }
+    }
+    if get("nvidiaPrime").and_then(Value::as_bool) == Some(true) {
+        env(
+            config,
+            &[
+                "__NV_PRIME_RENDER_OFFLOAD=1".into(),
+                "__GLX_VENDOR_LIBRARY_NAME=nvidia".into(),
+            ],
+            source_for("nvidiaPrime"),
+        );
+    }
+    if !env_assignments.is_empty() {
+        env(config, &env_assignments, source_for("enviromentOptions"));
+    }
+
+    if is_native_linux {
         config.execution = Execution {
             platform: LaunchPlatform::NativeLinux,
             compatibility: CompatibilityKind::None,
@@ -1067,6 +1313,7 @@ fn heroic<H: Host>(
         };
         config.prefix = None;
         config.runner = None;
+        config.runner_selection = None;
     } else if installed_platform.is_some_and(|p| {
         matches!(
             p.to_ascii_lowercase().as_str(),

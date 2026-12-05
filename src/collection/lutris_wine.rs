@@ -327,6 +327,7 @@ fn named(
         ".steam/steam",
         ".var/app/com.valvesoftware.Steam/data/steam",
         ".var/app/com.valvesoftware.Steam/data/Steam",
+        ".var/app/com.valvesoftware.Steam/.local/share/Steam",
     ]
     .map(|r| paths.home.join(r));
     for root in roots.into_iter().chain([
@@ -381,6 +382,48 @@ fn named(
     Err(CollectionIssue::Missing)
 }
 
+fn named_in_local_wine_dir<H: Host>(
+    host: &H,
+    paths: &Paths,
+    game: &Game,
+    name: &str,
+) -> Result<(Layout, Option<PathBuf>), CollectionIssue> {
+    if name.is_empty()
+        || name.len() > 200
+        || name == "."
+        || name == ".."
+        || name.contains(['/', '\\', '\0'])
+    {
+        return Err(CollectionIssue::UnsafePath);
+    }
+    let data = game
+        .library_index
+        .as_ref()
+        .map(|i| i.data_root.clone())
+        .unwrap_or_else(|| paths.data.join("lutris"));
+    let wine = lutris_library::configured_path(
+        host,
+        &game.config_root,
+        "runner_dir",
+        data.join("runners"),
+    )?
+    .join("wine");
+    let root = match host.resolve_root(&wine.join(name)) {
+        Ok(p) => p,
+        Err(CollectionIssue::Missing) => return Err(CollectionIssue::NotCollected),
+        Err(e) => return Err(e),
+    };
+    if file(host, &root.join("proton"))?
+        && (file(host, &root.join("dist/bin/wine"))? || file(host, &root.join("files/bin/wine"))?)
+    {
+        return Ok((Layout::Proton, Some(root)));
+    }
+    if file(host, &root.join("bin/wine"))? {
+        return Ok((Layout::Wine, Some(root)));
+    }
+    Err(CollectionIssue::NotCollected)
+}
+
 pub(super) fn collect<H: Host>(
     c: &mut Collector<'_, H>,
     paths: &Paths,
@@ -412,7 +455,11 @@ pub(super) fn collect<H: Host>(
             }
             _ if name.starts_with("System wine-") => Ok((Layout::System, None)),
             _ if game.instance.installation != InstallationKind::Native => {
-                Err(CollectionIssue::NotCollected)
+                if name == "custom" {
+                    Err(CollectionIssue::NotCollected)
+                } else {
+                    named_in_local_wine_dir(c.host, paths, game, name)
+                }
             }
             "custom" => {
                 let exe = adapters::path(

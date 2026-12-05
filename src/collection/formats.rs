@@ -201,14 +201,30 @@ pub(crate) fn yaml(bytes: &[u8]) -> Result<Value, Issue> {
             if spaces != indent || line.contains('\t') {
                 return Err(Issue::UnsupportedFormat);
             }
-            let (key, raw) = line
+            let (raw_key, raw) = line
                 .trim_start()
                 .split_once(':')
                 .ok_or(Issue::UnsupportedFormat)?;
+            let key = if raw_key.starts_with('\'') && raw_key.ends_with('\'') && raw_key.len() >= 2
+            {
+                let inner = &raw_key[1..raw_key.len() - 1];
+                if inner.contains('\'') {
+                    return Err(Issue::UnsupportedFormat);
+                }
+                inner
+            } else if raw_key.starts_with('"') && raw_key.ends_with('"') && raw_key.len() >= 2 {
+                let inner = &raw_key[1..raw_key.len() - 1];
+                if inner.contains(['"', '\\']) {
+                    return Err(Issue::UnsupportedFormat);
+                }
+                inner
+            } else {
+                raw_key
+            };
             if key.is_empty()
                 || !key
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-.*".contains(&b))
             {
                 return Err(Issue::UnsupportedFormat);
             }
@@ -231,8 +247,12 @@ pub(crate) fn yaml(bytes: &[u8]) -> Result<Value, Issue> {
             {
                 // Quoted strings stay strings. Only a typed checkbox can support a renderer decision.
                 Value::Bool(raw.eq_ignore_ascii_case("true"))
+            } else if matches!(raw, "null" | "Null" | "NULL" | "~") {
+                Value::Null
             } else if raw == "{}" {
                 Value::Object(Map::new())
+            } else if raw == "[]" {
+                Value::Array(Vec::new())
             } else if raw.starts_with('"') {
                 serde_json::from_str(raw).map_err(|_| Issue::UnsupportedFormat)?
             } else if raw.starts_with('\'') && raw.ends_with('\'') && raw.len() >= 2 {
@@ -241,9 +261,11 @@ pub(crate) fn yaml(bytes: &[u8]) -> Result<Value, Issue> {
                     return Err(Issue::UnsupportedFormat);
                 }
                 Value::String(inner.replace("''", "'"))
-            } else if raw.starts_with([
-                '&', '*', '!', '|', '>', '[', '{', '\'', '-', '?', '%', '@', '`',
-            ]) || raw.contains(" #")
+            } else if raw.starts_with(['&', '*', '!', '|', '>', '[', '{', '\'', '?', '%', '@', '`'])
+                || raw == "-"
+                || raw.starts_with("- ")
+                || raw == "---"
+                || raw.contains(" #")
                 || raw.contains(": ")
             {
                 return Err(Issue::UnsupportedFormat);

@@ -32,17 +32,38 @@ fn parse_ini(
             section = line[1..line.len() - 1].into();
             continue;
         }
-        let (key, value) = match line.split_once('=') {
-            Some(pair) => pair,
-            // C006 explicitly handles this bare [Env] wrapper control. It is
-            // configuration syntax, never an environment assignment or command.
-            None if goverlay
-                && section.eq_ignore_ascii_case("Env")
-                && line.eq_ignore_ascii_case("game-performance") =>
-            {
-                (line, "1")
+        let goverlay_raw_section = goverlay
+            && matches!(
+                section.to_ascii_lowercase().as_str(),
+                "wrappers"
+                    | "customwrappers"
+                    | "args"
+                    | "customarguments"
+                    | "prelaunch"
+                    | "customprelaunch"
+                    | "postlaunch"
+                    | "custompostlaunch"
+            );
+        let (key, value) = if goverlay_raw_section {
+            // GOverlay 2.0 stores wrapper/pre/post/arg entries as `<cmd>=1` (where `<cmd>`
+            // itself can contain `=`, e.g. `systemd-inhibit --what=idle:sleep=1`) or bare lines.
+            match line.rsplit_once('=') {
+                Some((k, v)) if matches!(v.trim(), "0" | "1") => (k, v),
+                _ => (line, "1"),
             }
-            None => return Err(CollectionIssue::UnsupportedFormat),
+        } else {
+            match line.split_once('=') {
+                Some(pair) => pair,
+                // C006 explicitly handles bare [Env] wrapper controls.
+                None if goverlay
+                    && section.eq_ignore_ascii_case("Env")
+                    && (line.eq_ignore_ascii_case("game-performance")
+                        || line.eq_ignore_ascii_case("gamemoderun")) =>
+                {
+                    (line, "1")
+                }
+                None => return Err(CollectionIssue::UnsupportedFormat),
+            }
         };
         if result.len() >= 4096
             || result

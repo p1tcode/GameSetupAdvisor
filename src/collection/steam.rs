@@ -314,7 +314,21 @@ pub(super) fn installed_app_root<H: Host>(
                     let path = formats::string(value, &["path"])
                         .or_else(|| value.as_str())
                         .ok_or(CollectionIssue::UnsupportedFormat)?;
-                    libraries.insert(c.host.resolve_root(std::path::Path::new(path))?);
+                    match c.host.resolve_root(std::path::Path::new(path)) {
+                        Ok(resolved) => {
+                            libraries.insert(resolved);
+                        }
+                        Err(CollectionIssue::Missing) => {
+                            gap(
+                                &mut c.gaps,
+                                Area::Launcher,
+                                "steam.library",
+                                CollectionIssue::Missing,
+                            );
+                            continue;
+                        }
+                        Err(issue) => return Err(issue),
+                    }
                 }
                 if libraries.len() > 64 {
                     return Err(CollectionIssue::Limit);

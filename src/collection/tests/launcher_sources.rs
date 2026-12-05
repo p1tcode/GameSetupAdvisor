@@ -757,3 +757,249 @@ fn presentation_text_redacts_crafted_runner_selection_name_and_system_kernel() {
     assert!(valid.contains("Runner selection: cachyos-10.0-slr"));
     assert!(valid.contains("System: kernel 6.14.2; session wayland"));
 }
+
+#[test]
+fn cross_launcher_real_world_configs_goverlay_steam_lutris_heroic_faugus() {
+    // 1. GOverlay 2.0 [Wrappers] + RADV_PERFTEST=rt,emulate_rt + MANGOHUD_CONFIG in [Env]
+    let mut host = Memory::default();
+    host.put(
+        "/fixture/data/Steam/steamapps/appmanifest_730.acf",
+        r#""AppState" { "appid" "730" "name" "Counter-Strike 2" "installdir" "CS2" }"#,
+    );
+    host.put("/fixture/data/Steam/steamapps/common/CS2/game.exe", "exe");
+    // Anonymous userdata/0 alongside a single real user must NOT trigger Ambiguous.
+    host.put(
+        "/fixture/data/Steam/userdata/0/config/localconfig.vdf",
+        r#""UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" {} } } } }"#,
+    );
+    host.put(
+        "/fixture/data/Steam/userdata/12345/config/localconfig.vdf",
+        r#""UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { "730" { "LaunchOptions" "/fixture/config/goverlay/global/bgmod %command%" } } } } } }"#,
+    );
+    host.put("/fixture/config/goverlay/global/bgmod", "bgmod");
+    host.put(
+        "/fixture/config/goverlay/global/bgmod.conf",
+        "[Config]\nGOVERLAY_TWEAKS=1\nGOVERLAY_MANGOHUD=1\nGOVERLAY_OPTISCALER=1\n[Env]\nRADV_PERFTEST=rt,emulate_rt\nMANGOHUD_CONFIG=fps_limit=120\n[Wrappers]\ngame-performance=1\n",
+    );
+    // Secondary unmounted Steam library in libraryfolders.vdf must record a gap without aborting.
+    host.put(
+        "/fixture/data/Steam/steamapps/libraryfolders.vdf",
+        r#""libraryfolders" { "0" { "path" "/fixture/data/Steam" } "1" { "path" "/mnt/unmounted-drive/SteamLibrary" } }"#,
+    );
+    let steam_game = selected(&host, "steam-native");
+    let mut c = Collector::new(&host);
+    let steam_cfg = adapters::collect(&mut c, &paths(), &steam_game);
+    assert!(
+        !c.gaps.iter().any(|g| g.source == "steam.account_selection"),
+        "userdata/0 must be skipped, gaps: {:?}",
+        c.gaps
+    );
+    assert_eq!(
+        steam_cfg
+            .goverlay_profiles
+            .first()
+            .and_then(|p| p.selected.game_performance),
+        Some(environment::GoverlayPerformance::FlagOrOne)
+    );
+    assert_eq!(
+        steam_cfg.tools.get("goverlay.GOVERLAY_OPTISCALER"),
+        Some(&SettingValue::Boolean(true))
+    );
+    assert!(steam_cfg.graphics_configuration.iter().any(|d| {
+        d.key == graphics_config::Key::RadvPerftest
+            && d.issue.is_none()
+            && d.value.as_deref() == Some("rt,emulate_rt")
+    }));
+    assert_eq!(
+        steam_cfg
+            .tool_environment
+            .get("MANGOHUD_CONFIG")
+            .map(String::as_str),
+        Some("fps_limit=120")
+    );
+
+    // 2. Lutris PyYAML: unquoted -flag, dotted/starred wine.overrides, null values, [] and prefix_command
+    let mut lutris_host = Memory::default();
+    lutris_host.put(
+        "/fixture/config/lutris/games/cyber-game-1700000000.yml",
+        "name: Cyber Game\nrunner: wine\ngame:\n  exe: /fixture/game/Game.exe\n  args: -dx12 -novid\nsystem:\n  gamescope: TRUE\n  gamescope_flags: -f --hdr-enabled\n  prefix_command: game-performance\n  prelaunch_command: null\n  env:\n    PROTON_USE_NTSYNC: '1'\n    CLEARED_VAR: null\nwine:\n  dxvk: false\n  overrides:\n    d3d11.dll: n,b\n    '*d3d10': n\n  extra_args: []\n",
+    );
+    let lutris_game = selected(&lutris_host, "lutris-native");
+    let mut lc = Collector::new(&lutris_host);
+    let lutris_cfg = adapters::collect(&mut lc, &paths(), &lutris_game);
+    assert!(
+        !lutris_cfg
+            .profile
+            .diagnostics
+            .contains(&Diagnostic::UnsupportedLaunchSyntax),
+        "allowlisted prefix_command and null prelaunch must not mark syntax unsupported"
+    );
+    assert!(
+        lutris_cfg
+            .chain
+            .wrappers
+            .contains(&Wrapper::GamePerformance)
+    );
+    assert_eq!(
+        lutris_cfg.tools.get("gamescope.launcher_requested"),
+        Some(&SettingValue::Boolean(true))
+    );
+    assert!(
+        lutris_cfg
+            .proton_configuration
+            .iter()
+            .any(|d| d.key == proton_config::Key::UseNtsync && d.value.as_deref() == Some("1"))
+    );
+
+    // Unknown prefix_command executable in Lutris must still mark UnsupportedLaunchSyntax.
+    lutris_host.put(
+        "/fixture/config/lutris/games/cyber-game-1700000000.yml",
+        "name: Cyber Game\nrunner: wine\ngame:\n  exe: /fixture/game/Game.exe\nsystem:\n  prefix_command: /opt/custom-hook.sh --flag\n",
+    );
+    let lutris_unknown =
+        adapters::collect(&mut Collector::new(&lutris_host), &paths(), &lutris_game);
+    assert!(
+        lutris_unknown
+            .profile
+            .diagnostics
+            .contains(&Diagnostic::UnsupportedLaunchSyntax)
+    );
+
+    // 3. Heroic: DLC skipping, missing GamesConfig fallback, built-in toggles, wrapperOptions, gamescope object, Wine bin/wine root
+    let mut heroic_host = Memory::default();
+    heroic_host.put(
+        "/fixture/config/heroic/legendaryConfig/legendary/installed.json",
+        r#"{
+            "MainGame": { "title": "Main Game", "install_path": "/fixture/heroic/Main", "executable": "bin/Main.exe", "platform": "Windows", "is_dlc": false },
+            "BonusDlc": { "title": "Bonus DLC", "install_path": "/fixture/heroic/Main", "executable": "", "platform": "Windows", "is_dlc": true },
+            "BrokenEntry": { "title": "Broken", "install_path": "" }
+        }"#,
+    );
+    heroic_host.put(
+        "/fixture/config/heroic/config.json",
+        r#"{
+            "version": "v0",
+            "defaultSettings": {
+                "wineVersion": { "name": "GE-Proton9-27", "type": "proton", "bin": "/fixture/runners/GE-Proton9-27/proton" },
+                "enableWineWayland": true,
+                "enableHDR": true,
+                "enableWoW64": true,
+                "enableFsync": false,
+                "enableDXVKFpsLimit": true,
+                "DXVKFpsCap": 90,
+                "nvidiaPrime": true,
+                "gamescope": { "enableHDR": true },
+                "wrapperOptions": [ { "exe": "/usr/bin/game-performance", "args": "" } ],
+                "enviromentOptions": [
+                    { "key": "", "value": "" },
+                    { "key": "PROTON_ENABLE_WAYLAND", "value": "0" }
+                ]
+            }
+        }"#,
+    );
+    let (h_games, h_disc) = discovery::discover(
+        &heroic_host,
+        &paths(),
+        &[("heroic-native".into(), IntegrationPolicy::Enabled)]
+            .into_iter()
+            .collect(),
+    );
+    assert_eq!(h_games.len(), 1, "DLC skipped and broken entry isolated");
+    assert_eq!(h_games[0].local_id, "MainGame");
+    assert!(h_disc.coverage.iter().any(|g| g.source == "heroic.game"));
+    // No GamesConfig/MainGame.json exists: must fall back cleanly to defaultSettings.
+    let mut hc = Collector::new(&heroic_host);
+    let h_cfg = adapters::collect(&mut hc, &paths(), &h_games[0]);
+    assert!(
+        !h_cfg
+            .profile
+            .diagnostics
+            .contains(&Diagnostic::UnsupportedLaunchSyntax)
+    );
+    assert!(h_cfg.chain.wrappers.contains(&Wrapper::GamePerformance));
+    assert_eq!(
+        h_cfg.tools.get("gamescope.launcher_requested"),
+        Some(&SettingValue::Boolean(true))
+    );
+    assert_eq!(
+        h_cfg.runner_selection.as_ref().map(|r| r.name.as_str()),
+        Some("GE-Proton9-27")
+    );
+    // Explicit enviromentOptions PROTON_ENABLE_WAYLAND=0 overrides enableWineWayland=true.
+    let wayland_decls: Vec<_> = h_cfg
+        .proton_configuration
+        .iter()
+        .filter(|d| d.key == proton_config::Key::EnableWayland)
+        .collect();
+    assert_eq!(wayland_decls.len(), 2);
+    assert_eq!(wayland_decls[0].value.as_deref(), Some("1"));
+    assert_eq!(wayland_decls[1].value.as_deref(), Some("0"));
+    assert!(
+        h_cfg
+            .proton_configuration
+            .iter()
+            .any(|d| d.key == proton_config::Key::EnableHdr && d.value.as_deref() == Some("1"))
+    );
+    assert!(
+        h_cfg
+            .proton_configuration
+            .iter()
+            .any(|d| d.key == proton_config::Key::UseWow64 && d.value.as_deref() == Some("1"))
+    );
+    assert!(
+        h_cfg
+            .proton_configuration
+            .iter()
+            .any(|d| d.key == proton_config::Key::NoFsync && d.value.as_deref() == Some("1"))
+    );
+    assert!(
+        h_cfg
+            .pacing_environment
+            .iter()
+            .any(|l| l.source == pacing::Source::DxvkFpsEnvironment)
+    );
+
+    // Wine runner bin path `<root>/bin/wine` resolves `<root>` (not `<root>/bin`).
+    heroic_host.put(
+        "/fixture/config/heroic/GamesConfig/MainGame.json",
+        r#"{ "version": "v0.1", "MainGame": { "wineVersion": { "name": "Wine-GE-8-26", "type": "wine", "bin": "/fixture/runners/wine-ge/bin/wine" } } }"#,
+    );
+    heroic_host.put("/fixture/runners/wine-ge/bin/wine", "wine");
+    let h_wine_cfg = adapters::collect(&mut Collector::new(&heroic_host), &paths(), &h_games[0]);
+    assert_eq!(
+        h_wine_cfg.runner.as_deref(),
+        Some(Path::new("/fixture/runners/wine-ge"))
+    );
+
+    // 4. Faugus: JSON boolean flags in config.json and games.json
+    let mut faugus_host = Memory::default();
+    faugus_host.put(
+        "/fixture/data/faugus-launcher/games.json",
+        r#"[{"gameid":"fg1","title":"Faugus Test","path":"/fixture/fg/Game.exe","runner":"Proton-CachyOS","addapp_enabled":true}]"#,
+    );
+    faugus_host.put(
+        "/fixture/config/faugus-launcher/config.json",
+        r#"{"wayland-driver":true,"wow64-enabled":true}"#,
+    );
+    let fg_game = selected(&faugus_host, "faugus-native");
+    let fg_cfg = adapters::collect(&mut Collector::new(&faugus_host), &paths(), &fg_game);
+    assert!(
+        fg_cfg
+            .proton_configuration
+            .iter()
+            .any(|d| d.key == proton_config::Key::EnableWayland && d.value.as_deref() == Some("1"))
+    );
+    assert!(
+        fg_cfg
+            .proton_configuration
+            .iter()
+            .any(|d| d.key == proton_config::Key::UseWow64 && d.value.as_deref() == Some("1"))
+    );
+    assert!(
+        fg_cfg
+            .profile
+            .diagnostics
+            .contains(&Diagnostic::UnsupportedLaunchSyntax),
+        "boolean addapp_enabled: true must trigger UnsupportedLaunchSyntax"
+    );
+}

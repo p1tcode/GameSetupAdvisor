@@ -177,7 +177,7 @@ pub(crate) fn discover(
                         &mut games,
                         &mut gaps,
                     ),
-                    _ => heroic(host, &instance, &root, &mut games),
+                    _ => heroic(host, &instance, &root, &mut games, &mut gaps),
                 };
                 if let Err(issue) = result {
                     gap(&mut gaps, Area::Discovery, &instance.id, issue);
@@ -595,6 +595,7 @@ fn heroic(
     instance: &Instance,
     root: &Path,
     games: &mut Vec<Game>,
+    gaps: &mut Vec<Gap>,
 ) -> Result<(), CollectionIssue> {
     let index = root.join("legendaryConfig/legendary/installed.json");
     let value = document(host, &index, "json")?;
@@ -602,24 +603,36 @@ fn heroic(
         .as_object()
         .ok_or(CollectionIssue::UnsupportedFormat)?
     {
-        let directory = PathBuf::from(
-            formats::string(game, &["install_path"]).ok_or(CollectionIssue::UnsupportedFormat)?,
-        );
-        let executable = formats::string(game, &["executable"]).map(|exe| directory.join(exe));
-        add(
-            games,
-            instance,
-            root,
-            root,
-            &index,
-            Candidate {
-                id,
-                name: formats::string(game, &["title"]).unwrap_or("Heroic game"),
-                installation: directory,
-                executable,
-                build: None,
-            },
-        )?;
+        if game.get("is_dlc").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let result = (|| {
+            let directory = PathBuf::from(
+                formats::string(game, &["install_path"])
+                    .filter(|p| !p.is_empty())
+                    .ok_or(CollectionIssue::UnsupportedFormat)?,
+            );
+            let executable = formats::string(game, &["executable"])
+                .filter(|exe| !exe.is_empty())
+                .map(|exe| directory.join(exe));
+            add(
+                games,
+                instance,
+                root,
+                root,
+                &index,
+                Candidate {
+                    id,
+                    name: formats::string(game, &["title"]).unwrap_or("Heroic game"),
+                    installation: directory,
+                    executable,
+                    build: None,
+                },
+            )
+        })();
+        if let Err(issue) = result {
+            gap(gaps, Area::Discovery, "heroic.game", issue);
+        }
     }
     Ok(())
 }

@@ -181,6 +181,7 @@ pub fn literal(key: Key, raw: &str) -> Option<String> {
                             | "nggc"
                             | "sam"
                             | "rt"
+                            | "emulate_rt"
                             | "video_decode"
                             | "video_encode"
                             | "transfer_queue"

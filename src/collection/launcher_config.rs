@@ -157,11 +157,13 @@ pub(crate) fn indexed_lutris_profile(report: &AutomaticReport) -> bool {
     };
     report.integration.launcher == Launcher::Lutris
         && report.execution.as_ref().is_some_and(|e| {
-            e.source.as_deref() == Some("lutris.library.runner")
-                && matches!(
-                    e.platform,
-                    LaunchPlatform::Windows | LaunchPlatform::NativeLinux
-                )
+            e.source.as_deref().is_some_and(|s| {
+                s == "lutris.library.runner"
+                    || (s.starts_with("lutris.") && s.ends_with(".PROTONPATH"))
+            }) && matches!(
+                e.platform,
+                LaunchPlatform::Windows | LaunchPlatform::NativeLinux
+            )
         })
         && report.launcher_configuration.as_ref().is_some_and(|p| {
             p.environment_order == EnvironmentOrder::LutrisCascade
@@ -209,8 +211,8 @@ pub(crate) fn control(
         return;
     };
     let parsed = value.as_bool().or_else(|| match value.as_str()? {
-        "True" | "true" if source != ControlSource::FaugusGame => Some(true),
-        "False" | "false" if source != ControlSource::FaugusGame => Some(false),
+        "True" | "true" | "TRUE" if source != ControlSource::FaugusGame => Some(true),
+        "False" | "false" | "FALSE" if source != ControlSource::FaugusGame => Some(false),
         "" if source == ControlSource::FaugusGame => Some(false),
         "gamemode" if key == LauncherControl::GameMode && source == ControlSource::FaugusGame => {
             Some(true)

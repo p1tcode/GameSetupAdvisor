@@ -584,6 +584,107 @@ pub(super) fn collect_faugus_arguments<H: Host>(
     }
 }
 
+/// Strictly parse launcher prefix wrapper commands (Lutris `system.prefix_command`
+/// or Heroic `wrapperOptions`). Returns `true` only when every token is an
+/// allowlisted wrapper (or `env KEY=VAL` prefix) with valid syntax; returns `false`
+/// without mutating `config` when any unrecognized executable or syntax is present.
+pub(super) fn collect_prefix_wrappers<H: Host>(
+    c: &mut Collector<'_, H>,
+    config: &mut Configuration,
+    words: &[launch::Token],
+    root: &Path,
+    source: &str,
+) -> bool {
+    if words.is_empty() {
+        return true;
+    }
+    let mut at = 0;
+    let mut assignments_allowed = false;
+    while at < words.len() {
+        let token = &words[at];
+        let word = token.text.as_str();
+        let is_env_assignment = token.unquoted_name
+            && word.split_once('=').is_some_and(|(k, _)| {
+                !k.is_empty()
+                    && !k.as_bytes()[0].is_ascii_digit()
+                    && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            });
+        if is_env_assignment {
+            if assignments_allowed {
+                at += 1;
+                continue;
+            }
+            return false;
+        }
+        let command = match word {
+            "/usr/bin/env" => "env",
+            "/usr/bin/gamemoderun" => "gamemoderun",
+            "/usr/bin/mangohud" => "mangohud",
+            "/usr/bin/gamescope" => "gamescope",
+            "/usr/bin/dlss-swapper" => "dlss-swapper",
+            "/usr/bin/game-performance" => "game-performance",
+            other => other,
+        };
+        match command {
+            "env" => {
+                assignments_allowed = true;
+                at += 1;
+                if words.get(at).is_some_and(|t| t.plain && t.text == "--") {
+                    at += 1;
+                }
+            }
+            "gamemoderun" | "dlss-swapper" | "game-performance" => {
+                assignments_allowed = false;
+                at += 1;
+            }
+            "mangohud" => {
+                assignments_allowed = false;
+                at += 1;
+                if words
+                    .get(at)
+                    .is_some_and(|t| t.plain && t.text == "--dlsym")
+                {
+                    at += 1;
+                }
+            }
+            "gamescope" => {
+                assignments_allowed = false;
+                let mut gs_at = at + 1;
+                if super::gamescope::parse(words, &mut gs_at).is_some() {
+                    at = gs_at;
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    let mut words_with_cmd = Vec::with_capacity(words.len() + 1);
+    words_with_cmd.extend_from_slice(words);
+    words_with_cmd.push(launch::Token {
+        text: "%command%".into(),
+        unquoted_name: true,
+        plain: true,
+    });
+    let Some(parsed) = parse_words(&words_with_cmd, root) else {
+        return false;
+    };
+    let prev_status = config.chain.status;
+    apply_parsed(
+        c,
+        config,
+        Some(parsed),
+        Some(&words_with_cmd),
+        None,
+        root,
+        source,
+    );
+    if config.chain.status == ChainStatus::Supported {
+        config.chain.status = prev_status;
+    }
+    true
+}
+
 fn apply_parsed<H: Host>(
     c: &mut Collector<'_, H>,
     config: &mut Configuration,
@@ -903,7 +1004,11 @@ fn goverlay<H: Host>(
                     | "PROTON_VKD3D_LOWLATENCY"
                     | "VKD3D_LOW_LATENCY_OFFSET"
                     | "STEAM_COMPAT_CONFIG"
+                    | "MANGOHUD_CONFIG"
                     | "MANGOHUD_CONFIGFILE"
+                    | "MANGOHUD_FPS_LIMIT"
+                    | "MANGOHUD_PRESETSFILE"
+                    | "DXVK_CONFIG"
                     | "DXVK_CONFIG_FILE"
                     | "WINEPREFIX"
                     | "PROTONPATH"
@@ -1054,14 +1159,21 @@ fn goverlay_saved(values: &GoverlayValues) -> super::environment::GoverlaySaved 
         }),
         game_performance: Some({
             use super::environment::GoverlayPerformance;
-            match values
+            let from_env = values
                 .iter()
                 .find(|((section, key), _)| {
                     section.eq_ignore_ascii_case("Env")
                         && key.eq_ignore_ascii_case("game-performance")
                 })
-                .map(|(_, value)| value.as_str())
-            {
+                .map(|(_, value)| value.as_str());
+            let from_wrappers = values
+                .iter()
+                .find(|((section, key), _)| {
+                    section.eq_ignore_ascii_case("Wrappers")
+                        && key.eq_ignore_ascii_case("game-performance")
+                })
+                .map(|(_, value)| value.as_str());
+            match from_env.or(from_wrappers) {
                 None => GoverlayPerformance::NotSet,
                 Some("1") => GoverlayPerformance::FlagOrOne,
                 Some("0") => GoverlayPerformance::Zero,
