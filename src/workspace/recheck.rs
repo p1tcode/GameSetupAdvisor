@@ -108,6 +108,9 @@ fn fields_for(report: &AutomaticReport, action: &Action) -> Option<Vec<Field>> {
         {
             (vec![action.target.clone()], Some(action.target.clone()))
         }
+        (Operation::Set, Some(Value::Boolean(true))) if action.target == "launcher.gamemode" => {
+            (vec![action.target.clone()], Some("enabled".into()))
+        }
         (Operation::Set, Some(value)) => (
             vec![action.target.clone()],
             Some(cards::advice_literal(value)?),
@@ -149,6 +152,7 @@ fn supported(name: &str) -> bool {
             name,
             "gamemoderun"
                 | "game-performance"
+                | "launcher.gamemode"
                 | "DXVK_FRAME_RATE"
                 | "WINEFSYNC"
                 | "WINEESYNC"
@@ -197,7 +201,18 @@ impl Recheck {
                     };
                     return format!("{} · {reason}", field.name);
                 };
-                let exact_source = field.original_source.is_none_or(|s| s == current.source);
+                let exact_source = field.original_source.is_none_or(|s| {
+                    s == current.source
+                        || matches!(
+                            (s, current.source),
+                            ("Heroic global config", "Heroic game config")
+                                | ("Heroic global settings", "Heroic game settings")
+                                | ("Lutris system config", "Lutris game config")
+                                | ("Lutris runner config", "Lutris game config")
+                                | ("Lutris system settings", "Lutris game settings")
+                                | ("Lutris runner settings", "Lutris game settings")
+                        )
+                });
                 let value_matches = current.value == field.expected
                     || (field.name == "gamemoderun"
                         && field.expected.as_deref() == Some("gamemoderun")
@@ -212,6 +227,18 @@ impl Recheck {
                         "{} supplies {}={value}. Expected {}={wanted}.",
                         current.source, field.name, field.name
                     ),
+                    (Some(_), None) if field.name == "launcher.gamemode" => {
+                        format!("{} still has GameMode enabled.", current.source)
+                    }
+                    (Some(_), Some(_)) if field.name == "launcher.gamemode" => {
+                        format!("GameMode enabled · {}", current.source)
+                    }
+                    (None, Some(_)) if field.name == "launcher.gamemode" => {
+                        format!("GameMode is off in {}. Expected enabled.", current.source)
+                    }
+                    (None, None) if field.name == "launcher.gamemode" => {
+                        format!("GameMode is off in {}.", current.source)
+                    }
                     (Some(value), None)
                         if matches!(field.name.as_str(), "gamemoderun" | "game-performance") =>
                     {
@@ -366,9 +393,32 @@ fn read(r: &AutomaticReport, name: &str, removal: bool) -> Option<Reading> {
             disabled: false,
         })
     };
+    let wrapper_source = match r.integration.launcher {
+        Launcher::Steam => "Steam launch options",
+        Launcher::Lutris => "Lutris prefix command",
+        Launcher::Heroic => "Heroic wrapper options",
+        Launcher::Faugus => "Faugus launch arguments",
+        Launcher::Manual => "launch options",
+    };
+    if name == "launcher.gamemode" {
+        let profile = r.launcher_configuration.as_ref()?;
+        let ctrl = profile
+            .controls
+            .iter()
+            .rev()
+            .find(|c| c.key == collection::launcher_config::LauncherControl::GameMode);
+        return match ctrl {
+            Some(c) => match c.value {
+                Some(true) => observed("enabled".into(), c.source.label()),
+                Some(false) => absent(),
+                None => None,
+            },
+            None => absent(),
+        };
+    }
     if name == "game-performance" {
         if r.launch_chain.wrappers.contains(&Wrapper::GamePerformance) {
-            return observed("game-performance".into(), "Steam launch options");
+            return observed("game-performance".into(), wrapper_source);
         }
         if environment::goverlay_game_performance_enabled(r) {
             return observed("game-performance".into(), "GOverlay selected config");
@@ -377,7 +427,7 @@ fn read(r: &AutomaticReport, name: &str, removal: bool) -> Option<Reading> {
     }
     if name == "gamemoderun" {
         if r.launch_chain.wrappers.contains(&Wrapper::Gamemode) {
-            return observed("gamemoderun".into(), "Steam launch options");
+            return observed("gamemoderun".into(), wrapper_source);
         }
         if collection::controllers::gamemode::per_game_switch_on(r) {
             return observed("gamemode=1".into(), "GOverlay selected config");
@@ -403,6 +453,9 @@ fn read(r: &AutomaticReport, name: &str, removal: bool) -> Option<Reading> {
             return absent();
         }
         let declarations = environment::declarations(r, key);
+        if declarations.is_empty() && collection::launcher_config::saved_order_known(r) {
+            return absent();
+        }
         let (source, SettingValue::Integer(n)) = declarations.last()? else {
             return None;
         };
@@ -973,5 +1026,93 @@ mod tests {
         let (gm_status, gm_detail) = gm_recheck.verify(Some(&view(after_gm, 2)));
         assert_eq!(gm_status, RecheckStatus::Confirmed, "detail: {gm_detail}");
         assert!(gm_detail.contains("gamemoderun"));
+    }
+
+    #[test]
+    fn recheck_confirms_launcher_gamemode_toggle_and_heroic_global_to_game_override() {
+        use collection::launcher_config::{
+            ControlSource, EnvironmentOrder, LauncherConfiguration, LauncherControl, SavedControl,
+        };
+        let mut heroic = advice::defaults::tests::clean();
+        heroic.integration.launcher = Launcher::Heroic;
+        heroic.integration.id = "heroic-native".into();
+        heroic.game.instance = "heroic-native".into();
+        heroic.game.key = "heroic-native-0123456789ab".into();
+        heroic.advice_context.as_mut().unwrap().steam_app_id = None;
+        heroic.proton_configuration.clear();
+        heroic.launcher_configuration = Some(LauncherConfiguration {
+            wine: None,
+            complete: true,
+            launch_unresolved: false,
+            environment_order: EnvironmentOrder::HeroicGlobalList,
+            controls: vec![SavedControl {
+                key: LauncherControl::GameMode,
+                value: Some(false),
+                source: ControlSource::HeroicGlobal,
+            }],
+        });
+
+        let set_gm = Action {
+            operation: Operation::Set,
+            target: "launcher.gamemode".into(),
+            value: Some(Value::Boolean(true)),
+            instruction: "Enable GameMode".into(),
+            conditions: Vec::new(),
+            rollback: None,
+        };
+        let gm_fields = fields_for(&heroic, &set_gm).expect("launcher.gamemode Set is recheckable");
+        let gm_recheck = Recheck {
+            key: heroic.game.key.clone(),
+            original_attempt: AttemptToken(1),
+            target: Target::Fields(gm_fields),
+        };
+        let mut heroic_after = heroic.clone();
+        heroic_after
+            .launcher_configuration
+            .as_mut()
+            .unwrap()
+            .controls
+            .push(SavedControl {
+                key: LauncherControl::GameMode,
+                value: Some(true),
+                source: ControlSource::HeroicGame,
+            });
+        let (status, detail) = gm_recheck.verify(Some(&view(heroic_after, 2)));
+        assert_eq!(status, RecheckStatus::Confirmed, "detail: {detail}");
+        assert!(detail.contains("GameMode enabled"));
+
+        // Global -> Game override in Heroic must confirm cleanly rather than returning Unverified.
+        proton_config::record(
+            &mut heroic.proton_configuration,
+            "PROTON_USE_NTSYNC",
+            "0",
+            "heroic.global",
+            Selection::Configured,
+        );
+        let set_ntsync = Action {
+            operation: Operation::Set,
+            target: "PROTON_USE_NTSYNC".into(),
+            value: Some(Value::Integer(1)),
+            instruction: "Add PROTON_USE_NTSYNC=1".into(),
+            conditions: Vec::new(),
+            rollback: None,
+        };
+        let ntsync_fields = fields_for(&heroic, &set_ntsync).expect("Heroic env recheckable");
+        let ntsync_recheck = Recheck {
+            key: heroic.game.key.clone(),
+            original_attempt: AttemptToken(1),
+            target: Target::Fields(ntsync_fields),
+        };
+        let mut heroic_override = heroic;
+        heroic_override.proton_configuration.clear();
+        proton_config::record(
+            &mut heroic_override.proton_configuration,
+            "PROTON_USE_NTSYNC",
+            "1",
+            "heroic.game",
+            Selection::Configured,
+        );
+        let (ov_status, ov_detail) = ntsync_recheck.verify(Some(&view(heroic_override, 2)));
+        assert_eq!(ov_status, RecheckStatus::Confirmed, "detail: {ov_detail}");
     }
 }

@@ -672,6 +672,7 @@ fn quick_apply_card(
             launch.launcher_label.as_deref(),
             Some("Lutris Environment Variables" | "Heroic Environment Variables")
         );
+    let show_launcher_env = is_env_only_launcher && launch.launcher_command.is_some();
     let show_launcher_args = launch.launcher_command.is_some()
         && launch.launcher_label.as_deref() != Some("Steam Launch Options")
         && !is_env_only_launcher;
@@ -681,16 +682,19 @@ fn quick_apply_card(
             || (launch.launcher_command.is_none() && is_steam_or_manual));
     let show_wrapper_fallback = !show_steam
         && !show_launcher_args
+        && !show_launcher_env
         && launch.goverlay_env.is_none()
         && launch.steam_command.is_some();
 
-    let has_primary = show_steam || show_launcher_args || show_wrapper_fallback;
-    let has_goverlay = !launch.goverlay_items.is_empty() || launch.goverlay_env.is_some();
+    let has_primary =
+        show_steam || show_launcher_args || show_launcher_env || show_wrapper_fallback;
+    let has_goverlay = (!is_env_only_launcher || goverlay_wrapper_active)
+        && (!launch.goverlay_items.is_empty() || launch.goverlay_env.is_some());
     let default_goverlay = if has_primary && has_goverlay {
         saved_modes
             .as_ref()
             .and_then(|modes| modes.borrow().get(game_key).copied())
-            .unwrap_or(goverlay_wrapper_active || matches!(launcher, "Lutris" | "Heroic"))
+            .unwrap_or(goverlay_wrapper_active)
     } else {
         has_goverlay
     };
@@ -710,7 +714,7 @@ fn quick_apply_card(
 
         let primary_label = if show_steam {
             "Steam"
-        } else if show_launcher_args {
+        } else if show_launcher_args || show_launcher_env {
             launcher
         } else {
             "Launch"
@@ -732,6 +736,7 @@ fn quick_apply_card(
     if has_primary {
         let primary_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let mut preview_block = None;
+        let mut preview_expander_label = "View launch command";
 
         if show_steam && let Some(cmd) = &launch.steam_command {
             let section_title = launch
@@ -748,6 +753,33 @@ fn quick_apply_card(
             btn.set_hexpand(true);
             primary_box.append(&btn);
             preview_block = Some(code_preview_block(section_title, cmd));
+        } else if show_launcher_env && let Some(env_text) = &launch.launcher_command {
+            let section_title = launch
+                .launcher_label
+                .as_deref()
+                .unwrap_or("Launcher Environment Variables");
+            let (btn_label, toast_text) = match launcher {
+                "Lutris" => (
+                    "Copy Lutris environment variables",
+                    "Copied Lutris environment variables",
+                ),
+                "Heroic" => (
+                    "Copy Heroic environment variables",
+                    "Copied Heroic environment variables",
+                ),
+                _ => ("Copy environment variables", "Copied environment variables"),
+            };
+            let btn = copy_button_with_feedback(
+                btn_label,
+                "copy-launcher-env",
+                env_text.clone(),
+                toast_text,
+                true,
+            );
+            btn.set_hexpand(true);
+            primary_box.append(&btn);
+            preview_expander_label = "View environment variables";
+            preview_block = Some(code_preview_block(section_title, env_text));
         } else if show_launcher_args && let Some(cmd) = &launch.launcher_command {
             let section_title = launch
                 .launcher_label
@@ -781,7 +813,7 @@ fn quick_apply_card(
         }
 
         if let Some(block) = preview_block {
-            let cmd_exp = expander("View launch command");
+            let cmd_exp = expander(preview_expander_label);
             let cmd_body = gtk::Box::new(gtk::Orientation::Vertical, 6);
             cmd_body.set_margin_top(6);
             cmd_body.append(&block);

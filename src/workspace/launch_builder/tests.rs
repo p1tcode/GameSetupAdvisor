@@ -433,3 +433,53 @@ fn goverlay_items_classify_premade_toggles_custom_vars_and_global_vs_per_game_sc
         GoverlayScopeAdvice::PerGameOnly
     );
 }
+
+#[test]
+fn non_steam_launch_builder_omits_steam_command_and_faugus_globals() {
+    use crate::collection::{
+        HostCapabilities, RunnerCapabilities,
+        launcher_config::{EnvironmentOrder, LauncherConfiguration},
+        pacing::Selection,
+    };
+    let mut faugus = crate::advice::tests::report(999_993, false);
+    faugus.integration.launcher = Launcher::Faugus;
+    faugus.advice_context.as_mut().unwrap().steam_app_id = None;
+    faugus.system.host_capabilities = Some(HostCapabilities {
+        ntsync_device: true,
+        ..Default::default()
+    });
+    faugus.runner_capabilities = Some(RunnerCapabilities {
+        script_scanned: true,
+        supported_vars: vec![
+            "PROTON_USE_NTSYNC".into(),
+            "PROTON_LOCAL_SHADER_CACHE".into(),
+        ],
+    });
+    faugus.launcher_configuration = Some(LauncherConfiguration {
+        wine: None,
+        environment_order: EnvironmentOrder::FaugusGlobalLast,
+        complete: true,
+        launch_unresolved: false,
+        controls: Vec::new(),
+    });
+    faugus.launch_chain.wrappers.push(Wrapper::GamePerformance);
+    proton_config::record(
+        &mut faugus.proton_configuration,
+        "PROTON_LOCAL_SHADER_CACHE",
+        "1",
+        "faugus.environment",
+        Selection::Configured,
+    );
+    faugus.advice = Some(advice::assess(&faugus, false).unwrap());
+    let built = build(&faugus).expect("Faugus suggested launch");
+    assert!(
+        built.steam_command.is_none(),
+        "non-Steam launcher must never emit steam_command with %command%"
+    );
+    let cmd = built.launcher_command.as_deref().unwrap();
+    assert!(cmd.contains("PROTON_USE_NTSYNC=1"));
+    assert!(
+        !cmd.contains("PROTON_LOCAL_SHADER_CACHE"),
+        "Faugus global envar.json must not leak into per-game Launch Arguments: {cmd}"
+    );
+}

@@ -518,10 +518,20 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
     }
 
     // Seed with existing allowlisted, resolved, non-private per-game declarations.
+    // On Faugus, keep global `envar.json` / `config.json` settings out of per-game
+    // `Launch arguments` so copying per-game arguments does not duplicate globals.
+    let faugus_global_origin = |origin: Option<pacing::Origin>| {
+        report.integration.launcher == Launcher::Faugus
+            && matches!(
+                origin,
+                Some(pacing::Origin::FaugusEnvironment | pacing::Origin::FaugusGlobalSettings)
+            )
+    };
     let mut env: BTreeMap<String, String> = BTreeMap::new();
     for s in proton_config::settings(report) {
         if !s.disabled
             && s.resolved
+            && !faugus_global_origin(s.origin)
             && let Some(val) = s.value
         {
             env.insert(s.key.name().to_owned(), val);
@@ -530,6 +540,7 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
     for s in graphics_config::settings(report) {
         if !s.disabled
             && s.resolved
+            && !faugus_global_origin(s.origin)
             && !s.key.private_path()
             && let Some(val) = s.value
             && !val.is_empty()
@@ -540,6 +551,11 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
     for (key, decl) in &report.nvapi.declarations {
         if !env.contains_key(key)
             && is_env_target(key)
+            && !(report.integration.launcher == Launcher::Faugus
+                && matches!(
+                    decl.source.as_str(),
+                    "faugus.environment" | "faugus.global_settings"
+                ))
             && let NvapiValue::Integer(n) = decl.value
         {
             env.insert(key.clone(), n.to_string());
@@ -552,6 +568,11 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
                 && proton_config::Key::from_name(key).is_none()
                 && graphics_config::Key::from_name(key).is_none()
                 && is_env_target(key)
+                && !(report.integration.launcher == Launcher::Faugus
+                    && matches!(
+                        decl.source.as_str(),
+                        "faugus.environment" | "faugus.global_settings"
+                    ))
             {
                 match &decl.value {
                     Value::Integer(n) => {
@@ -814,6 +835,17 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
                         report,
                     );
                     keep_notes.push(format!("Verified baseline: keep {target} wrapper"));
+                } else if target == "game-performance"
+                    && crate::collection::environment::goverlay_game_performance_enabled(report)
+                {
+                    push_goverlay_item(
+                        &mut goverlay_keep_items,
+                        target,
+                        None,
+                        GoverlayAction::Keep,
+                        report,
+                    );
+                    keep_notes.push("Verified baseline: keep game-performance (GOverlay)".into());
                 } else if target == "launcher.gamemode" {
                     keep_notes.push(
                         "Verified baseline: keep GameMode enabled in launcher settings".into(),
@@ -844,14 +876,21 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
         changes = keep_notes;
     }
 
+    let is_steam = report.integration.launcher == Launcher::Steam;
     if has_redacted_fgmod {
-        changes.push("Preserve your existing fgmod wrapper path before %command%".into());
+        changes.push(if is_steam {
+            "Preserve your existing fgmod wrapper path before %command%".into()
+        } else {
+            "Preserve your existing fgmod wrapper path".into()
+        });
     }
     if has_bgmod {
-        changes.push(
+        changes.push(if is_steam {
             "Preserve your GOverlay bgmod wrapper before %command% or copy [Env] lines into GOverlay"
-                .into(),
-        );
+                .into()
+        } else {
+            "Preserve your GOverlay bgmod wrapper or copy [Env] lines into GOverlay".into()
+        });
     }
     if report
         .advice_context
@@ -862,7 +901,11 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
             .push("Preserve your existing WINEDLLOVERRIDES declaration in launch options".into());
     }
     if report.launch_chain.omitted_trailing_args || omitted_tampered_trailing {
-        changes.push("Preserve your existing game arguments after %command%".into());
+        changes.push(if is_steam {
+            "Preserve your existing game arguments after %command%".into()
+        } else {
+            "Preserve your existing game arguments".into()
+        });
     }
     if omitted_tampered_flags {
         changes.push(
@@ -880,10 +923,11 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
         .map(|(k, v)| format_shell_assignment(k, v))
         .collect();
 
-    // Build Steam-style launch line (env vars before wrappers before %command% before trailing args).
-    let steam_command = if (report.integration.launcher == Launcher::Steam
-        || !wrapper_tokens.is_empty())
-        && has_concrete_content
+    // Build Steam-style launch line only for Steam / Manual launchers.
+    let steam_command = if matches!(
+        report.integration.launcher,
+        Launcher::Steam | Launcher::Manual
+    ) && has_concrete_content
     {
         let mut parts = shell_env.clone();
         parts.extend(wrapper_tokens.iter().cloned());

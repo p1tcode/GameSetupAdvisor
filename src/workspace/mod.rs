@@ -610,7 +610,7 @@ impl ReportView {
         if report.integration.launcher != Launcher::Steam {
             return (
                 NO_MATCH,
-                "GSA can show this launcher's saved settings. Its reviewed per-game recommendations currently cover Steam and Lutris installations.",
+                "None of the reviewed checks for this setup matched the saved launcher settings. Open Evidence for collection details.",
             );
         }
         let detail = match report

@@ -247,8 +247,20 @@ pub(super) fn project(
             "Option: {}",
             collection::environment::name(overlap.key)
         ));
-        facts.push("Only collected Steam/GOverlay declarations are compared. Different values are a configuration mismatch, not proof of a runtime conflict or a performance problem.".into());
-        facts.push("GOverlay's enabled saved exports follow prefix assignments; an explicit inner env assignment follows those exports. Precedence is shown only for a resolved chain matching the collected result.\nhttps://github.com/benjamimgois/goverlay/blob/1e7284a695bc3e6097b37f4d10edc52515f72d27/bgmod.lpr".into());
+        let non_steam_launcher = report.launcher_configuration.is_some();
+        if non_steam_launcher {
+            facts.push("Only collected launcher configuration layers are compared. Different values are a configuration mismatch, not proof of a runtime conflict or a performance problem.".into());
+            if let Some(cfg) = &report.launcher_configuration {
+                facts.push(format!(
+                    "{}\n{}",
+                    cfg.environment_order.description(),
+                    cfg.environment_order.reference()
+                ));
+            }
+        } else {
+            facts.push("Only collected Steam/GOverlay declarations are compared. Different values are a configuration mismatch, not proof of a runtime conflict or a performance problem.".into());
+            facts.push("GOverlay's enabled saved exports follow prefix assignments; an explicit inner env assignment follows those exports. Precedence is shown only for a resolved chain matching the collected result.\nhttps://github.com/benjamimgois/goverlay/blob/1e7284a695bc3e6097b37f4d10edc52515f72d27/bgmod.lpr".into());
+        }
         let mut control = super::cards::environment(
             report,
             collection::environment::name(overlap.key),
@@ -266,10 +278,12 @@ pub(super) fn project(
                 .and_then(|_| report.setting_sources.get(&overlap.key).map(String::as_str)),
         );
         if let Some(control) = &mut control {
-            control.note = Some(match overlap.matching {
-                Some(true) => "Same value in Steam and GOverlay",
-                Some(false) => "Steam and GOverlay contain different values",
-                None => "Some saved values could not be understood",
+            control.note = Some(match (non_steam_launcher, overlap.matching) {
+                (true, Some(true)) => "Same value in multiple launcher configuration layers",
+                (true, Some(false)) => "Launcher configuration layers contain different values",
+                (false, Some(true)) => "Same value in Steam and GOverlay",
+                (false, Some(false)) => "Steam and GOverlay contain different values",
+                (_, None) => "Some saved values could not be understood",
             });
         }
         rows.push(SettingView {
@@ -1787,7 +1801,9 @@ fn change_summary(
         tokens
             .iter()
             .filter(|s| {
-                advice::is_key(s) || collection::graphics_config::Key::from_name(s).is_some()
+                advice::is_key(s)
+                    || collection::graphics_config::Key::from_name(s).is_some()
+                    || collection::proton_config::Key::from_name(s).is_some()
             })
             .cloned()
             .collect()
@@ -1803,24 +1819,50 @@ fn change_summary(
                 .into(),
         ]
     } else if action.target == "game-performance" {
-        if report
-            .launch_chain
-            .wrappers
-            .contains(&collection::Wrapper::Goverlay)
-        {
-            vec!["GOverlay → Tweaks → Performance → game-performance".into()]
-        } else {
-            vec!["Steam → Properties → Launch Options → game-performance".into()]
+        match report.integration.launcher {
+            collection::Launcher::Lutris => {
+                vec!["Lutris → Configure this game → System options → Command prefix → game-performance".into()]
+            }
+            collection::Launcher::Heroic => {
+                vec!["Heroic → Game settings → Advanced → Wrapper → game-performance".into()]
+            }
+            collection::Launcher::Faugus => {
+                vec!["Faugus → Edit game → Launch arguments → game-performance".into()]
+            }
+            _ if report
+                .launch_chain
+                .wrappers
+                .contains(&collection::Wrapper::Goverlay) =>
+            {
+                vec!["GOverlay → Tweaks → Performance → game-performance".into()]
+            }
+            _ => vec!["Steam → Properties → Launch Options → game-performance".into()],
         }
     } else if action.target == "gamemoderun" {
-        let mut targets = vec!["Steam → Properties → Launch Options → gamemoderun".into()];
-        if collection::controllers::gamemode::per_game_switch_on(report) {
-            targets.insert(
-                0,
-                "GOverlay → Per-game profile → GameMode off (gamemode=0)".into(),
-            );
+        match report.integration.launcher {
+            collection::Launcher::Lutris => {
+                vec![
+                    "Lutris → Configure this game → System options → Command prefix → gamemoderun"
+                        .into(),
+                ]
+            }
+            collection::Launcher::Heroic => {
+                vec!["Heroic → Game settings → Advanced → Wrapper → gamemoderun".into()]
+            }
+            collection::Launcher::Faugus => {
+                vec!["Faugus → Edit game → Launch arguments → gamemoderun".into()]
+            }
+            _ => {
+                let mut targets = vec!["Steam → Properties → Launch Options → gamemoderun".into()];
+                if collection::controllers::gamemode::per_game_switch_on(report) {
+                    targets.insert(
+                        0,
+                        "GOverlay → Per-game profile → GameMode off (gamemode=0)".into(),
+                    );
+                }
+                targets
+            }
         }
-        targets
     } else if matches!(
         action.target.as_str(),
         "FrameGeneration" | "DLSS_MultiFrameGeneration"
@@ -1834,6 +1876,7 @@ fn change_summary(
     ) || advice::is_key(&action.target)
         || action.target == "PROTON_LOG"
         || collection::graphics_config::Key::from_name(&action.target).is_some()
+        || collection::proton_config::Key::from_name(&action.target).is_some()
     {
         vec![action.target.clone()]
     } else {
@@ -1912,6 +1955,7 @@ fn advice_value(value: &advice::Value) -> String {
             if tokens.iter().all(|s| {
                 collection::graphics_config::is_vkd3d_token(s)
                     || advice::is_key(s)
+                    || collection::proton_config::Key::from_name(s).is_some()
                     || matches!(s.as_str(), "12G" | "RADV")
             }) =>
         {

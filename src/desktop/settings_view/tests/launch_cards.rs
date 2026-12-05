@@ -56,7 +56,7 @@ pub(super) fn non_steam_launch_card_and_polish_checks() {
         .suggested_launch
         .as_ref()
         .expect("Faugus suggested launch");
-    assert!(faugus_launch.steam_command.is_some());
+    assert!(faugus_launch.steam_command.is_none());
     assert!(faugus_launch.launcher_command.is_some());
     assert_eq!(
         faugus_launch.launcher_label.as_deref(),
@@ -109,7 +109,7 @@ pub(super) fn non_steam_launch_card_and_polish_checks() {
         "Faugus card must not expose Copy Steam launch options: {faugus_buttons:?}"
     );
 
-    // 3. Lutris + wrapper must render GOverlay [Env] without %command% or Steam button.
+    // 3. Lutris must render Lutris Environment Variables without %command%, Steam button, or GOverlay import.
     let lutris_launch = SuggestedLaunch {
         steam_command: Some("PROTON_USE_NTSYNC=1 gamemoderun %command%".into()),
         goverlay_env: Some("PROTON_USE_NTSYNC=1".into()),
@@ -126,7 +126,7 @@ pub(super) fn non_steam_launch_card_and_polish_checks() {
         .filter_map(|w| w.downcast::<gtk::Button>().ok())
         .map(|b| b.widget_name().to_string())
         .collect();
-    assert_eq!(lutris_buttons, ["copy-goverlay-env"]);
+    assert_eq!(lutris_buttons, ["copy-launcher-env"]);
     assert!(
         descendants(&lutris_card)
             .into_iter()
@@ -648,8 +648,8 @@ fn diagnostics_panel_and_multi_launcher_launch_cards_cover_all_paths() {
                 "lutris-native",
                 "lutris-native",
                 "lutris-sqlite",
-                "copy-goverlay-env",
-                "Copied GOverlay [Env]",
+                "copy-launcher-env",
+                "Copied Lutris environment variables",
                 true,
             ),
             (
@@ -657,8 +657,8 @@ fn diagnostics_panel_and_multi_launcher_launch_cards_cover_all_paths() {
                 "heroic-native",
                 "heroic-native",
                 "heroic-json",
-                "copy-goverlay-env",
-                "Copied GOverlay [Env]",
+                "copy-launcher-env",
+                "Copied Heroic environment variables",
                 true,
             ),
         ] {
