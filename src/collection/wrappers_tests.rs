@@ -267,11 +267,12 @@ fn gsa_run_collects_cascading_profiles_unsets_prior_env_and_fails_closed_on_corr
     assert_eq!(pipewire.source, "gsa.global");
     assert_eq!(pipewire.value, crate::advice::Value::Integer(1));
 
-    // Lutris/Heroic prefix wrapper syntax parses cleanly
+    // Lutris/Heroic bare auto-detect prefix wrapper syntax parses cleanly using game_key
     let mut prefix_config = Configuration::default();
     let mut c2 = Collector::new(&host);
     c2.config_dir = Some(xdg_config.clone());
-    let tokens = crate::launch::tokens_detail("gsa-run --game steam-native-123-abcd --").unwrap();
+    c2.game_key = Some("steam-native-123-abcd".into());
+    let tokens = crate::launch::tokens_detail("gsa-run").unwrap();
     assert!(chain::collect_prefix_wrappers(
         &mut c2,
         &mut prefix_config,
@@ -285,6 +286,33 @@ fn gsa_run_collects_cascading_profiles_unsets_prior_env_and_fails_closed_on_corr
             .chain
             .wrappers
             .contains(&Wrapper::GamePerformance)
+    );
+    assert_eq!(
+        prefix_config.chain.gsa_profile_id.as_deref(),
+        Some("steam-native-123-abcd")
+    );
+
+    // Steam bare `gsa-run %command%` auto-detects using game_key
+    let mut steam_auto = Configuration::default();
+    let mut c_auto = Collector::new(&host);
+    c_auto.config_dir = Some(xdg_config.clone());
+    c_auto.game_key = Some("steam-native-123-abcd".into());
+    chain::collect(
+        &mut c_auto,
+        &mut steam_auto,
+        "gsa-run %command%",
+        tmp.path(),
+        "steam.launch_options",
+    );
+    assert_eq!(steam_auto.chain.status, ChainStatus::Supported);
+    assert!(steam_auto.chain.wrappers.contains(&Wrapper::GsaRun));
+    assert_eq!(
+        steam_auto.tuning_declarations["PROTON_USE_NTSYNC"].value,
+        crate::advice::Value::Integer(0)
+    );
+    assert_eq!(
+        steam_auto.tuning_declarations["PROTON_USE_PIPEWIRE"].value,
+        crate::advice::Value::Integer(1)
     );
 
     // Corrupt profile fails closed during collection

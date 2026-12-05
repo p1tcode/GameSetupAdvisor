@@ -1365,6 +1365,7 @@ pub(crate) mod tests {
             busy: false,
             available: Default::default(),
             worker: None,
+            lookup_slot: Default::default(),
         };
         service
             .try_submit(JobRequest::Discover {
@@ -1657,6 +1658,7 @@ mod progress_tests {
             busy: false,
             available: [event(AnalysisStage::CheckingGame).key.unwrap()].into(),
             worker: None,
+            lookup_slot: Default::default(),
         };
         service
             .try_submit(JobRequest::Assess {

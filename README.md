@@ -52,11 +52,12 @@ for unfamiliar games with the same setup.
   **Apply to GSA Profile…** saves your chosen recommendations to GSA's own cascading
   profile store (`~/.config/gamesetupadvisor/launch/global.json` -> `games/<game_key>.json`),
   where per-game profiles automatically inherit Global defaults and can override or `unset`
-  individual settings without duplicating Global. Add `gsa-run --game <key> --` once to your
-  launcher (Steam, Lutris, Heroic, or Faugus — composable right after GOverlay's `bgmod` so
-  GOverlay keeps overlays while GSA manages inherited tuning); future **Apply** clicks take
-  effect immediately and auto-reassess. **Manage…** lets you inspect, toggle, or delete saved
-  profiles at any time.
+  individual settings without duplicating Global. Add `gsa-run %command%` in Steam (or bare
+  `gsa-run` once globally in Lutris Command prefix / Heroic Game Defaults Wrapper, or in Faugus
+  Launch arguments — composable right after GOverlay's `bgmod` so GOverlay keeps overlays while
+  GSA manages inherited tuning). `gsa-run` automatically detects which game is launched via its
+  local index; future **Apply** clicks take effect immediately and auto-reassess. **Manage…**
+  lets you inspect, toggle, or delete saved profiles at any time.
 - **Graphics checks:** selected GOverlay profiles and Steam overrides; low-latency
   request recognition; installed DXVK/VKD3D/NVAPI file identity; GPU inventory and
   selectors; renderer, shader-cache and Vulkan driver-filter configuration.

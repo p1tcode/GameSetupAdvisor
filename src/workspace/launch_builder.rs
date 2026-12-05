@@ -260,49 +260,48 @@ fn gsa_setup_details(
         return (None, None, None);
     }
     let gsa_cmd = resolve_gsa_run_command();
-    let key = &report.game.key;
     match report.integration.launcher {
         Launcher::Steam => {
             if has_bgmod {
                 (
                     Some("Steam → Properties → Launch Options (add before %command%)".into()),
-                    Some(format!("{gsa_cmd} --game {key} --")),
+                    Some(gsa_cmd),
                     Some(
-                        "GOverlay is active on this game. Keep your existing bgmod command first and paste this right before %command% so GSA layers cleanly on top of GOverlay."
+                        "GOverlay is active on this game. Keep your existing bgmod command first and place gsa-run right before %command% (for example: \"…/bgmod\" gsa-run %command%). gsa-run automatically detects which game is launched."
                             .into(),
                     ),
                 )
             } else {
                 (
                     Some("Steam → Properties → General → Launch Options".into()),
-                    Some(format!("{gsa_cmd} --game {key} -- %command%")),
+                    Some(format!("{gsa_cmd} %command%")),
                     Some(
-                        "Paste this once into Steam Launch Options. After that, clicking Apply in GSA updates this game automatically without editing Steam again."
+                        "Paste this once into Steam Launch Options. gsa-run automatically detects the game — after that, clicking Apply in GSA updates settings immediately without editing Steam again."
                             .into(),
                     ),
                 )
             }
         }
         Launcher::Lutris => (
-            Some("Lutris → Configure → System options → Command prefix".into()),
-            Some(format!("{gsa_cmd} --game {key} --")),
+            Some("Lutris → System options → Command prefix".into()),
+            Some(gsa_cmd),
             Some(
-                "Paste this once into Command prefix in Lutris. After that, clicking Apply in GSA updates this game automatically."
+                "Add this as Command prefix (for this game, or set it once globally in Lutris → Preferences → System options → Command prefix for all Lutris games). gsa-run automatically detects each game."
                     .into(),
             ),
         ),
         Launcher::Heroic => (
-            Some("Heroic → Game settings → Advanced → Wrapper".into()),
-            Some(format!("{gsa_cmd} --game {key} --")),
+            Some("Heroic → Advanced → Wrapper".into()),
+            Some(gsa_cmd.clone()),
             Some(format!(
-                "In Heroic Wrapper settings, set Wrapper to `{gsa_cmd}` and Arguments to `--game {key} --`. After that, clicking Apply in GSA updates this game automatically."
+                "Set Wrapper to `{gsa_cmd}` and leave Arguments empty (for this game, or once globally in Heroic → Settings → Game Defaults → Wrapper for all Heroic games). gsa-run automatically detects each game."
             )),
         ),
         Launcher::Faugus => (
             Some("Faugus → Edit game → Launch arguments".into()),
-            Some(format!("{gsa_cmd} --game {key} --")),
+            Some(gsa_cmd),
             Some(
-                "Paste this once into Launch arguments in Faugus. After that, clicking Apply in GSA updates this game automatically."
+                "Add this once to Launch arguments in Faugus. gsa-run automatically detects the game — future Apply clicks in GSA take effect immediately."
                     .into(),
             ),
         ),
@@ -407,8 +406,6 @@ impl WrapperStep {
             }
             Self::GsaRun(None) => {
                 out.push("gsa-run".into());
-                out.push("--global-only".into());
-                out.push("--".into());
             }
         }
     }
@@ -680,7 +677,7 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
                     .launch_chain
                     .gsa_profile_id
                     .clone()
-                    .filter(|id| validate_profile_id(id).is_ok());
+                    .filter(|id| id != &report.game.key && validate_profile_id(id).is_ok());
                 wrappers.push(WrapperStep::GsaRun(id));
             }
             Wrapper::Env => (),

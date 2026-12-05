@@ -352,7 +352,7 @@ class TestDesktopTier1Workspace(unittest.TestCase):
             _ensure_expander_open(self.bridge, self.pid, "One-time wrapper setup", "Copy setup command")
             clip = _click_copy(self.bridge, self.pid, "Copy setup command")
             self.assertIn("gsa-run", clip)
-            self.assertIn("--game", clip)
+            self.assertNotIn("--game", clip)
             self.assertIn("%command%", clip)
         finally:
             _ensure_quick_apply_mode(self.bridge, self.pid, "Steam")
@@ -1754,7 +1754,7 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
         with fx.make_temp_dir("gsa-t1-f7-gsa-") as tmp:
             sb = Path(tmp)
             env = fx.isolated_env(sb)
-            _, key, _ = fx.build_steam_game(sb, title="GsaSmartGame", launch_options="gsa-run --game steam-native-1-abcd -- %command%")
+            _, key, _ = fx.build_steam_game(sb, title="GsaSmartGame", launch_options="gsa-run %command%")
             fx.build_synthetic_snapshot(
                 self.gsadvisor,
                 env,

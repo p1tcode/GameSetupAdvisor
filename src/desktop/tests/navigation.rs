@@ -800,7 +800,7 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
         });
         let setup_clip = read_clipboard_text(&copy_setup).unwrap_or_default();
         assert!(
-            setup_clip.contains("gsa-run") && setup_clip.contains("--game"),
+            setup_clip.contains("gsa-run") && !setup_clip.contains("--game"),
             "{setup_clip}"
         );
         until(|| {

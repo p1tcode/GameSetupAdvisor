@@ -482,21 +482,12 @@ fn gsa_setup_details_adapt_to_launcher_goverlay_and_flatpak() {
 
     let (label, cmd, note) = gsa_setup_details(&r, false);
     assert!(label.unwrap().contains("Steam"));
-    assert!(
-        cmd.as_deref()
-            .unwrap()
-            .ends_with("--game steam-native-999993-abcd -- %command%")
-    );
+    assert!(cmd.as_deref().unwrap().ends_with("gsa-run %command%"));
     assert!(note.is_some());
 
-    // With GOverlay active, emits insertable snippet without clobbering bgmod
+    // With GOverlay active, emits insertable bare gsa-run without clobbering bgmod
     let (_label, cmd_gov, note_gov) = gsa_setup_details(&r, true);
-    assert!(
-        cmd_gov
-            .as_deref()
-            .unwrap()
-            .ends_with("--game steam-native-999993-abcd --")
-    );
+    assert!(cmd_gov.as_deref().unwrap().ends_with("gsa-run"));
     assert!(note_gov.unwrap().contains("bgmod"));
 
     // Flatpak omits gsa-run setup cleanly

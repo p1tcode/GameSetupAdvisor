@@ -1,7 +1,17 @@
 //! Single-operation service. Only this module owns production private Game handles.
 use super::{AttemptToken, DiscoveryView, JobProgress, ProgressSlot, ReportView};
-use crate::collection::{self, AnalysisObserver, AutomaticReport, DiscoveryReport, Game};
-use std::{collections::BTreeSet, panic::AssertUnwindSafe, sync::mpsc, thread};
+use crate::{
+    collection::{self, AnalysisObserver, AutomaticReport, DiscoveryReport, Game},
+    launch_profile::GsaLookupEntry,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    panic::AssertUnwindSafe,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+};
+
+type LookupSlot = Arc<Mutex<BTreeMap<String, GsaLookupEntry>>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JobRequest {
@@ -80,6 +90,15 @@ pub trait Backend: Send {
 #[derive(Default)]
 pub struct ProductionBackend {
     games: Vec<Game>,
+    lookup_slot: LookupSlot,
+}
+impl ProductionBackend {
+    fn with_lookup_slot(lookup_slot: LookupSlot) -> Self {
+        Self {
+            games: Vec::new(),
+            lookup_slot,
+        }
+    }
 }
 impl Backend for ProductionBackend {
     fn discover(
@@ -89,6 +108,14 @@ impl Backend for ProductionBackend {
         let (games, report) =
             collection::discover_with_observer(observer).map_err(|_| ServiceError::Failed)?;
         // A failed refresh never replaces the prior handles.
+        if let Ok(mut map) = self.lookup_slot.lock() {
+            map.clear();
+            for game in &games {
+                if let Some(entry) = game.lookup_entry() {
+                    map.insert(game.key.clone(), entry);
+                }
+            }
+        }
         self.games = games;
         Ok(report)
     }
@@ -153,10 +180,20 @@ pub struct WorkspaceService {
     pub(super) busy: bool,
     pub(super) available: BTreeSet<String>,
     pub(super) worker: Option<thread::JoinHandle<()>>,
+    pub(super) lookup_slot: LookupSlot,
 }
 impl WorkspaceService {
     pub fn spawn() -> Result<Self, ServiceError> {
-        Self::with_backend(ProductionBackend::default())
+        let lookup_slot = LookupSlot::default();
+        let mut service =
+            Self::with_backend(ProductionBackend::with_lookup_slot(lookup_slot.clone()))?;
+        service.lookup_slot = lookup_slot;
+        Ok(service)
+    }
+
+    /// Return the strictly local, never-exported `gsa-run` lookup metadata for `key`.
+    pub fn lookup_entry(&self, key: &str) -> Option<GsaLookupEntry> {
+        self.lookup_slot.lock().ok()?.get(key).cloned()
     }
 
     pub fn with_backend(mut backend: impl Backend + 'static) -> Result<Self, ServiceError> {
@@ -215,6 +252,7 @@ impl WorkspaceService {
             busy: false,
             available: BTreeSet::new(),
             worker: Some(worker),
+            lookup_slot: LookupSlot::default(),
         })
     }
     /// Release idle resources normally, ONLY after leaving the native main loop.

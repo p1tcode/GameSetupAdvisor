@@ -114,6 +114,34 @@ pub struct Game {
     pub(crate) library_index: Option<super::lutris_library::Index>,
 }
 
+impl Game {
+    /// Build a strictly local, never-exported lookup record for `gsa-run` auto-detection.
+    pub(crate) fn lookup_entry(&self) -> Option<crate::launch_profile::GsaLookupEntry> {
+        if self.instance.installation != InstallationKind::Native {
+            return None;
+        }
+        let launcher = match self.instance.launcher {
+            Launcher::Steam => "steam",
+            Launcher::Lutris => "lutris",
+            Launcher::Heroic => "heroic",
+            Launcher::Faugus => "faugus",
+            Launcher::Manual => return None,
+        };
+        let entry = crate::launch_profile::GsaLookupEntry {
+            launcher: launcher.to_owned(),
+            local_id: self.local_id.clone(),
+            install_dir: self.installation.to_string_lossy().into_owned(),
+            executable: self
+                .executable
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            prefix_dir: None,
+        };
+        entry.validate().ok()?;
+        Some(entry)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GameSummary {

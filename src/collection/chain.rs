@@ -10,6 +10,13 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GsaRunMode {
+    Auto,
+    GlobalOnly,
+    Explicit(String),
+}
+
 enum Step {
     Environment(Vec<String>),
     Wrapper(Wrapper, bool),
@@ -19,7 +26,7 @@ enum Step {
     GsaRun {
         path: Option<PathBuf>,
         explicit: bool,
-        profile_id: Option<String>,
+        mode: GsaRunMode,
     },
 }
 
@@ -38,7 +45,7 @@ fn is_gsa_run_command(word: &str) -> Option<(Option<PathBuf>, bool)> {
     None
 }
 
-fn parse_gsa_run_args(words: &[launch::Token], at: &mut usize) -> Option<Option<String>> {
+fn parse_gsa_run_args(words: &[launch::Token], at: &mut usize) -> Option<GsaRunMode> {
     let mut profile_id: Option<String> = None;
     let mut global_only = false;
     while *at < words.len() {
@@ -85,10 +92,12 @@ fn parse_gsa_run_args(words: &[launch::Token], at: &mut usize) -> Option<Option<
             _ => break,
         }
     }
-    if profile_id.is_none() && !global_only {
-        return None;
-    }
-    Some(profile_id)
+    Some(match (profile_id, global_only) {
+        (Some(id), false) => GsaRunMode::Explicit(id),
+        (None, true) => GsaRunMode::GlobalOnly,
+        (None, false) => GsaRunMode::Auto,
+        (Some(_), true) => return None,
+    })
 }
 
 struct ParsedChain {
@@ -313,11 +322,11 @@ fn parse_words(words: &[launch::Token], game_root: &Path) -> Option<ParsedChain>
             }
             _ if is_gsa_run_command(word).is_some() => {
                 let (path, explicit) = is_gsa_run_command(word)?;
-                let profile_id = parse_gsa_run_args(words, &mut at)?;
+                let mode = parse_gsa_run_args(words, &mut at)?;
                 steps.push(Step::GsaRun {
                     path,
                     explicit,
-                    profile_id,
+                    mode,
                 });
             }
             _ => {
@@ -1006,7 +1015,7 @@ fn apply_parsed<H: Host>(
             Step::GsaRun {
                 path,
                 explicit,
-                profile_id,
+                mode,
             } => {
                 let binary_path = path.unwrap_or_else(|| {
                     c.home_dir
@@ -1016,8 +1025,16 @@ fn apply_parsed<H: Host>(
                 });
                 wrapper_file(c, config, Wrapper::GsaRun, explicit, &binary_path);
                 config.chain.wrappers.push(Wrapper::GsaRun);
-                config.chain.gsa_profile_id = profile_id.clone();
-                if let Err(issue) = gsa_run_profile(c, config, profile_id.as_deref()) {
+                let effective_id = match mode {
+                    GsaRunMode::Explicit(id) => Some(id),
+                    GsaRunMode::GlobalOnly => None,
+                    GsaRunMode::Auto => c
+                        .game_key
+                        .clone()
+                        .filter(|k| crate::launch_profile::validate_profile_id(k).is_ok()),
+                };
+                config.chain.gsa_profile_id = effective_id.clone();
+                if let Err(issue) = gsa_run_profile(c, config, effective_id.as_deref()) {
                     config.chain.status = ChainStatus::Unsupported;
                     gap(&mut c.gaps, Area::Tools, "gsa.launch_profile", issue);
                     config

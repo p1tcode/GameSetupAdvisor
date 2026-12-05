@@ -376,7 +376,7 @@ impl SettingsView {
     }
 
     pub fn render(&self, view: &ReportView, open: impl Fn(DetailContent) + 'static) {
-        self.render_with_recheck(view, open, None, None);
+        self.render_with_recheck(view, open, None, None, None);
     }
     pub fn render_with_recheck(
         &self,
@@ -384,6 +384,7 @@ impl SettingsView {
         open: impl Fn(DetailContent) + 'static,
         recheck: Option<(RecheckAction, &gtk::Button)>,
         on_reassess: Option<Rc<dyn Fn()>>,
+        lookup: Option<crate::launch_profile::GsaLookupEntry>,
     ) {
         clear(&self.advice_page);
         clear(&self.settings_page);
@@ -406,6 +407,7 @@ impl SettingsView {
             recheck,
             on_open_inspect,
             on_reassess,
+            lookup,
             self.quick_apply_goverlay.clone(),
         );
         self.advice_page.append(&advice.root);

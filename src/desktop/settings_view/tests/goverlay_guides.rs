@@ -183,7 +183,7 @@ fn gsa_profile_quick_apply_dialog_and_manager_save_cascading_profiles() {
             ],
             gsa_wrapper_active: false,
             gsa_setup_label: Some("Steam → Properties → General → Launch Options".into()),
-            gsa_setup_command: Some("gsa-run --game steam-native-2183900-0123456789ab -- %command%".into()),
+            gsa_setup_command: Some("gsa-run %command%".into()),
             gsa_setup_note: Some("Paste this once into Steam Launch Options.".into()),
             launcher_label: Some("Steam Launch Options".into()),
             launcher_command: Some(
@@ -248,6 +248,13 @@ fn gsa_profile_quick_apply_dialog_and_manager_save_cascading_profiles() {
             "Steam",
             "Space Marine 2",
             "steam-native-2183900-0123456789ab",
+            Some(crate::launch_profile::GsaLookupEntry {
+                launcher: "steam".into(),
+                local_id: "2183900".into(),
+                install_dir: "/games/SpaceMarine2".into(),
+                executable: None,
+                prefix_dir: None,
+            }),
             false,
             launch.gsa_setup_label.as_deref(),
             launch.gsa_setup_command.as_deref(),
@@ -356,6 +363,16 @@ fn gsa_profile_quick_apply_dialog_and_manager_save_cascading_profiles() {
             Some("descriptor_heap")
         );
         assert!(!saved_game.env.contains_key("PROTON_USE_NTSYNC"));
+
+        // Verify local index.json was written alongside the per-game profile for bare gsa-run auto-lookup.
+        let saved_index = store.load_index().unwrap();
+        assert_eq!(
+            saved_index
+                .entries
+                .get("steam-native-2183900-0123456789ab")
+                .map(|e| e.local_id.as_str()),
+            Some("2183900")
+        );
 
         // Verify Manage GSA Launch Profiles dialog opens and deletes the global profile cleanly.
         let mgr_changed = Rc::new(Cell::new(false));

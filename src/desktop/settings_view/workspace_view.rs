@@ -50,6 +50,7 @@ pub(super) fn build(
     recheck: Option<(RecheckAction, &gtk::Button)>,
     on_open_inspect: Rc<dyn Fn()>,
     on_reassess: Option<Rc<dyn Fn()>>,
+    lookup: Option<crate::launch_profile::GsaLookupEntry>,
     quick_apply_modes: super::QuickApplyModes,
 ) -> WorkspaceAdvice {
     let left_content = gtk::Box::new(gtk::Orientation::Vertical, 14);
@@ -116,6 +117,7 @@ pub(super) fn build(
             view.installation.launcher,
             &view.installation.title,
             &view.installation.key,
+            lookup,
             on_reassess,
             Some(quick_apply_modes),
         ));
@@ -649,7 +651,15 @@ fn render_empty_right(
 
 #[cfg(test)]
 pub(super) fn suggested_launch_card(launch: &SuggestedLaunch, launcher: &str) -> gtk::Box {
-    quick_apply_card(launch, launcher, "Game", "steam-native-1-abcd", None, None)
+    quick_apply_card(
+        launch,
+        launcher,
+        "Game",
+        "steam-native-1-abcd",
+        None,
+        None,
+        None,
+    )
 }
 
 fn quick_apply_card(
@@ -657,6 +667,7 @@ fn quick_apply_card(
     launcher: &str,
     game_title: &str,
     game_key: &str,
+    lookup: Option<crate::launch_profile::GsaLookupEntry>,
     on_reassess: Option<Rc<dyn Fn()>>,
     saved_modes: Option<super::QuickApplyModes>,
 ) -> gtk::Box {
@@ -849,6 +860,7 @@ fn quick_apply_card(
         let setup_cmd_owned = launch.gsa_setup_command.clone();
         let setup_note_owned = launch.gsa_setup_note.clone();
         let reassess_apply = on_reassess.clone();
+        let lookup_apply = lookup;
         apply_btn.connect_clicked(move |btn| {
             let host = btn.clone();
             let reassess_cb = reassess_apply.clone();
@@ -857,6 +869,7 @@ fn quick_apply_card(
                 &launcher_owned,
                 &title_owned,
                 &key_owned,
+                lookup_apply.clone(),
                 wrapper_active,
                 setup_label_owned.as_deref(),
                 setup_cmd_owned.as_deref(),

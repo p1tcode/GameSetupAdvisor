@@ -55,6 +55,7 @@ pub(crate) struct Collector<'a, H> {
     pub gaps: Vec<Gap>,
     pub config_dir: Option<PathBuf>,
     pub home_dir: Option<PathBuf>,
+    pub game_key: Option<String>,
 }
 impl<'a, H: Host> Collector<'a, H> {
     #[cfg(test)]
@@ -65,15 +66,17 @@ impl<'a, H: Host> Collector<'a, H> {
             gaps: Vec::new(),
             config_dir: None,
             home_dir: None,
+            game_key: None,
         }
     }
-    pub fn with_paths(host: &'a H, paths: &Paths) -> Self {
+    pub fn with_paths(host: &'a H, paths: &Paths, game_key: &str) -> Self {
         Self {
             host,
             observations: Vec::new(),
             gaps: Vec::new(),
             config_dir: Some(paths.config.clone()),
             home_dir: Some(paths.home.clone()),
+            game_key: Some(game_key.to_owned()),
         }
     }
     pub fn bytes(

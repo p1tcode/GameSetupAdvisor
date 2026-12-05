@@ -6,9 +6,16 @@
 //! Global -> Per-Game inheritance with per-game `unset` / `disable_wrappers`,
 //! prepends allowlisted system wrappers when present, and replaces itself with
 //! the target command via `execvp`.
+//!
+//! When invoked without `--game` or `--global-only` (e.g. `gsa-run %command%`),
+//! automatically resolves the launched game via `index.json` using launcher
+//! environment variables (`SteamAppId`, `HEROIC_APP_NAME`, `GAMEID`,
+//! `LUTRIS_GAME_UUID`), executable path, prefix, or install directory, falling
+//! back cleanly to `global.json` when no per-game override matches.
 
 use gamesetupadvisor::launch_profile::{
-    EffectiveGsaProfile, GsaProfileStore, GsaWrapper, validate_profile_id,
+    EffectiveGsaProfile, GsaLaunchContext, GsaProfileStore, GsaWrapper, LookupResolution,
+    resolve_game_id, validate_profile_id,
 };
 use std::{
     ffi::OsString,
@@ -19,18 +26,26 @@ use std::{
 };
 
 const USAGE: &str = "\
-Usage: gsa-run [--dry-run] (--game <profile-id> | --global-only) [--] <command> [args...]
+Usage: gsa-run [--dry-run] [--game <profile-id> | --global-only] [--] <command> [args...]
        gsa-run --version
        gsa-run --help
 
-Apply GameSetupAdvisor global and per-game launch profiles and exec <command>.";
+Apply GameSetupAdvisor global and per-game launch profiles and exec <command>.
+Without --game or --global-only, gsa-run automatically matches the launched game.";
+
+#[derive(Debug, PartialEq, Eq)]
+enum ProfileMode {
+    Auto,
+    GlobalOnly,
+    Explicit(String),
+}
 
 #[derive(Debug)]
 enum Action {
     Help,
     Version,
     Run {
-        game_id: Option<String>,
+        mode: ProfileMode,
         dry_run: bool,
         command: Vec<OsString>,
     },
@@ -58,11 +73,37 @@ fn run() -> Result<ExitCode, (u8, String)> {
             Ok(ExitCode::SUCCESS)
         }
         Action::Run {
-            game_id,
+            mode,
             dry_run,
             command,
         } => {
             let store = GsaProfileStore::from_environment().map_err(|e| (1, e))?;
+            let (game_id, mode_label) = match mode {
+                ProfileMode::Explicit(id) => {
+                    let label = format!("explicit ({id})");
+                    (Some(id), label)
+                }
+                ProfileMode::GlobalOnly => (None, "global-only".to_owned()),
+                ProfileMode::Auto => {
+                    let index = store.load_index().map_err(|e| (1, e))?;
+                    let ctx = GsaLaunchContext::from_process(&command);
+                    match resolve_game_id(&index, &ctx) {
+                        LookupResolution::Matched(id) => {
+                            let label = format!("auto (matched {id})");
+                            (Some(id), label)
+                        }
+                        LookupResolution::NotFound => (None, "auto (global fallback)".to_owned()),
+                        LookupResolution::Ambiguous(keys) => {
+                            eprintln!(
+                                "gsa-run: warning: ambiguous game lookup ({}); falling back to global profile",
+                                keys.join(", ")
+                            );
+                            (None, "auto (ambiguous; global fallback)".to_owned())
+                        }
+                    }
+                }
+            };
+
             let eff = store
                 .load_effective(game_id.as_deref())
                 .map_err(|e| (1, e))?;
@@ -82,7 +123,7 @@ fn run() -> Result<ExitCode, (u8, String)> {
             exec_argv.extend(command);
 
             if dry_run {
-                print_dry_run(game_id.as_deref(), &eff, &exec_argv);
+                print_dry_run(&mode_label, &eff, &exec_argv);
                 return Ok(ExitCode::SUCCESS);
             }
 
@@ -167,20 +208,21 @@ fn parse_args(args: &[OsString]) -> Result<Action, (u8, String)> {
     if game_id.is_some() && global_only {
         return Err((2, "cannot combine --game and --global-only".into()));
     }
-    if game_id.is_none() && !global_only {
-        return Err((
-            2,
-            format!("specify --game <profile-id> or --global-only.\n{USAGE}"),
-        ));
-    }
 
     let command = args[index..].to_vec();
     if command.is_empty() {
         return Err((2, format!("missing target command after options.\n{USAGE}")));
     }
 
+    let mode = match (game_id, global_only) {
+        (Some(id), false) => ProfileMode::Explicit(id),
+        (None, true) => ProfileMode::GlobalOnly,
+        (None, false) => ProfileMode::Auto,
+        (Some(_), true) => unreachable!(),
+    };
+
     Ok(Action::Run {
-        game_id,
+        mode,
         dry_run,
         command,
     })
@@ -200,8 +242,8 @@ fn is_executable(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn print_dry_run(game_id: Option<&str>, eff: &EffectiveGsaProfile, exec_argv: &[OsString]) {
-    println!("profile: {}", game_id.unwrap_or("global-only"));
+fn print_dry_run(mode_label: &str, eff: &EffectiveGsaProfile, exec_argv: &[OsString]) {
+    println!("profile: {mode_label}");
     if eff.env.is_empty() {
         println!("env: (none)");
     } else {

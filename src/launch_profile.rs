@@ -24,10 +24,13 @@ use std::{
 };
 
 pub const SCHEMA_VERSION: u32 = 1;
+pub const INDEX_SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROFILE_BYTES: u64 = 64 * 1024;
+pub const MAX_INDEX_BYTES: u64 = 256 * 1024;
 const MAX_ENV_ENTRIES: usize = 64;
 const MAX_UNSET_ENTRIES: usize = 64;
 const MAX_VALUE_BYTES: usize = 512;
+const MAX_INDEX_ENTRIES: usize = 2048;
 
 fn default_true() -> bool {
     true
@@ -395,9 +398,32 @@ impl GsaProfileStore {
         self.root.join("global.json")
     }
 
+    pub fn index_path(&self) -> PathBuf {
+        self.root.join("index.json")
+    }
+
     pub fn game_path(&self, id: &str) -> Result<PathBuf, String> {
         validate_profile_id(id)?;
         Ok(self.root.join("games").join(format!("{id}.json")))
+    }
+
+    pub fn load_index(&self) -> Result<GsaProfileIndex, String> {
+        read_index_file(&self.root)
+    }
+
+    pub fn upsert_index_entry(&self, id: &str, entry: &GsaLookupEntry) -> Result<(), String> {
+        validate_profile_id(id)?;
+        entry.validate()?;
+        update_index_file(&self.root, |index| {
+            index.entries.insert(id.to_owned(), entry.clone());
+        })
+    }
+
+    pub fn remove_index_entry(&self, id: &str) -> Result<(), String> {
+        validate_profile_id(id)?;
+        update_index_file_if_present(&self.root, |index| {
+            index.entries.remove(id);
+        })
     }
 
     pub fn load_global(&self) -> Result<Option<GsaLaunchProfile>, String> {
@@ -439,7 +465,9 @@ impl GsaProfileStore {
 
     pub fn delete_game(&self, id: &str) -> Result<bool, String> {
         validate_profile_id(id)?;
-        delete_profile_file(&self.root.join("games"), &format!("{id}.json"))
+        let removed = delete_profile_file(&self.root.join("games"), &format!("{id}.json"))?;
+        let _ = self.remove_index_entry(id);
+        Ok(removed)
     }
 
     pub fn list_games(&self) -> Result<Vec<String>, String> {
@@ -626,6 +654,17 @@ pub fn preview_apply_plan(plan: &GsaApplyPlan) -> String {
 }
 
 pub fn apply_plan(store: &GsaProfileStore, plan: &GsaApplyPlan) -> Result<GsaApplyOutcome, String> {
+    apply_plan_with_lookup(store, plan, None)
+}
+
+/// Apply a validated plan and, when writing a per-game profile with lookup metadata,
+/// atomically register the game in the local private `index.json` so bare `gsa-run`
+/// can resolve it automatically without `--game <key>`.
+pub fn apply_plan_with_lookup(
+    store: &GsaProfileStore,
+    plan: &GsaApplyPlan,
+    lookup: Option<&GsaLookupEntry>,
+) -> Result<GsaApplyOutcome, String> {
     let mut written_files = Vec::new();
     let mut backup_files = Vec::new();
     if let (Some(path), Some(profile)) = (&plan.global_path, &plan.global_profile) {
@@ -640,12 +679,355 @@ pub fn apply_plan(store: &GsaProfileStore, plan: &GsaApplyPlan) -> Result<GsaApp
         if let Some(bak) = store.save_game(id, profile)? {
             backup_files.push(bak);
         }
+        if let Some(entry) = lookup {
+            store.upsert_index_entry(id, entry)?;
+        }
         written_files.push(path.clone());
     }
     Ok(GsaApplyOutcome {
         written_files,
         backup_files,
     })
+}
+
+/// Strictly local, never-exported lookup record mapping a launched game to its `game_key`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GsaLookupEntry {
+    pub launcher: String,
+    pub local_id: String,
+    pub install_dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_dir: Option<String>,
+}
+
+impl GsaLookupEntry {
+    pub fn validate(&self) -> Result<(), String> {
+        if !matches!(
+            self.launcher.as_str(),
+            "steam" | "lutris" | "heroic" | "faugus"
+        ) {
+            return Err("Invalid launcher in GSA profile index.".into());
+        }
+        if self.local_id.is_empty()
+            || self.local_id.len() > 256
+            || self.local_id.chars().any(char::is_control)
+        {
+            return Err("Invalid local_id in GSA profile index.".into());
+        }
+        for (label, path) in [
+            ("install_dir", Some(self.install_dir.as_str())),
+            ("executable", self.executable.as_deref()),
+            ("prefix_dir", self.prefix_dir.as_deref()),
+        ] {
+            if let Some(p) = path
+                && (p.len() > 4096
+                    || p.chars().any(char::is_control)
+                    || !physical_syntax(Path::new(p)))
+            {
+                return Err(format!("Invalid {label} path in GSA profile index."));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GsaProfileIndex {
+    pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub entries: BTreeMap<String, GsaLookupEntry>,
+}
+
+impl Default for GsaProfileIndex {
+    fn default() -> Self {
+        Self {
+            schema_version: INDEX_SCHEMA_VERSION,
+            entries: BTreeMap::new(),
+        }
+    }
+}
+
+impl GsaProfileIndex {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != INDEX_SCHEMA_VERSION {
+            return Err(format!(
+                "Unsupported GSA profile index schema_version {} (expected {INDEX_SCHEMA_VERSION}).",
+                self.schema_version
+            ));
+        }
+        if self.entries.len() > MAX_INDEX_ENTRIES {
+            return Err(format!(
+                "GSA profile index exceeds maximum of {MAX_INDEX_ENTRIES} entries."
+            ));
+        }
+        for (key, entry) in &self.entries {
+            validate_profile_id(key)?;
+            entry.validate()?;
+        }
+        Ok(())
+    }
+}
+
+/// Runtime signals collected by `gsa-run` to automatically identify the launched game.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GsaLaunchContext {
+    pub steam_app_id: Option<String>,
+    pub heroic_app_name: Option<String>,
+    pub faugus_game_id: Option<String>,
+    pub lutris_active: bool,
+    pub wine_prefix: Option<String>,
+    pub compat_data_path: Option<String>,
+    pub compat_install_path: Option<String>,
+    pub cwd: Option<String>,
+    pub command_args: Vec<String>,
+}
+
+impl GsaLaunchContext {
+    pub fn from_process(command: &[std::ffi::OsString]) -> Self {
+        let env_nonempty = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        let command_args: Vec<String> = command
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let steam_from_env = env_nonempty("SteamAppId")
+            .or_else(|| env_nonempty("SteamGameId"))
+            .filter(|id| id != "0");
+        let steam_from_argv = command_args.iter().find_map(|arg| {
+            arg.strip_prefix("AppId=")
+                .filter(|id| !id.is_empty() && *id != "0" && id.bytes().all(|b| b.is_ascii_digit()))
+                .map(str::to_owned)
+        });
+        Self {
+            steam_app_id: steam_from_env.or(steam_from_argv),
+            heroic_app_name: env_nonempty("HEROIC_APP_NAME"),
+            faugus_game_id: env_nonempty("GAMEID"),
+            lutris_active: env_nonempty("LUTRIS_GAME_UUID").is_some()
+                || env_nonempty("LUTRIS_SKIP_INIT").is_some(),
+            wine_prefix: env_nonempty("WINEPREFIX"),
+            compat_data_path: env_nonempty("STEAM_COMPAT_DATA_PATH"),
+            compat_install_path: env_nonempty("STEAM_COMPAT_INSTALL_PATH"),
+            cwd: std::env::current_dir()
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned()),
+            command_args,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LookupResolution {
+    Matched(String),
+    NotFound,
+    Ambiguous(Vec<String>),
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn finish_tier<'a>(
+    mut candidates: Vec<(&'a String, &'a GsaLookupEntry)>,
+    launcher_hint: Option<&str>,
+) -> Option<LookupResolution> {
+    if candidates.is_empty() {
+        return None;
+    }
+    if candidates.len() > 1
+        && let Some(hint) = launcher_hint
+    {
+        let filtered: Vec<_> = candidates
+            .iter()
+            .copied()
+            .filter(|(_, e)| e.launcher == hint)
+            .collect();
+        if !filtered.is_empty() {
+            candidates = filtered;
+        }
+    }
+    if candidates.len() == 1 {
+        Some(LookupResolution::Matched(candidates[0].0.clone()))
+    } else {
+        let mut keys: Vec<String> = candidates.into_iter().map(|(k, _)| k.clone()).collect();
+        keys.sort();
+        Some(LookupResolution::Ambiguous(keys))
+    }
+}
+
+/// Deterministically resolve the launched game's profile ID from `index.json` and runtime signals.
+pub fn resolve_game_id(index: &GsaProfileIndex, ctx: &GsaLaunchContext) -> LookupResolution {
+    if index.entries.is_empty() {
+        return LookupResolution::NotFound;
+    }
+
+    let launcher_hint = if ctx.steam_app_id.is_some() {
+        Some("steam")
+    } else if ctx.heroic_app_name.is_some() {
+        Some("heroic")
+    } else if ctx.lutris_active {
+        Some("lutris")
+    } else if ctx.faugus_game_id.is_some() {
+        Some("faugus")
+    } else {
+        None
+    };
+
+    // Tier 1: Exact launcher-specific game ID.
+    if let Some(app_id) = &ctx.steam_app_id {
+        let matches: Vec<_> = index
+            .entries
+            .iter()
+            .filter(|(_, e)| e.launcher == "steam" && e.local_id == *app_id)
+            .collect();
+        if let Some(res) = finish_tier(matches, Some("steam")) {
+            return res;
+        }
+    } else if let Some(app_name) = &ctx.heroic_app_name {
+        let matches: Vec<_> = index
+            .entries
+            .iter()
+            .filter(|(_, e)| e.launcher == "heroic" && e.local_id == *app_name)
+            .collect();
+        if let Some(res) = finish_tier(matches, Some("heroic")) {
+            return res;
+        }
+    } else if let Some(gid) = &ctx.faugus_game_id {
+        let matches: Vec<_> = index
+            .entries
+            .iter()
+            .filter(|(_, e)| e.launcher == "faugus" && e.local_id == *gid)
+            .collect();
+        if let Some(res) = finish_tier(matches, Some("faugus")) {
+            return res;
+        }
+    }
+
+    let cwd_path = ctx
+        .cwd
+        .as_deref()
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+        .map(normalize_lexical);
+    let candidate_arg_paths: Vec<PathBuf> = ctx
+        .command_args
+        .iter()
+        .filter_map(|arg| {
+            let p = Path::new(arg);
+            if p.is_absolute() {
+                Some(normalize_lexical(p))
+            } else if arg.contains('/') || arg.to_ascii_lowercase().ends_with(".exe") {
+                cwd_path.as_ref().map(|cwd| normalize_lexical(&cwd.join(p)))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    // Tier 2: Exact executable path match in command arguments.
+    if !candidate_arg_paths.is_empty() {
+        let matches: Vec<_> = index
+            .entries
+            .iter()
+            .filter(|(_, e)| {
+                e.executable.as_deref().is_some_and(|exe| {
+                    let norm = normalize_lexical(Path::new(exe));
+                    candidate_arg_paths.contains(&norm)
+                })
+            })
+            .collect();
+        if let Some(res) = finish_tier(matches, launcher_hint) {
+            return res;
+        }
+    }
+
+    // Tier 3: Exact WINEPREFIX / STEAM_COMPAT_DATA_PATH match.
+    let runtime_prefixes: Vec<PathBuf> =
+        [ctx.wine_prefix.as_deref(), ctx.compat_data_path.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(Path::new)
+            .filter(|p| p.is_absolute())
+            .map(normalize_lexical)
+            .collect();
+    if !runtime_prefixes.is_empty() {
+        let matches: Vec<_> = index
+            .entries
+            .iter()
+            .filter(|(_, e)| {
+                e.prefix_dir.as_deref().is_some_and(|pfx| {
+                    let norm = normalize_lexical(Path::new(pfx));
+                    runtime_prefixes.contains(&norm)
+                })
+            })
+            .collect();
+        if let Some(res) = finish_tier(matches, launcher_hint) {
+            return res;
+        }
+    }
+
+    // Tier 4: Install directory match (longest matching install_dir prefix wins).
+    let mut dir_probes: Vec<PathBuf> = Vec::new();
+    if let Some(ip) = ctx.compat_install_path.as_deref().map(Path::new)
+        && ip.is_absolute()
+    {
+        dir_probes.push(normalize_lexical(ip));
+    }
+    dir_probes.extend(candidate_arg_paths.iter().cloned());
+    if let Some(cwd) = cwd_path {
+        dir_probes.push(cwd);
+    }
+    if !dir_probes.is_empty() {
+        let mut matched: Vec<(&String, &GsaLookupEntry, usize)> = index
+            .entries
+            .iter()
+            .filter_map(|(k, e)| {
+                let norm = normalize_lexical(Path::new(&e.install_dir));
+                let len = norm.as_os_str().len();
+                dir_probes
+                    .iter()
+                    .any(|probe| probe.starts_with(&norm))
+                    .then_some((k, e, len))
+            })
+            .collect();
+        if !matched.is_empty() {
+            if let Some(hint) = launcher_hint {
+                let by_launcher: Vec<_> = matched
+                    .iter()
+                    .copied()
+                    .filter(|(_, e, _)| e.launcher == hint)
+                    .collect();
+                if !by_launcher.is_empty() {
+                    matched = by_launcher;
+                }
+            }
+            let max_len = matched.iter().map(|(_, _, len)| *len).max().unwrap_or(0);
+            let deepest: Vec<_> = matched
+                .into_iter()
+                .filter(|(_, _, len)| *len == max_len)
+                .map(|(k, e, _)| (k, e))
+                .collect();
+            if let Some(res) = finish_tier(deepest, launcher_hint) {
+                return res;
+            }
+        }
+    }
+
+    LookupResolution::NotFound
 }
 
 pub fn display_compact_path(path: &Path) -> String {
@@ -833,6 +1215,100 @@ fn write_profile_file(
     Ok(backup)
 }
 
+fn read_index_from_dir(dir_fd: &OwnedFd) -> Result<GsaProfileIndex, String> {
+    let fd = match openat(
+        dir_fd,
+        "index.json",
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(GsaProfileIndex::default()),
+        Err(Errno::LOOP) => {
+            return Err("Refusing to read symlinked GSA profile index.".into());
+        }
+        Err(err) => {
+            return Err(format!("Could not open GSA profile index: {err}"));
+        }
+    };
+    let st = fstat(&fd).map_err(|e| format!("Could not stat GSA profile index: {e}"))?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+        return Err("Refusing to read non-regular GSA profile index.".into());
+    }
+    let mut buf = Vec::new();
+    File::from(fd)
+        .take(MAX_INDEX_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Could not read GSA profile index: {e}"))?;
+    if buf.len() as u64 > MAX_INDEX_BYTES {
+        return Err(format!(
+            "GSA profile index exceeds {MAX_INDEX_BYTES}-byte safety limit."
+        ));
+    }
+    let index: GsaProfileIndex = serde_json::from_slice(&buf)
+        .map_err(|err| format!("Malformed GSA profile index JSON: {err}"))?;
+    index.validate()?;
+    Ok(index)
+}
+
+fn read_index_file(dir: &Path) -> Result<GsaProfileIndex, String> {
+    let dir_fd = match open_dir_pinned(dir, false) {
+        Ok(fd) => fd,
+        Err(OpenDirErr::Missing) => return Ok(GsaProfileIndex::default()),
+        Err(OpenDirErr::Error(msg)) => return Err(msg),
+    };
+    read_index_from_dir(&dir_fd)
+}
+
+fn update_index_file(dir: &Path, mutate: impl FnOnce(&mut GsaProfileIndex)) -> Result<(), String> {
+    let dir_fd = open_dir_pinned(dir, true).map_err(|err| match err {
+        OpenDirErr::Missing => "GSA profile directory missing.".into(),
+        OpenDirErr::Error(msg) => msg,
+    })?;
+    flock(&dir_fd, FlockOperation::LockExclusive)
+        .map_err(|e| format!("Could not lock GSA profile directory: {e}"))?;
+    let mut index = read_index_from_dir(&dir_fd)?;
+    mutate(&mut index);
+    index.validate()?;
+    let mut serialized = serde_json::to_string_pretty(&index)
+        .map_err(|e| format!("Could not encode GSA profile index: {e}"))?;
+    serialized.push('\n');
+    if serialized.len() as u64 > MAX_INDEX_BYTES {
+        return Err("Encoded GSA profile index exceeds safety size limit.".into());
+    }
+    atomic::publish(&dir_fd, "index.json", serialized.as_bytes(), true).map_err(str::to_owned)?;
+    Ok(())
+}
+
+fn update_index_file_if_present(
+    dir: &Path,
+    mutate: impl FnOnce(&mut GsaProfileIndex),
+) -> Result<(), String> {
+    let dir_fd = match open_dir_pinned(dir, false) {
+        Ok(fd) => fd,
+        Err(OpenDirErr::Missing) => return Ok(()),
+        Err(OpenDirErr::Error(msg)) => return Err(msg),
+    };
+    flock(&dir_fd, FlockOperation::LockExclusive)
+        .map_err(|e| format!("Could not lock GSA profile directory: {e}"))?;
+    match statat(&dir_fd, "index.json", AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => {}
+        Err(Errno::NOENT) => return Ok(()),
+        Err(err) => return Err(format!("Could not inspect GSA profile index: {err}")),
+    }
+    let mut index = read_index_from_dir(&dir_fd)?;
+    mutate(&mut index);
+    index.validate()?;
+    let mut serialized = serde_json::to_string_pretty(&index)
+        .map_err(|e| format!("Could not encode GSA profile index: {e}"))?;
+    serialized.push('\n');
+    if serialized.len() as u64 > MAX_INDEX_BYTES {
+        return Err("Encoded GSA profile index exceeds safety size limit.".into());
+    }
+    atomic::publish(&dir_fd, "index.json", serialized.as_bytes(), true).map_err(str::to_owned)?;
+    Ok(())
+}
+
 fn delete_profile_file(dir: &Path, filename: &str) -> Result<bool, String> {
     let dir_fd = match open_dir_pinned(dir, false) {
         Ok(fd) => fd,
@@ -998,5 +1474,127 @@ mod tests {
         symlink(&outside, store.global_path()).unwrap();
         assert!(store.load_global().is_err());
         assert!(store.save_global(&GsaLaunchProfile::new_empty()).is_err());
+    }
+
+    #[test]
+    fn auto_lookup_resolves_all_launchers_disambiguates_cross_launcher_and_handles_ties() {
+        let mut index = GsaProfileIndex::default();
+        index.entries.insert(
+            "steam-native-2183900-aaaa".into(),
+            GsaLookupEntry {
+                launcher: "steam".into(),
+                local_id: "2183900".into(),
+                install_dir: "/games/SharedDir".into(),
+                executable: None,
+                prefix_dir: None,
+            },
+        );
+        index.entries.insert(
+            "heroic-native-bbbb".into(),
+            GsaLookupEntry {
+                launcher: "heroic".into(),
+                local_id: "Sugar".into(),
+                install_dir: "/games/SharedDir".into(),
+                executable: Some("/games/SharedDir/Game.exe".into()),
+                prefix_dir: Some("/prefixes/heroic-sugar".into()),
+            },
+        );
+        index.entries.insert(
+            "lutris-native-cccc".into(),
+            GsaLookupEntry {
+                launcher: "lutris".into(),
+                local_id: "cyberpunk-1700000000.yml".into(),
+                install_dir: "/games/Cyberpunk".into(),
+                executable: Some("/games/Cyberpunk/bin/x64/Cyberpunk2077.exe".into()),
+                prefix_dir: Some("/prefixes/lutris-cp".into()),
+            },
+        );
+        index.entries.insert(
+            "faugus-native-dddd".into(),
+            GsaLookupEntry {
+                launcher: "faugus".into(),
+                local_id: "umu-9999".into(),
+                install_dir: "/games/FaugusTitle".into(),
+                executable: Some("/games/FaugusTitle/Launch.exe".into()),
+                prefix_dir: Some("/prefixes/faugus-title".into()),
+            },
+        );
+
+        // 1. Steam via SteamAppId (even with shared install dir)
+        let steam_ctx = GsaLaunchContext {
+            steam_app_id: Some("2183900".into()),
+            cwd: Some("/games/SharedDir".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_game_id(&index, &steam_ctx),
+            LookupResolution::Matched("steam-native-2183900-aaaa".into())
+        );
+
+        // 2. Heroic via HEROIC_APP_NAME (disambiguated cleanly from Steam sharing install_dir)
+        let heroic_ctx = GsaLaunchContext {
+            heroic_app_name: Some("Sugar".into()),
+            cwd: Some("/games/SharedDir".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_game_id(&index, &heroic_ctx),
+            LookupResolution::Matched("heroic-native-bbbb".into())
+        );
+
+        // 3. Faugus via GAMEID
+        let faugus_ctx = GsaLaunchContext {
+            faugus_game_id: Some("umu-9999".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_game_id(&index, &faugus_ctx),
+            LookupResolution::Matched("faugus-native-dddd".into())
+        );
+
+        // 4. Lutris via exact executable in command args
+        let lutris_ctx = GsaLaunchContext {
+            lutris_active: true,
+            command_args: vec![
+                "/usr/bin/wine".into(),
+                "/games/Cyberpunk/bin/x64/Cyberpunk2077.exe".into(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_game_id(&index, &lutris_ctx),
+            LookupResolution::Matched("lutris-native-cccc".into())
+        );
+
+        // 5. Prefix match when only WINEPREFIX is present
+        let prefix_ctx = GsaLaunchContext {
+            wine_prefix: Some("/prefixes/lutris-cp".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_game_id(&index, &prefix_ctx),
+            LookupResolution::Matched("lutris-native-cccc".into())
+        );
+
+        // 6. Genuine ambiguity when two launchers share install_dir with no launcher signal
+        let ambig_ctx = GsaLaunchContext {
+            cwd: Some("/games/SharedDir".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            resolve_game_id(&index, &ambig_ctx),
+            LookupResolution::Ambiguous(keys) if keys.len() == 2
+        ));
+
+        // 7. Unknown game returns NotFound (so gsa-run cleanly applies global.json)
+        let unknown_ctx = GsaLaunchContext {
+            steam_app_id: Some("9999999".into()),
+            cwd: Some("/games/Other".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_game_id(&index, &unknown_ctx),
+            LookupResolution::NotFound
+        );
     }
 }

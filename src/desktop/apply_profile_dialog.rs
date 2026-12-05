@@ -3,8 +3,8 @@
 use super::{label, preferences_group, show_toast};
 use crate::{
     launch_profile::{
-        ApplyOperation, GsaApplyOutcome, GsaLaunchProfile, GsaProfileStore, GsaWrapper, apply_plan,
-        build_apply_plan, preview_apply_plan,
+        ApplyOperation, GsaApplyOutcome, GsaLaunchProfile, GsaLookupEntry, GsaProfileStore,
+        GsaWrapper, apply_plan_with_lookup, build_apply_plan, preview_apply_plan,
     },
     workspace::{ProfileAction, ProfileItem, ProfileScopeAdvice},
 };
@@ -47,6 +47,7 @@ pub(super) fn present(
     launcher: &str,
     game_title: &str,
     game_key: &str,
+    lookup: Option<GsaLookupEntry>,
     gsa_wrapper_active: bool,
     setup_label: Option<&str>,
     setup_command: Option<&str>,
@@ -66,6 +67,7 @@ pub(super) fn present(
         launcher,
         game_title,
         game_key,
+        lookup,
         gsa_wrapper_active,
         setup_label,
         setup_command,
@@ -83,6 +85,7 @@ pub(super) fn open_with_store(
     launcher: &str,
     game_title: &str,
     game_key: &str,
+    lookup: Option<GsaLookupEntry>,
     gsa_wrapper_active: bool,
     setup_label: Option<&str>,
     setup_command: Option<&str>,
@@ -398,6 +401,7 @@ pub(super) fn open_with_store(
 
     {
         let store_rc = store_rc.clone();
+        let lookup_rc = Rc::new(lookup);
         let plan_slot = current_plan.clone();
         let err_w = error_label.downgrade();
         let dlg_w = dialog.downgrade();
@@ -407,7 +411,7 @@ pub(super) fn open_with_store(
             let Some(plan) = plan_opt else {
                 return;
             };
-            match apply_plan(&store_rc, &plan) {
+            match apply_plan_with_lookup(&store_rc, &plan, lookup_rc.as_ref().as_ref()) {
                 Ok(outcome) => {
                     if let Some(dlg) = dlg_w.upgrade() {
                         dlg.close();

@@ -1663,6 +1663,11 @@ impl DesktopController {
         let weak = Rc::downgrade(self);
         let recheck = Rc::downgrade(self);
         let reassess = Rc::downgrade(self);
+        let lookup = self
+            .service
+            .borrow()
+            .as_ref()
+            .and_then(|svc| svc.lookup_entry(&view.installation.key));
         self.settings.render_with_recheck(
             view,
             move |evidence| {
@@ -1683,6 +1688,7 @@ impl DesktopController {
                     c.submit_intent(SessionIntent::Assess);
                 }
             })),
+            lookup,
         );
     }
     fn show_detail(self: &Rc<Self>, content: detail_view::DetailContent) {

@@ -408,7 +408,7 @@ fn diagnostics_panel_and_multi_launcher_launch_cards_cover_all_paths() {
         });
         let clip_setup = read_clipboard_text(&copy_setup).unwrap_or_default();
         assert!(
-            clip_setup.contains("gsa-run") && clip_setup.contains("--game"),
+            clip_setup.contains("gsa-run") && !clip_setup.contains("--game"),
             "{clip_setup}"
         );
 
