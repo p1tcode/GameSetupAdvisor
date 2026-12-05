@@ -353,7 +353,44 @@ fn goverlay_setup_guide_splits_global_per_game_and_copies_custom_vars_individual
         assert!(item_toggles.iter().all(adw::SwitchRow::is_active));
         assert!(confirm.is_sensitive());
 
-        // Toggle off one global item and one per-game item; verify live preview and written files omit them.
+        // By default, game-specific items target Per-game profile ONLY (avoiding unnecessary double-import).
+        let apply_global_row = descendants(&dialog)
+            .into_iter()
+            .find(|w| w.widget_name() == "goverlay-apply-global")
+            .and_then(|w| w.downcast::<adw::SwitchRow>().ok())
+            .expect("apply global switch");
+        let apply_per_game_row = descendants(&dialog)
+            .into_iter()
+            .find(|w| w.widget_name() == "goverlay-apply-per-game")
+            .and_then(|w| w.downcast::<adw::SwitchRow>().ok())
+            .expect("apply per-game switch");
+        assert!(!apply_global_row.is_active());
+        assert!(apply_per_game_row.is_active());
+
+        // Toggle off all per-game items: dialog auto-switches to Global profile ONLY.
+        let per_game_toggles: Vec<&adw::SwitchRow> = item_toggles
+            .iter()
+            .filter(|row| {
+                row.subtitle()
+                    .is_some_and(|s| s.starts_with("This game only"))
+            })
+            .collect();
+        assert!(!per_game_toggles.is_empty());
+        for row in &per_game_toggles {
+            row.set_active(false);
+        }
+        settle();
+        assert!(apply_global_row.is_active());
+        assert!(!apply_per_game_row.is_active());
+        for row in &per_game_toggles {
+            row.set_active(true);
+        }
+        settle();
+        assert!(!apply_global_row.is_active());
+        assert!(apply_per_game_row.is_active());
+
+        // Toggle off one global item and one per-game item, explicitly opt into Global as well,
+        // and verify live preview + written files omit deselected items.
         let skip_global = item_toggles
             .iter()
             .find(|row| row.title().contains("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"))
@@ -364,6 +401,7 @@ fn goverlay_setup_guide_splits_global_per_game_and_copies_custom_vars_individual
             .expect("per-game d3d8 toggle");
         skip_global.set_active(false);
         skip_per_game.set_active(false);
+        apply_global_row.set_active(true);
         settle();
         assert!(
             !preview

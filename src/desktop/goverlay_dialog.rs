@@ -45,6 +45,7 @@ fn format_item_subtitle(item: &GoverlayItem) -> String {
 
 pub(super) fn present(
     parent: &impl IsA<gtk::Widget>,
+    launcher: &str,
     game_title: &str,
     game_key: &str,
     active_scope: Option<GoverlayScope>,
@@ -54,6 +55,7 @@ pub(super) fn present(
     let installs = discover_goverlay_installs();
     open_with_installs_and_scope(
         parent,
+        launcher,
         game_title,
         game_key,
         active_scope,
@@ -74,6 +76,7 @@ pub(super) fn open_with_installs(
 ) -> adw::Dialog {
     open_with_installs_and_scope(
         parent,
+        "Steam",
         game_title,
         game_key,
         None,
@@ -83,8 +86,10 @@ pub(super) fn open_with_installs(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn open_with_installs_and_scope(
     parent: &impl IsA<gtk::Widget>,
+    launcher: &str,
     game_title: &str,
     game_key: &str,
     active_scope: Option<GoverlayScope>,
@@ -202,11 +207,20 @@ pub(super) fn open_with_installs_and_scope(
         .iter()
         .filter(|it| it.scope == GoverlayScopeAdvice::PerGameOnly)
         .count();
+    let default_profile_targets = move |g_count: usize, p_count: usize| -> (bool, bool) {
+        let needs_per_game = active_scope == Some(GoverlayScope::PerGame) || p_count > 0;
+        if needs_per_game {
+            (false, g_count + p_count > 0)
+        } else {
+            (g_count > 0, false)
+        }
+    };
+    let (init_global, init_per_game) = default_profile_targets(global_count, per_game_count);
 
     let scope_group = super::preferences_group(
         "Profiles to update",
         Some(
-            "Existing unrelated settings and comments in bgmod.conf are preserved. A .bak backup is created before overwriting.",
+            "GOverlay profiles are standalone (per-game profiles do not inherit Global). You only need one profile per game: Global is enough when all selected settings are global; a per-game profile is only needed for game-specific settings. Existing unrelated settings are preserved with a .bak backup.",
         ),
     );
 
@@ -217,7 +231,7 @@ pub(super) fn open_with_installs_and_scope(
             if global_count == 1 { "" } else { "s" }
         ))
         .use_markup(false)
-        .active(global_count > 0)
+        .active(init_global)
         .sensitive(global_count > 0)
         .build();
     apply_global.set_widget_name("goverlay-apply-global");
@@ -230,7 +244,7 @@ pub(super) fn open_with_installs_and_scope(
             if per_game_count == 1 { "" } else { "s" }
         ))
         .use_markup(false)
-        .active(per_game_count > 0)
+        .active(init_per_game)
         .build();
     apply_per_game.set_widget_name("goverlay-apply-per-game");
     scope_group.add(&apply_per_game);
@@ -297,6 +311,7 @@ pub(super) fn open_with_installs_and_scope(
             .collect(),
     );
     let suppress_refresh = Rc::new(Cell::new(false));
+    let user_overrode_profiles = Rc::new(Cell::new(false));
     let closed_state = Rc::new(Cell::new(false));
     let submitted = Rc::new(Cell::new(false));
     let cancellable = gtk::gio::Cancellable::new();
@@ -308,6 +323,7 @@ pub(super) fn open_with_installs_and_scope(
             cancellable_on_close.cancel();
         });
     }
+    let launcher_rc = Rc::new(launcher.to_owned());
     let game_title_rc = Rc::new(game_title.to_owned());
     let game_key_rc = Rc::new(game_key.to_owned());
 
@@ -361,8 +377,12 @@ pub(super) fn open_with_installs_and_scope(
         let weak_banner = banner.downgrade();
         let current_plan = current_plan.clone();
         let item_toggles_weak = item_toggles_weak.clone();
+        let launcher_rc = launcher_rc.clone();
         let game_title_rc = game_title_rc.clone();
+        let game_key_for_preview = game_key_rc.clone();
         let submitted_check = submitted.clone();
+        let suppress_in_refresh = suppress_refresh.clone();
+        let user_overrode_in_refresh = user_overrode_profiles.clone();
         Rc::new(move || {
             let (
                 Some(install_row),
@@ -419,6 +439,19 @@ pub(super) fn open_with_installs_and_scope(
             select_all.set_sensitive(selected_total < total_count);
             select_none.set_sensitive(selected_total > 0);
 
+            if !user_overrode_in_refresh.get() {
+                let (want_global, want_per_game) =
+                    default_profile_targets(selected_global_count, selected_per_game_count);
+                suppress_in_refresh.set(true);
+                if apply_global.is_active() != want_global {
+                    apply_global.set_active(want_global);
+                }
+                if apply_per_game.is_active() != want_per_game {
+                    apply_per_game.set_active(want_per_game);
+                }
+                suppress_in_refresh.set(false);
+            }
+
             apply_global.set_subtitle(&format!(
                 "Update gameconfig/global/bgmod.conf ({selected_global_count} global item{})",
                 if selected_global_count == 1 { "" } else { "s" }
@@ -471,25 +504,48 @@ pub(super) fn open_with_installs_and_scope(
                 enable_tweaks.is_active(),
             ) {
                 Ok(plan) => {
-                    let per_game_notice = if plan.per_game_path.is_some()
+                    let matched_existing = match_existing_profile(
+                        &install.profiles,
+                        &game_title_rc,
+                        &game_key_for_preview,
+                    );
+                    let profile_notice: Option<String> = if plan.global_path.is_some()
+                        && plan.per_game_path.is_some()
+                    {
+                        Some(
+                            "Updating both Global and Per-game profiles: GOverlay per-game profiles do not inherit Global, so Global settings will be written to both files.".into(),
+                        )
+                    } else if plan.per_game_path.is_some()
                         && active_scope != Some(GoverlayScope::PerGame)
                     {
                         Some(match active_scope {
-                            Some(GoverlayScope::Global) => {
-                                "Steam uses GOverlay’s Global profile for this game — switch it to this per-game profile in GOverlay after importing."
-                            }
-                            _ => {
-                                "To activate a per-game profile, select it for this game in GOverlay so Steam launches its bgmod wrapper."
-                            }
+                            Some(GoverlayScope::Global) => format!(
+                                "This {launcher_rc} entry currently uses GOverlay’s Global profile — switch it to this per-game profile in GOverlay after importing (other launchers using Global stay unaffected)."
+                            ),
+                            _ => format!(
+                                "GOverlay per-game profiles are standalone — select this profile for this {launcher_rc} entry in GOverlay so it launches its bgmod wrapper (other launchers using Global stay unaffected)."
+                            ),
                         })
+                    } else if plan.global_path.is_some()
+                        && active_scope == Some(GoverlayScope::PerGame)
+                    {
+                        Some(format!(
+                            "This {launcher_rc} entry uses a per-game GOverlay profile, which does not inherit Global — update its per-game profile instead to affect this launcher."
+                        ))
+                    } else if plan.global_path.is_some()
+                        && let Some(existing_profile) = matched_existing
+                    {
+                        Some(format!(
+                            "Note: a separate per-game GOverlay profile ({existing_profile}) also exists for this game. Any launcher pointing at that per-game profile will ignore Global changes."
+                        ))
                     } else {
                         None
                     };
                     preview_label.set_label(&preview_plan(&plan));
                     current_plan.replace(Some(plan));
                     confirm.set_sensitive(!submitted_check.get());
-                    if let Some(notice) = per_game_notice {
-                        banner.set_title(notice);
+                    if let Some(notice) = profile_notice {
+                        banner.set_title(&notice);
                         banner.set_revealed(true);
                     } else {
                         banner.set_revealed(false);
@@ -583,12 +639,18 @@ pub(super) fn open_with_installs_and_scope(
             refresh_preview();
         });
     }
-    for toggle in [
-        &apply_global,
-        &apply_per_game,
-        &include_global_in_per_game,
-        &enable_tweaks,
-    ] {
+    for toggle in [&apply_global, &apply_per_game] {
+        let refresh_preview = refresh_preview.clone();
+        let suppress_refresh = suppress_refresh.clone();
+        let user_overrode_profiles = user_overrode_profiles.clone();
+        toggle.connect_active_notify(move |_| {
+            if !suppress_refresh.get() {
+                user_overrode_profiles.set(true);
+                refresh_preview();
+            }
+        });
+    }
+    for toggle in [&include_global_in_per_game, &enable_tweaks] {
         let refresh_preview = refresh_preview.clone();
         toggle.connect_active_notify(move |_| refresh_preview());
     }

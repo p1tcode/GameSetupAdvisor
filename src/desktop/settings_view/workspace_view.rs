@@ -847,12 +847,14 @@ fn quick_apply_card(
                 "Review and apply Global and Per-game settings directly to GOverlay's bgmod.conf",
             ));
             let items_owned = launch.goverlay_items.clone();
+            let launcher_owned = launcher.to_owned();
             let title_owned = game_title.to_owned();
             let key_owned = game_key.to_owned();
             import_btn.connect_clicked(move |btn| {
                 let host = btn.clone();
                 super::super::goverlay_dialog::present(
                     btn,
+                    &launcher_owned,
                     &title_owned,
                     &key_owned,
                     goverlay_active_scope,
