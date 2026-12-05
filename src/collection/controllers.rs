@@ -350,13 +350,7 @@ pub fn summarize(report: &AutomaticReport) -> Summary {
             .launch_chain
             .wrappers
             .contains(&Wrapper::GamePerformance)
-        || report.goverlay_profiles.iter().any(|profile| {
-            profile.selected.tweaks_enabled
-                && profile
-                    .selected
-                    .game_performance
-                    .is_some_and(super::environment::GoverlayPerformance::present)
-        });
+        || super::environment::goverlay_game_performance_enabled(report);
     let mut facts = vec![format!("GameMode requested: {gm}. game-performance requested: {performance}. These are saved launch requests, not evidence of successful activation."),
         "Repeated GameMode requests target one daemon; they are not independent CPU controllers. game-performance delegates to a power-profile backend; the wrapper and its backend must not be counted twice.".into()];
     for profile in &report.goverlay_profiles {

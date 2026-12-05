@@ -1081,3 +1081,63 @@ fn launch_builder_deduplicates_identical_changes_bullets_preserving_order() {
         1
     );
 }
+
+#[test]
+fn goverlay_game_performance_keeps_instead_of_recommending_add() {
+    use crate::collection::{
+        ChainStatus, HostCapabilities, Method, Observation,
+        environment::{GoverlayPerformance, GoverlayProfile, GoverlaySaved, GoverlayScope},
+    };
+
+    let mut r = report(999_998, false);
+    r.launch_chain.status = ChainStatus::Supported;
+    r.observations.push(Observation {
+        source: "steam.launch_options".into(),
+        method: Method::Configuration,
+        kind: FactKind::Configured,
+        sha256: Some("0".repeat(64)),
+    });
+    r.observations.push(Observation {
+        source: "goverlay.selected_config".into(),
+        method: Method::Configuration,
+        kind: FactKind::Configured,
+        sha256: Some("1".repeat(64)),
+    });
+    r.system.host_capabilities = Some(HostCapabilities {
+        game_performance_installed: true,
+        ..Default::default()
+    });
+    r.launch_chain.wrappers.push(Wrapper::Goverlay);
+    r.goverlay_profiles = vec![GoverlayProfile {
+        scope: GoverlayScope::Global,
+        selected: GoverlaySaved {
+            tweaks_enabled: true,
+            values: BTreeMap::new(),
+            game_performance: Some(GoverlayPerformance::FlagOrOne),
+            gamemode: None,
+        },
+        unselected_global: None,
+    }];
+    let out = assess(&r, false).unwrap();
+    let finding = out
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "cpu.power_wrapper")
+        .expect("cpu.power_wrapper finding");
+    let act = finding.action.as_ref().expect("keep action");
+    assert_eq!(act.operation, Operation::Keep);
+    assert_eq!(act.target, "game-performance");
+
+    // When Tweaks gate is OFF in GOverlay, game-performance is not active so Set still fires.
+    r.goverlay_profiles[0].selected.tweaks_enabled = false;
+    let out_off = assess(&r, false).unwrap();
+    let finding_off = out_off
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "cpu.power_wrapper")
+        .expect("cpu.power_wrapper finding when tweaks off");
+    assert_eq!(
+        finding_off.action.as_ref().unwrap().operation,
+        Operation::Set
+    );
+}

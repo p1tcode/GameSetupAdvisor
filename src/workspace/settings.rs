@@ -809,6 +809,11 @@ pub(super) fn project(
                     {
                         "game-performance".into()
                     }
+                    "game-performance"
+                        if collection::environment::goverlay_game_performance_enabled(report) =>
+                    {
+                        "game-performance (GOverlay)".into()
+                    }
                     "gamemoderun"
                         if report
                             .launch_chain
@@ -1798,7 +1803,15 @@ fn change_summary(
                 .into(),
         ]
     } else if action.target == "game-performance" {
-        vec!["Steam → Properties → Launch Options → game-performance".into()]
+        if report
+            .launch_chain
+            .wrappers
+            .contains(&collection::Wrapper::Goverlay)
+        {
+            vec!["GOverlay → Tweaks → Performance → game-performance".into()]
+        } else {
+            vec!["Steam → Properties → Launch Options → game-performance".into()]
+        }
     } else if action.target == "gamemoderun" {
         let mut targets = vec!["Steam → Properties → Launch Options → gamemoderun".into()];
         if collection::controllers::gamemode::per_game_switch_on(report) {

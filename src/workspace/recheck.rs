@@ -368,12 +368,10 @@ fn read(r: &AutomaticReport, name: &str, removal: bool) -> Option<Reading> {
     };
     if name == "game-performance" {
         if r.launch_chain.wrappers.contains(&Wrapper::GamePerformance) {
-            let src = if r.launch_chain.wrappers.contains(&Wrapper::Goverlay) {
-                "GOverlay selected config"
-            } else {
-                "Steam launch options"
-            };
-            return observed("game-performance".into(), src);
+            return observed("game-performance".into(), "Steam launch options");
+        }
+        if environment::goverlay_game_performance_enabled(r) {
+            return observed("game-performance".into(), "GOverlay selected config");
         }
         return absent();
     }

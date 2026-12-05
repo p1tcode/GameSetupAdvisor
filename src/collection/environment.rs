@@ -167,6 +167,17 @@ pub fn unset_detail(report: &AutomaticReport) -> &'static str {
     }
 }
 
+/// True when any selected GOverlay profile has Tweaks enabled and requests `game-performance`.
+pub fn goverlay_game_performance_enabled(report: &AutomaticReport) -> bool {
+    report.goverlay_profiles.iter().any(|profile| {
+        profile.selected.tweaks_enabled
+            && profile
+                .selected
+                .game_performance
+                .is_some_and(GoverlayPerformance::present)
+    })
+}
+
 pub fn unset_label(report: &AutomaticReport, key: EnvironmentKey) -> &'static str {
     if report.goverlay_profiles.iter().any(|profile| {
         !profile.selected.tweaks_enabled && profile.selected.values.contains_key(&key)

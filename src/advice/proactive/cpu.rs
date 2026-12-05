@@ -19,10 +19,13 @@ pub(super) fn eval_power_wrapper(
         .steam_wrapper_argument
         .is_some_and(|a| a.wrapper() == Wrapper::Gamemode);
     let has_gamemode = chain_gamemode || misplaced_gamemode || launcher_gamemode == Some(true);
-    let has_game_perf = report
+    let chain_game_perf = report
         .launch_chain
         .wrappers
         .contains(&Wrapper::GamePerformance);
+    let goverlay_game_perf =
+        crate::collection::environment::goverlay_game_performance_enabled(report);
+    let has_game_perf = chain_game_perf || goverlay_game_perf;
 
     // 1. Bazzite explicitly documents gamemoderun as unsupported.
     if host_caps.distro == Some(DistroFamily::Bazzite) && has_gamemode {
@@ -76,7 +79,12 @@ pub(super) fn eval_power_wrapper(
     if host_caps.game_performance_installed {
         if has_game_perf {
             finding.basis.push(
-                "game-performance wrapper is installed and already requested for this game.".into(),
+                if goverlay_game_perf && !chain_game_perf {
+                    "game-performance wrapper is installed and already enabled in your selected GOverlay profile."
+                } else {
+                    "game-performance wrapper is installed and already requested for this game."
+                }
+                .into(),
             );
             return Some(action(
                 Operation::Keep,
