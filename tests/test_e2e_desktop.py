@@ -894,7 +894,7 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
                 self.assertNotIn(str(sb), det_text)
                 self.bridge.click(pid, "Import detected log")
                 self.bridge.wait_absent(pid, "How to capture a Proton log")
-                outcome_items = self.bridge.wait_substring(pid, "Collection details")
+                outcome_items = self.bridge.wait_name(pid, "Details")
                 outcome_names = {it["name"] for it in outcome_items}
                 self.assertTrue(
                     "Partial result" in outcome_names or "Assessment blocked" in outcome_names,
@@ -1038,7 +1038,7 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
                 self.bridge.click(pid, identity)
                 self.bridge.wait_name(pid, "Ready to assess")
                 self.bridge.click(pid, "Assess")
-                items = self.bridge.wait_substring(pid, "Collection details")
+                items = self.bridge.wait_name(pid, "Details")
                 names = {it["name"] for it in items}
                 if fx.require_live_host():
                     self.assertIn("Partial result", names)

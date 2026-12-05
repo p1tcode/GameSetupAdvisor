@@ -20,6 +20,18 @@
   padding: 14px 18px;
   border-radius: 12px;
 }
+/* Workspace status strip: one compact row plus a short explanation. */
+.gsa-workspace .gsa-attempt-card.gsa-attempt-compact {
+  padding: 8px 14px;
+  border-radius: 10px;
+}
+.gsa-workspace .gsa-attempt-compact .title-4 { font-size: 11pt; }
+.gsa-workspace .gsa-attempt-compact .body { font-size: 9.5pt; opacity: 0.8; }
+.gsa-workspace .gsa-attempt-compact button.flat { min-height: 26px; padding: 2px 10px; }
+/* Workspace context card (previous / interrupted result) matches the strip. */
+.gsa-workspace #report-summary .gsa-summary-card { padding: 8px 14px; border-radius: 10px; }
+.gsa-workspace #report-summary .gsa-summary-card .title-4 { font-size: 11pt; }
+.gsa-workspace #report-summary .gsa-summary-card .body { font-size: 9.5pt; opacity: 0.8; }
 
 .gsa-workspace .gsa-evidence-card {
   padding: 10px 14px;

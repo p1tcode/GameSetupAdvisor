@@ -75,6 +75,8 @@ pub(super) struct AttemptView {
     diagnostic: adw::Banner,
     payload_notice: adw::Banner,
     details: gtk::Expander,
+    /// Compact workspace replacement for the inline `details` expander.
+    details_button: gtk::Button,
     metadata: gtk::Label,
     elapsed: gtk::Label,
     spinner: gtk::Spinner,
@@ -83,6 +85,7 @@ pub(super) struct AttemptView {
     evidence: gtk::Button,
     new_result: gtk::Button,
     quiet_on_clean_success: bool,
+    compact: bool,
 }
 impl AttemptView {
     pub fn new() -> Self {
@@ -127,6 +130,15 @@ impl AttemptView {
         root.append(&row);
         root.append(&recheck);
         row.append(&elapsed);
+        let details_button = gtk::Button::with_label("Details");
+        details_button.set_widget_name("attempt-details");
+        details_button.add_css_class("flat");
+        details_button.set_valign(gtk::Align::Center);
+        details_button.set_tooltip_text(Some(
+            "Show collection details: guard status, attempt timing and the full assessment summary",
+        ));
+        details_button.set_visible(false);
+        row.append(&details_button);
         root.append(&explanation);
         root.append(&diagnostic);
         root.append(&payload_notice);
@@ -160,6 +172,7 @@ impl AttemptView {
             diagnostic,
             payload_notice,
             details,
+            details_button,
             metadata,
             elapsed,
             spinner,
@@ -168,10 +181,20 @@ impl AttemptView {
             evidence,
             new_result,
             quiet_on_clean_success: false,
+            compact: false,
         }
     }
     pub fn set_quiet_on_clean_success(&mut self, quiet: bool) {
         self.quiet_on_clean_success = quiet;
+    }
+    /// Workspace mode: one compact status strip whose Details button opens the
+    /// Collection details dialog instead of expanding the same text inline.
+    pub fn use_details_button(&mut self, on_details: impl Fn() + 'static) {
+        self.compact = true;
+        self.root.add_css_class("gsa-attempt-compact");
+        self.root.set_spacing(4);
+        self.details.set_visible(false);
+        self.details_button.connect_clicked(move |_| on_details());
     }
     pub fn collection_details(&self, session: &WorkspaceSession) -> CollectionDetails {
         collection_details(session)
@@ -297,7 +320,9 @@ impl AttemptView {
         };
         text(&self.elapsed, elapsed.as_deref().unwrap_or(""));
         let spinning = running || (discovery && library);
-        self.details.set_visible(record.is_some() && !spinning);
+        let finished = record.is_some() && !spinning;
+        self.details.set_visible(!self.compact && finished);
+        self.details_button.set_visible(self.compact && finished);
         self.spinner.set_visible(spinning);
         self.spinner.set_spinning(spinning);
         self.spinner.update_state(&[State::Busy(spinning)]);
@@ -471,6 +496,20 @@ pub(super) fn summary_text(state: Option<&InstallationSession>) -> String {
     }
     parts.join("\n")
 }
+/// Workspace variant of [`summary_text`]: a finalized summary repeats what the
+/// compact status strip and its Details dialog already show, so only the
+/// "previous result" / "interrupted attempt" context lines are kept.
+pub(super) fn workspace_summary_text(state: Option<&InstallationSession>) -> String {
+    let text = summary_text(state);
+    if !text.contains("Guard:") {
+        return text;
+    }
+    if text.starts_with("Previous result") || text.starts_with("Evidence from interrupted") {
+        return text.lines().take(2).collect::<Vec<_>>().join("\n");
+    }
+    String::new()
+}
+
 pub(super) fn render_summary(box_: &gtk::Box, text: &str) {
     clear(box_);
     if text.is_empty() {
@@ -977,6 +1016,47 @@ mod tests {
             );
             attempt_view.render(&session, false);
             assert!(attempt_view.root.is_visible());
+
+            // 6b. Workspace compact mode swaps the inline expander for a Details button,
+            // and the separate summary card no longer repeats the finalized summary.
+            assert!(attempt_view.details.is_visible());
+            assert!(!attempt_view.details_button.is_visible());
+            let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+            let opened_slot = opened.clone();
+            attempt_view.use_details_button(move || opened_slot.set(opened_slot.get() + 1));
+            attempt_view.render(&session, false);
+            assert!(attempt_view.root.is_visible());
+            assert!(attempt_view.root.has_css_class("gsa-attempt-compact"));
+            assert!(!attempt_view.details.is_visible());
+            assert!(attempt_view.details_button.is_visible());
+            assert!(attempt_view.elapsed.is_visible());
+            attempt_view.details_button.emit_clicked();
+            assert_eq!(opened.get(), 1);
+            let full = summary_text(session.installation(STEAM_KEY));
+            assert!(full.contains("Guard:"));
+            assert_eq!(workspace_summary_text(session.installation(STEAM_KEY)), "");
+            // Compact mode never shows the Details button while work is running.
+            let JobRequest::Assess {
+                token: running_tok,
+                key: running_key,
+                ..
+            } = session.intent(SessionIntent::Assess).unwrap()
+            else {
+                panic!("expected Assess");
+            };
+            attempt_view.render(&session, false);
+            assert!(!attempt_view.details_button.is_visible());
+            let mut partial = crate::desktop::tests::rich_steam_report();
+            partial.status = AnalysisStatus::Partial;
+            partial.guard.state = GuardState::Completed;
+            partial.guard.reason = None;
+            assert!(session.apply(JobEvent::Finished {
+                token: running_tok,
+                key: running_key,
+                result: Ok(Box::new(ReportView::project(partial, running_tok).unwrap())),
+            }));
+            attempt_view.render(&session, false);
+            assert!(attempt_view.details_button.is_visible());
 
             // 7. Blocked, Aborted, Failed keep visible
             for (status, guard_state, guard_reason) in [

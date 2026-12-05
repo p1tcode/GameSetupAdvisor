@@ -947,6 +947,7 @@ fn assert_tab_traversal(controller: &DesktopController, context: &str, expect: T
         let mut visited_inspect_btn = false;
         let mut visited_compact_bar = false;
         let mut visited_attempt = false;
+        let mut visited_attempt_details = false;
         let mut visited_settings = false;
         let mut visited_back_to_advice = false;
 
@@ -1015,6 +1016,9 @@ fn assert_tab_traversal(controller: &DesktopController, context: &str, expect: T
             if focused.is_ancestor(&controller.attempt.root) {
                 visited_attempt = true;
             }
+            if focused.widget_name() == "attempt-details" {
+                visited_attempt_details = true;
+            }
             if focused.is_ancestor(&controller.settings.root) {
                 visited_settings = true;
             }
@@ -1040,6 +1044,15 @@ fn assert_tab_traversal(controller: &DesktopController, context: &str, expect: T
             visited_attempt, expect.attempt_controls,
             "{context} ({direction:?}): attempt.root controls reachability mismatch"
         );
+        let details_shown = descendants(&controller.attempt.root)
+            .into_iter()
+            .any(|w| w.widget_name() == "attempt-details" && w.is_visible());
+        if expect.attempt_controls && details_shown {
+            assert!(
+                visited_attempt_details,
+                "{context} ({direction:?}): status strip Details button never reached"
+            );
+        }
         if expect.inspect_ui {
             assert!(
                 visited_back_to_advice,
@@ -2409,6 +2422,12 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
         assert!(banners_scroll.can_focus());
         for (w, h) in [(390, 640), (360, 640), (360, 480), (390, 800), (1280, 900)] {
             assert_workspace_fits(w, h);
+            if (w, h) == (1280, 900) || (w, h) == (390, 800) {
+                screenshot(
+                    &controller.window,
+                    &format!("workspace-status-strip-{w}x{h}.png"),
+                );
+            }
             if h >= 800 {
                 let adj = banners_scroll.vadjustment();
                 assert!(
@@ -2426,7 +2445,7 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
                         inspect_ui: false,
                         settings_controls: true,
                         attempt_controls: true,
-                        min_distinct: 10,
+                        min_distinct: 9,
                     },
                 );
             }
@@ -2455,7 +2474,7 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
                         inspect_ui: true,
                         settings_controls: true,
                         attempt_controls: true,
-                        min_distinct: 11,
+                        min_distinct: 10,
                     },
                 );
             }

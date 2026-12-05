@@ -893,12 +893,13 @@ def retry_completed(observer, watch, key):
                         'successful explicit retry')
     require(any(name == 'Partial result' for _, name, _, _ in rows), 'Retry did not recover')
     require(watch.opened(), 'Explicit retry did not collect fresh evidence')
-    observer.activate(rows, 'Collection details',
-                      (observer.api.Role.TOGGLE_BUTTON, observer.api.Role.PUSH_BUTTON), ('activate', 'click'))
-    observer.wait(lambda rs: any(re.fullmatch(r'Attempt 2 · Started \d{2}:\d{2}:\d{2} · Duration \d{2,}:\d{2}(?::\d{2})?', name)
-                                for _, name, _, _ in rs)
-                  and any(name == 'Guard: Monitoring completed' for _, name, _, _ in rs),
-                  'fresh retry result with completed monitoring')
+    rows = open_collection_details(
+        observer, rows,
+        lambda rs: any(re.fullmatch(r'Attempt 2 · Started \d{2}:\d{2}:\d{2} · Duration \d{2,}:\d{2}(?::\d{2})?', name)
+                       for _, name, _, _ in rs)
+        and any(name == 'Guard: Monitoring completed' for _, name, _, _ in rs),
+        'fresh retry result with completed monitoring')
+    close_collection_details(observer, rows)
 
 
 def confirm(observer, discovery=False, *, request=None):
@@ -947,6 +948,47 @@ def keep_working(observer, confirmation):
     keep, parent, branch = confirmation
     click(observer, keep)
     observer.wait_removed(parent, branch)
+
+
+def open_collection_details(observer, rows, ready, label):
+    """Open the workspace status strip's Details dialog and wait for `ready`."""
+    observer.activate(rows, 'Details', (observer.api.Role.PUSH_BUTTON,))
+    return observer.wait(lambda rs: any(name == 'Collection details' and role == observer.api.Role.DIALOG
+                                        for _, name, _, role in rs) and ready(rs), label)
+
+
+def close_collection_details(observer, rows):
+    """Close only the Collection details dialog; the window has its own Close button."""
+    dialogs = [node for node, name, _, role in rows
+               if name == 'Collection details' and role == observer.api.Role.DIALOG]
+    require(len(dialogs) == 1, 'Missing or ambiguous Collection details dialog')
+    dialog = dialogs[0]
+
+    def inside(node):
+        for _ in range(32):
+            node = node.get_parent()
+            if node is None:
+                return False
+            if node == dialog:
+                return True
+        return False
+
+    closes = [node for node, name, _, role in rows
+              if name == 'Close' and role == observer.api.Role.PUSH_BUTTON and inside(node)]
+    require(len(closes) == 1, 'Missing or ambiguous Collection details close button')
+    action = closes[0].get_action_iface()
+    require(action is not None, 'Collection details close button has no action')
+    count = action.get_n_actions()
+    require(0 <= count <= 32, 'Native action count bound exceeded')
+    indexes = [i for i in range(count) if action.get_action_name(i) == 'click']
+    require(len(indexes) == 1, 'Collection details close button has no click action')
+    parent = dialog.get_parent()
+    require(parent is not None and parent.get_process_id() == observer.pid,
+            'Collection details dialog has no owned ancestor')
+    require(action.do_action(indexes[0]), 'Native action was rejected')
+    observer.wait_removed(parent, dialog)
+    return observer.wait(lambda rs: any(name == 'Appearance' for _, name, _, _ in rs),
+                         'return from collection details')
 
 
 def dismiss_details(observer, before, rows, *, request=None):
@@ -1317,12 +1359,13 @@ def observe(args, *, diagnostics=None):
                                                             'Assessment aborted') for _, name, _, _ in rs), 'terminal report')
                 names = [name for _, name, _, _ in rows]
                 require_available('Partial result' in names, 'Positive guarded assessment unavailable (blocked/aborted/failed)')
-                observer.activate(rows, 'Collection details', (observer.api.Role.TOGGLE_BUTTON, observer.api.Role.PUSH_BUTTON), ('activate', 'click'))
-                rows = observer.wait(lambda rs: any(name == 'Guard: Monitoring completed' for _, name, _, _ in rs), 'collection details')
-                observer.activate(rows, 'Assessment details', (observer.api.Role.TOGGLE_BUTTON, observer.api.Role.PUSH_BUTTON), ('activate', 'click'))
                 partial_explanation = 'Steam launch settings were read. The launcher’s Windows or Linux selection is unverified.'
-                rows = observer.wait(lambda rs: partial_explanation in evidence_contents(rs, 'Assessment details')
-                                     and 'Collected setup' in evidence_contents(rs, 'Assessment details'), 'assessment limits')
+                rows = open_collection_details(
+                    observer, rows,
+                    lambda rs: any(name == 'Guard: Monitoring completed' for _, name, _, _ in rs)
+                    and partial_explanation in evidence_contents(rs, 'Assessment details')
+                    and 'Collected setup' in evidence_contents(rs, 'Assessment details'),
+                    'collection details and assessment limits')
                 names = [name for _, name, _, _ in rows]
                 summary = evidence_contents(rows, 'Assessment details')
                 require(partial_explanation in names, 'Coverage summary absent from the assessment header')
@@ -1333,8 +1376,10 @@ def observe(args, *, diagnostics=None):
                         'Monitoring was confused with assessment coverage')
                 require(any(re.fullmatch(r'Attempt 1 · Started \d{2}:\d{2}:\d{2} · Duration \d{2,}:\d{2}(?::\d{2})?', name)
                             for name in names), 'Session attempt/start/duration metadata absent')
-                require('This session only' in names, 'Session-only notice absent')
+                require('Results are not saved automatically' in summary, 'Session-only notice absent')
                 require(not any(name.startswith('Previous result —') for name in names), 'First result mislabeled as previous')
+                rows = close_collection_details(observer, rows)
+                names = [name for _, name, _, _ in rows]
                 require('Appearance' in names, 'Appearance navigation absent')
                 elapsed = [name for name in names if re.fullmatch(r'Elapsed \d{2,}:\d{2}(?::\d{2})?', name)]
                 require(len(elapsed) == 1, 'One terminal elapsed readout required')

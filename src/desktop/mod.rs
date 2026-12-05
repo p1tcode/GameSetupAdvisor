@@ -235,7 +235,7 @@ pub(super) fn empty_state(
 
 fn appearance(backend: &str, backend_fallback: bool, theme: &Rc<ThemeState>) -> gtk::MenuButton {
     let menu = gtk::MenuButton::builder()
-        .icon_name("view-more-symbolic")
+        .icon_name("applications-graphics-symbolic")
         .tooltip_text("Appearance and display")
         .build();
     menu.update_property(&[Property::Label("Appearance")]);
@@ -614,15 +614,23 @@ impl DesktopController {
         banners.append(&availability);
         let mut attempt = AttemptView::new();
         attempt.set_quiet_on_clean_success(true);
+        {
+            let collection_details = collection_details.downgrade();
+            attempt.use_details_button(move || {
+                if let Some(button) = collection_details.upgrade() {
+                    button.emit_clicked();
+                }
+            });
+        }
         attempt.root.set_margin_start(16);
         attempt.root.set_margin_end(16);
-        attempt.root.set_margin_top(12);
+        attempt.root.set_margin_top(10);
         banners.append(&attempt.root);
         let outcome = gtk::Box::new(gtk::Orientation::Vertical, 8);
         outcome.set_widget_name("report-summary");
         outcome.set_margin_start(16);
         outcome.set_margin_end(16);
-        outcome.set_margin_top(12);
+        outcome.set_margin_top(6);
         outcome.set_visible(false);
         banners.append(&outcome);
 
@@ -1610,7 +1618,7 @@ impl DesktopController {
         let summary = if clean_finalized {
             String::new()
         } else {
-            attempt_view::summary_text(state)
+            attempt_view::workspace_summary_text(state)
         };
         if *self.summary.borrow() != summary {
             attempt_view::render_summary(&self.outcome, &summary);
