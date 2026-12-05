@@ -116,6 +116,7 @@ pub(super) fn build(
             &view.installation.title,
             &view.installation.key,
             view.goverlay_wrapper_active(),
+            view.goverlay_active_scope(),
             Some(quick_apply_modes),
         ));
     }
@@ -651,7 +652,7 @@ fn render_empty_right(
 
 #[cfg(test)]
 pub(super) fn suggested_launch_card(launch: &SuggestedLaunch, launcher: &str) -> gtk::Box {
-    quick_apply_card(launch, launcher, "Game", "", false, None)
+    quick_apply_card(launch, launcher, "Game", "", false, None, None)
 }
 
 fn quick_apply_card(
@@ -660,6 +661,7 @@ fn quick_apply_card(
     game_title: &str,
     game_key: &str,
     goverlay_wrapper_active: bool,
+    goverlay_active_scope: Option<crate::collection::environment::GoverlayScope>,
     saved_modes: Option<super::QuickApplyModes>,
 ) -> gtk::Box {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
@@ -853,6 +855,7 @@ fn quick_apply_card(
                     btn,
                     &title_owned,
                     &key_owned,
+                    goverlay_active_scope,
                     items_owned.clone(),
                     move |outcome| {
                         let count = outcome.written_files.len();

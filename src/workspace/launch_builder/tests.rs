@@ -400,6 +400,10 @@ fn goverlay_items_classify_premade_toggles_custom_vars_and_global_vs_per_game_sc
         GoverlayScopeAdvice::GlobalDefault
     );
     assert_eq!(
+        classify_goverlay_scope("PROTON_USE_PIPEWIRE", GoverlayAction::Enable, &r).0,
+        GoverlayScopeAdvice::GlobalDefault
+    );
+    assert_eq!(
         classify_goverlay_scope(
             "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP",
             GoverlayAction::Enable,

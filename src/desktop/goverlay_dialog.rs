@@ -2,12 +2,15 @@
 //! custom folder selection, individual setting toggles, Global vs Per-Game scope controls,
 //! and live change preview.
 use super::label;
-use crate::workspace::{
-    GoverlayAction, GoverlayItem, GoverlayScopeAdvice,
-    goverlay_export::{
-        GoverlayImportOutcome, GoverlayImportPlan, GoverlayInstall, apply_import_plan,
-        build_import_plan, discover_goverlay_installs, inspect_custom_folder,
-        match_existing_profile, preview_plan, sanitize_profile_name,
+use crate::{
+    collection::environment::GoverlayScope,
+    workspace::{
+        GoverlayAction, GoverlayItem, GoverlayScopeAdvice,
+        goverlay_export::{
+            GoverlayImportOutcome, GoverlayImportPlan, GoverlayInstall, apply_import_plan,
+            build_import_plan, discover_goverlay_installs, inspect_custom_folder,
+            match_existing_profile, preview_plan, sanitize_profile_name,
+        },
     },
 };
 use adw::prelude::*;
@@ -44,17 +47,47 @@ pub(super) fn present(
     parent: &impl IsA<gtk::Widget>,
     game_title: &str,
     game_key: &str,
+    active_scope: Option<GoverlayScope>,
     items: Vec<GoverlayItem>,
     on_imported: impl Fn(GoverlayImportOutcome) + 'static,
 ) -> adw::Dialog {
     let installs = discover_goverlay_installs();
-    open_with_installs(parent, game_title, game_key, items, installs, on_imported)
+    open_with_installs_and_scope(
+        parent,
+        game_title,
+        game_key,
+        active_scope,
+        items,
+        installs,
+        on_imported,
+    )
 }
 
+#[cfg(test)]
 pub(super) fn open_with_installs(
     parent: &impl IsA<gtk::Widget>,
     game_title: &str,
     game_key: &str,
+    items: Vec<GoverlayItem>,
+    initial_installs: Vec<GoverlayInstall>,
+    on_imported: impl Fn(GoverlayImportOutcome) + 'static,
+) -> adw::Dialog {
+    open_with_installs_and_scope(
+        parent,
+        game_title,
+        game_key,
+        None,
+        items,
+        initial_installs,
+        on_imported,
+    )
+}
+
+pub(super) fn open_with_installs_and_scope(
+    parent: &impl IsA<gtk::Widget>,
+    game_title: &str,
+    game_key: &str,
+    active_scope: Option<GoverlayScope>,
     items: Vec<GoverlayItem>,
     initial_installs: Vec<GoverlayInstall>,
     on_imported: impl Fn(GoverlayImportOutcome) + 'static,
@@ -438,10 +471,29 @@ pub(super) fn open_with_installs(
                 enable_tweaks.is_active(),
             ) {
                 Ok(plan) => {
+                    let per_game_notice = if plan.per_game_path.is_some()
+                        && active_scope != Some(GoverlayScope::PerGame)
+                    {
+                        Some(match active_scope {
+                            Some(GoverlayScope::Global) => {
+                                "Steam uses GOverlay’s Global profile for this game — switch it to this per-game profile in GOverlay after importing."
+                            }
+                            _ => {
+                                "To activate a per-game profile, select it for this game in GOverlay so Steam launches its bgmod wrapper."
+                            }
+                        })
+                    } else {
+                        None
+                    };
                     preview_label.set_label(&preview_plan(&plan));
                     current_plan.replace(Some(plan));
                     confirm.set_sensitive(!submitted_check.get());
-                    banner.set_revealed(false);
+                    if let Some(notice) = per_game_notice {
+                        banner.set_title(notice);
+                        banner.set_revealed(true);
+                    } else {
+                        banner.set_revealed(false);
+                    }
                 }
                 Err(message) => {
                     current_plan.replace(None);

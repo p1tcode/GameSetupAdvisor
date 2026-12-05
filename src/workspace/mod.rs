@@ -516,6 +516,15 @@ impl ReportView {
             .contains(&collection::Wrapper::Goverlay)
     }
 
+    /// Returns the active GOverlay profile scope when a single `bgmod` profile was captured.
+    pub fn goverlay_active_scope(&self) -> Option<collection::environment::GoverlayScope> {
+        if self.goverlay_wrapper_active() && self._captured.goverlay_profiles.len() == 1 {
+            Some(self._captured.goverlay_profiles[0].scope)
+        } else {
+            None
+        }
+    }
+
     pub fn suggested_changes(&self) -> impl Iterator<Item = &SettingView> {
         self.settings.iter().filter(|s| {
             self.finalizable() && s.state != FindingState::Keep && s.reviewed_change().is_some()

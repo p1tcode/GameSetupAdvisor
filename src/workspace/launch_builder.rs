@@ -205,6 +205,10 @@ pub fn classify_goverlay_scope(
             GoverlayScopeAdvice::GlobalDefault,
             "Safe default for most Proton games to isolate per-game shader caches",
         ),
+        "PROTON_USE_PIPEWIRE" => (
+            GoverlayScopeAdvice::GlobalDefault,
+            "Host uses PipeWire — good default for most Proton games; turn off per game if a title has audio quirks",
+        ),
         "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP" | "__GL_SHADER_DISK_CACHE_SIZE" => (
             GoverlayScopeAdvice::GlobalDefault,
             "NVIDIA driver shader cache baseline — helps most games on this GPU",
