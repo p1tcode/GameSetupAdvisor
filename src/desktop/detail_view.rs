@@ -4,6 +4,19 @@ use crate::workspace::*;
 use adw::prelude::*;
 use std::{cell::Cell, rc::Rc};
 
+#[derive(Clone, Debug)]
+pub(super) struct CatalogTweakDetail {
+    pub id: String,
+    pub title: String,
+    pub category: String,
+    pub description: String,
+    pub effective_summary: String,
+    pub external_summary: Option<String>,
+    pub grammar_hint: String,
+    pub badges: Vec<String>,
+    pub inheritance_note: String,
+}
+
 #[derive(Clone)]
 pub(super) enum DetailContent {
     Evidence(EvidenceRow),
@@ -11,14 +24,30 @@ pub(super) enum DetailContent {
         setting: Box<SettingView>,
         preview: bool,
     },
+    CatalogTweak(CatalogTweakDetail),
 }
 
 impl DetailContent {
-    pub fn evidence(&self) -> &EvidenceRow {
+    pub fn title(&self) -> &str {
         match self {
-            Self::Evidence(row) => row,
-            Self::Setting { setting, preview } => setting.details(*preview),
+            Self::Evidence(row) => &row.title,
+            Self::Setting { setting, preview } => &setting.details(*preview).title,
+            Self::CatalogTweak(tweak) => &tweak.title,
         }
+    }
+
+    pub fn evidence_opt(&self) -> Option<&EvidenceRow> {
+        match self {
+            Self::Evidence(row) => Some(row),
+            Self::Setting { setting, preview } => Some(setting.details(*preview)),
+            Self::CatalogTweak(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn evidence(&self) -> &EvidenceRow {
+        self.evidence_opt()
+            .expect("expected Evidence or Setting detail in test")
     }
 }
 
@@ -71,7 +100,7 @@ impl DetailView {
     }
 
     pub fn show(&self, content: &DetailContent, parent: &impl IsA<gtk::Widget>) {
-        self.dialog.set_title(&content.evidence().title);
+        self.dialog.set_title(content.title());
         render(&self.root, content);
         self.scroll.vadjustment().set_value(0.0);
         self.showing.set(true);
@@ -112,7 +141,61 @@ pub(super) fn render(root: &gtk::Box, content: &DetailContent) {
             append_facts(root, &row.facts);
         }
         DetailContent::Setting { setting, preview } => render_setting(root, setting, *preview),
+        DetailContent::CatalogTweak(tweak) => render_catalog_tweak(root, tweak),
     }
+}
+
+fn render_catalog_tweak(root: &gtk::Box, tweak: &CatalogTweakDetail) {
+    let badges_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let cat_pill = label(&tweak.category, "gsa-scope-pill");
+    cat_pill.add_css_class("gsa-accent");
+    cat_pill.set_wrap(false);
+    badges_row.append(&cat_pill);
+    for badge in &tweak.badges {
+        let chip = label(badge, "gsa-scope-pill");
+        if badge.contains("Caution") || badge.contains("Anti-cheat") || badge.contains("Debug") {
+            chip.add_css_class("gsa-medium");
+        } else {
+            chip.add_css_class("gsa-neutral");
+        }
+        chip.set_wrap(false);
+        badges_row.append(&chip);
+    }
+    root.append(&badges_row);
+    root.append(&super::heading(&tweak.title, "title-2", 1));
+    let key_lbl = label(&tweak.id, "monospace");
+    key_lbl.set_selectable(true);
+    root.append(&key_lbl);
+    root.append(&label(&tweak.description, "body"));
+
+    let state_card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    state_card.add_css_class("card");
+    state_card.set_margin_top(6);
+    let state_inner = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    state_inner.set_margin_top(12);
+    state_inner.set_margin_bottom(12);
+    state_inner.set_margin_start(14);
+    state_inner.set_margin_end(14);
+    state_inner.append(&super::heading("Effective profile state", "heading", 2));
+    state_inner.append(&label(&tweak.effective_summary, "body"));
+    if let Some(ext) = &tweak.external_summary {
+        state_inner.append(&label(ext, "metadata"));
+    }
+    state_inner.append(&label(&tweak.inheritance_note, "metadata"));
+    state_card.append(&state_inner);
+    root.append(&state_card);
+
+    let grammar_card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    grammar_card.add_css_class("card");
+    let grammar_inner = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    grammar_inner.set_margin_top(12);
+    grammar_inner.set_margin_bottom(12);
+    grammar_inner.set_margin_start(14);
+    grammar_inner.set_margin_end(14);
+    grammar_inner.append(&super::heading("Allowed values", "heading", 2));
+    grammar_inner.append(&label(&tweak.grammar_hint, "body"));
+    grammar_card.append(&grammar_inner);
+    root.append(&grammar_card);
 }
 
 fn render_setting(root: &gtk::Box, setting: &SettingView, preview: bool) {

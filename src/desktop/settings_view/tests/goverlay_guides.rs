@@ -493,3 +493,181 @@ fn gsa_profile_quick_apply_dialog_and_manager_save_cascading_profiles() {
         settle();
     });
 }
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn categorized_tweaks_catalog_staging_relevance_folding_and_titles_manager() {
+    crate::desktop::tests::on_gtk_thread(|| {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crate::launch_profile::GsaProfileStore::with_root(tmp.path().join("launch"));
+        let window = adw::Window::builder()
+            .default_width(1100)
+            .default_height(800)
+            .build();
+        window.add_css_class("gsa-workspace");
+        let overlay = adw::ToastOverlay::new();
+        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        overlay.set_child(Some(&container));
+        window.set_content(Some(&overlay));
+
+        // 1. Global mode TweaksView: staging writes nothing until Review & Apply -> Confirm & Save
+        let detail_seen: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let detail_slot = detail_seen.clone();
+        let saved_count = Rc::new(Cell::new(0usize));
+        let saved_slot = saved_count.clone();
+        let global_tweaks = crate::desktop::tweaks_view::TweaksView::new(
+            Some(store.clone()),
+            crate::desktop::tweaks_view::TweaksContext::default(),
+            move |content| {
+                detail_slot.replace(Some(content.title().to_owned()));
+            },
+            move |_| {
+                saved_slot.set(saved_slot.get() + 1);
+            },
+        );
+        let scroller = crate::desktop::scroll(&global_tweaks.root);
+        container.append(&scroller);
+        container.append(&global_tweaks.pending_bar);
+        window.present();
+        crate::desktop::tests::until(|| window.is_mapped());
+        settle();
+
+        assert!(!global_tweaks.pending_bar.is_visible());
+        let ntsync_sw = descendants(&global_tweaks.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-ctrl-PROTON_USE_NTSYNC")
+            .and_then(|w| w.downcast::<gtk::Switch>().ok())
+            .expect("PROTON_USE_NTSYNC switch");
+        ntsync_sw.activate();
+        settle();
+        assert!(global_tweaks.pending_bar.is_visible());
+        // Zero side-effects before Review & Apply
+        assert!(store.load_global().unwrap().is_none());
+
+        // Click Details on PROTON_ENABLE_HDR -> CatalogTweak DetailContent
+        let hdr_detail = descendants(&global_tweaks.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-tweak-detail-PROTON_ENABLE_HDR")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .expect("PROTON_ENABLE_HDR detail button");
+        hdr_detail.emit_clicked();
+        settle();
+        assert_eq!(
+            detail_seen.borrow().as_deref(),
+            Some("Enable HDR output in Proton")
+        );
+
+        // Save global.json via Review & Apply
+        let review_btn = descendants(&global_tweaks.pending_bar)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-pending-review-apply")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .expect("Review & Apply button");
+        review_btn.emit_clicked();
+        settle();
+        let staged_confirm = descendants(&window)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-staged-confirm")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .expect("Confirm & Save button in Review & Apply sheet");
+        staged_confirm.emit_clicked();
+        crate::desktop::tests::until(|| saved_count.get() == 1);
+        settle();
+        assert!(!global_tweaks.pending_bar.is_visible());
+        assert_eq!(
+            store
+                .load_global()
+                .unwrap()
+                .unwrap()
+                .env
+                .get("PROTON_USE_NTSYNC")
+                .map(String::as_str),
+            Some("1")
+        );
+
+        // 2. Per-Game mode on AMD-only host: inherits Global + smart relevance folding hides DLSS until searched
+        global_tweaks.set_context(crate::desktop::tweaks_view::TweaksContext {
+            is_global_page: false,
+            launcher: "Steam".into(),
+            game_key: Some("steam-native-1091500-0123456789ab".into()),
+            game_title: Some("Cyberpunk 2077".into()),
+            relevance: crate::tweak_catalog::RelevanceContext {
+                has_amd: true,
+                known_gpus: true,
+                has_d3d12: true,
+                known_apis: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        settle();
+        assert!(
+            all_labels(&global_tweaks.root)
+                .iter()
+                .any(|t| t == "Inherited · Global: 1")
+        );
+        // PROTON_DLSS_UPGRADE must be folded inside gsa-fold-upscalers on AMD-only host
+        let fold_upscalers = descendants(&global_tweaks.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-fold-upscalers")
+            .and_then(|w| w.downcast::<gtk::Expander>().ok())
+            .expect("folded upscalers expander");
+        assert!(!fold_upscalers.is_expanded());
+        assert!(
+            descendants(&fold_upscalers.child().expect("folded upscalers child"))
+                .into_iter()
+                .any(|w| w.widget_name() == "gsa-tweak-PROTON_DLSS_UPGRADE")
+        );
+        // Searching "DLSS" unfolds it immediately into the primary list
+        let search = descendants(&global_tweaks.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-tweaks-search")
+            .and_then(|w| w.downcast::<gtk::SearchEntry>().ok())
+            .expect("tweaks search entry");
+        search.set_text("DLSS");
+        settle();
+        assert!(
+            descendants(&global_tweaks.root)
+                .into_iter()
+                .any(|w| w.widget_name() == "gsa-tweak-PROTON_DLSS_UPGRADE")
+        );
+        assert!(
+            !descendants(&global_tweaks.root)
+                .into_iter()
+                .any(|w| w.widget_name() == "gsa-fold-upscalers")
+        );
+
+        // 3. Saved Overrides drawer resolves human-readable discovered titles without touching index.json
+        let mut gp = crate::launch_profile::GsaLaunchProfile::new_empty();
+        gp.env
+            .insert("VKD3D_CONFIG".into(), "descriptor_heap".into());
+        store
+            .save_game("steam-native-1091500-0123456789ab", &gp)
+            .unwrap();
+        let mut titles = std::collections::BTreeMap::new();
+        titles.insert(
+            "steam-native-1091500-0123456789ab".into(),
+            "Cyberpunk 2077".into(),
+        );
+        let mgr = crate::desktop::apply_profile_dialog::open_manager_with_store_and_titles(
+            store,
+            None,
+            None,
+            titles,
+            || {},
+        );
+        mgr.present(Some(&window));
+        crate::desktop::tests::until(|| mgr.is_mapped());
+        settle();
+        assert!(
+            all_labels(&mgr).iter().any(|t| t == "Cyberpunk 2077"),
+            "Expected resolved game title in Saved Overrides drawer: {:?}",
+            all_labels(&mgr)
+        );
+        mgr.close();
+        crate::desktop::tests::until(|| !mgr.is_mapped());
+
+        window.close();
+        settle();
+    });
+}

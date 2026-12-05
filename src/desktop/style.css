@@ -479,3 +479,72 @@
   font-size: 9pt;
   font-weight: 600;
 }
+
+/* Categorized Tweaks Catalog, Pending Changes Bar & gsa-run Status Strip */
+.gsa-workspace .gsa-tweak-section {
+  background: @card_bg_color;
+  border: 1px solid alpha(@window_fg_color, 0.12);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.gsa-workspace .gsa-tweak-row {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid alpha(@window_fg_color, 0.08);
+  background: alpha(@window_fg_color, 0.025);
+}
+.gsa-workspace .gsa-tweak-row.gsa-tweak-recommended {
+  border-color: alpha(@accent_color, 0.35);
+  background: alpha(@accent_bg_color, 0.07);
+}
+.gsa-workspace .gsa-tweak-row.gsa-tweak-active {
+  border-color: alpha(@success_color, 0.35);
+}
+.gsa-workspace .gsa-tweak-key {
+  font-family: monospace;
+  font-size: 8.5pt;
+  color: alpha(@window_fg_color, 0.72);
+}
+.gsa-workspace .gsa-active-pill {
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: 8.5pt;
+  font-weight: 700;
+  background: alpha(@success_color, 0.18);
+  color: @gsa_good_ink;
+  border: 1px solid alpha(@success_color, 0.35);
+}
+.gsa-workspace .gsa-pending-bar {
+  padding: 10px 16px;
+  border-top: 1px solid alpha(@accent_color, 0.35);
+  background: mix(@card_bg_color, @accent_bg_color, 0.12);
+}
+.gsa-workspace .gsa-status-strip {
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid alpha(@window_fg_color, 0.14);
+  background: @card_bg_color;
+}
+.gsa-workspace .gsa-status-strip.gsa-active {
+  border-color: alpha(@success_color, 0.38);
+  background: mix(@card_bg_color, @success_bg_color, 0.14);
+}
+.gsa-workspace .gsa-status-strip.gsa-setup {
+  border-color: alpha(@warning_color, 0.38);
+  background: mix(@card_bg_color, @warning_bg_color, 0.14);
+}
+.gsa-workspace .gsa-scope-pill.gsa-good {
+  background: alpha(@success_color, 0.16);
+  color: @gsa_good_ink;
+  border-color: alpha(@success_color, 0.32);
+}
+.gsa-workspace .gsa-scope-pill.gsa-medium {
+  background: alpha(@warning_color, 0.18);
+  color: @gsa_medium_ink;
+  border-color: alpha(@warning_color, 0.35);
+}
+.gsa-workspace .gsa-scope-pill.gsa-high {
+  background: alpha(@error_color, 0.16);
+  color: @gsa_high_ink;
+  border-color: alpha(@error_color, 0.34);
+}

@@ -27,7 +27,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub const INDEX_SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROFILE_BYTES: u64 = 64 * 1024;
 pub const MAX_INDEX_BYTES: u64 = 256 * 1024;
-const MAX_ENV_ENTRIES: usize = 64;
+pub const MAX_ENV_ENTRIES: usize = 64;
 const MAX_UNSET_ENTRIES: usize = 64;
 const MAX_VALUE_BYTES: usize = 512;
 const MAX_INDEX_ENTRIES: usize = 2048;
@@ -36,7 +36,7 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GsaWrapper {
     GamePerformance,
@@ -505,8 +505,11 @@ impl GsaProfileStore {
 pub enum ApplyOperation {
     SetEnv { key: String, value: String },
     RemoveEnv { key: String },
+    ClearEnv { key: String },
     EnableWrapper { wrapper: GsaWrapper },
     DisableWrapper { wrapper: GsaWrapper },
+    ClearWrapper { wrapper: GsaWrapper },
+    SetProfileEnabled { enabled: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -517,6 +520,7 @@ pub struct GsaApplyPlan {
     pub game_id: Option<String>,
     pub game_path: Option<PathBuf>,
     pub game_profile: Option<GsaLaunchProfile>,
+    pub game_delete: bool,
     pub game_changes: Vec<String>,
 }
 
@@ -524,6 +528,35 @@ pub struct GsaApplyPlan {
 pub struct GsaApplyOutcome {
     pub written_files: Vec<PathBuf>,
     pub backup_files: Vec<PathBuf>,
+}
+
+/// Build an explicit Global-only apply plan (used by the Global Launch Profile page).
+pub fn build_global_apply_plan(
+    store: &GsaProfileStore,
+    global_ops: &[ApplyOperation],
+) -> Result<GsaApplyPlan, String> {
+    if global_ops.is_empty() {
+        return Err("Select at least one setting to apply.".into());
+    }
+    let mut global_changes = Vec::new();
+    let mut profile = store.load_global()?.unwrap_or_default();
+    apply_ops_to_profile(
+        &mut profile,
+        global_ops,
+        ProfileScope::Global,
+        &mut global_changes,
+    )?;
+    profile.validate()?;
+    Ok(GsaApplyPlan {
+        global_path: Some(store.global_path()),
+        global_profile: Some(profile),
+        global_changes,
+        game_id: None,
+        game_path: None,
+        game_profile: None,
+        game_delete: false,
+        game_changes: Vec::new(),
+    })
 }
 
 /// Build an explicit apply plan by loading the current `global.json` and `games/<game_id>.json`
@@ -542,7 +575,6 @@ pub fn build_apply_plan(
     let mut global_changes = Vec::new();
     let (global_path, global_profile) = if !global_ops.is_empty() {
         let mut profile = store.load_global()?.unwrap_or_default();
-        profile.enabled = true;
         apply_ops_to_profile(
             &mut profile,
             global_ops,
@@ -556,9 +588,11 @@ pub fn build_apply_plan(
     };
 
     let mut game_changes = Vec::new();
+    let mut game_delete = false;
     let (game_path, game_profile) = if !per_game_ops.is_empty() {
-        let mut profile = store.load_game(game_id)?.unwrap_or_default();
-        profile.enabled = true;
+        let existed = store.load_game(game_id)?;
+        let had_file = existed.is_some();
+        let mut profile = existed.unwrap_or_default();
         apply_ops_to_profile(
             &mut profile,
             per_game_ops,
@@ -566,7 +600,18 @@ pub fn build_apply_plan(
             &mut game_changes,
         )?;
         profile.validate()?;
-        (Some(store.game_path(game_id)?), Some(profile))
+        let path = store.game_path(game_id)?;
+        if profile.is_empty() && profile.enabled {
+            if had_file {
+                game_delete = true;
+                game_changes.push("  (remove empty per-game override file & index entry)".into());
+                (Some(path), None)
+            } else {
+                (None, None)
+            }
+        } else {
+            (Some(path), Some(profile))
+        }
     } else {
         (None, None)
     };
@@ -575,9 +620,10 @@ pub fn build_apply_plan(
         global_path,
         global_profile,
         global_changes,
-        game_id: (!per_game_ops.is_empty()).then(|| game_id.to_owned()),
+        game_id: (game_profile.is_some() || game_delete).then(|| game_id.to_owned()),
         game_path,
         game_profile,
+        game_delete,
         game_changes,
     })
 }
@@ -614,6 +660,20 @@ fn apply_ops_to_profile(
                     summary.push(format!("  - remove {key}"));
                 }
             }
+            ApplyOperation::ClearEnv { key } => {
+                if !is_allowed_env_key(key) {
+                    return Err(format!("Refusing disallowed variable: {key}"));
+                }
+                profile.env.remove(key);
+                profile.unset.remove(key);
+                if scope == ProfileScope::PerGame {
+                    summary.push(format!(
+                        "  ~ clear per-game override for {key} (inherit Global)"
+                    ));
+                } else {
+                    summary.push(format!("  - remove {key}"));
+                }
+            }
             ApplyOperation::EnableWrapper { wrapper } => {
                 profile.disable_wrappers.remove(wrapper);
                 if !profile.wrappers.contains(wrapper) {
@@ -632,6 +692,26 @@ fn apply_ops_to_profile(
                 } else {
                     summary.push(format!("  - remove wrapper {}", wrapper.binary_name()));
                 }
+            }
+            ApplyOperation::ClearWrapper { wrapper } => {
+                profile.wrappers.retain(|w| w != wrapper);
+                profile.disable_wrappers.remove(wrapper);
+                if scope == ProfileScope::PerGame {
+                    summary.push(format!(
+                        "  ~ clear per-game override for wrapper {} (inherit Global)",
+                        wrapper.binary_name()
+                    ));
+                } else {
+                    summary.push(format!("  - remove wrapper {}", wrapper.binary_name()));
+                }
+            }
+            ApplyOperation::SetProfileEnabled { enabled } => {
+                profile.enabled = *enabled;
+                summary.push(if *enabled {
+                    "  * profile active (applied by gsa-run)".into()
+                } else {
+                    "  * profile paused (ignored by gsa-run)".into()
+                });
             }
         }
     }
@@ -673,16 +753,19 @@ pub fn apply_plan_with_lookup(
         }
         written_files.push(path.clone());
     }
-    if let (Some(id), Some(path), Some(profile)) =
-        (&plan.game_id, &plan.game_path, &plan.game_profile)
-    {
-        if let Some(bak) = store.save_game(id, profile)? {
-            backup_files.push(bak);
+    if let (Some(id), Some(path)) = (&plan.game_id, &plan.game_path) {
+        if plan.game_delete {
+            store.delete_game(id)?;
+            written_files.push(path.clone());
+        } else if let Some(profile) = &plan.game_profile {
+            if let Some(bak) = store.save_game(id, profile)? {
+                backup_files.push(bak);
+            }
+            if let Some(entry) = lookup {
+                store.upsert_index_entry(id, entry)?;
+            }
+            written_files.push(path.clone());
         }
-        if let Some(entry) = lookup {
-            store.upsert_index_entry(id, entry)?;
-        }
-        written_files.push(path.clone());
     }
     Ok(GsaApplyOutcome {
         written_files,
@@ -1037,6 +1120,17 @@ pub fn display_compact_path(path: &Path) -> String {
         return format!("~/{}", rel.display());
     }
     path.display().to_string()
+}
+
+/// Compact any `$HOME` prefix on the leading command token for safe UI display.
+pub fn display_compact_command(cmd: &str) -> String {
+    match cmd.split_once(' ') {
+        Some((head, rest)) if head.starts_with('/') => {
+            format!("{} {rest}", display_compact_path(Path::new(head)))
+        }
+        None if cmd.starts_with('/') => display_compact_path(Path::new(cmd)),
+        _ => cmd.to_owned(),
+    }
 }
 
 enum OpenDirErr {

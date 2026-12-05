@@ -316,6 +316,8 @@ fn decorate_result(tile: &gtk::Box, button: &gtk::Button, result: Option<Library
 pub struct LibraryView {
     pub(super) assess_all: gtk::Button,
     pub(super) assess_stop: gtk::Button,
+    pub(super) global_profile: gtk::Button,
+    global_profile_label: gtk::Label,
     pub(super) manage_profiles: gtk::Button,
     pub(super) history: gtk::Button,
     pub root: adw::Clamp,
@@ -383,7 +385,25 @@ impl LibraryView {
             "Assess every discovered game one at a time without launching any game or changing settings.",
         ));
         assess_all.set_sensitive(false);
-        actions_wrap.append(&assess_all);
+        let primary_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        primary_actions.set_halign(gtk::Align::Start);
+        primary_actions.append(&assess_all);
+        let global_profile = gtk::Button::new();
+        global_profile.set_widget_name("library-global-profile");
+        global_profile.add_css_class("gsa-library-shortcut");
+        let gp_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        gp_row.append(&gtk::Image::from_icon_name("emblem-system-symbolic"));
+        let global_profile_label = label("Global Profile", "gsa-card-action");
+        global_profile_label.set_wrap(false);
+        global_profile_label.set_hexpand(true);
+        gp_row.append(&global_profile_label);
+        global_profile.set_child(Some(&gp_row));
+        global_profile.update_property(&[Property::Label("Global Profile")]);
+        global_profile.set_tooltip_text(Some(
+            "Configure baseline gsa-run launch tweaks shared across all games",
+        ));
+        primary_actions.append(&global_profile);
+        actions_wrap.append(&primary_actions);
         let tools = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         tools.set_halign(gtk::Align::Start);
         let shortcut = |caption: &str, icon: &str| {
@@ -401,7 +421,7 @@ impl LibraryView {
             button
         };
         let history = shortcut("Saved assessments", "document-open-recent-symbolic");
-        let manage_profiles = shortcut("Manage profiles", "folder-symbolic");
+        let manage_profiles = shortcut("Manual folders", "folder-symbolic");
         manage_profiles.set_widget_name("manage-profiles");
         tools.set_valign(gtk::Align::Center);
         actions_wrap.append(&tools);
@@ -455,7 +475,7 @@ impl LibraryView {
         let empty_library = super::empty_state(
             "input-gaming-symbolic",
             "No games found",
-            "Installations discovered from Steam, Lutris, Heroic, Faugus, or Manage profiles appear here.",
+            "Installations discovered from Steam, Lutris, Heroic, Faugus, or Manual folders appear here.",
             gtk::Widget::NONE,
         );
         empty_library.set_visible(false);
@@ -672,6 +692,8 @@ impl LibraryView {
             root,
             assess_all,
             assess_stop,
+            global_profile,
+            global_profile_label,
             manage_profiles,
             history,
             content: page,
@@ -699,6 +721,14 @@ impl LibraryView {
     }
     pub(super) fn prepend_status(&self, status: &gtk::Box) {
         self.content.prepend(status);
+    }
+    pub(super) fn set_global_profile_count(&self, active_count: usize) {
+        let text = if active_count > 0 {
+            format!("Global Profile ({active_count})")
+        } else {
+            "Global Profile".into()
+        };
+        self.global_profile_label.set_label(&text);
     }
     pub(super) fn render_batch(&self, progress: Option<&BatchProgress>, stage: Option<&str>) {
         let Some(progress) = progress else {
@@ -959,7 +989,7 @@ impl LibraryView {
             self.buttons.borrow_mut().remove(&old.key);
         }
         clear(&self.manual_content);
-        self.manual_content.append(&label("Choose a profile to assess its game folder. Manage profiles lets you edit or remove saved inputs.", "metadata"));
+        self.manual_content.append(&label("Choose a profile to assess its game folder. Manual folders lets you edit or remove saved inputs.", "metadata"));
         for row in rows {
             let button = gtk::Button::new();
             let content = gtk::Box::new(gtk::Orientation::Vertical, 6);

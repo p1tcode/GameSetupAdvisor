@@ -644,8 +644,8 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
             (gdir / "game.exe").write_bytes((fx.ROOT / "tests/fixtures/pe/pe64.bin").read_bytes())
             pid = self.bridge.launch(self.desktop, env, sb)
             try:
-                self.bridge.wait_name(pid, "Manage profiles")
-                self.bridge.click(pid, "Manage profiles")
+                self.bridge.wait_name(pid, "Manual folders")
+                self.bridge.click(pid, "Manual folders")
                 self.bridge.wait_name(pid, "Add profile")
                 self.bridge.click(pid, "Add profile")
                 self.bridge.wait_name(pid, "Save profile")
@@ -1554,8 +1554,8 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
             env = fx.isolated_env(sb)
             pid = self.bridge.launch(self.desktop, env, sb)
             try:
-                self.bridge.wait_name(pid, "Manage profiles")
-                self.bridge.click(pid, "Manage profiles")
+                self.bridge.wait_name(pid, "Manual folders")
+                self.bridge.click(pid, "Manual folders")
                 self.bridge.wait_name(pid, "Add profile")
                 self.bridge.click(pid, "Add profile")
                 self.bridge.wait_name(pid, "Save profile")

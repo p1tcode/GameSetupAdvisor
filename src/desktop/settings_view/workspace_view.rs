@@ -1,11 +1,20 @@
-//! Responsive split two-pane master-detail Advice workspace.
+//! Responsive split two-pane master-detail Advice & Tweaks workspace.
 use super::{OpenDetail, RecheckAction, priority_badge, priority_style, value_comparison};
-use crate::desktop::{clear, detail_view::DetailContent, expander, heading, label, show_toast};
+use crate::desktop::{
+    apply_profile_dialog::{self, StagedReviewContext},
+    clear,
+    detail_view::DetailContent,
+    expander, heading, label, show_toast,
+    tweaks_view::{AdviceOverlay, TweaksContext, TweaksView, relevance_from_report},
+};
+use crate::launch_profile::{display_compact_command, resolve_gsa_run_command};
+use crate::tweak_catalog::{self, StagedProfileDraft};
 use crate::workspace::*;
 use adw::prelude::*;
 use gtk::accessible::Property;
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeMap,
     rc::Rc,
 };
 
@@ -18,7 +27,7 @@ struct InspectorItem {
 }
 
 pub(super) struct WorkspaceAdvice {
-    pub root: adw::BreakpointBin,
+    pub root: gtk::Box,
     selected: Rc<RefCell<Option<String>>>,
     lists: Vec<(gtk::ListBox, Vec<String>, Option<gtk::Expander>)>,
 }
@@ -113,18 +122,129 @@ pub(super) fn build(
     compact.add_setter(&left_scroll, "hexpand", Some(&true.to_value()));
     compact.add_setter(&left_scroll, "width-request", Some(&(-1i32).to_value()));
 
+    let is_live = on_reassess.is_some();
+    let is_flatpak = view
+        .installation
+        .kind
+        .to_ascii_lowercase()
+        .contains("flatpak");
+    let is_manual = view.installation.launcher == "Manual"
+        || view
+            .installation
+            .kind
+            .to_ascii_lowercase()
+            .contains("manual");
+    let editable_native = is_live && !is_flatpak && !is_manual;
+    let wrapper_active = view
+        .suggested_launch
+        .as_ref()
+        .is_some_and(|l| l.gsa_wrapper_active);
+
+    // 1. Compact gsa-run Status Strip (always visible on live workspaces, even when no recommendations fired)
+    if is_live {
+        left_content.append(&build_gsa_status_strip(
+            view,
+            wrapper_active,
+            is_flatpak,
+            is_manual,
+            lookup.clone(),
+            launcher_target.clone(),
+            on_reassess.clone(),
+        ));
+    }
+
     if let Some(launch) = &view.suggested_launch {
         left_content.append(&quick_apply_card(
             launch,
             view.installation.launcher,
             &view.installation.title,
             &view.installation.key,
-            lookup,
-            launcher_target,
-            on_reassess,
+            lookup.clone(),
+            launcher_target.clone(),
+            on_reassess.clone(),
             Some(quick_apply_modes),
         ));
     }
+
+    // Build Tweaks Catalog context strictly from ReportView (zero extra I/O)
+    let mut advice_by_id: BTreeMap<String, AdviceOverlay> = BTreeMap::new();
+    let mut external_by_id: BTreeMap<String, String> = BTreeMap::new();
+    for s in &view.settings {
+        if let Some(ctrl) = &s.control
+            && tweak_catalog::find_spec(ctrl.name).is_some()
+        {
+            let cur_low = s.current.to_ascii_lowercase();
+            let cur_opt = (!s.current.is_empty()
+                && !cur_low.contains("unset")
+                && !cur_low.contains("not set")
+                && !cur_low.contains("not collected")
+                && !cur_low.contains("unknown")
+                && !cur_low.contains("unavailable"))
+            .then(|| s.current.clone());
+            if let Some(val) = &cur_opt {
+                external_by_id.insert(ctrl.name.to_owned(), val.clone());
+            }
+            advice_by_id.insert(
+                ctrl.name.to_owned(),
+                AdviceOverlay {
+                    priority: s.priority,
+                    state: s.state,
+                    recommended_value: s.reviewed_change().and_then(|c| c.set_value.clone()),
+                    setting: Some(Box::new(s.clone())),
+                },
+            );
+        }
+    }
+    let tweaks_ctx = TweaksContext {
+        is_global_page: false,
+        initial_filter: crate::desktop::tweaks_view::CatalogFilter::RecommendedAndActive,
+        launcher: view.installation.launcher.to_owned(),
+        game_key: Some(view.installation.key.clone()),
+        game_title: Some(view.installation.title.clone()),
+        lookup,
+        launcher_target,
+        gsa_wrapper_active: wrapper_active,
+        setup_label: view
+            .suggested_launch
+            .as_ref()
+            .and_then(|l| l.gsa_setup_label.clone()),
+        setup_command: view
+            .suggested_launch
+            .as_ref()
+            .and_then(|l| l.gsa_setup_command.clone())
+            .or_else(|| {
+                (!is_flatpak && !is_manual).then(|| {
+                    let cmd = resolve_gsa_run_command();
+                    if view.installation.launcher == "Steam" {
+                        format!("{cmd} %command%")
+                    } else {
+                        cmd
+                    }
+                })
+            }),
+        setup_note: view
+            .suggested_launch
+            .as_ref()
+            .and_then(|l| l.gsa_setup_note.clone()),
+        relevance: relevance_from_report(view),
+        advice_by_id,
+        external_by_id,
+        read_only_mode: !editable_native,
+    };
+    let open_for_tweaks = open.clone();
+    let reassess_for_tweaks = on_reassess.clone();
+    let tweaks = TweaksView::new(
+        None,
+        tweaks_ctx,
+        move |content| open_for_tweaks(content),
+        move |outcome| {
+            if (wrapper_active || outcome.launcher.is_some())
+                && let Some(cb) = &reassess_for_tweaks
+            {
+                cb();
+            }
+        },
+    );
 
     let finalizable = view.finalizable();
     let recommended: Vec<SettingView> = if finalizable {
@@ -167,13 +287,47 @@ pub(super) fn build(
     };
 
     if !recommended.is_empty() {
+        let header_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let header = heading(
             &format!("RECOMMENDED CHANGES ({})", recommended.len()),
             "caption-heading",
             3,
         );
         header.add_css_class("dim-label");
-        left_content.append(&header);
+        header.set_hexpand(true);
+        header.set_valign(gtk::Align::Center);
+        header_row.append(&header);
+
+        if editable_native
+            && let Some(launch) = &view.suggested_launch
+            && !launch.profile_items.is_empty()
+        {
+            let stage_all_btn = gtk::Button::with_label("Stage all");
+            stage_all_btn.set_widget_name("gsa-stage-all-recommended");
+            stage_all_btn.add_css_class("flat");
+            stage_all_btn.add_css_class("gsa-goverlay-copy");
+            stage_all_btn.set_tooltip_text(Some(
+                "Stage all recommended GSA profile tweaks into the Pending Changes bar below",
+            ));
+            let tw_stage = tweaks.clone();
+            let items_stage = launch.profile_items.clone();
+            stage_all_btn.connect_clicked(move |btn| {
+                let count = tw_stage.stage_recommended(&items_stage);
+                if count > 0 {
+                    show_toast(
+                        btn,
+                        &format!("Staged {count} recommended tweaks — click Review & Apply below"),
+                    );
+                } else {
+                    show_toast(
+                        btn,
+                        "All recommended tweaks are already active in your profile",
+                    );
+                }
+            });
+            header_row.append(&stage_all_btn);
+        }
+        left_content.append(&header_row);
 
         let rec_list = checklist_box();
         let mut items = Vec::with_capacity(recommended.len());
@@ -246,12 +400,83 @@ pub(super) fn build(
         (title.to_owned(), detail.to_owned())
     };
 
-    let left_is_empty = view.suggested_launch.is_none()
+    // Categorized Tweaks Catalog (editable directly on live native launchers; collapsed read-only on historical/Flatpak/Manual)
+    if editable_native {
+        let cat_head = heading("TWEAKS CATALOG", "caption-heading", 3);
+        cat_head.add_css_class("dim-label");
+        left_content.append(&cat_head);
+        left_content.append(&tweaks.root);
+    } else {
+        let cat_exp = expander("Allowlisted tweaks (read-only)");
+        cat_exp.set_widget_name("gsa-readonly-tweaks-expander");
+        let wrap = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        wrap.set_margin_top(6);
+        wrap.append(&tweaks.root);
+        cat_exp.set_child(Some(&wrap));
+        left_content.append(&cat_exp);
+    }
+
+    // Non-profile collected settings (game configs, redacted private paths, DXVK_CONFIG, Gamescope/MangoHud wrappers, GPU inventory)
+    let external_only: Vec<&SettingView> = view
+        .settings
+        .iter()
+        .filter(|s| {
+            s.control
+                .as_ref()
+                .is_none_or(|c| tweak_catalog::find_spec(c.name).is_none())
+        })
+        .collect();
+    if !external_only.is_empty() {
+        let ext_exp = expander(&format!(
+            "Other collected settings ({})",
+            external_only.len()
+        ));
+        ext_exp.set_widget_name("gsa-collected-external-settings");
+        let ext_list = checklist_box();
+        let mut ext_rows: Vec<SettingView> = Vec::with_capacity(external_only.len());
+        for s in external_only {
+            let row_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            row_box.set_margin_top(6);
+            row_box.set_margin_bottom(6);
+            row_box.set_margin_start(10);
+            row_box.set_margin_end(10);
+            row_box.append(&label(s.headline(false), "body"));
+            let sub = if s.current.is_empty() {
+                s.state.label().to_owned()
+            } else {
+                format!("{} · {}", s.state.label(), s.current)
+            };
+            row_box.append(&label(&sub, "metadata"));
+            let lrow = gtk::ListBoxRow::builder().child(&row_box).build();
+            ext_list.append(&lrow);
+            ext_rows.push(s.clone());
+        }
+        let open_ext = open.clone();
+        ext_list.connect_row_activated(move |_, row| {
+            let idx = row.index();
+            if idx >= 0
+                && let Some(s) = ext_rows.get(idx as usize)
+            {
+                open_ext(DetailContent::Setting {
+                    setting: Box::new(s.clone()),
+                    preview: false,
+                });
+            }
+        });
+        let ext_body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        ext_body.set_margin_top(6);
+        ext_body.append(&ext_list);
+        ext_exp.set_child(Some(&ext_body));
+        left_content.append(&ext_exp);
+    }
+
+    let left_is_empty = !is_live
+        && view.suggested_launch.is_none()
         && recommended.is_empty()
         && overlaps.is_empty()
         && keeps.is_empty();
     if left_is_empty {
-        // Avoid leaving an empty 380px sidebar column on wide viewports; in narrow
+        // Avoid leaving an empty sidebar column on wide historical views; in narrow
         // mode the breakpoint shows `left_scroll` with `compact_empty`.
         left_scroll.set_visible(false);
         divider.set_visible(false);
@@ -358,11 +583,157 @@ pub(super) fn build(
         );
     }
 
+    let outer_root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    outer_root.set_hexpand(true);
+    outer_root.set_vexpand(true);
+    outer_root.append(&bin);
+    if editable_native {
+        outer_root.append(&tweaks.pending_bar);
+    }
+
     WorkspaceAdvice {
-        root: bin,
+        root: outer_root,
         selected,
         lists,
     }
+}
+
+fn build_gsa_status_strip(
+    view: &ReportView,
+    wrapper_active: bool,
+    is_flatpak: bool,
+    is_manual: bool,
+    lookup: Option<crate::launch_profile::GsaLookupEntry>,
+    launcher_target: Option<crate::launcher_setup::LauncherTarget>,
+    on_reassess: Option<Rc<dyn Fn()>>,
+) -> gtk::Box {
+    let strip = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    strip.add_css_class("gsa-status-strip");
+    strip.set_widget_name("gsa-run-status-strip");
+
+    let text_col = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    text_col.set_hexpand(true);
+
+    if is_manual {
+        text_col.append(&label(
+            "Manual game folder · read-only inspection",
+            "heading",
+        ));
+        text_col.append(&label(
+            "Launch options and gsa-run profiles are unavailable for standalone folder scans.",
+            "metadata",
+        ));
+        strip.append(&text_col);
+        return strip;
+    }
+
+    if is_flatpak {
+        text_col.append(&label("Flatpak launcher · gsa-run unavailable", "heading"));
+        text_col.append(&label(
+            "Flatpak sandboxes cannot invoke host gsa-run directly; use the copyable launcher options below.",
+            "metadata",
+        ));
+        strip.append(&text_col);
+        return strip;
+    }
+
+    if wrapper_active {
+        strip.add_css_class("gsa-active");
+        text_col.append(&label("gsa-run active", "heading"));
+        text_col.append(&label(
+            "Your Global & per-game GSA launch profiles apply automatically when you launch this game.",
+            "metadata",
+        ));
+        strip.append(&text_col);
+        return strip;
+    }
+
+    strip.add_css_class("gsa-setup");
+    let launcher = view.installation.launcher;
+    text_col.append(&label(
+        &format!("gsa-run not yet enabled in {launcher}"),
+        "heading",
+    ));
+    let cmd = view
+        .suggested_launch
+        .as_ref()
+        .and_then(|l| l.gsa_setup_command.clone())
+        .unwrap_or_else(|| {
+            let base = resolve_gsa_run_command();
+            if launcher == "Steam" {
+                format!("{base} %command%")
+            } else {
+                base
+            }
+        });
+
+    if let Some(target) = launcher_target {
+        text_col.append(&label(
+            &format!("Enable gsa-run automatically in {launcher} (with .bak backup) so tweaks take effect."),
+            "metadata",
+        ));
+        strip.append(&text_col);
+        let enable_btn = gtk::Button::with_label(&format!("Enable in {launcher}…"));
+        enable_btn.set_halign(gtk::Align::Start);
+        enable_btn.set_widget_name("gsa-status-enable-launcher");
+        enable_btn.add_css_class("gsa-goverlay-notice-btn");
+        let review_ctx = StagedReviewContext {
+            launcher: launcher.to_owned(),
+            game_title: Some(view.installation.title.clone()),
+            game_key: Some(view.installation.key.clone()),
+            lookup,
+            launcher_target: Some(target),
+            gsa_wrapper_active: false,
+            setup_label: view
+                .suggested_launch
+                .as_ref()
+                .and_then(|l| l.gsa_setup_label.clone()),
+            setup_command: Some(cmd),
+            setup_note: view
+                .suggested_launch
+                .as_ref()
+                .and_then(|l| l.gsa_setup_note.clone()),
+        };
+        enable_btn.connect_clicked(move |btn| {
+            let host = btn.clone();
+            let reassess_cb = on_reassess.clone();
+            apply_profile_dialog::present_staged(
+                btn,
+                review_ctx.clone(),
+                StagedProfileDraft::default(),
+                move |outcome| {
+                    if let Some(l_out) = &outcome.launcher {
+                        show_toast(&host, &l_out.summary);
+                    }
+                    if outcome.launcher.is_some()
+                        && let Some(cb) = &reassess_cb
+                    {
+                        cb();
+                    }
+                },
+            );
+        });
+        strip.append(&enable_btn);
+    } else {
+        let display_cmd = display_compact_command(&cmd);
+        text_col.append(&label(
+            &format!(
+                "Add `{display_cmd}` once in {launcher} Launch Options so GSA profiles apply automatically."
+            ),
+            "metadata",
+        ));
+        strip.append(&text_col);
+        let copy_btn = gtk::Button::with_label("Copy setup");
+        copy_btn.set_halign(gtk::Align::Start);
+        copy_btn.set_widget_name("gsa-status-copy-setup");
+        copy_btn.add_css_class("gsa-goverlay-notice-btn");
+        copy_btn.connect_clicked(move |btn| {
+            btn.clipboard().set_text(&cmd);
+            show_toast(btn, "Copied gsa-run setup command");
+        });
+        strip.append(&copy_btn);
+    }
+    strip
 }
 
 fn checklist_box() -> gtk::ListBox {

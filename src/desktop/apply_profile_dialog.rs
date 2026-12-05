@@ -3,18 +3,20 @@
 use super::{expander, label, preferences_group, show_toast};
 use crate::{
     launch_profile::{
-        ApplyOperation, GsaApplyOutcome, GsaLaunchProfile, GsaLookupEntry, GsaProfileStore,
-        GsaWrapper, apply_plan_with_lookup, build_apply_plan, preview_apply_plan,
+        ApplyOperation, GsaApplyOutcome, GsaApplyPlan, GsaLaunchProfile, GsaLookupEntry,
+        GsaProfileStore, GsaWrapper, apply_plan_with_lookup, build_apply_plan,
+        build_global_apply_plan, preview_apply_plan,
     },
     launcher_setup::{
         LauncherSetupOutcome, LauncherTarget, LauncherWriteScope, enable_gsa_run,
         preview_enable_gsa_run,
     },
+    tweak_catalog::StagedProfileDraft,
     workspace::{ProfileAction, ProfileItem, ProfileScopeAdvice},
 };
 use adw::prelude::*;
 use gtk::glib;
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 #[derive(Clone, Debug)]
 pub(super) struct ApplyDialogOutcome {
@@ -605,6 +607,23 @@ pub(super) fn present_manager(
     current_game_title: Option<&str>,
     on_changed: impl Fn() + 'static,
 ) {
+    present_manager_with_titles(
+        parent,
+        current_game_key,
+        current_game_title,
+        BTreeMap::new(),
+        on_changed,
+    );
+}
+
+/// Present the **Saved Per-Game Overrides & Global Profile** dialog with safe discovered game titles.
+pub(super) fn present_manager_with_titles(
+    parent: &impl IsA<gtk::Widget>,
+    current_game_key: Option<&str>,
+    current_game_title: Option<&str>,
+    discovered_titles: BTreeMap<String, String>,
+    on_changed: impl Fn() + 'static,
+) {
     let store = match GsaProfileStore::from_environment() {
         Ok(s) => s,
         Err(err) => {
@@ -612,19 +631,69 @@ pub(super) fn present_manager(
             return;
         }
     };
-    let dialog = open_manager_with_store(store, current_game_key, current_game_title, on_changed);
+    let dialog = open_manager_with_store_and_titles(
+        store,
+        current_game_key,
+        current_game_title,
+        discovered_titles,
+        on_changed,
+    );
     dialog.present(Some(parent));
 }
 
 /// Build the Manage GSA Launch Profiles dialog bound to an explicit store.
+#[cfg(test)]
 pub(super) fn open_manager_with_store(
     store: GsaProfileStore,
     current_game_key: Option<&str>,
     current_game_title: Option<&str>,
     on_changed: impl Fn() + 'static,
 ) -> adw::Dialog {
+    open_manager_with_store_and_titles(
+        store,
+        current_game_key,
+        current_game_title,
+        BTreeMap::new(),
+        on_changed,
+    )
+}
+
+#[derive(Clone)]
+struct ManagerCtx {
+    store: Rc<GsaProfileStore>,
+    current_game_key: Option<String>,
+    current_game_title: Option<String>,
+    discovered_titles: Rc<BTreeMap<String, String>>,
+    on_changed: Rc<dyn Fn()>,
+}
+
+impl ManagerCtx {
+    fn resolve_game_label(&self, id: &str) -> (String, Option<String>) {
+        if self.current_game_key.as_deref() == Some(id) {
+            let t = self
+                .current_game_title
+                .as_deref()
+                .or_else(|| self.discovered_titles.get(id).map(String::as_str));
+            if let Some(title) = t {
+                return (format!("{title} (current game)"), Some(id.to_owned()));
+            }
+        }
+        if let Some(title) = self.discovered_titles.get(id) {
+            return (title.clone(), Some(id.to_owned()));
+        }
+        (id.to_owned(), None)
+    }
+}
+
+pub(super) fn open_manager_with_store_and_titles(
+    store: GsaProfileStore,
+    current_game_key: Option<&str>,
+    current_game_title: Option<&str>,
+    discovered_titles: BTreeMap<String, String>,
+    on_changed: impl Fn() + 'static,
+) -> adw::Dialog {
     let dialog = adw::Dialog::builder()
-        .title("GSA Launch Profiles")
+        .title("Saved GSA Launch Profiles")
         .content_width(560)
         .content_height(600)
         .build();
@@ -648,29 +717,20 @@ pub(super) fn open_manager_with_store(
     toolbar.set_content(Some(&scroller));
     dialog.set_child(Some(&toolbar));
 
-    let store_rc = Rc::new(store);
-    let game_key_owned = current_game_key.map(str::to_owned);
-    let game_title_owned = current_game_title.map(str::to_owned);
-    let on_changed: Rc<dyn Fn()> = Rc::new(on_changed);
+    let ctx = ManagerCtx {
+        store: Rc::new(store),
+        current_game_key: current_game_key.map(str::to_owned),
+        current_game_title: current_game_title.map(str::to_owned),
+        discovered_titles: Rc::new(discovered_titles),
+        on_changed: Rc::new(on_changed),
+    };
 
-    rebuild_manager_body(
-        &body,
-        &store_rc,
-        game_key_owned.as_deref(),
-        game_title_owned.as_deref(),
-        &on_changed,
-    );
+    rebuild_manager_body(&body, &ctx);
 
     dialog
 }
 
-fn rebuild_manager_body(
-    body: &gtk::Box,
-    store: &Rc<GsaProfileStore>,
-    current_game_key: Option<&str>,
-    current_game_title: Option<&str>,
-    on_changed: &Rc<dyn Fn()>,
-) {
+fn rebuild_manager_body(body: &gtk::Box, ctx: &ManagerCtx) {
     super::clear(body);
 
     // Global profile section
@@ -678,27 +738,31 @@ fn rebuild_manager_body(
         "Global profile (all games)",
         Some("Applies to every game launched through gsa-run unless overridden or unset per game."),
     );
-    match store.load_global() {
+    match ctx.store.load_global() {
         Ok(Some(profile)) => {
-            populate_profile_group(
-                &global_group,
-                None,
-                profile,
-                body,
-                store,
-                current_game_key,
-                current_game_title,
-                on_changed,
-            );
+            populate_profile_group(&global_group, None, profile, body, ctx);
         }
         Ok(None) => {
             global_group.add(&super::action_row(
                 "No global profile saved",
-                Some("Use Apply to GSA Profile on any game to create one."),
+                Some("Open Global Profile from the Library or apply tweaks on any game to create one."),
             ));
         }
         Err(err) => {
-            global_group.add(&super::action_row("Global profile is invalid", Some(&err)));
+            let row = super::action_row("Global profile is invalid", Some(&err));
+            let del = delete_button("Delete corrupt global profile");
+            let ctx_c = ctx.clone();
+            let body_w = body.downgrade();
+            del.connect_clicked(move |_| {
+                if ctx_c.store.delete_global().is_ok() {
+                    (ctx_c.on_changed)();
+                    if let Some(b) = body_w.upgrade() {
+                        rebuild_manager_body(&b, &ctx_c);
+                    }
+                }
+            });
+            row.add_suffix(&del);
+            global_group.add(&row);
         }
     }
     body.append(&global_group);
@@ -708,7 +772,7 @@ fn rebuild_manager_body(
         "Per-game profiles",
         Some("Overrides and unsets for individual games (inherits Global automatically)."),
     );
-    match store.list_games() {
+    match ctx.store.list_games() {
         Ok(ids) if ids.is_empty() => {
             games_group.add(&super::action_row(
                 "No per-game profiles saved",
@@ -717,28 +781,16 @@ fn rebuild_manager_body(
         }
         Ok(ids) => {
             for id in ids {
-                let title = if current_game_key == Some(id.as_str()) {
-                    current_game_title
-                        .map(|t| format!("{t} (current game)"))
-                        .unwrap_or_else(|| id.clone())
-                } else {
-                    id.clone()
-                };
-                match store.load_game(&id) {
+                let (title, key_hint) = ctx.resolve_game_label(&id);
+                match ctx.store.load_game(&id) {
                     Ok(Some(profile)) => {
-                        let summary = format_profile_summary(&profile);
+                        let summary = match key_hint {
+                            Some(k) => format!("{} · {k}", format_profile_summary(&profile)),
+                            None => format_profile_summary(&profile),
+                        };
                         let exp = super::expander_row(&title, Some(&summary));
                         exp.set_widget_name(&format!("gsa-manage-game-{id}"));
-                        populate_profile_expander(
-                            &exp,
-                            &id,
-                            profile,
-                            body,
-                            store,
-                            current_game_key,
-                            current_game_title,
-                            on_changed,
-                        );
+                        populate_profile_expander(&exp, &id, profile, body, ctx);
                         games_group.add(&exp);
                     }
                     Ok(None) => {}
@@ -746,23 +798,14 @@ fn rebuild_manager_body(
                         let row =
                             super::action_row(&title, Some(&format!("Invalid profile: {err}")));
                         let del = delete_button("Delete corrupt profile");
-                        let store_c = store.clone();
+                        let ctx_c = ctx.clone();
                         let body_w = body.downgrade();
                         let id_c = id.clone();
-                        let key_c = current_game_key.map(str::to_owned);
-                        let title_c = current_game_title.map(str::to_owned);
-                        let changed_c = on_changed.clone();
                         del.connect_clicked(move |_| {
-                            if store_c.delete_game(&id_c).is_ok() {
-                                changed_c();
+                            if ctx_c.store.delete_game(&id_c).is_ok() {
+                                (ctx_c.on_changed)();
                                 if let Some(b) = body_w.upgrade() {
-                                    rebuild_manager_body(
-                                        &b,
-                                        &store_c,
-                                        key_c.as_deref(),
-                                        title_c.as_deref(),
-                                        &changed_c,
-                                    );
+                                    rebuild_manager_body(&b, &ctx_c);
                                 }
                             }
                         });
@@ -840,16 +883,12 @@ fn mutate_profile(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn populate_profile_group(
     group: &adw::PreferencesGroup,
     game_id: Option<&str>,
     profile: GsaLaunchProfile,
     body: &gtk::Box,
-    store: &Rc<GsaProfileStore>,
-    current_game_key: Option<&str>,
-    current_game_title: Option<&str>,
-    on_changed: &Rc<dyn Fn()>,
+    ctx: &ManagerCtx,
 ) {
     let enabled_row = adw::SwitchRow::builder()
         .title("Profile enabled")
@@ -857,13 +896,12 @@ fn populate_profile_group(
         .active(profile.enabled)
         .build();
     {
-        let store_c = store.clone();
+        let ctx_c = ctx.clone();
         let id_c = game_id.map(str::to_owned);
-        let changed_c = on_changed.clone();
         enabled_row.connect_active_notify(move |row| {
             let active = row.is_active();
-            if mutate_profile(&store_c, id_c.as_deref(), |p| p.enabled = active) {
-                changed_c();
+            if mutate_profile(&ctx_c.store, id_c.as_deref(), |p| p.enabled = active) {
+                (ctx_c.on_changed)();
             }
         });
     }
@@ -872,26 +910,17 @@ fn populate_profile_group(
     for (k, v) in &profile.env {
         let row = super::action_row(&format!("{k}={v}"), Some("Environment variable"));
         let rm = delete_button("Remove entry");
-        let store_c = store.clone();
+        let ctx_c = ctx.clone();
         let key_to_rm = k.clone();
         let id_c = game_id.map(str::to_owned);
         let body_w = body.downgrade();
-        let cur_k = current_game_key.map(str::to_owned);
-        let cur_t = current_game_title.map(str::to_owned);
-        let changed_c = on_changed.clone();
         rm.connect_clicked(move |_| {
-            if mutate_profile(&store_c, id_c.as_deref(), |p| {
+            if mutate_profile(&ctx_c.store, id_c.as_deref(), |p| {
                 p.env.remove(&key_to_rm);
             }) {
-                changed_c();
+                (ctx_c.on_changed)();
                 if let Some(b) = body_w.upgrade() {
-                    rebuild_manager_body(
-                        &b,
-                        &store_c,
-                        cur_k.as_deref(),
-                        cur_t.as_deref(),
-                        &changed_c,
-                    );
+                    rebuild_manager_body(&b, &ctx_c);
                 }
             }
         });
@@ -902,26 +931,17 @@ fn populate_profile_group(
     for k in &profile.unset {
         let row = super::action_row(&format!("unset {k}"), Some("Unsets inherited variable"));
         let rm = delete_button("Remove unset");
-        let store_c = store.clone();
+        let ctx_c = ctx.clone();
         let key_to_rm = k.clone();
         let id_c = game_id.map(str::to_owned);
         let body_w = body.downgrade();
-        let cur_k = current_game_key.map(str::to_owned);
-        let cur_t = current_game_title.map(str::to_owned);
-        let changed_c = on_changed.clone();
         rm.connect_clicked(move |_| {
-            if mutate_profile(&store_c, id_c.as_deref(), |p| {
+            if mutate_profile(&ctx_c.store, id_c.as_deref(), |p| {
                 p.unset.remove(&key_to_rm);
             }) {
-                changed_c();
+                (ctx_c.on_changed)();
                 if let Some(b) = body_w.upgrade() {
-                    rebuild_manager_body(
-                        &b,
-                        &store_c,
-                        cur_k.as_deref(),
-                        cur_t.as_deref(),
-                        &changed_c,
-                    );
+                    rebuild_manager_body(&b, &ctx_c);
                 }
             }
         });
@@ -932,25 +952,16 @@ fn populate_profile_group(
     for &w in &profile.wrappers {
         let row = super::action_row(w.binary_name(), Some("Wrapper"));
         let rm = delete_button("Remove wrapper");
-        let store_c = store.clone();
+        let ctx_c = ctx.clone();
         let id_c = game_id.map(str::to_owned);
         let body_w = body.downgrade();
-        let cur_k = current_game_key.map(str::to_owned);
-        let cur_t = current_game_title.map(str::to_owned);
-        let changed_c = on_changed.clone();
         rm.connect_clicked(move |_| {
-            if mutate_profile(&store_c, id_c.as_deref(), |p| {
+            if mutate_profile(&ctx_c.store, id_c.as_deref(), |p| {
                 p.wrappers.retain(|existing| *existing != w);
             }) {
-                changed_c();
+                (ctx_c.on_changed)();
                 if let Some(b) = body_w.upgrade() {
-                    rebuild_manager_body(
-                        &b,
-                        &store_c,
-                        cur_k.as_deref(),
-                        cur_t.as_deref(),
-                        &changed_c,
-                    );
+                    rebuild_manager_body(&b, &ctx_c);
                 }
             }
         });
@@ -966,16 +977,13 @@ fn populate_profile_group(
     del_btn.add_css_class("destructive-action");
     del_btn.set_valign(gtk::Align::Center);
     del_btn.set_widget_name("gsa-delete-global-profile");
-    let store_c = store.clone();
+    let ctx_c = ctx.clone();
     let body_w = body.downgrade();
-    let cur_k = current_game_key.map(str::to_owned);
-    let cur_t = current_game_title.map(str::to_owned);
-    let changed_c = on_changed.clone();
     del_btn.connect_clicked(move |_| {
-        if store_c.delete_global().is_ok() {
-            changed_c();
+        if ctx_c.store.delete_global().is_ok() {
+            (ctx_c.on_changed)();
             if let Some(b) = body_w.upgrade() {
-                rebuild_manager_body(&b, &store_c, cur_k.as_deref(), cur_t.as_deref(), &changed_c);
+                rebuild_manager_body(&b, &ctx_c);
             }
         }
     });
@@ -983,16 +991,12 @@ fn populate_profile_group(
     group.add(&del_row);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn populate_profile_expander(
     exp: &adw::ExpanderRow,
     game_id: &str,
     profile: GsaLaunchProfile,
     body: &gtk::Box,
-    store: &Rc<GsaProfileStore>,
-    current_game_key: Option<&str>,
-    current_game_title: Option<&str>,
-    on_changed: &Rc<dyn Fn()>,
+    ctx: &ManagerCtx,
 ) {
     let enabled_row = adw::SwitchRow::builder()
         .title("Profile enabled")
@@ -1000,13 +1004,12 @@ fn populate_profile_expander(
         .active(profile.enabled)
         .build();
     {
-        let store_c = store.clone();
+        let ctx_c = ctx.clone();
         let id_c = game_id.to_owned();
-        let changed_c = on_changed.clone();
         enabled_row.connect_active_notify(move |row| {
             let active = row.is_active();
-            if mutate_profile(&store_c, Some(&id_c), |p| p.enabled = active) {
-                changed_c();
+            if mutate_profile(&ctx_c.store, Some(&id_c), |p| p.enabled = active) {
+                (ctx_c.on_changed)();
             }
         });
     }
@@ -1015,26 +1018,17 @@ fn populate_profile_expander(
     for (k, v) in &profile.env {
         let row = super::action_row(&format!("{k}={v}"), Some("Environment override"));
         let rm = delete_button("Remove entry");
-        let store_c = store.clone();
+        let ctx_c = ctx.clone();
         let key_to_rm = k.clone();
         let id_c = game_id.to_owned();
         let body_w = body.downgrade();
-        let cur_k = current_game_key.map(str::to_owned);
-        let cur_t = current_game_title.map(str::to_owned);
-        let changed_c = on_changed.clone();
         rm.connect_clicked(move |_| {
-            if mutate_profile(&store_c, Some(&id_c), |p| {
+            if mutate_profile(&ctx_c.store, Some(&id_c), |p| {
                 p.env.remove(&key_to_rm);
             }) {
-                changed_c();
+                (ctx_c.on_changed)();
                 if let Some(b) = body_w.upgrade() {
-                    rebuild_manager_body(
-                        &b,
-                        &store_c,
-                        cur_k.as_deref(),
-                        cur_t.as_deref(),
-                        &changed_c,
-                    );
+                    rebuild_manager_body(&b, &ctx_c);
                 }
             }
         });
@@ -1045,26 +1039,17 @@ fn populate_profile_expander(
     for k in &profile.unset {
         let row = super::action_row(&format!("unset {k}"), Some("Unsets inherited variable"));
         let rm = delete_button("Remove unset");
-        let store_c = store.clone();
+        let ctx_c = ctx.clone();
         let key_to_rm = k.clone();
         let id_c = game_id.to_owned();
         let body_w = body.downgrade();
-        let cur_k = current_game_key.map(str::to_owned);
-        let cur_t = current_game_title.map(str::to_owned);
-        let changed_c = on_changed.clone();
         rm.connect_clicked(move |_| {
-            if mutate_profile(&store_c, Some(&id_c), |p| {
+            if mutate_profile(&ctx_c.store, Some(&id_c), |p| {
                 p.unset.remove(&key_to_rm);
             }) {
-                changed_c();
+                (ctx_c.on_changed)();
                 if let Some(b) = body_w.upgrade() {
-                    rebuild_manager_body(
-                        &b,
-                        &store_c,
-                        cur_k.as_deref(),
-                        cur_t.as_deref(),
-                        &changed_c,
-                    );
+                    rebuild_manager_body(&b, &ctx_c);
                 }
             }
         });
@@ -1075,25 +1060,16 @@ fn populate_profile_expander(
     for &w in &profile.wrappers {
         let row = super::action_row(w.binary_name(), Some("Wrapper"));
         let rm = delete_button("Remove wrapper");
-        let store_c = store.clone();
+        let ctx_c = ctx.clone();
         let id_c = game_id.to_owned();
         let body_w = body.downgrade();
-        let cur_k = current_game_key.map(str::to_owned);
-        let cur_t = current_game_title.map(str::to_owned);
-        let changed_c = on_changed.clone();
         rm.connect_clicked(move |_| {
-            if mutate_profile(&store_c, Some(&id_c), |p| {
+            if mutate_profile(&ctx_c.store, Some(&id_c), |p| {
                 p.wrappers.retain(|existing| *existing != w);
             }) {
-                changed_c();
+                (ctx_c.on_changed)();
                 if let Some(b) = body_w.upgrade() {
-                    rebuild_manager_body(
-                        &b,
-                        &store_c,
-                        cur_k.as_deref(),
-                        cur_t.as_deref(),
-                        &changed_c,
-                    );
+                    rebuild_manager_body(&b, &ctx_c);
                 }
             }
         });
@@ -1107,25 +1083,16 @@ fn populate_profile_expander(
             Some("Disables inherited wrapper"),
         );
         let rm = delete_button("Remove override");
-        let store_c = store.clone();
+        let ctx_c = ctx.clone();
         let id_c = game_id.to_owned();
         let body_w = body.downgrade();
-        let cur_k = current_game_key.map(str::to_owned);
-        let cur_t = current_game_title.map(str::to_owned);
-        let changed_c = on_changed.clone();
         rm.connect_clicked(move |_| {
-            if mutate_profile(&store_c, Some(&id_c), |p| {
+            if mutate_profile(&ctx_c.store, Some(&id_c), |p| {
                 p.disable_wrappers.remove(&w);
             }) {
-                changed_c();
+                (ctx_c.on_changed)();
                 if let Some(b) = body_w.upgrade() {
-                    rebuild_manager_body(
-                        &b,
-                        &store_c,
-                        cur_k.as_deref(),
-                        cur_t.as_deref(),
-                        &changed_c,
-                    );
+                    rebuild_manager_body(&b, &ctx_c);
                 }
             }
         });
@@ -1141,20 +1108,526 @@ fn populate_profile_expander(
     del_btn.add_css_class("destructive-action");
     del_btn.set_valign(gtk::Align::Center);
     del_btn.set_widget_name(&format!("gsa-delete-game-{game_id}"));
-    let store_c = store.clone();
+    let ctx_c = ctx.clone();
     let id_c = game_id.to_owned();
     let body_w = body.downgrade();
-    let cur_k = current_game_key.map(str::to_owned);
-    let cur_t = current_game_title.map(str::to_owned);
-    let changed_c = on_changed.clone();
     del_btn.connect_clicked(move |_| {
-        if store_c.delete_game(&id_c).is_ok() {
-            changed_c();
+        if ctx_c.store.delete_game(&id_c).is_ok() {
+            (ctx_c.on_changed)();
             if let Some(b) = body_w.upgrade() {
-                rebuild_manager_body(&b, &store_c, cur_k.as_deref(), cur_t.as_deref(), &changed_c);
+                rebuild_manager_body(&b, &ctx_c);
             }
         }
     });
     del_row.add_suffix(&del_btn);
     exp.add_row(&del_row);
+}
+
+/// Context for the unified **Review & Apply** sheet driven by `StagedProfileDraft`.
+#[derive(Clone, Debug)]
+pub(super) struct StagedReviewContext {
+    pub launcher: String,
+    pub game_title: Option<String>,
+    pub game_key: Option<String>,
+    pub lookup: Option<GsaLookupEntry>,
+    pub launcher_target: Option<LauncherTarget>,
+    pub gsa_wrapper_active: bool,
+    pub setup_label: Option<String>,
+    pub setup_command: Option<String>,
+    pub setup_note: Option<String>,
+}
+
+/// Present the unified **Review & Apply** sheet for staged `TweaksView` edits using the XDG store.
+pub(super) fn present_staged(
+    parent: &impl IsA<gtk::Widget>,
+    ctx: StagedReviewContext,
+    draft: StagedProfileDraft,
+    on_applied: impl Fn(ApplyDialogOutcome) + 'static,
+) {
+    let store = match GsaProfileStore::from_environment() {
+        Ok(s) => s,
+        Err(err) => {
+            show_toast(parent, &format!("GSA profile directory unavailable: {err}"));
+            return;
+        }
+    };
+    let dialog = open_staged_with_store(store, ctx, draft, on_applied);
+    dialog.present(Some(parent));
+}
+
+#[derive(Clone)]
+struct StagedRowItem {
+    op: ApplyOperation,
+    initial_global: bool,
+    scope_movable: bool,
+}
+
+fn describe_op(op: &ApplyOperation) -> (String, &'static str) {
+    match op {
+        ApplyOperation::SetEnv { key, value } => {
+            (format!("{key}={value}"), "Set environment variable")
+        }
+        ApplyOperation::RemoveEnv { key } => (
+            format!("unset {key}"),
+            "Explicitly unset (overrides Global / outer)",
+        ),
+        ApplyOperation::ClearEnv { key } => {
+            (format!("clear {key}"), "Remove override (inherit Global)")
+        }
+        ApplyOperation::EnableWrapper { wrapper } => (
+            format!("enable {}", wrapper.binary_name()),
+            "Enable wrapper",
+        ),
+        ApplyOperation::DisableWrapper { wrapper } => (
+            format!("disable {}", wrapper.binary_name()),
+            "Disable inherited wrapper",
+        ),
+        ApplyOperation::ClearWrapper { wrapper } => (
+            format!("clear {}", wrapper.binary_name()),
+            "Remove wrapper override (inherit Global)",
+        ),
+        ApplyOperation::SetProfileEnabled { enabled } => (
+            if *enabled {
+                "Resume profile (enabled)".into()
+            } else {
+                "Pause profile (disabled)".into()
+            },
+            "Profile active switch",
+        ),
+    }
+}
+
+/// Build the unified **Review & Apply** dialog for staged catalog edits (Global-only or Per-Game).
+pub(super) fn open_staged_with_store(
+    store: GsaProfileStore,
+    ctx: StagedReviewContext,
+    draft: StagedProfileDraft,
+    on_applied: impl Fn(ApplyDialogOutcome) + 'static,
+) -> adw::Dialog {
+    let has_game = ctx.game_key.is_some();
+    let dialog_title = if let Some(t) = &ctx.game_title {
+        format!("Review & Apply · {t}")
+    } else {
+        "Review & Apply · Global Profile".into()
+    };
+    let dialog = adw::Dialog::builder()
+        .title(&dialog_title)
+        .content_width(600)
+        .content_height(660)
+        .build();
+    dialog.set_widget_name("gsa-staged-apply-dialog");
+
+    let toolbar = adw::ToolbarView::new();
+    let header = adw::HeaderBar::builder().show_title(true).build();
+    toolbar.add_top_bar(&header);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    content.set_margin_top(16);
+    content.set_margin_bottom(20);
+    content.set_margin_start(16);
+    content.set_margin_end(16);
+
+    // 1. Launcher readiness section (when in game mode and gsa-run is not yet active)
+    let mut enable_launcher_row: Option<adw::SwitchRow> = None;
+    let mut launcher_global_row: Option<adw::SwitchRow> = None;
+    if has_game && !ctx.gsa_wrapper_active {
+        if let Some(target) = &ctx.launcher_target {
+            let l_name = target.launcher_name();
+            let setup_group = preferences_group(
+                "Launcher setup (gsa-run)",
+                Some(
+                    "Automatically wire gsa-run into your launcher config (atomic edit with .bak backup).",
+                ),
+            );
+            let enable_row = adw::SwitchRow::builder()
+                .title(format!("Also enable gsa-run in {l_name}"))
+                .subtitle(format!(
+                    "Adds gsa-run to {l_name} so your GSA profiles take effect automatically on launch."
+                ))
+                .use_markup(false)
+                .active(true)
+                .build();
+            enable_row.set_widget_name("gsa-enable-launcher");
+            setup_group.add(&enable_row);
+
+            if target.supports_global() {
+                let global_l_row = adw::SwitchRow::builder()
+                    .title(format!("Apply to all {l_name} games (global)"))
+                    .subtitle(format!(
+                        "Writes to {l_name}'s global default instead of only this game."
+                    ))
+                    .use_markup(false)
+                    .active(false)
+                    .build();
+                global_l_row.set_widget_name("gsa-launcher-global");
+                setup_group.add(&global_l_row);
+                let g_weak = global_l_row.downgrade();
+                enable_row.connect_active_notify(move |r| {
+                    if let Some(g) = g_weak.upgrade() {
+                        g.set_sensitive(r.is_active());
+                    }
+                });
+                launcher_global_row = Some(global_l_row);
+            }
+            enable_launcher_row = Some(enable_row);
+            content.append(&setup_group);
+        } else if let Some(cmd) = &ctx.setup_command {
+            let banner = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            banner.set_widget_name("gsa-setup-banner");
+            banner.add_css_class("gsa-goverlay-notice");
+            let head = label(
+                &format!(
+                    "One-time {} setup required for gsa-run to take effect",
+                    ctx.launcher
+                ),
+                "gsa-goverlay-notice-text",
+            );
+            head.add_css_class("heading");
+            banner.append(&head);
+            if let Some(lbl) = &ctx.setup_label {
+                banner.append(&label(lbl, "caption"));
+            }
+            if let Some(note) = &ctx.setup_note {
+                banner.append(&label(note, "gsa-goverlay-notice-text"));
+            }
+            let cmd_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let cmd_display = crate::launch_profile::display_compact_command(cmd);
+            let cmd_lbl = label(&cmd_display, "monospace");
+            cmd_lbl.set_selectable(true);
+            cmd_lbl.set_hexpand(true);
+            let copy_btn = gtk::Button::with_label("Copy setup command");
+            copy_btn.set_widget_name("gsa-dialog-copy-setup");
+            copy_btn.add_css_class("gsa-goverlay-notice-btn");
+            let cmd_copy = cmd.clone();
+            copy_btn.connect_clicked(move |btn| {
+                btn.clipboard().set_text(&cmd_copy);
+                show_toast(btn, "Copied gsa-run setup command");
+            });
+            cmd_row.append(&cmd_lbl);
+            cmd_row.append(&copy_btn);
+            banner.append(&cmd_row);
+            content.append(&banner);
+        }
+    }
+
+    // 2. Staged changes with optional per-item Global <-> This game scope toggle pills
+    let (global_ops_in, game_ops_in) = draft.to_apply_operations();
+    let mut staged_items: Vec<StagedRowItem> = Vec::new();
+    for op in global_ops_in {
+        let movable = has_game
+            && matches!(
+                op,
+                ApplyOperation::SetEnv { .. } | ApplyOperation::EnableWrapper { .. }
+            );
+        staged_items.push(StagedRowItem {
+            op,
+            initial_global: true,
+            scope_movable: movable,
+        });
+    }
+    for op in game_ops_in {
+        let movable = has_game
+            && matches!(
+                op,
+                ApplyOperation::SetEnv { .. } | ApplyOperation::EnableWrapper { .. }
+            );
+        staged_items.push(StagedRowItem {
+            op,
+            initial_global: false,
+            scope_movable: movable,
+        });
+    }
+
+    let changes_group = preferences_group(
+        "Staged profile changes",
+        Some(if has_game {
+            "Review every change below. Use the Global / This game pill to move set values between profiles."
+        } else {
+            "Review every change to your Global Launch Profile before saving."
+        }),
+    );
+
+    let mut scope_controls: Vec<(
+        ApplyOperation,
+        bool,
+        Option<glib::WeakRef<gtk::ToggleButton>>,
+    )> = Vec::new();
+    for item in &staged_items {
+        let (title, subtitle) = describe_op(&item.op);
+        let row = super::action_row(&title, Some(subtitle));
+        if item.scope_movable {
+            let toggle_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            toggle_box.add_css_class("linked");
+            toggle_box.add_css_class("gsa-mode-toggle");
+            toggle_box.set_valign(gtk::Align::Center);
+            let global_btn = gtk::ToggleButton::with_label("Global");
+            let game_btn = gtk::ToggleButton::with_label("This game");
+            game_btn.set_group(Some(&global_btn));
+            global_btn.set_active(item.initial_global);
+            game_btn.set_active(!item.initial_global);
+            toggle_box.append(&global_btn);
+            toggle_box.append(&game_btn);
+            row.add_suffix(&toggle_box);
+            scope_controls.push((
+                item.op.clone(),
+                item.initial_global,
+                Some(global_btn.downgrade()),
+            ));
+        } else {
+            let scope_badge = label(
+                if item.initial_global {
+                    "Global"
+                } else {
+                    "This game"
+                },
+                "gsa-scope-pill",
+            );
+            scope_badge.add_css_class(if item.initial_global {
+                "gsa-accent"
+            } else {
+                "gsa-neutral"
+            });
+            scope_badge.set_valign(gtk::Align::Center);
+            scope_badge.set_wrap(false);
+            row.add_suffix(&scope_badge);
+            scope_controls.push((item.op.clone(), item.initial_global, None));
+        }
+        changes_group.add(&row);
+    }
+    if staged_items.is_empty() {
+        changes_group.add(&super::action_row(
+            "No profile changes staged",
+            Some("You can still enable gsa-run in your launcher above."),
+        ));
+    }
+    content.append(&changes_group);
+
+    // 3. Exact file diff preview + .bak guarantee
+    let preview_group = preferences_group(
+        "Exact files to update (.bak backup saved automatically)",
+        None,
+    );
+    let preview_frame = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    preview_frame.add_css_class("gsa-code-block");
+    let preview_label = label("", "monospace");
+    preview_label.set_selectable(true);
+    preview_label.set_widget_name("gsa-staged-preview");
+    preview_frame.append(&preview_label);
+    preview_group.add(&preview_frame);
+    content.append(&preview_group);
+
+    let error_label = label("", "error");
+    error_label.set_visible(false);
+    error_label.set_widget_name("gsa-staged-error");
+    content.append(&error_label);
+
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&content)
+        .build();
+    toolbar.set_content(Some(&scroller));
+
+    let action_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    action_bar.set_margin_top(10);
+    action_bar.set_margin_bottom(12);
+    action_bar.set_margin_start(16);
+    action_bar.set_margin_end(16);
+    action_bar.set_halign(gtk::Align::End);
+
+    let cancel_btn = gtk::Button::with_label("Cancel");
+    let confirm_btn = gtk::Button::with_label("Confirm & Save");
+    confirm_btn.set_widget_name("gsa-staged-confirm");
+    confirm_btn.add_css_class("suggested-action");
+    action_bar.append(&cancel_btn);
+    action_bar.append(&confirm_btn);
+    toolbar.add_bottom_bar(&action_bar);
+    dialog.set_child(Some(&toolbar));
+
+    let store_rc = Rc::new(store);
+    let ctx_rc = Rc::new(ctx);
+    let controls_rc = Rc::new(scope_controls);
+    let current_plan: Rc<RefCell<Option<GsaApplyPlan>>> = Rc::new(RefCell::new(None));
+    let enable_launcher_w = enable_launcher_row.as_ref().map(adw::SwitchRow::downgrade);
+    let launcher_global_w = launcher_global_row.as_ref().map(adw::SwitchRow::downgrade);
+
+    let recompute: Rc<dyn Fn()> = {
+        let store_rc = store_rc.clone();
+        let ctx_rc = ctx_rc.clone();
+        let controls_rc = controls_rc.clone();
+        let plan_slot = current_plan.clone();
+        let preview_w = preview_label.downgrade();
+        let error_w = error_label.downgrade();
+        let confirm_w = confirm_btn.downgrade();
+        let l_enable_w = enable_launcher_w.clone();
+        let l_global_w = launcher_global_w.clone();
+        Rc::new(move || {
+            let (Some(preview_lbl), Some(err_lbl), Some(confirm_b)) =
+                (preview_w.upgrade(), error_w.upgrade(), confirm_w.upgrade())
+            else {
+                return;
+            };
+            let mut g_ops = Vec::new();
+            let mut p_ops = Vec::new();
+            for (op, default_global, toggle_w) in controls_rc.iter() {
+                let to_global = toggle_w
+                    .as_ref()
+                    .and_then(glib::WeakRef::upgrade)
+                    .map_or(*default_global, |b| b.is_active());
+                if to_global {
+                    g_ops.push(op.clone());
+                } else {
+                    p_ops.push(op.clone());
+                }
+            }
+            let do_launcher = l_enable_w
+                .as_ref()
+                .and_then(glib::WeakRef::upgrade)
+                .is_some_and(|r| r.is_active());
+            let l_scope = if l_global_w
+                .as_ref()
+                .and_then(glib::WeakRef::upgrade)
+                .is_some_and(|r| r.is_active())
+            {
+                LauncherWriteScope::Global
+            } else {
+                LauncherWriteScope::PerGame
+            };
+            let launcher_preview = if do_launcher && let Some(target) = &ctx_rc.launcher_target {
+                Some(preview_enable_gsa_run(target, l_scope))
+            } else {
+                None
+            };
+
+            let mut parts = Vec::new();
+            if !g_ops.is_empty() || !p_ops.is_empty() {
+                let plan_res = if let Some(key) = &ctx_rc.game_key {
+                    build_apply_plan(&store_rc, key, &g_ops, &p_ops)
+                } else {
+                    build_global_apply_plan(&store_rc, &g_ops)
+                };
+                match plan_res {
+                    Ok(plan) => {
+                        parts.push(preview_apply_plan(&plan));
+                        *plan_slot.borrow_mut() = Some(plan);
+                    }
+                    Err(err) => {
+                        *plan_slot.borrow_mut() = None;
+                        preview_lbl.set_label("");
+                        err_lbl.set_label(&err);
+                        err_lbl.set_visible(true);
+                        confirm_b.set_sensitive(false);
+                        return;
+                    }
+                }
+            } else {
+                *plan_slot.borrow_mut() = None;
+            }
+            if let Some(lp) = launcher_preview {
+                parts.push(lp);
+            }
+            if parts.is_empty() {
+                preview_lbl.set_label("No changes to write.");
+                err_lbl.set_visible(false);
+                confirm_b.set_sensitive(false);
+            } else {
+                preview_lbl.set_label(&parts.join("\n\n"));
+                err_lbl.set_visible(false);
+                confirm_b.set_sensitive(true);
+            }
+        })
+    };
+
+    for (_, _, toggle_w) in controls_rc.iter() {
+        if let Some(btn) = toggle_w.as_ref().and_then(glib::WeakRef::upgrade) {
+            let rec = recompute.clone();
+            btn.connect_toggled(move |_| rec());
+        }
+    }
+    if let Some(row) = &enable_launcher_row {
+        let rec = recompute.clone();
+        row.connect_active_notify(move |_| rec());
+    }
+    if let Some(row) = &launcher_global_row {
+        let rec = recompute.clone();
+        row.connect_active_notify(move |_| rec());
+    }
+    {
+        let dlg_w = dialog.downgrade();
+        cancel_btn.connect_clicked(move |_| {
+            if let Some(dlg) = dlg_w.upgrade() {
+                dlg.close();
+            }
+        });
+    }
+    {
+        let store_rc = store_rc.clone();
+        let ctx_rc = ctx_rc.clone();
+        let plan_slot = current_plan.clone();
+        let l_enable_w = enable_launcher_w;
+        let l_global_w = launcher_global_w;
+        let err_w = error_label.downgrade();
+        let dlg_w = dialog.downgrade();
+        let on_applied = Rc::new(on_applied);
+        confirm_btn.connect_clicked(move |_| {
+            let plan_opt = plan_slot.borrow().clone();
+            let do_launcher = l_enable_w
+                .as_ref()
+                .and_then(glib::WeakRef::upgrade)
+                .is_some_and(|r| r.is_active());
+            let l_scope = if l_global_w
+                .as_ref()
+                .and_then(glib::WeakRef::upgrade)
+                .is_some_and(|r| r.is_active())
+            {
+                LauncherWriteScope::Global
+            } else {
+                LauncherWriteScope::PerGame
+            };
+
+            let profile_outcome = if let Some(plan) = plan_opt {
+                match apply_plan_with_lookup(&store_rc, &plan, ctx_rc.lookup.as_ref()) {
+                    Ok(out) => Some(out),
+                    Err(err) => {
+                        if let Some(lbl) = err_w.upgrade() {
+                            lbl.set_label(&err);
+                            lbl.set_visible(true);
+                        }
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+
+            let launcher_outcome = if do_launcher && let Some(target) = &ctx_rc.launcher_target {
+                match enable_gsa_run(target, l_scope) {
+                    Ok(out) => Some(out),
+                    Err(err) => {
+                        if let Some(lbl) = err_w.upgrade() {
+                            lbl.set_label(&err);
+                            lbl.set_visible(true);
+                        }
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+
+            if profile_outcome.is_none() && launcher_outcome.is_none() {
+                return;
+            }
+            if let Some(dlg) = dlg_w.upgrade() {
+                dlg.close();
+            }
+            on_applied(ApplyDialogOutcome {
+                profile: profile_outcome,
+                launcher: launcher_outcome,
+            });
+        });
+    }
+
+    recompute();
+    dialog
 }

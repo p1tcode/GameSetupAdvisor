@@ -2,6 +2,7 @@
 mod apply_profile_dialog;
 mod attempt_view;
 mod detail_view;
+mod global_profile_view;
 mod history_view;
 mod library_view;
 mod profiles;
@@ -10,6 +11,7 @@ mod settings_view;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod tweaks_view;
 use crate::workspace::*;
 use adw::prelude::*;
 use attempt_view::AttemptView;
@@ -425,6 +427,7 @@ fn sync_banners_state(
 pub struct DesktopController {
     window: adw::ApplicationWindow,
     nav: adw::NavigationView,
+    global_profile: global_profile_view::GlobalProfilePage,
     workspace_page: adw::NavigationPage,
     workspace_title: adw::WindowTitle,
     back: gtk::Button,
@@ -577,6 +580,13 @@ impl DesktopController {
         ));
         collection_details.set_sensitive(false);
 
+        let saved_overrides = gtk::Button::with_label("Saved per-game overrides…");
+        saved_overrides.set_widget_name("workspace-saved-overrides");
+        saved_overrides.add_css_class("flat");
+        saved_overrides.set_tooltip_text(Some(
+            "Inspect, toggle, or delete saved Global and per-game GSA launch profiles",
+        ));
+
         let more_content = gtk::Box::new(gtk::Orientation::Vertical, 4);
         more_content.set_margin_top(8);
         more_content.set_margin_bottom(8);
@@ -585,6 +595,7 @@ impl DesktopController {
         more_content.append(&import_log);
         more_content.append(&history.save);
         more_content.append(&history.open);
+        more_content.append(&saved_overrides);
         more_content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         more_content.append(&collection_details);
         more_content.append(&history.status);
@@ -798,6 +809,50 @@ impl DesktopController {
         let nav = adw::NavigationView::new();
         nav.set_pop_on_escape(true);
         nav.add(&library_page);
+
+        let controller_slot: Rc<RefCell<Option<std::rc::Weak<Self>>>> = Rc::new(RefCell::new(None));
+        let gp_back_slot = controller_slot.clone();
+        let gp_detail_slot = controller_slot.clone();
+        let gp_saved_slot = controller_slot.clone();
+        let gp_titles_slot = controller_slot.clone();
+        let global_profile = global_profile_view::GlobalProfilePage::new(
+            move || {
+                if let Some(c) = gp_back_slot
+                    .borrow()
+                    .as_ref()
+                    .and_then(std::rc::Weak::upgrade)
+                {
+                    c.nav.pop();
+                }
+            },
+            move |content| {
+                if let Some(c) = gp_detail_slot
+                    .borrow()
+                    .as_ref()
+                    .and_then(std::rc::Weak::upgrade)
+                {
+                    c.show_detail(content);
+                }
+            },
+            move |_| {
+                if let Some(c) = gp_saved_slot
+                    .borrow()
+                    .as_ref()
+                    .and_then(std::rc::Weak::upgrade)
+                {
+                    c.refresh_global_profile_badge();
+                }
+            },
+            move || {
+                gp_titles_slot
+                    .borrow()
+                    .as_ref()
+                    .and_then(std::rc::Weak::upgrade)
+                    .map(|c| c.discovered_titles_map())
+                    .unwrap_or_default()
+            },
+        );
+        nav.add(&global_profile.page);
         nav.add(&workspace_page);
 
         let toast_overlay = adw::ToastOverlay::new();
@@ -807,6 +862,7 @@ impl DesktopController {
         let controller = Rc::new(Self {
             window,
             nav,
+            global_profile,
             workspace_page,
             workspace_title,
             back: back.clone(),
@@ -839,6 +895,34 @@ impl DesktopController {
             quit_dialog: RefCell::new(None),
             popping_workspace: Cell::new(false),
             pending_workspace_push: Cell::new(false),
+        });
+        controller_slot.replace(Some(Rc::downgrade(&controller)));
+        controller.refresh_global_profile_badge();
+        let weak = Rc::downgrade(&controller);
+        controller.library.global_profile.connect_clicked(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.open_global_profile();
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        saved_overrides.connect_clicked(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.more_popover.popdown();
+                let current = c.session.borrow().selected().cloned();
+                let titles = c.discovered_titles_map();
+                let owner = Rc::downgrade(&c);
+                apply_profile_dialog::present_manager_with_titles(
+                    &c.window,
+                    current.as_ref().map(|i| i.key.as_str()),
+                    current.as_ref().map(|i| i.title.as_str()),
+                    titles,
+                    move || {
+                        if let Some(c) = owner.upgrade() {
+                            c.refresh_global_profile_badge();
+                        }
+                    },
+                );
+            }
         });
         let weak = Rc::downgrade(&controller);
         controller.library.assess_all.connect_clicked(move |_| {
@@ -878,10 +962,9 @@ impl DesktopController {
         let ws_abt = workspace_about.downgrade();
         let cmp_abt = compact_about.downgrade();
         controller.nav.connect_visible_page_notify(move |nav| {
-            let on_library = nav
-                .visible_page()
-                .and_then(|page| page.tag())
-                .is_none_or(|tag| tag == "library");
+            let tag = nav.visible_page().and_then(|page| page.tag());
+            let on_library = tag.as_deref().is_none_or(|t| t == "library");
+            let on_workspace = tag.as_deref() == Some("workspace");
             if let Some(w) = lib_app.upgrade() {
                 w.set_visible(on_library);
             }
@@ -889,13 +972,13 @@ impl DesktopController {
                 w.set_visible(on_library);
             }
             if let Some(w) = ws_app.upgrade() {
-                w.set_visible(!on_library);
+                w.set_visible(on_workspace);
             }
             if let Some(w) = ws_abt.upgrade() {
-                w.set_visible(!on_library);
+                w.set_visible(on_workspace);
             }
             if let Some(w) = cmp_abt.upgrade() {
-                w.set_visible(!on_library);
+                w.set_visible(on_workspace);
             }
         });
         let weak = Rc::downgrade(&controller);
@@ -1690,27 +1773,85 @@ impl DesktopController {
             )),
             Some(Rc::new(move || {
                 if let Some(c) = reassess.upgrade() {
-                    c.submit_intent(SessionIntent::Assess);
+                    c.refresh_global_profile_badge();
+                    // Respect WorkspaceService single-slot busy gate before auto-reassessing
+                    if !c.session.borrow().busy() && !c.history.busy() && c.batch.borrow().is_none()
+                    {
+                        c.submit_intent(SessionIntent::Assess);
+                    }
                 }
             })),
             lookup,
             launcher_target,
         );
     }
+    fn discovered_titles_map(&self) -> std::collections::BTreeMap<String, String> {
+        self.session
+            .borrow()
+            .installations()
+            .iter()
+            .map(|inst| (inst.key.clone(), inst.title.clone()))
+            .collect()
+    }
+    fn refresh_global_profile_badge(&self) {
+        let count = crate::launch_profile::GsaProfileStore::from_environment()
+            .ok()
+            .and_then(|s| s.load_global().ok().flatten())
+            .map_or(0, |p| p.env.len() + p.wrappers.len());
+        self.library.set_global_profile_count(count);
+    }
+    fn open_global_profile(self: &Rc<Self>) {
+        let (host_rel, host_summary) = {
+            let session = self.session.borrow();
+            let reports: Vec<&ReportView> = session
+                .installations()
+                .iter()
+                .filter_map(|inst| session.installation(&inst.key))
+                .filter_map(|s| s.viewed_result.as_ref())
+                .filter_map(|v| v.attempt().report())
+                .map(std::sync::Arc::as_ref)
+                .collect();
+            let rel = tweaks_view::aggregate_host_relevance(reports.iter().copied());
+            let summary = if rel.known_gpus {
+                let mut vendors = Vec::new();
+                if rel.has_nvidia {
+                    vendors.push("NVIDIA");
+                }
+                if rel.has_amd {
+                    vendors.push("AMD");
+                }
+                if rel.has_intel {
+                    vendors.push("Intel");
+                }
+                Some(format!(
+                    "Host GPU hints from assessed games: {}",
+                    vendors.join(" + ")
+                ))
+            } else {
+                None
+            };
+            (rel, summary)
+        };
+        self.global_profile.refresh(host_rel, host_summary);
+        self.nav.push_by_tag("global-profile");
+    }
     fn show_detail(self: &Rc<Self>, content: detail_view::DetailContent) {
-        let evidence = content.evidence();
-        self.selected_item.replace(Some(evidence.id.clone()));
+        let evidence_id = content.evidence_opt().map(|e| e.id.clone());
+        if let Some(id) = &evidence_id {
+            self.selected_item.replace(Some(id.clone()));
+        }
         self.detail.show(&content, &self.window);
-        if let Some((key, token)) = self.rendered.borrow().as_ref()
+        if let Some(id) = evidence_id
+            && let Some((key, token)) = self.rendered.borrow().as_ref()
             && self
                 .session
                 .borrow()
                 .installation(key)
                 .and_then(|s| s.viewed_result.as_ref())
                 .and_then(|v| v.attempt().report())
-                .is_some_and(|r| r.can_recheck(&evidence.id))
+                .is_some_and(|r| r.can_recheck(&id))
         {
-            let (weak, token, card) = (Rc::downgrade(self), *token, evidence.id.clone());
+            let (weak, token, card) = (Rc::downgrade(self), *token, id);
             self.detail.offer_recheck(&self.assess, move || {
                 if let Some(c) = weak.upgrade() {
                     c.submit_intent(SessionIntent::Recheck {

@@ -16,6 +16,7 @@ pub mod reports;
 pub mod rules;
 pub mod snapshots;
 pub mod storage;
+pub mod tweak_catalog;
 pub mod versions;
 pub mod workspace;
 

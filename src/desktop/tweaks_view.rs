@@ -1,0 +1,1589 @@
+//! GOverlay-2.0-inspired, GSA-native categorized Tweaks Catalog widget with
+//! tri-state Global -> Per-Game inheritance, smart relevance folding, closed typed
+//! value controls, and zero-side-effect staging into a pinned Pending Changes bar.
+use super::{
+    apply_profile_dialog::{self, ApplyDialogOutcome, StagedReviewContext},
+    clear,
+    detail_view::{CatalogTweakDetail, DetailContent},
+    expander, label, show_toast,
+};
+use crate::{
+    launch_profile::{GsaLaunchProfile, GsaLookupEntry, GsaProfileStore, MAX_ENV_ENTRIES},
+    launcher_setup::LauncherTarget,
+    tweak_catalog::{
+        self, DXVK_HUD_FLAGS, EffectiveRowState, RelevanceContext, StagedEnvAction,
+        StagedProfileDraft, StagedWrapperAction, TweakCategory, TweakControl, TweakSpec,
+        TweakTarget, validate_control_value,
+    },
+    workspace::{
+        FindingPriority, FindingState, ProfileAction, ProfileItem, ProfileScopeAdvice, SettingView,
+    },
+};
+use adw::prelude::*;
+use gtk::{accessible::Property, glib};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CatalogFilter {
+    RecommendedAndActive,
+    Compatible,
+    All,
+}
+
+#[derive(Clone)]
+pub(super) struct AdviceOverlay {
+    pub priority: FindingPriority,
+    pub state: FindingState,
+    pub recommended_value: Option<String>,
+    pub setting: Option<Box<SettingView>>,
+}
+
+#[derive(Clone)]
+pub(super) struct TweaksContext {
+    pub is_global_page: bool,
+    pub initial_filter: CatalogFilter,
+    pub launcher: String,
+    pub game_key: Option<String>,
+    pub game_title: Option<String>,
+    pub lookup: Option<GsaLookupEntry>,
+    pub launcher_target: Option<LauncherTarget>,
+    pub gsa_wrapper_active: bool,
+    pub setup_label: Option<String>,
+    pub setup_command: Option<String>,
+    pub setup_note: Option<String>,
+    pub relevance: RelevanceContext,
+    pub advice_by_id: BTreeMap<String, AdviceOverlay>,
+    pub external_by_id: BTreeMap<String, String>,
+    pub read_only_mode: bool,
+}
+
+impl Default for TweaksContext {
+    fn default() -> Self {
+        Self {
+            is_global_page: true,
+            initial_filter: CatalogFilter::Compatible,
+            launcher: "All launchers".into(),
+            game_key: None,
+            game_title: None,
+            lookup: None,
+            launcher_target: None,
+            gsa_wrapper_active: false,
+            setup_label: None,
+            setup_command: None,
+            setup_note: None,
+            relevance: RelevanceContext::default(),
+            advice_by_id: BTreeMap::new(),
+            external_by_id: BTreeMap::new(),
+            read_only_mode: false,
+        }
+    }
+}
+
+/// Reusable categorized Tweaks Catalog mounted on both Page 2 (Global Profile)
+/// and Page 3 (Game Workspace -> Tweaks & Advice).
+#[derive(Clone)]
+pub(super) struct TweaksView {
+    pub root: gtk::Box,
+    pub pending_bar: gtk::Box,
+    sections_box: gtk::Box,
+    search_entry: gtk::SearchEntry,
+    filter: Rc<Cell<CatalogFilter>>,
+    two_columns: Rc<Cell<bool>>,
+    entries_pill: gtk::Label,
+    active_switch: gtk::Switch,
+    paused_banner: gtk::Box,
+    pending_label: gtk::Label,
+    error_label: gtk::Label,
+    store: Rc<Option<GsaProfileStore>>,
+    ctx: Rc<RefCell<TweaksContext>>,
+    saved_global: Rc<RefCell<Option<GsaLaunchProfile>>>,
+    saved_game: Rc<RefCell<Option<GsaLaunchProfile>>>,
+    draft: Rc<RefCell<StagedProfileDraft>>,
+    suppress_active_signal: Rc<Cell<bool>>,
+    on_detail: Rc<dyn Fn(DetailContent)>,
+    on_saved: Rc<dyn Fn(ApplyDialogOutcome)>,
+}
+
+impl TweaksView {
+    pub fn new(
+        store_override: Option<GsaProfileStore>,
+        initial_ctx: TweaksContext,
+        on_detail: impl Fn(DetailContent) + 'static,
+        on_saved: impl Fn(ApplyDialogOutcome) + 'static,
+    ) -> Self {
+        let store = Rc::new(store_override.or_else(|| GsaProfileStore::from_environment().ok()));
+
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        root.set_widget_name("gsa-tweaks-catalog");
+        root.set_hexpand(true);
+
+        // Top controls bar: Search + Filter pills stacked so narrow 320-380px panes never overflow
+        let controls = gtk::Box::new(gtk::Orientation::Vertical, 8);
+
+        let search_entry = gtk::SearchEntry::builder()
+            .placeholder_text("Search tweaks, env vars, or flags…")
+            .hexpand(true)
+            .build();
+        search_entry.set_widget_name("gsa-tweaks-search");
+        search_entry.update_property(&[Property::Label("Search tweaks and environment variables")]);
+        controls.append(&search_entry);
+
+        let filter_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        filter_box.add_css_class("linked");
+        filter_box.add_css_class("gsa-mode-toggle");
+        filter_box.set_halign(gtk::Align::Start);
+        let f_rec = gtk::ToggleButton::with_label("Active");
+        f_rec.set_widget_name("gsa-filter-active");
+        f_rec.set_tooltip_text(Some(
+            "Show only GSA recommended and currently active tweaks",
+        ));
+        let f_compat = gtk::ToggleButton::with_label("Compatible");
+        f_compat.set_widget_name("gsa-filter-compatible");
+        f_compat.set_tooltip_text(Some(
+            "Show hardware/API-relevant tweaks (fold cross-vendor & debug flags)",
+        ));
+        let f_all = gtk::ToggleButton::with_label("All");
+        f_all.set_widget_name("gsa-filter-all");
+        f_all.set_tooltip_text(Some(
+            "Show all 76 allowlisted env vars and 2 wrappers unfolded",
+        ));
+        let initial_filter = initial_ctx.initial_filter;
+        f_compat.set_group(Some(&f_rec));
+        f_all.set_group(Some(&f_rec));
+        match initial_filter {
+            CatalogFilter::RecommendedAndActive => f_rec.set_active(true),
+            CatalogFilter::Compatible => f_compat.set_active(true),
+            CatalogFilter::All => f_all.set_active(true),
+        }
+        filter_box.append(&f_rec);
+        filter_box.append(&f_compat);
+        filter_box.append(&f_all);
+        controls.append(&filter_box);
+
+        let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let active_lbl = label("Profile active", "caption");
+        active_lbl.set_wrap(false);
+        let active_switch = gtk::Switch::new();
+        active_switch.set_widget_name("gsa-profile-active-switch");
+        active_switch.set_valign(gtk::Align::Center);
+        active_switch.set_active(true);
+        active_switch.set_tooltip_text(Some(
+            "Turn off to temporarily pause this profile without deleting your settings",
+        ));
+
+        let entries_pill = label("0 / 64 env", "gsa-scope-pill");
+        entries_pill.add_css_class("gsa-neutral");
+        entries_pill.set_widget_name("gsa-entries-counter");
+        entries_pill.set_wrap(false);
+
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+
+        status_row.append(&active_lbl);
+        status_row.append(&active_switch);
+        status_row.append(&spacer);
+        status_row.append(&entries_pill);
+        controls.append(&status_row);
+
+        let paused_banner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        paused_banner.add_css_class("gsa-goverlay-notice");
+        paused_banner.set_widget_name("gsa-profile-paused-banner");
+        paused_banner.append(&label(
+            "Profile paused — gsa-run will ignore this file until you turn Profile active back on.",
+            "gsa-goverlay-notice-text",
+        ));
+        paused_banner.set_visible(false);
+        controls.append(&paused_banner);
+
+        let error_label = label("", "error");
+        error_label.set_visible(false);
+        controls.append(&error_label);
+
+        root.append(&controls);
+
+        let sections_box = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        sections_box.set_hexpand(true);
+        root.append(&sections_box);
+
+        // Pinned Pending Changes Bar (hidden when draft is empty)
+        let pending_bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        pending_bar.add_css_class("gsa-pending-bar");
+        pending_bar.set_widget_name("gsa-pending-changes-bar");
+        pending_bar.set_visible(false);
+
+        let pending_label = label("0 pending changes", "heading");
+        pending_label.set_hexpand(true);
+        let discard_btn = gtk::Button::with_label("Discard");
+        discard_btn.set_widget_name("gsa-pending-discard");
+        let review_btn = gtk::Button::with_label("Review & Apply…");
+        review_btn.set_widget_name("gsa-pending-review-apply");
+        review_btn.add_css_class("suggested-action");
+
+        pending_bar.append(&pending_label);
+        pending_bar.append(&discard_btn);
+        pending_bar.append(&review_btn);
+
+        let view = Self {
+            root,
+            pending_bar,
+            sections_box,
+            search_entry,
+            filter: Rc::new(Cell::new(initial_filter)),
+            two_columns: Rc::new(Cell::new(false)),
+            entries_pill,
+            active_switch,
+            paused_banner,
+            pending_label,
+            error_label,
+            store,
+            ctx: Rc::new(RefCell::new(initial_ctx)),
+            saved_global: Rc::new(RefCell::new(None)),
+            saved_game: Rc::new(RefCell::new(None)),
+            draft: Rc::new(RefCell::new(StagedProfileDraft::default())),
+            suppress_active_signal: Rc::new(Cell::new(false)),
+            on_detail: Rc::new(on_detail),
+            on_saved: Rc::new(on_saved),
+        };
+
+        // Wire search & filter pills
+        {
+            let v = view.clone();
+            view.search_entry.connect_search_changed(move |_| {
+                v.rebuild();
+            });
+        }
+        for (btn, mode) in [
+            (f_rec, CatalogFilter::RecommendedAndActive),
+            (f_compat, CatalogFilter::Compatible),
+            (f_all, CatalogFilter::All),
+        ] {
+            let v = view.clone();
+            btn.connect_toggled(move |b| {
+                if b.is_active() {
+                    v.filter.set(mode);
+                    v.rebuild();
+                }
+            });
+        }
+
+        // Wire Profile Active switch
+        {
+            let v = view.clone();
+            view.active_switch.connect_state_set(move |_, active| {
+                if v.suppress_active_signal.get() {
+                    return glib::Propagation::Proceed;
+                }
+                let is_global = v.ctx.borrow().is_global_page;
+                if is_global {
+                    v.draft
+                        .borrow_mut()
+                        .stage_global_enabled(v.saved_global.borrow().as_ref(), active);
+                } else {
+                    v.draft
+                        .borrow_mut()
+                        .stage_game_enabled(v.saved_game.borrow().as_ref(), active);
+                }
+                v.refresh_chrome();
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Wire Discard & Review & Apply
+        {
+            let v = view.clone();
+            discard_btn.connect_clicked(move |_| {
+                v.draft.borrow_mut().clear();
+                v.error_label.set_visible(false);
+                v.rebuild();
+            });
+        }
+        {
+            let v = view.clone();
+            review_btn.connect_clicked(move |btn| {
+                v.open_review_dialog(btn);
+            });
+        }
+
+        view.reload_from_store();
+        view
+    }
+
+    pub fn set_two_columns(&self, two_cols: bool) {
+        if self.two_columns.replace(two_cols) != two_cols {
+            self.rebuild();
+        }
+    }
+
+    pub fn set_context(&self, ctx: TweaksContext) {
+        self.ctx.replace(ctx);
+        self.draft.borrow_mut().clear();
+        self.error_label.set_visible(false);
+        self.reload_from_store();
+    }
+
+    pub fn reload_from_store(&self) {
+        if let Some(store) = self.store.as_ref() {
+            let g = store.load_global().ok().flatten();
+            let p = self
+                .ctx
+                .borrow()
+                .game_key
+                .as_deref()
+                .and_then(|k| store.load_game(k).ok().flatten());
+            self.saved_global.replace(g);
+            self.saved_game.replace(p);
+        }
+        self.rebuild();
+    }
+
+    /// Stage GSA's recommended `ProfileItem`s cleanly in memory without writing to disk.
+    pub fn stage_recommended(&self, items: &[ProfileItem]) -> usize {
+        let mut staged = 0usize;
+        let saved_g = self.saved_global.borrow().clone();
+        let saved_p = self.saved_game.borrow().clone();
+        let mut draft = self.draft.borrow_mut();
+        for item in items {
+            let Some(spec) = tweak_catalog::find_spec(&item.name) else {
+                continue;
+            };
+            let to_global = item.scope == ProfileScopeAdvice::GlobalDefault
+                && matches!(item.action, ProfileAction::Enable | ProfileAction::Keep);
+            match (spec.target, item.action) {
+                (TweakTarget::Env(key), ProfileAction::Enable | ProfileAction::Keep) => {
+                    let val = item
+                        .value
+                        .clone()
+                        .unwrap_or_else(|| spec.default_on.to_owned());
+                    let res = if to_global {
+                        draft.stage_global_env(saved_g.as_ref(), key, StagedEnvAction::Set(val))
+                    } else {
+                        draft.stage_game_env(saved_p.as_ref(), key, StagedEnvAction::Set(val))
+                    };
+                    if res.is_ok() {
+                        staged += 1;
+                    }
+                }
+                (TweakTarget::Env(key), ProfileAction::Disable) => {
+                    if draft
+                        .stage_game_env(saved_p.as_ref(), key, StagedEnvAction::Unset)
+                        .is_ok()
+                    {
+                        staged += 1;
+                    }
+                }
+                (TweakTarget::Wrapper(w), ProfileAction::Enable | ProfileAction::Keep) => {
+                    if to_global {
+                        draft.stage_global_wrapper(
+                            saved_g.as_ref(),
+                            w,
+                            StagedWrapperAction::Enable,
+                        );
+                    } else {
+                        draft.stage_game_wrapper(saved_p.as_ref(), w, StagedWrapperAction::Enable);
+                    }
+                    staged += 1;
+                }
+                (TweakTarget::Wrapper(w), ProfileAction::Disable) => {
+                    draft.stage_game_wrapper(saved_p.as_ref(), w, StagedWrapperAction::Disable);
+                    staged += 1;
+                }
+            }
+        }
+        drop(draft);
+        self.rebuild();
+        staged
+    }
+
+    fn open_review_dialog(&self, parent: &impl IsA<gtk::Widget>) {
+        let ctx = self.ctx.borrow().clone();
+        let draft = self.draft.borrow().clone();
+        if draft.is_empty() && ctx.launcher_target.is_none() {
+            return;
+        }
+        let review_ctx = StagedReviewContext {
+            launcher: ctx.launcher,
+            game_title: ctx.game_title,
+            game_key: ctx.game_key,
+            lookup: ctx.lookup,
+            launcher_target: ctx.launcher_target,
+            gsa_wrapper_active: ctx.gsa_wrapper_active,
+            setup_label: ctx.setup_label,
+            setup_command: ctx.setup_command,
+            setup_note: ctx.setup_note,
+        };
+        let v = self.clone();
+        let host = parent.clone().upcast::<gtk::Widget>();
+        let callback = move |outcome: ApplyDialogOutcome| {
+            v.draft.borrow_mut().clear();
+            v.reload_from_store();
+            let mut parts = Vec::new();
+            if let Some(prof) = &outcome.profile {
+                let count = prof.written_files.len();
+                let bak = if prof.backup_files.is_empty() {
+                    ""
+                } else {
+                    " · backup saved"
+                };
+                parts.push(format!(
+                    "Saved GSA profile ({count} file{}{bak})",
+                    if count == 1 { "" } else { "s" }
+                ));
+            }
+            if let Some(l_out) = &outcome.launcher {
+                parts.push(l_out.summary.clone());
+            }
+            if !parts.is_empty() {
+                show_toast(&host, &parts.join(" · "));
+            }
+            (v.on_saved)(outcome);
+        };
+        if let Some(store) = self.store.as_ref() {
+            let dlg = apply_profile_dialog::open_staged_with_store(
+                store.clone(),
+                review_ctx,
+                draft,
+                callback,
+            );
+            dlg.present(Some(parent));
+        } else {
+            apply_profile_dialog::present_staged(parent, review_ctx, draft, callback);
+        }
+    }
+
+    fn refresh_chrome(&self) {
+        let is_global = self.ctx.borrow().is_global_page;
+        let read_only = self.ctx.borrow().read_only_mode;
+        let draft = self.draft.borrow();
+        let saved_g = self.saved_global.borrow();
+        let saved_p = self.saved_game.borrow();
+
+        let (env_count, enabled) = if is_global {
+            let p = draft.preview_global(saved_g.as_ref());
+            (p.env.len(), p.enabled)
+        } else {
+            let p = draft.preview_game(saved_p.as_ref());
+            (p.env.len(), p.enabled)
+        };
+
+        self.entries_pill
+            .set_label(&format!("{env_count} / {MAX_ENV_ENTRIES} env"));
+        self.suppress_active_signal.set(true);
+        self.active_switch.set_active(enabled);
+        self.active_switch.set_sensitive(!read_only);
+        self.suppress_active_signal.set(false);
+        self.paused_banner.set_visible(!enabled);
+
+        let changes = draft.change_count();
+        self.pending_bar.set_visible(!read_only && changes > 0);
+        self.pending_label.set_label(&format!(
+            "{changes} pending change{}",
+            if changes == 1 { "" } else { "s" }
+        ));
+    }
+
+    pub fn rebuild(&self) {
+        clear(&self.sections_box);
+        self.refresh_chrome();
+
+        let ctx = self.ctx.borrow().clone();
+        let query = self.search_entry.text().trim().to_ascii_lowercase();
+        let filter = self.filter.get();
+        let two_cols = self.two_columns.get() && ctx.is_global_page;
+        let saved_g = self.saved_global.borrow().clone();
+        let saved_p = self.saved_game.borrow().clone();
+        let draft = self.draft.borrow().clone();
+
+        let mut total_shown = 0usize;
+
+        for &category in TweakCategory::ALL {
+            let mut primary_rows: Vec<&'static TweakSpec> = Vec::new();
+            let mut folded_rows: Vec<&'static TweakSpec> = Vec::new();
+            let mut active_count = 0usize;
+            let mut recommended_count = 0usize;
+
+            for spec in tweak_catalog::specs_in_category(category) {
+                let effective = if ctx.is_global_page {
+                    let g = draft.preview_global(saved_g.as_ref());
+                    match spec.target {
+                        TweakTarget::Env(k) => {
+                            g.env.get(k).map_or(EffectiveRowState::NotSet, |v| {
+                                EffectiveRowState::GlobalOnly(v.clone())
+                            })
+                        }
+                        TweakTarget::Wrapper(w) => {
+                            if g.wrappers.contains(&w) {
+                                EffectiveRowState::GlobalOnly("on".into())
+                            } else {
+                                EffectiveRowState::NotSet
+                            }
+                        }
+                    }
+                } else {
+                    draft.effective_row_state(saved_g.as_ref(), saved_p.as_ref(), spec.target)
+                };
+
+                let is_active = !matches!(effective, EffectiveRowState::NotSet);
+                let advice = ctx.advice_by_id.get(spec.id);
+                let is_recommended = advice.is_some_and(|a| a.state.actionable());
+                let has_external = ctx.external_by_id.contains_key(spec.id);
+
+                if is_active {
+                    active_count += 1;
+                }
+                if is_recommended {
+                    recommended_count += 1;
+                }
+
+                if !query.is_empty() {
+                    let matches_q = spec.id.to_ascii_lowercase().contains(&query)
+                        || spec.title.to_ascii_lowercase().contains(&query)
+                        || spec.description.to_ascii_lowercase().contains(&query)
+                        || spec
+                            .badges
+                            .iter()
+                            .any(|b| b.to_ascii_lowercase().contains(&query));
+                    if !matches_q {
+                        continue;
+                    }
+                }
+
+                match filter {
+                    CatalogFilter::RecommendedAndActive => {
+                        if query.is_empty() && !is_active && !is_recommended && !has_external {
+                            continue;
+                        }
+                        primary_rows.push(spec);
+                    }
+                    CatalogFilter::Compatible => {
+                        if is_active
+                            || is_recommended
+                            || has_external
+                            || !query.is_empty()
+                            || ctx.relevance.is_primary_visible(spec)
+                        {
+                            primary_rows.push(spec);
+                        } else {
+                            folded_rows.push(spec);
+                        }
+                    }
+                    CatalogFilter::All => {
+                        primary_rows.push(spec);
+                    }
+                }
+            }
+
+            if primary_rows.is_empty() && folded_rows.is_empty() {
+                continue;
+            }
+            total_shown += primary_rows.len() + folded_rows.len();
+
+            // Sort primary rows: recommended first, then active, preserving catalog order
+            primary_rows.sort_by_key(|spec| {
+                let rec = ctx
+                    .advice_by_id
+                    .get(spec.id)
+                    .is_some_and(|a| a.state.actionable());
+                let act = if ctx.is_global_page {
+                    let g = draft.preview_global(saved_g.as_ref());
+                    match spec.target {
+                        TweakTarget::Env(k) => g.env.contains_key(k),
+                        TweakTarget::Wrapper(w) => g.wrappers.contains(&w),
+                    }
+                } else {
+                    !matches!(
+                        draft.effective_row_state(saved_g.as_ref(), saved_p.as_ref(), spec.target),
+                        EffectiveRowState::NotSet
+                    )
+                };
+                (u8::from(!rec), u8::from(!act))
+            });
+
+            let section = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            section.add_css_class("gsa-tweak-section");
+            section.set_widget_name(&format!("gsa-category-{}", category_slug(category)));
+
+            let head_col = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            head_col.append(&super::heading(category.title(), "heading", 2));
+            head_col.append(&label(category.description(), "metadata"));
+            if recommended_count > 0 || active_count > 0 {
+                let pills = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                if recommended_count > 0 {
+                    let rec_pill = label(
+                        &format!("{recommended_count} recommended"),
+                        "gsa-scope-pill",
+                    );
+                    rec_pill.add_css_class("gsa-accent");
+                    rec_pill.set_wrap(false);
+                    pills.append(&rec_pill);
+                }
+                if active_count > 0 {
+                    let act_pill = label(&format!("{active_count} active"), "gsa-active-pill");
+                    act_pill.set_wrap(false);
+                    pills.append(&act_pill);
+                }
+                head_col.append(&pills);
+            }
+            section.append(&head_col);
+
+            if !primary_rows.is_empty() {
+                section.append(&self.build_rows_container(&primary_rows, two_cols));
+            }
+            if !folded_rows.is_empty() {
+                let fold_exp = expander(&format!("More options ({})", folded_rows.len()));
+                fold_exp.set_widget_name(&format!("gsa-fold-{}", category_slug(category)));
+                let inner = self.build_rows_container(&folded_rows, two_cols);
+                inner.set_margin_top(6);
+                fold_exp.set_child(Some(&inner));
+                section.append(&fold_exp);
+            }
+
+            self.sections_box.append(&section);
+        }
+
+        if total_shown == 0 {
+            let empty = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            empty.add_css_class("gsa-tweak-section");
+            empty.append(&label(
+                if !query.is_empty() {
+                    "No allowlisted tweaks match your search."
+                } else {
+                    "No active or recommended tweaks yet. Switch filter to Compatible or All to browse."
+                },
+                "dim-label",
+            ));
+            self.sections_box.append(&empty);
+        }
+    }
+
+    fn build_rows_container(&self, specs: &[&'static TweakSpec], two_cols: bool) -> gtk::Widget {
+        if two_cols {
+            let grid = gtk::Grid::builder()
+                .column_spacing(10)
+                .row_spacing(8)
+                .column_homogeneous(true)
+                .hexpand(true)
+                .build();
+            for (idx, spec) in specs.iter().enumerate() {
+                let row = self.build_tweak_row(spec);
+                let col = (idx % 2) as i32;
+                let r = (idx / 2) as i32;
+                grid.attach(&row, col, r, 1, 1);
+            }
+            grid.upcast()
+        } else {
+            let col = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            col.set_hexpand(true);
+            for spec in specs {
+                col.append(&self.build_tweak_row(spec));
+            }
+            col.upcast()
+        }
+    }
+
+    fn build_tweak_row(&self, spec: &'static TweakSpec) -> gtk::Box {
+        let ctx = self.ctx.borrow();
+        let saved_g = self.saved_global.borrow();
+        let saved_p = self.saved_game.borrow();
+        let draft = self.draft.borrow();
+
+        let effective = if ctx.is_global_page {
+            let g = draft.preview_global(saved_g.as_ref());
+            match spec.target {
+                TweakTarget::Env(k) => g.env.get(k).map_or(EffectiveRowState::NotSet, |v| {
+                    EffectiveRowState::GlobalOnly(v.clone())
+                }),
+                TweakTarget::Wrapper(w) => {
+                    if g.wrappers.contains(&w) {
+                        EffectiveRowState::GlobalOnly("on".into())
+                    } else {
+                        EffectiveRowState::NotSet
+                    }
+                }
+            }
+        } else {
+            draft.effective_row_state(saved_g.as_ref(), saved_p.as_ref(), spec.target)
+        };
+
+        let advice = ctx.advice_by_id.get(spec.id).cloned();
+        let external = ctx.external_by_id.get(spec.id).cloned();
+        let is_global_page = ctx.is_global_page;
+        let read_only = ctx.read_only_mode;
+        let launcher_name = ctx.launcher.clone();
+        let has_ac = ctx.relevance.has_anti_cheat;
+        drop(draft);
+        drop(saved_p);
+        drop(saved_g);
+        drop(ctx);
+
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        row.add_css_class("gsa-tweak-row");
+        row.set_widget_name(&format!("gsa-tweak-{}", spec.id));
+        if advice.as_ref().is_some_and(|a| a.state.actionable()) {
+            row.add_css_class("gsa-tweak-recommended");
+        } else if !matches!(effective, EffectiveRowState::NotSet) {
+            row.add_css_class("gsa-tweak-active");
+        }
+
+        let is_switch = matches!(
+            spec.control,
+            TweakControl::Bool01 | TweakControl::BoolTrueFalse
+        );
+
+        let top_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let title_lbl = label(spec.title, "body");
+        title_lbl.add_css_class("heading");
+        title_lbl.set_hexpand(true);
+        top_line.append(&title_lbl);
+
+        let ctrl_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        ctrl_box.set_valign(gtk::Align::Center);
+        let inline_ctrl = if !read_only && is_switch {
+            Some(self.build_control_widget(spec, &effective, is_global_page))
+        } else {
+            None
+        };
+        let footer_ctrl = if !read_only && !is_switch {
+            Some(self.build_control_widget(spec, &effective, is_global_page))
+        } else {
+            None
+        };
+
+        if let Some(ctrl) = inline_ctrl {
+            ctrl_box.append(&ctrl);
+        }
+        if !read_only && !is_global_page {
+            ctrl_box.append(&self.build_cascade_menu(spec, &effective, external.is_some()));
+        }
+
+        let (state_text, state_cls) = match &effective {
+            EffectiveRowState::NotSet => (
+                if let Some(ext) = &external {
+                    format!("Also in {launcher_name}: {ext}")
+                } else {
+                    "Not set".into()
+                },
+                "gsa-neutral",
+            ),
+            EffectiveRowState::GlobalOnly(v) => (
+                if is_global_page {
+                    format!("Global: {v}")
+                } else {
+                    format!("Inherited · Global: {v}")
+                },
+                "gsa-accent",
+            ),
+            EffectiveRowState::PerGameOverride(v) => (format!("This game: {v}"), "gsa-good"),
+            EffectiveRowState::PerGameUnset => (
+                match spec.target {
+                    TweakTarget::Env(_) => "Unset for this game".into(),
+                    TweakTarget::Wrapper(_) => "Disabled from Global".into(),
+                },
+                "gsa-medium",
+            ),
+        };
+
+        let detail_btn = gtk::Button::builder()
+            .icon_name("dialog-information-symbolic")
+            .tooltip_text("Show details and allowed values")
+            .valign(gtk::Align::Center)
+            .build();
+        detail_btn.add_css_class("flat");
+        detail_btn.set_widget_name(&format!("gsa-tweak-detail-{}", spec.id));
+        {
+            let on_detail = self.on_detail.clone();
+            let adv_opt = advice.clone();
+            let eff_text = state_text.clone();
+            let ext_text = external.map(|e| format!("Detected in {launcher_name}: {e}"));
+            let has_ac_c = has_ac;
+            detail_btn.connect_clicked(move |_| {
+                if let Some(setting) = adv_opt.as_ref().and_then(|a| a.setting.as_ref()) {
+                    on_detail(DetailContent::Setting {
+                        setting: setting.clone(),
+                        preview: false,
+                    });
+                } else {
+                    let mut badges: Vec<String> =
+                        spec.badges.iter().map(|b| (*b).to_owned()).collect();
+                    if spec.anti_cheat_caution && has_ac_c {
+                        badges.push("Anti-cheat caution".into());
+                    }
+                    on_detail(DetailContent::CatalogTweak(CatalogTweakDetail {
+                        id: spec.id.into(),
+                        title: spec.title.into(),
+                        category: spec.category.title().into(),
+                        description: spec.description.into(),
+                        effective_summary: eff_text.clone(),
+                        external_summary: ext_text.clone(),
+                        grammar_hint: grammar_description(spec.control),
+                        badges,
+                        inheritance_note: match spec.target {
+                            TweakTarget::Env(_) => {
+                                "gsa-run loads global.json first, then merges this game's override or explicit unset (which also removes matching outer launcher variables)."
+                                    .into()
+                            }
+                            TweakTarget::Wrapper(_) => {
+                                "gsa-run merges wrappers from global.json and this game's profile. Disabling a wrapper per game suppresses global.json (outer launcher wrappers are managed in the launcher)."
+                                    .into()
+                            }
+                        },
+                    }));
+                }
+            });
+        }
+        ctrl_box.append(&detail_btn);
+        top_line.append(&ctrl_box);
+        row.append(&top_line);
+
+        let key_lbl = gtk::Label::builder()
+            .label(spec.id)
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .width_chars(0)
+            .max_width_chars(30)
+            .build();
+        key_lbl.add_css_class("gsa-tweak-key");
+        row.append(&key_lbl);
+
+        let chips_flow = gtk::FlowBox::builder()
+            .focusable(false)
+            .can_focus(false)
+            .selection_mode(gtk::SelectionMode::None)
+            .max_children_per_line(4)
+            .column_spacing(4)
+            .row_spacing(4)
+            .build();
+        let add_chip = |widget: &gtk::Label| {
+            let child = gtk::FlowBoxChild::builder()
+                .focusable(false)
+                .child(widget)
+                .build();
+            chips_flow.insert(&child, -1);
+        };
+
+        if let Some(adv) = &advice {
+            let (text, cls) = match adv.priority {
+                FindingPriority::High => ("High", "gsa-high"),
+                FindingPriority::Medium => ("Medium", "gsa-medium"),
+                FindingPriority::Low => ("Low", "gsa-good"),
+                FindingPriority::None => match adv.state {
+                    FindingState::Keep => ("Keep", "gsa-good"),
+                    FindingState::Conflict | FindingState::Overlap => ("Conflict", "gsa-medium"),
+                    FindingState::Draft => ("Draft · not approved", "gsa-neutral"),
+                    _ => (adv.state.label(), "gsa-neutral"),
+                },
+            };
+            let pill = label(text, "gsa-scope-pill");
+            pill.add_css_class(cls);
+            pill.set_wrap(false);
+            add_chip(&pill);
+        }
+
+        let state_pill = gtk::Label::builder()
+            .label(&state_text)
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .width_chars(0)
+            .max_width_chars(24)
+            .build();
+        state_pill.add_css_class("gsa-scope-pill");
+        state_pill.add_css_class(state_cls);
+        add_chip(&state_pill);
+
+        for badge in spec.badges {
+            let chip = label(badge, "gsa-diag-chip");
+            if matches!(
+                *badge,
+                "Caution" | "Debug" | "Anti-cheat" | "Legacy" | "Fork-only"
+            ) {
+                chip.add_css_class("gsa-medium");
+            } else {
+                chip.add_css_class("gsa-neutral");
+            }
+            chip.set_wrap(false);
+            add_chip(&chip);
+        }
+        if spec.anti_cheat_caution && has_ac {
+            let ac = label("Anti-cheat caution", "gsa-diag-chip");
+            ac.add_css_class("gsa-high");
+            ac.set_wrap(false);
+            add_chip(&ac);
+        }
+        row.append(&chips_flow);
+
+        if let Some(adv) = &advice
+            && let Some(rec) = &adv.recommended_value
+        {
+            let rec_hint = label(&format!("Recommended: {rec}"), "caption");
+            row.append(&rec_hint);
+        }
+
+        if let Some(ctrl) = footer_ctrl {
+            ctrl.set_halign(gtk::Align::Start);
+            row.append(&ctrl);
+        }
+
+        row
+    }
+
+    fn build_control_widget(
+        &self,
+        spec: &'static TweakSpec,
+        effective: &EffectiveRowState,
+        is_global_page: bool,
+    ) -> gtk::Widget {
+        let current_val = match effective {
+            EffectiveRowState::GlobalOnly(v) | EffectiveRowState::PerGameOverride(v) => {
+                Some(v.as_str())
+            }
+            EffectiveRowState::NotSet | EffectiveRowState::PerGameUnset => None,
+        };
+
+        match spec.control {
+            TweakControl::Bool01 | TweakControl::BoolTrueFalse => {
+                let sw = gtk::Switch::new();
+                sw.set_valign(gtk::Align::Center);
+                sw.set_widget_name(&format!("gsa-ctrl-{}", spec.id));
+                let is_on = match spec.target {
+                    TweakTarget::Wrapper(_) => current_val.is_some(),
+                    TweakTarget::Env(_) => current_val.is_some_and(|v| matches!(v, "1" | "true")),
+                };
+                sw.set_active(is_on);
+                let v = self.clone();
+                let was_global = matches!(effective, EffectiveRowState::GlobalOnly(_));
+                sw.connect_state_set(move |_, active| {
+                    let res = v.apply_toggle(spec, active, is_global_page, was_global);
+                    if let Err(err) = res {
+                        v.error_label.set_label(&err);
+                        v.error_label.set_visible(true);
+                    } else {
+                        v.error_label.set_visible(false);
+                    }
+                    v.rebuild();
+                    glib::Propagation::Stop
+                });
+                sw.upcast()
+            }
+            TweakControl::Enum(options) => {
+                let mut labels: Vec<&str> = vec!["Not set"];
+                labels.extend(options.iter().map(|(_, label)| *label));
+                let model = gtk::StringList::new(&labels);
+                let dropdown = gtk::DropDown::new(Some(model), gtk::Expression::NONE);
+                dropdown.set_valign(gtk::Align::Center);
+                dropdown.set_widget_name(&format!("gsa-ctrl-{}", spec.id));
+                let selected_idx = current_val
+                    .and_then(|cv| options.iter().position(|(val, _)| *val == cv))
+                    .map_or(0, |idx| (idx + 1) as u32);
+                dropdown.set_selected(selected_idx);
+                let v = self.clone();
+                let was_global = matches!(effective, EffectiveRowState::GlobalOnly(_));
+                dropdown.connect_selected_notify(move |dd| {
+                    let idx = dd.selected();
+                    let res = if idx == 0 {
+                        v.apply_clear_or_unset(spec, is_global_page, was_global)
+                    } else if let Some((val, _)) = options.get((idx - 1) as usize) {
+                        v.apply_set_value(spec, val, is_global_page)
+                    } else {
+                        Ok(())
+                    };
+                    if let Err(err) = res {
+                        v.error_label.set_label(&err);
+                        v.error_label.set_visible(true);
+                    } else {
+                        v.error_label.set_visible(false);
+                    }
+                    v.rebuild();
+                });
+                dropdown.upcast()
+            }
+            TweakControl::MultiToken(tokens) => {
+                self.build_multi_token_button(spec, tokens, current_val, is_global_page)
+            }
+            TweakControl::DxvkHud => self.build_dxvk_hud_button(spec, current_val, is_global_page),
+            TweakControl::SizeWithUnit
+            | TweakControl::IntRange { .. }
+            | TweakControl::GpuSelector { .. } => {
+                self.build_validated_value_button(spec, current_val, is_global_page)
+            }
+        }
+    }
+
+    fn build_multi_token_button(
+        &self,
+        spec: &'static TweakSpec,
+        tokens: &'static [&'static str],
+        current_val: Option<&str>,
+        is_global_page: bool,
+    ) -> gtk::Widget {
+        let active_tokens: Vec<&str> = current_val
+            .map(|v| {
+                v.split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let caption = if active_tokens.is_empty() {
+            "Select flags…".to_owned()
+        } else if active_tokens.len() <= 2 {
+            active_tokens.join(",")
+        } else {
+            format!("{} flags", active_tokens.len())
+        };
+        let pop_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        pop_box.set_margin_top(8);
+        pop_box.set_margin_bottom(8);
+        pop_box.set_margin_start(10);
+        pop_box.set_margin_end(10);
+        pop_box.append(&label(&format!("Allowed {} flags", spec.id), "heading"));
+
+        let mut checks: Vec<(&'static str, gtk::CheckButton)> = Vec::new();
+        for &tok in tokens {
+            let chk = gtk::CheckButton::with_label(tok);
+            chk.set_active(active_tokens.contains(&tok));
+            pop_box.append(&chk);
+            checks.push((tok, chk));
+        }
+
+        let btn_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let clear_btn = gtk::Button::with_label("Clear");
+        let apply_btn = gtk::Button::with_label("Stage");
+        apply_btn.add_css_class("suggested-action");
+        btn_row.append(&clear_btn);
+        btn_row.append(&apply_btn);
+        pop_box.append(&btn_row);
+
+        let popover = gtk::Popover::builder().child(&pop_box).build();
+        let menu_btn = gtk::MenuButton::builder()
+            .label(&caption)
+            .popover(&popover)
+            .valign(gtk::Align::Center)
+            .build();
+        menu_btn.set_widget_name(&format!("gsa-ctrl-{}", spec.id));
+
+        {
+            let v = self.clone();
+            let pop_w = popover.downgrade();
+            apply_btn.connect_clicked(move |_| {
+                let picked: Vec<&str> = checks
+                    .iter()
+                    .filter(|(_, c)| c.is_active())
+                    .map(|(t, _)| *t)
+                    .collect();
+                let res = if picked.is_empty() {
+                    v.apply_clear_or_unset(spec, is_global_page, false)
+                } else {
+                    v.apply_set_value(spec, &picked.join(","), is_global_page)
+                };
+                if let Err(err) = res {
+                    v.error_label.set_label(&err);
+                    v.error_label.set_visible(true);
+                } else {
+                    v.error_label.set_visible(false);
+                }
+                if let Some(p) = pop_w.upgrade() {
+                    p.popdown();
+                }
+                v.rebuild();
+            });
+        }
+        {
+            let v = self.clone();
+            let pop_w = popover.downgrade();
+            clear_btn.connect_clicked(move |_| {
+                let _ = v.apply_clear_or_unset(spec, is_global_page, false);
+                if let Some(p) = pop_w.upgrade() {
+                    p.popdown();
+                }
+                v.rebuild();
+            });
+        }
+        menu_btn.upcast()
+    }
+
+    fn build_dxvk_hud_button(
+        &self,
+        spec: &'static TweakSpec,
+        current_val: Option<&str>,
+        is_global_page: bool,
+    ) -> gtk::Widget {
+        let caption = current_val.unwrap_or("Configure HUD…");
+        let pop_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        pop_box.set_margin_top(8);
+        pop_box.set_margin_bottom(8);
+        pop_box.set_margin_start(10);
+        pop_box.set_margin_end(10);
+        pop_box.append(&label("DXVK_HUD mode", "heading"));
+
+        let preset_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let popover = gtk::Popover::builder().child(&pop_box).build();
+        for (val, lbl) in [("0", "Off (0)"), ("1", "Default (1)"), ("full", "Full")] {
+            let b = gtk::Button::with_label(lbl);
+            let v = self.clone();
+            let pop_w = popover.downgrade();
+            b.connect_clicked(move |_| {
+                let _ = v.apply_set_value(spec, val, is_global_page);
+                if let Some(p) = pop_w.upgrade() {
+                    p.popdown();
+                }
+                v.rebuild();
+            });
+            preset_row.append(&b);
+        }
+        pop_box.append(&preset_row);
+        pop_box.append(&label("Or combine specific flags:", "caption"));
+
+        let cur_tokens: Vec<&str> = current_val
+            .filter(|v| !matches!(*v, "0" | "1" | "full"))
+            .map(|v| v.split(',').map(str::trim).collect())
+            .unwrap_or_default();
+        let mut checks: Vec<(&'static str, gtk::CheckButton)> = Vec::new();
+        for &flag in DXVK_HUD_FLAGS {
+            let chk = gtk::CheckButton::with_label(flag);
+            chk.set_active(cur_tokens.contains(&flag));
+            pop_box.append(&chk);
+            checks.push((flag, chk));
+        }
+        let action_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let clear_btn = gtk::Button::with_label("Clear");
+        let stage_btn = gtk::Button::with_label("Stage flags");
+        stage_btn.add_css_class("suggested-action");
+        action_row.append(&clear_btn);
+        action_row.append(&stage_btn);
+        pop_box.append(&action_row);
+
+        {
+            let v = self.clone();
+            let pop_w = popover.downgrade();
+            stage_btn.connect_clicked(move |_| {
+                let picked: Vec<&str> = checks
+                    .iter()
+                    .filter(|(_, c)| c.is_active())
+                    .map(|(t, _)| *t)
+                    .collect();
+                let res = if picked.is_empty() {
+                    v.apply_clear_or_unset(spec, is_global_page, false)
+                } else {
+                    v.apply_set_value(spec, &picked.join(","), is_global_page)
+                };
+                if let Err(err) = res {
+                    v.error_label.set_label(&err);
+                    v.error_label.set_visible(true);
+                }
+                if let Some(p) = pop_w.upgrade() {
+                    p.popdown();
+                }
+                v.rebuild();
+            });
+        }
+        {
+            let v = self.clone();
+            let pop_w = popover.downgrade();
+            clear_btn.connect_clicked(move |_| {
+                let _ = v.apply_clear_or_unset(spec, is_global_page, false);
+                if let Some(p) = pop_w.upgrade() {
+                    p.popdown();
+                }
+                v.rebuild();
+            });
+        }
+
+        let menu_btn = gtk::MenuButton::builder()
+            .label(caption)
+            .popover(&popover)
+            .valign(gtk::Align::Center)
+            .build();
+        menu_btn.set_widget_name(&format!("gsa-ctrl-{}", spec.id));
+        menu_btn.upcast()
+    }
+
+    fn build_validated_value_button(
+        &self,
+        spec: &'static TweakSpec,
+        current_val: Option<&str>,
+        is_global_page: bool,
+    ) -> gtk::Widget {
+        let caption = current_val.unwrap_or("Set value…");
+        let pop_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        pop_box.set_margin_top(8);
+        pop_box.set_margin_bottom(8);
+        pop_box.set_margin_start(10);
+        pop_box.set_margin_end(10);
+        pop_box.append(&label(spec.id, "heading"));
+        pop_box.append(&label(&grammar_description(spec.control), "caption"));
+
+        let entry = gtk::Entry::builder()
+            .text(current_val.unwrap_or(spec.default_on))
+            .placeholder_text(spec.default_on)
+            .build();
+        pop_box.append(&entry);
+
+        let presets: &[&str] = match spec.control {
+            TweakControl::SizeWithUnit => &["4G", "8G", "12G", "20G"],
+            TweakControl::IntRange { presets, .. } => presets,
+            TweakControl::GpuSelector {
+                allow_list: true, ..
+            } => &["list"],
+            TweakControl::GpuSelector {
+                allow_index: true, ..
+            } => &["0", "1", "1!"],
+            _ => &[],
+        };
+        if !presets.is_empty() {
+            let p_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            for &p in presets {
+                let pb = gtk::Button::with_label(p);
+                let e_w = entry.downgrade();
+                pb.connect_clicked(move |_| {
+                    if let Some(e) = e_w.upgrade() {
+                        e.set_text(p);
+                    }
+                });
+                p_row.append(&pb);
+            }
+            pop_box.append(&p_row);
+        }
+
+        let pop_err = label("", "error");
+        pop_err.set_visible(false);
+        pop_box.append(&pop_err);
+
+        let btn_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let clear_btn = gtk::Button::with_label("Clear");
+        let stage_btn = gtk::Button::with_label("Stage");
+        stage_btn.add_css_class("suggested-action");
+        btn_row.append(&clear_btn);
+        btn_row.append(&stage_btn);
+        pop_box.append(&btn_row);
+
+        let popover = gtk::Popover::builder().child(&pop_box).build();
+        let menu_btn = gtk::MenuButton::builder()
+            .label(caption)
+            .popover(&popover)
+            .valign(gtk::Align::Center)
+            .build();
+        menu_btn.set_widget_name(&format!("gsa-ctrl-{}", spec.id));
+
+        {
+            let v = self.clone();
+            let e_w = entry.downgrade();
+            let err_w = pop_err.downgrade();
+            let pop_w = popover.downgrade();
+            stage_btn.connect_clicked(move |_| {
+                let raw = e_w
+                    .upgrade()
+                    .map(|e| e.text().to_string())
+                    .unwrap_or_default();
+                match validate_control_value(spec, &raw) {
+                    Ok(normalized) => {
+                        if let Err(err) = v.apply_set_value(spec, &normalized, is_global_page) {
+                            if let Some(l) = err_w.upgrade() {
+                                l.set_label(&err);
+                                l.set_visible(true);
+                            }
+                            return;
+                        }
+                        if let Some(p) = pop_w.upgrade() {
+                            p.popdown();
+                        }
+                        v.rebuild();
+                    }
+                    Err(err) => {
+                        if let Some(l) = err_w.upgrade() {
+                            l.set_label(&err);
+                            l.set_visible(true);
+                        }
+                    }
+                }
+            });
+        }
+        {
+            let v = self.clone();
+            let pop_w = popover.downgrade();
+            clear_btn.connect_clicked(move |_| {
+                let _ = v.apply_clear_or_unset(spec, is_global_page, false);
+                if let Some(p) = pop_w.upgrade() {
+                    p.popdown();
+                }
+                v.rebuild();
+            });
+        }
+        menu_btn.upcast()
+    }
+
+    fn build_cascade_menu(
+        &self,
+        spec: &'static TweakSpec,
+        effective: &EffectiveRowState,
+        has_external: bool,
+    ) -> gtk::Widget {
+        let pop_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        pop_box.set_margin_top(6);
+        pop_box.set_margin_bottom(6);
+        pop_box.set_margin_start(8);
+        pop_box.set_margin_end(8);
+        let popover = gtk::Popover::builder().child(&pop_box).build();
+
+        let add_item = |caption: &str, on_click: Box<dyn Fn()>| {
+            let btn = gtk::Button::with_label(caption);
+            btn.add_css_class("flat");
+            let pop_w = popover.downgrade();
+            btn.connect_clicked(move |_| {
+                on_click();
+                if let Some(p) = pop_w.upgrade() {
+                    p.popdown();
+                }
+            });
+            pop_box.append(&btn);
+        };
+
+        if matches!(
+            effective,
+            EffectiveRowState::PerGameOverride(_) | EffectiveRowState::PerGameUnset
+        ) {
+            let v = self.clone();
+            add_item(
+                "Revert to Global / Default",
+                Box::new(move || {
+                    let _ = v.apply_clear_or_unset(spec, false, false);
+                    v.rebuild();
+                }),
+            );
+        }
+
+        if matches!(effective, EffectiveRowState::GlobalOnly(_))
+            || has_external
+            || matches!(effective, EffectiveRowState::PerGameOverride(_))
+        {
+            let v = self.clone();
+            let unset_lbl = match spec.target {
+                TweakTarget::Env(_) => "Unset for this game",
+                TweakTarget::Wrapper(_) => "Disable from Global",
+            };
+            add_item(
+                unset_lbl,
+                Box::new(move || {
+                    let _ = v.apply_clear_or_unset(spec, false, true);
+                    v.rebuild();
+                }),
+            );
+        }
+
+        {
+            let v = self.clone();
+            add_item(
+                &format!("Set globally ({}={})", spec.id, spec.default_on),
+                Box::new(move || {
+                    let _ = v.apply_set_value(spec, spec.default_on, true);
+                    v.rebuild();
+                }),
+            );
+        }
+
+        let menu = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text("Per-game inheritance & override options")
+            .popover(&popover)
+            .valign(gtk::Align::Center)
+            .build();
+        menu.add_css_class("flat");
+        menu.set_widget_name(&format!("gsa-cascade-{}", spec.id));
+        menu.upcast()
+    }
+
+    fn apply_toggle(
+        &self,
+        spec: &'static TweakSpec,
+        active: bool,
+        is_global_page: bool,
+        was_global: bool,
+    ) -> Result<(), String> {
+        if active {
+            self.apply_set_value(spec, spec.default_on, is_global_page)
+        } else {
+            self.apply_clear_or_unset(spec, is_global_page, was_global)
+        }
+    }
+
+    fn apply_set_value(
+        &self,
+        spec: &'static TweakSpec,
+        value: &str,
+        to_global: bool,
+    ) -> Result<(), String> {
+        let saved_g = self.saved_global.borrow();
+        let saved_p = self.saved_game.borrow();
+        let mut draft = self.draft.borrow_mut();
+        match spec.target {
+            TweakTarget::Env(key) => {
+                let normalized = validate_control_value(spec, value)?;
+                if to_global {
+                    draft.stage_global_env(saved_g.as_ref(), key, StagedEnvAction::Set(normalized))
+                } else {
+                    draft.stage_game_env(saved_p.as_ref(), key, StagedEnvAction::Set(normalized))
+                }
+            }
+            TweakTarget::Wrapper(w) => {
+                if to_global {
+                    draft.stage_global_wrapper(saved_g.as_ref(), w, StagedWrapperAction::Enable);
+                } else {
+                    draft.stage_game_wrapper(saved_p.as_ref(), w, StagedWrapperAction::Enable);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn apply_clear_or_unset(
+        &self,
+        spec: &'static TweakSpec,
+        is_global_page: bool,
+        explicit_unset: bool,
+    ) -> Result<(), String> {
+        let saved_g = self.saved_global.borrow();
+        let saved_p = self.saved_game.borrow();
+        let mut draft = self.draft.borrow_mut();
+        match spec.target {
+            TweakTarget::Env(key) => {
+                if is_global_page {
+                    draft.stage_global_env(saved_g.as_ref(), key, StagedEnvAction::Clear)
+                } else if explicit_unset {
+                    draft.stage_game_env(saved_p.as_ref(), key, StagedEnvAction::Unset)
+                } else {
+                    draft.stage_game_env(saved_p.as_ref(), key, StagedEnvAction::Clear)
+                }
+            }
+            TweakTarget::Wrapper(w) => {
+                if is_global_page {
+                    draft.stage_global_wrapper(saved_g.as_ref(), w, StagedWrapperAction::Clear);
+                } else if explicit_unset {
+                    draft.stage_game_wrapper(saved_p.as_ref(), w, StagedWrapperAction::Disable);
+                } else {
+                    draft.stage_game_wrapper(saved_p.as_ref(), w, StagedWrapperAction::Clear);
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn category_slug(cat: TweakCategory) -> &'static str {
+    match cat {
+        TweakCategory::WrappersOverlaysSystem => "wrappers",
+        TweakCategory::ProtonRuntimeSync => "proton",
+        TweakCategory::DirectXRendering => "directx",
+        TweakCategory::ShaderCachesGpu => "shaders",
+        TweakCategory::UpscalersNvapiLatency => "upscalers",
+        TweakCategory::ControllersCompat => "controllers",
+    }
+}
+
+fn grammar_description(control: TweakControl) -> String {
+    match control {
+        TweakControl::Bool01 => "Boolean toggle: 1 (enabled) or 0 (disabled).".into(),
+        TweakControl::BoolTrueFalse => "Boolean toggle: true or false.".into(),
+        TweakControl::Enum(opts) => {
+            let vals: Vec<&str> = opts.iter().map(|(v, _)| *v).collect();
+            format!("Allowed values: {}.", vals.join(", "))
+        }
+        TweakControl::MultiToken(toks) => {
+            format!("Comma-separated allowlisted flags: {}.", toks.join(", "))
+        }
+        TweakControl::DxvkHud => format!(
+            "Mode (0, 1, full) or comma-separated flags: {}.",
+            DXVK_HUD_FLAGS.join(", ")
+        ),
+        TweakControl::SizeWithUnit => {
+            "Positive integer (1..9999) with K, M, or G suffix (e.g. 12G).".into()
+        }
+        TweakControl::IntRange { min, max, .. } => format!("Whole number between {min} and {max}."),
+        TweakControl::GpuSelector {
+            allow_pci,
+            allow_index,
+            allow_list,
+        } => {
+            let mut modes = Vec::new();
+            if allow_index {
+                modes.push("index (0..255)");
+            }
+            modes.push("PCI vendor:device (VVVV:DDDD)");
+            if allow_pci {
+                modes.push("pci-DDDD_BB_SS_F");
+            }
+            if allow_list {
+                modes.push("list");
+            }
+            format!(
+                "Allowed selectors: {} (optional trailing !).",
+                modes.join(", ")
+            )
+        }
+    }
+}
+
+/// Derive hardware/API relevance strictly from an already-assessed `ReportView` (zero extra I/O).
+pub(super) fn relevance_from_report(report: &crate::workspace::ReportView) -> RelevanceContext {
+    let mut rel = RelevanceContext::default();
+    let diag = &report.diagnostics;
+    for gpu in &diag.system.gpus {
+        if !gpu.is_hardware {
+            continue;
+        }
+        rel.known_gpus = true;
+        let low = gpu.vendor.to_ascii_lowercase();
+        if low.contains("nvidia") {
+            rel.has_nvidia = true;
+        }
+        if low.contains("amd") {
+            rel.has_amd = true;
+        }
+        if low.contains("intel") {
+            rel.has_intel = true;
+        }
+    }
+    for api in &diag.game.graphics_apis {
+        let low = api.to_ascii_lowercase();
+        rel.known_apis = true;
+        if low.contains("12") {
+            rel.has_d3d12 = true;
+        }
+        if low.contains("11") || low.contains("10") || low.contains("9") {
+            rel.has_d3d11 = true;
+        }
+        if low.contains("8") {
+            rel.has_d3d8 = true;
+        }
+    }
+    rel.has_anti_cheat = !diag.game.anti_cheat_hints.is_empty();
+    rel
+}
+
+/// Aggregate host GPU relevance across already-assessed reports for Page 2 Global Profile
+/// (strictly read-only; zero extra probing).
+pub(super) fn aggregate_host_relevance<'a>(
+    reports: impl IntoIterator<Item = &'a crate::workspace::ReportView>,
+) -> RelevanceContext {
+    let mut rel = RelevanceContext::default();
+    for report in reports {
+        for gpu in &report.diagnostics.system.gpus {
+            if !gpu.is_hardware {
+                continue;
+            }
+            rel.known_gpus = true;
+            let low = gpu.vendor.to_ascii_lowercase();
+            if low.contains("nvidia") {
+                rel.has_nvidia = true;
+            }
+            if low.contains("amd") {
+                rel.has_amd = true;
+            }
+            if low.contains("intel") {
+                rel.has_intel = true;
+            }
+        }
+    }
+    rel
+}
