@@ -126,6 +126,8 @@ fn switch_mode(mode_stack: &gtk::Stack, callbacks: &ModeCallbacks, inspect: bool
     }
 }
 
+pub(super) type QuickApplyModes = Rc<RefCell<BTreeMap<String, bool>>>;
+
 pub(super) struct SettingsView {
     pub root: gtk::Box,
     pub stack: adw::ViewStack,
@@ -136,6 +138,7 @@ pub(super) struct SettingsView {
     diagnostics_page: gtk::Box,
     filters: Filters,
     targets: overview::Targets,
+    quick_apply_goverlay: QuickApplyModes,
     advice_view: Rc<RefCell<Option<workspace_view::WorkspaceAdvice>>>,
     mode_callbacks: ModeCallbacks,
     narrow_diagnostics: Rc<Cell<bool>>,
@@ -297,6 +300,7 @@ impl SettingsView {
             diagnostics_page,
             filters: Rc::default(),
             targets: Rc::default(),
+            quick_apply_goverlay: Rc::default(),
             advice_view: Rc::default(),
             mode_callbacks,
             narrow_diagnostics,
@@ -395,7 +399,13 @@ impl SettingsView {
                 switch_mode(&ms, &cbs, true);
             }
         });
-        let advice = workspace_view::build(view, open.clone(), recheck, on_open_inspect);
+        let advice = workspace_view::build(
+            view,
+            open.clone(),
+            recheck,
+            on_open_inspect,
+            self.quick_apply_goverlay.clone(),
+        );
         self.advice_page.append(&advice.root);
         *self.advice_view.borrow_mut() = Some(advice);
         let inventory = &self.settings_page;
@@ -666,73 +676,86 @@ impl SettingsView {
             .iter()
             .map(|(priority, button, count)| (*priority, button.downgrade(), count.downgrade()))
             .collect();
-        let apply: Rc<dyn Fn()> = Rc::new(move || {
-            let (Some(category), Some(status), Some(preview), Some(search)) = (
-                weak_category.upgrade(),
-                weak_status.upgrade(),
-                weak_preview.upgrade(),
-                weak_search.upgrade(),
-            ) else {
-                return;
-            };
-            let area = category.selected();
-            let state = status.selected();
-            let show_preview = preview.is_visible() && preview.is_active();
-            let priority = weak_priorities
-                .iter()
-                .find_map(|(priority, button, _)| {
-                    button
-                        .upgrade()
-                        .filter(|b| b.is_active())
-                        .map(|_| *priority)
-                })
-                .flatten();
-            let selected = ViewFilters {
-                area,
-                state,
-                priority,
-                preview: show_preview,
-                query: search.text().chars().take(256).collect(),
-            };
-            preview_notice.set_visible(show_preview);
-            filters.borrow_mut().insert(key.clone(), selected.clone());
-            if let Some(reset) = weak_reset.upgrade() {
-                reset.set_sensitive(
-                    area != 0 || state != 0 || priority.is_some() || !selected.query.is_empty(),
-                );
-            }
-            for (priority, button, count) in &weak_priorities {
-                if let (Some(button), Some(count)) = (button.upgrade(), count.upgrade()) {
-                    let total = entries
-                        .iter()
-                        .filter(|(setting, _)| {
-                            selected.matches_context(setting)
-                                && priority.is_none_or(|p| setting.priority == p)
-                        })
-                        .count();
-                    count.set_label(&total.to_string());
-                    if total == 0 {
-                        button.add_css_class("gsa-empty");
-                    } else {
-                        button.remove_css_class("gsa-empty");
-                    }
-                    button.update_property(&[Property::Description(&format!(
-                        "{total} matching findings. Counts follow search, category and status."
-                    ))]);
+        let last_preview: Rc<Cell<Option<bool>>> = Rc::new(Cell::new(None));
+        let suppress_filter_apply: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        let apply: Rc<dyn Fn()> = {
+            let last_preview = last_preview.clone();
+            let suppress_filter_apply = suppress_filter_apply.clone();
+            Rc::new(move || {
+                if suppress_filter_apply.get() {
+                    return;
                 }
-            }
-            let mut visible = 0;
-            for (setting, child) in &entries {
-                child.set_child(Some(&setting_card(setting, open.clone(), show_preview)));
-                let show = selected.matches_context(setting)
-                    && priority.is_none_or(|p| setting.priority == p);
-                child.set_visible(show);
-                visible += usize::from(show);
-            }
-            count.set_label(&format!("{visible} of {} shown", entries.len()));
-            cards.set_visible(visible > 0);
-            empty.set_visible(visible == 0);
-        });
+                let (Some(category), Some(status), Some(preview), Some(search)) = (
+                    weak_category.upgrade(),
+                    weak_status.upgrade(),
+                    weak_preview.upgrade(),
+                    weak_search.upgrade(),
+                ) else {
+                    return;
+                };
+                let area = category.selected();
+                let state = status.selected();
+                let show_preview = preview.is_visible() && preview.is_active();
+                let priority = weak_priorities
+                    .iter()
+                    .find_map(|(priority, button, _)| {
+                        button
+                            .upgrade()
+                            .filter(|b| b.is_active())
+                            .map(|_| *priority)
+                    })
+                    .flatten();
+                let selected = ViewFilters {
+                    area,
+                    state,
+                    priority,
+                    preview: show_preview,
+                    query: search.text().chars().take(256).collect(),
+                };
+                preview_notice.set_visible(show_preview);
+                filters.borrow_mut().insert(key.clone(), selected.clone());
+                if let Some(reset) = weak_reset.upgrade() {
+                    reset.set_sensitive(
+                        area != 0 || state != 0 || priority.is_some() || !selected.query.is_empty(),
+                    );
+                }
+                for (priority, button, count) in &weak_priorities {
+                    if let (Some(button), Some(count)) = (button.upgrade(), count.upgrade()) {
+                        let total = entries
+                            .iter()
+                            .filter(|(setting, _)| {
+                                selected.matches_context(setting)
+                                    && priority.is_none_or(|p| setting.priority == p)
+                            })
+                            .count();
+                        count.set_label(&total.to_string());
+                        if total == 0 {
+                            button.add_css_class("gsa-empty");
+                        } else {
+                            button.remove_css_class("gsa-empty");
+                        }
+                        button.update_property(&[Property::Description(&format!(
+                            "{total} matching findings. Counts follow search, category and status."
+                        ))]);
+                    }
+                }
+                let rebuild_cards = last_preview.get() != Some(show_preview);
+                last_preview.set(Some(show_preview));
+                let mut visible = 0;
+                for (setting, child) in &entries {
+                    if rebuild_cards {
+                        child.set_child(Some(&setting_card(setting, open.clone(), show_preview)));
+                    }
+                    let show = selected.matches_context(setting)
+                        && priority.is_none_or(|p| setting.priority == p);
+                    child.set_visible(show);
+                    visible += usize::from(show);
+                }
+                count.set_label(&format!("{visible} of {} shown", entries.len()));
+                cards.set_visible(visible > 0);
+                empty.set_visible(visible == 0);
+            })
+        };
         apply();
         for dropdown in [&category, &status] {
             let apply = apply.clone();
@@ -749,11 +772,14 @@ impl SettingsView {
         let search_apply = apply.clone();
         search.connect_changed(move |_| search_apply());
         search.connect_stop_search(|entry| entry.set_text(""));
-        preview.connect_toggled(move |_| apply());
+        let preview_apply = apply.clone();
+        preview.connect_toggled(move |_| preview_apply());
         let weak_category = category.downgrade();
         let weak_status = status.downgrade();
         let weak_all = priority_buttons[0].1.downgrade();
         let weak_search = search.downgrade();
+        let reset_apply = apply.clone();
+        let reset_suppress = suppress_filter_apply.clone();
         reset.connect_clicked(move |_| {
             if let (Some(category), Some(status), Some(all), Some(search)) = (
                 weak_category.upgrade(),
@@ -761,10 +787,13 @@ impl SettingsView {
                 weak_all.upgrade(),
                 weak_search.upgrade(),
             ) {
+                reset_suppress.set(true);
                 search.set_text("");
                 category.set_selected(0);
                 status.set_selected(0);
                 all.set_active(true);
+                reset_suppress.set(false);
+                reset_apply();
             }
         });
     }

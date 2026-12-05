@@ -20,7 +20,9 @@ use std::{
 fn format_item_title(item: &GoverlayItem) -> String {
     match item.action {
         GoverlayAction::Disable => {
-            if item.control.is_premade() && matches!(item.name.as_str(), "gamemoderun" | "mangohud")
+            if item.control.is_premade()
+                && (matches!(item.name.as_str(), "gamemoderun" | "mangohud")
+                    || item.value.as_deref() == Some("0"))
             {
                 format!("Turn off {}", item.name)
             } else {
@@ -255,19 +257,42 @@ pub(super) fn open_with_installs(
     dialog.set_child(Some(&toolbar));
 
     let current_plan: Rc<RefCell<Option<GoverlayImportPlan>>> = Rc::new(RefCell::new(None));
-    let item_toggles_rc = Rc::new(item_toggles);
+    let item_toggles_weak: Rc<Vec<(GoverlayItem, gtk::glib::WeakRef<adw::SwitchRow>)>> = Rc::new(
+        item_toggles
+            .iter()
+            .map(|(item, row)| (item.clone(), row.downgrade()))
+            .collect(),
+    );
     let suppress_refresh = Rc::new(Cell::new(false));
+    let closed_state = Rc::new(Cell::new(false));
+    let submitted = Rc::new(Cell::new(false));
+    let cancellable = gtk::gio::Cancellable::new();
+    {
+        let closed_on_close = closed_state.clone();
+        let cancellable_on_close = cancellable.clone();
+        dialog.connect_closed(move |_| {
+            closed_on_close.set(true);
+            cancellable_on_close.cancel();
+        });
+    }
     let game_title_rc = Rc::new(game_title.to_owned());
     let game_key_rc = Rc::new(game_key.to_owned());
 
     let refresh_profiles = {
         let installs_state = installs_state.clone();
-        let install_row = install_row.clone();
-        let profile_model = profile_model.clone();
-        let profile_combo = profile_combo.clone();
+        let weak_install_row = install_row.downgrade();
+        let weak_profile_model = profile_model.downgrade();
+        let weak_profile_combo = profile_combo.downgrade();
         let game_title_rc = game_title_rc.clone();
         let game_key_rc = game_key_rc.clone();
         Rc::new(move || {
+            let (Some(install_row), Some(profile_model), Some(profile_combo)) = (
+                weak_install_row.upgrade(),
+                weak_profile_model.upgrade(),
+                weak_profile_combo.upgrade(),
+            ) else {
+                return;
+            };
             let installs = installs_state.borrow();
             let selected_idx = install_row.selected() as usize;
             let profiles: Vec<String> = installs
@@ -287,27 +312,62 @@ pub(super) fn open_with_installs(
 
     let refresh_preview = {
         let installs_state = installs_state.clone();
-        let install_row = install_row.clone();
-        let items_group = items_group.clone();
-        let select_all = select_all.clone();
-        let select_none = select_none.clone();
-        let apply_global = apply_global.clone();
-        let apply_per_game = apply_per_game.clone();
-        let profile_combo = profile_combo.clone();
-        let profile_model = profile_model.clone();
-        let profile_entry = profile_entry.clone();
-        let include_global = include_global_in_per_game.clone();
-        let enable_tweaks = enable_tweaks.clone();
-        let preview_label = preview_label.clone();
-        let confirm = confirm.clone();
-        let banner = banner.clone();
+        let weak_install_row = install_row.downgrade();
+        let weak_items_group = items_group.downgrade();
+        let weak_select_all = select_all.downgrade();
+        let weak_select_none = select_none.downgrade();
+        let weak_apply_global = apply_global.downgrade();
+        let weak_apply_per_game = apply_per_game.downgrade();
+        let weak_profile_combo = profile_combo.downgrade();
+        let weak_profile_model = profile_model.downgrade();
+        let weak_profile_entry = profile_entry.downgrade();
+        let weak_include_global = include_global_in_per_game.downgrade();
+        let weak_enable_tweaks = enable_tweaks.downgrade();
+        let weak_preview_label = preview_label.downgrade();
+        let weak_confirm = confirm.downgrade();
+        let weak_banner = banner.downgrade();
         let current_plan = current_plan.clone();
-        let item_toggles_rc = item_toggles_rc.clone();
+        let item_toggles_weak = item_toggles_weak.clone();
         let game_title_rc = game_title_rc.clone();
+        let submitted_check = submitted.clone();
         Rc::new(move || {
-            let selected_items: Vec<GoverlayItem> = item_toggles_rc
+            let (
+                Some(install_row),
+                Some(items_group),
+                Some(select_all),
+                Some(select_none),
+                Some(apply_global),
+                Some(apply_per_game),
+                Some(profile_combo),
+                Some(profile_model),
+                Some(profile_entry),
+                Some(include_global),
+                Some(enable_tweaks),
+                Some(preview_label),
+                Some(confirm),
+                Some(banner),
+            ) = (
+                weak_install_row.upgrade(),
+                weak_items_group.upgrade(),
+                weak_select_all.upgrade(),
+                weak_select_none.upgrade(),
+                weak_apply_global.upgrade(),
+                weak_apply_per_game.upgrade(),
+                weak_profile_combo.upgrade(),
+                weak_profile_model.upgrade(),
+                weak_profile_entry.upgrade(),
+                weak_include_global.upgrade(),
+                weak_enable_tweaks.upgrade(),
+                weak_preview_label.upgrade(),
+                weak_confirm.upgrade(),
+                weak_banner.upgrade(),
+            )
+            else {
+                return;
+            };
+            let selected_items: Vec<GoverlayItem> = item_toggles_weak
                 .iter()
-                .filter(|(_, toggle)| toggle.is_active())
+                .filter(|(_, weak_toggle)| weak_toggle.upgrade().is_some_and(|t| t.is_active()))
                 .map(|(item, _)| item.clone())
                 .collect();
             let selected_total = selected_items.len();
@@ -380,7 +440,7 @@ pub(super) fn open_with_installs(
                 Ok(plan) => {
                     preview_label.set_label(&preview_plan(&plan));
                     current_plan.replace(Some(plan));
-                    confirm.set_sensitive(true);
+                    confirm.set_sensitive(!submitted_check.get());
                     banner.set_revealed(false);
                 }
                 Err(message) => {
@@ -395,11 +455,16 @@ pub(super) fn open_with_installs(
 
     let populate_installs = {
         let installs_state = installs_state.clone();
-        let install_model = install_model.clone();
-        let install_row = install_row.clone();
+        let weak_install_model = install_model.downgrade();
+        let weak_install_row = install_row.downgrade();
         let refresh_profiles = refresh_profiles.clone();
         let refresh_preview = refresh_preview.clone();
         Rc::new(move |select_index: u32| {
+            let (Some(install_model), Some(install_row)) =
+                (weak_install_model.upgrade(), weak_install_row.upgrade())
+            else {
+                return;
+            };
             let installs = installs_state.borrow();
             if installs.is_empty() {
                 install_model.splice(0, install_model.n_items(), &["No GOverlay folder detected"]);
@@ -427,7 +492,7 @@ pub(super) fn open_with_installs(
             refresh_preview();
         });
     }
-    for (_, toggle) in item_toggles_rc.iter() {
+    for (_, toggle) in &item_toggles {
         let refresh_preview = refresh_preview.clone();
         let suppress_refresh = suppress_refresh.clone();
         toggle.connect_active_notify(move |_| {
@@ -437,26 +502,30 @@ pub(super) fn open_with_installs(
         });
     }
     {
-        let item_toggles_rc = item_toggles_rc.clone();
+        let item_toggles_weak = item_toggles_weak.clone();
         let suppress_refresh = suppress_refresh.clone();
         let refresh_preview = refresh_preview.clone();
         select_all.connect_clicked(move |_| {
             suppress_refresh.set(true);
-            for (_, toggle) in item_toggles_rc.iter() {
-                toggle.set_active(true);
+            for (_, weak_toggle) in item_toggles_weak.iter() {
+                if let Some(toggle) = weak_toggle.upgrade() {
+                    toggle.set_active(true);
+                }
             }
             suppress_refresh.set(false);
             refresh_preview();
         });
     }
     {
-        let item_toggles_rc = item_toggles_rc.clone();
+        let item_toggles_weak = item_toggles_weak.clone();
         let suppress_refresh = suppress_refresh.clone();
         let refresh_preview = refresh_preview.clone();
         select_none.connect_clicked(move |_| {
             suppress_refresh.set(true);
-            for (_, toggle) in item_toggles_rc.iter() {
-                toggle.set_active(false);
+            for (_, weak_toggle) in item_toggles_weak.iter() {
+                if let Some(toggle) = weak_toggle.upgrade() {
+                    toggle.set_active(false);
+                }
             }
             suppress_refresh.set(false);
             refresh_preview();
@@ -482,31 +551,53 @@ pub(super) fn open_with_installs(
 
     // Custom folder picker
     {
-        let parent_window = parent.root().and_then(|r| r.downcast::<gtk::Window>().ok());
+        let weak_parent = parent
+            .root()
+            .and_then(|r| r.downcast::<gtk::Window>().ok())
+            .map(|w| w.downgrade());
         let installs_state = installs_state.clone();
         let populate_installs = populate_installs.clone();
-        let banner = banner.clone();
-        choose_btn.connect_clicked(move |_| {
+        let weak_banner = banner.downgrade();
+        let closed_for_picker = closed_state.clone();
+        let cancellable = cancellable.clone();
+        choose_btn.connect_clicked(move |btn| {
+            if closed_for_picker.get() {
+                return;
+            }
             let picker = gtk::FileDialog::builder()
                 .title("Select GOverlay or gameconfig folder")
                 .modal(true)
                 .build();
             let installs_state = installs_state.clone();
             let populate_installs = populate_installs.clone();
-            let banner = banner.clone();
-            picker.select_folder(
-                parent_window.as_ref(),
-                None::<&gtk::gio::Cancellable>,
-                move |result| match result {
+            let weak_banner = weak_banner.clone();
+            let weak_btn = btn.downgrade();
+            let closed_cb = closed_for_picker.clone();
+            let parent_window = weak_parent.as_ref().and_then(gtk::glib::WeakRef::upgrade);
+            picker.select_folder(parent_window.as_ref(), Some(&cancellable), move |result| {
+                if closed_cb.get() {
+                    return;
+                }
+                let announce_error = |msg: &str| {
+                    if let Some(banner) = weak_banner.upgrade() {
+                        banner.set_title(msg);
+                        banner.set_revealed(true);
+                    }
+                    if let Some(b) = weak_btn.upgrade() {
+                        b.announce(msg, gtk::AccessibleAnnouncementPriority::Medium);
+                    }
+                };
+                match result {
                     Ok(file) => {
                         let Some(path) = file.path() else {
-                            banner.set_title("Choose a local folder on disk.");
-                            banner.set_revealed(true);
+                            announce_error("Choose a local folder on disk.");
                             return;
                         };
                         match inspect_custom_folder(&path) {
                             Ok(install) => {
-                                banner.set_revealed(false);
+                                if let Some(banner) = weak_banner.upgrade() {
+                                    banner.set_revealed(false);
+                                }
                                 let idx = {
                                     let mut list = installs_state.borrow_mut();
                                     if let Some(pos) = list
@@ -522,10 +613,7 @@ pub(super) fn open_with_installs(
                                 };
                                 populate_installs(idx);
                             }
-                            Err(msg) => {
-                                banner.set_title(&msg);
-                                banner.set_revealed(true);
-                            }
+                            Err(msg) => announce_error(&msg),
                         }
                     }
                     Err(error)
@@ -533,12 +621,9 @@ pub(super) fn open_with_installs(
                             error.kind::<gtk::DialogError>(),
                             Some(gtk::DialogError::Cancelled | gtk::DialogError::Dismissed)
                         ) => {}
-                    Err(_) => {
-                        banner.set_title("Could not open the folder picker.");
-                        banner.set_revealed(true);
-                    }
-                },
-            );
+                    Err(_) => announce_error("Could not open the folder picker."),
+                }
+            });
         });
     }
 
@@ -551,20 +636,33 @@ pub(super) fn open_with_installs(
 
     let on_imported = Rc::new(on_imported);
     let weak_dialog = dialog.downgrade();
-    confirm.connect_clicked(move |_| {
-        let Some(plan) = current_plan.borrow().clone() else {
+    let weak_banner = banner.downgrade();
+    confirm.connect_clicked(move |btn| {
+        if submitted.get() || closed_state.get() {
+            return;
+        }
+        let Some(plan) = current_plan.borrow_mut().take() else {
             return;
         };
+        submitted.set(true);
+        btn.set_sensitive(false);
         match apply_import_plan(&plan) {
             Ok(outcome) => {
+                closed_state.set(true);
                 if let Some(d) = weak_dialog.upgrade() {
                     d.close();
                 }
                 on_imported(outcome);
             }
             Err(error) => {
-                banner.set_title(&error);
-                banner.set_revealed(true);
+                submitted.set(false);
+                current_plan.replace(Some(plan));
+                btn.set_sensitive(true);
+                if let Some(banner) = weak_banner.upgrade() {
+                    banner.set_title(&error);
+                    banner.set_revealed(true);
+                }
+                btn.announce(&error, gtk::AccessibleAnnouncementPriority::Medium);
             }
         }
     });

@@ -49,6 +49,7 @@ pub(super) fn build(
     open: OpenDetail,
     recheck: Option<(RecheckAction, &gtk::Button)>,
     on_open_inspect: Rc<dyn Fn()>,
+    quick_apply_modes: super::QuickApplyModes,
 ) -> WorkspaceAdvice {
     let left_content = gtk::Box::new(gtk::Orientation::Vertical, 14);
     left_content.set_margin_top(16);
@@ -115,6 +116,7 @@ pub(super) fn build(
             &view.installation.title,
             &view.installation.key,
             view.goverlay_wrapper_active(),
+            Some(quick_apply_modes),
         ));
     }
 
@@ -238,6 +240,18 @@ pub(super) fn build(
         (title.to_owned(), detail.to_owned())
     };
 
+    let left_is_empty = view.suggested_launch.is_none()
+        && recommended.is_empty()
+        && overlaps.is_empty()
+        && keeps.is_empty();
+    if left_is_empty {
+        // Avoid leaving an empty 380px sidebar column on wide viewports; in narrow
+        // mode the breakpoint shows `left_scroll` with `compact_empty`.
+        left_scroll.set_visible(false);
+        divider.set_visible(false);
+        compact.add_setter(&left_scroll, "visible", Some(&true.to_value()));
+    }
+
     if recommended.is_empty() && overlaps.is_empty() {
         let compact_empty =
             build_empty_card(&empty_summary.0, &empty_summary.1, on_open_inspect.clone());
@@ -250,20 +264,21 @@ pub(super) fn build(
 
     let all_listboxes: Vec<gtk::ListBox> = list_data.iter().map(|(l, _)| l.clone()).collect();
     let recheck_action = recheck.as_ref().map(|(action, _)| action.clone());
-    let assess_button = recheck.as_ref().map(|(_, btn)| (*btn).clone());
+    let weak_assess = recheck.as_ref().map(|(_, btn)| (*btn).downgrade());
 
     for (list, items) in &list_data {
-        let siblings: Vec<gtk::ListBox> = all_listboxes
+        let siblings: Vec<gtk::glib::WeakRef<gtk::ListBox>> = all_listboxes
             .iter()
             .filter(|other| *other != list)
-            .cloned()
+            .map(|other| other.downgrade())
             .collect();
         let items_sel = items.clone();
         let updating_sel = updating.clone();
         let selected_sel = selected.clone();
-        let right_sel = right_content.clone();
+        let weak_right = right_content.downgrade();
+        let weak_right_scroll = right_scroll.downgrade();
         let recheck_sel = recheck_action.clone();
-        let assess_sel = assess_button.clone();
+        let weak_assess_sel = weak_assess.clone();
 
         list.connect_selected_rows_changed(move |lb| {
             if updating_sel.get() {
@@ -280,16 +295,26 @@ pub(super) fn build(
                 return;
             };
             updating_sel.set(true);
-            for other in &siblings {
-                other.unselect_all();
+            for weak_other in &siblings {
+                if let Some(other) = weak_other.upgrade() {
+                    other.unselect_all();
+                }
             }
             updating_sel.set(false);
             *selected_sel.borrow_mut() = Some(item.setting.detail.id.clone());
-            render_inspector(&right_sel, item, recheck_sel.as_ref(), assess_sel.as_ref());
+            if let Some(right_sel) = weak_right.upgrade() {
+                let assess_sel = weak_assess_sel
+                    .as_ref()
+                    .and_then(gtk::glib::WeakRef::upgrade);
+                render_inspector(&right_sel, item, recheck_sel.as_ref(), assess_sel.as_ref());
+            }
+            if let Some(scroll) = weak_right_scroll.upgrade() {
+                scroll.vadjustment().set_value(0.0);
+            }
         });
 
         let items_act = items.clone();
-        let right_scroll_act = right_scroll.clone();
+        let weak_right_scroll_act = right_scroll.downgrade();
         let open_act = open.clone();
         list.connect_row_activated(move |lb, row| {
             let idx = row.index();
@@ -300,7 +325,10 @@ pub(super) fn build(
                 return;
             };
             lb.select_row(Some(row));
-            if !right_scroll_act.is_visible() {
+            if weak_right_scroll_act
+                .upgrade()
+                .is_some_and(|scroll| !scroll.is_visible())
+            {
                 open_act(DetailContent::Setting {
                     setting: Box::new(item.setting.clone()),
                     preview: false,
@@ -623,7 +651,7 @@ fn render_empty_right(
 
 #[cfg(test)]
 pub(super) fn suggested_launch_card(launch: &SuggestedLaunch, launcher: &str) -> gtk::Box {
-    quick_apply_card(launch, launcher, "Game", "", false)
+    quick_apply_card(launch, launcher, "Game", "", false, None)
 }
 
 fn quick_apply_card(
@@ -632,6 +660,7 @@ fn quick_apply_card(
     game_title: &str,
     game_key: &str,
     goverlay_wrapper_active: bool,
+    saved_modes: Option<super::QuickApplyModes>,
 ) -> gtk::Box {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
     card.set_widget_name("suggested-launch-options");
@@ -657,8 +686,14 @@ fn quick_apply_card(
 
     let has_primary = show_steam || show_launcher_args || show_wrapper_fallback;
     let has_goverlay = !launch.goverlay_items.is_empty() || launch.goverlay_env.is_some();
-    let default_goverlay = has_goverlay
-        && (goverlay_wrapper_active || matches!(launcher, "Lutris" | "Heroic") || !has_primary);
+    let default_goverlay = if has_primary && has_goverlay {
+        saved_modes
+            .as_ref()
+            .and_then(|modes| modes.borrow().get(game_key).copied())
+            .unwrap_or(goverlay_wrapper_active || matches!(launcher, "Lutris" | "Heroic"))
+    } else {
+        has_goverlay
+    };
 
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let title = heading("Quick apply", "title-4", 3);
@@ -891,10 +926,14 @@ fn quick_apply_card(
         } else {
             primary_btn.set_active(true);
         }
+        let mode_key = game_key.to_owned();
         goverlay_btn.connect_toggled(move |btn| {
             let active = btn.is_active();
             p_box.set_visible(!active);
             g_box.set_visible(active);
+            if let Some(modes) = &saved_modes {
+                modes.borrow_mut().insert(mode_key.clone(), active);
+            }
         });
     } else if !has_primary && !has_goverlay && !launch.changes.is_empty() {
         card.append(&label(
@@ -958,6 +997,7 @@ fn goverlay_copy_button(
     button.connect_clicked(move |btn| {
         btn.clipboard().set_text(&payload);
         show_toast(btn, &toast_msg);
+        btn.announce(&toast_msg, gtk::AccessibleAnnouncementPriority::Medium);
     });
     button
 }

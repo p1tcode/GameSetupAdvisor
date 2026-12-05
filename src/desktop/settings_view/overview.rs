@@ -474,7 +474,7 @@ pub(super) fn diagnostics_panel(view: &ReportView) -> gtk::Box {
                 details.push(arch.to_owned());
             }
             if let Some(ver) = &comp.fixed_version {
-                details.push(format!("v{ver} ({ver})"));
+                details.push(format!("v{ver}"));
             }
             let sub = if details.is_empty() {
                 "Detected in game files".to_owned()

@@ -79,13 +79,13 @@ const MIDNIGHT_DARK: &str = r#"
 @define-color popover_fg_color #E8EEF7;
 @define-color popover_shade_color alpha(#04070D, 0.42);
 @define-color shade_color alpha(#04070D, 0.40);
-@define-color accent_bg_color #0284C7;
+@define-color accent_bg_color #0369A1;
 @define-color accent_fg_color #FFFFFF;
 @define-color accent_color #38BDF8;
-@define-color warning_bg_color #D97706;
+@define-color warning_bg_color #B45309;
 @define-color warning_fg_color #FFFFFF;
 @define-color warning_color #F59E0B;
-@define-color success_bg_color #059669;
+@define-color success_bg_color #047857;
 @define-color success_fg_color #FFFFFF;
 @define-color success_color #34D399;
 @define-color error_bg_color #E11D48;
@@ -115,13 +115,13 @@ const MIDNIGHT_LIGHT: &str = r#"
 @define-color popover_fg_color #0F172A;
 @define-color popover_shade_color alpha(#0F172A, 0.10);
 @define-color shade_color alpha(#0F172A, 0.08);
-@define-color accent_bg_color #0284C7;
+@define-color accent_bg_color #0369A1;
 @define-color accent_fg_color #FFFFFF;
 @define-color accent_color #0369A1;
-@define-color warning_bg_color #D97706;
+@define-color warning_bg_color #B45309;
 @define-color warning_fg_color #FFFFFF;
 @define-color warning_color #B45309;
-@define-color success_bg_color #059669;
+@define-color success_bg_color #047857;
 @define-color success_fg_color #FFFFFF;
 @define-color success_color #047857;
 @define-color error_bg_color #E11D48;
@@ -154,10 +154,10 @@ const NAVY_DARK: &str = r#"
 @define-color accent_bg_color #2563EB;
 @define-color accent_fg_color #FFFFFF;
 @define-color accent_color #60A5FA;
-@define-color warning_bg_color #D97706;
+@define-color warning_bg_color #B45309;
 @define-color warning_fg_color #FFFFFF;
 @define-color warning_color #FBBF24;
-@define-color success_bg_color #16A34A;
+@define-color success_bg_color #15803D;
 @define-color success_fg_color #FFFFFF;
 @define-color success_color #4ADE80;
 @define-color error_bg_color #DC2626;
@@ -190,10 +190,10 @@ const NAVY_LIGHT: &str = r#"
 @define-color accent_bg_color #2563EB;
 @define-color accent_fg_color #FFFFFF;
 @define-color accent_color #1D4ED8;
-@define-color warning_bg_color #D97706;
+@define-color warning_bg_color #B45309;
 @define-color warning_fg_color #FFFFFF;
 @define-color warning_color #B45309;
-@define-color success_bg_color #16A34A;
+@define-color success_bg_color #15803D;
 @define-color success_fg_color #FFFFFF;
 @define-color success_color #15803D;
 @define-color error_bg_color #DC2626;
@@ -223,13 +223,13 @@ const TEAL_DARK: &str = r#"
 @define-color popover_fg_color #E6F4F3;
 @define-color popover_shade_color alpha(#03090B, 0.42);
 @define-color shade_color alpha(#03090B, 0.40);
-@define-color accent_bg_color #0D9488;
+@define-color accent_bg_color #0F766E;
 @define-color accent_fg_color #FFFFFF;
 @define-color accent_color #2DD4BF;
-@define-color warning_bg_color #D97706;
+@define-color warning_bg_color #B45309;
 @define-color warning_fg_color #FFFFFF;
 @define-color warning_color #F59E0B;
-@define-color success_bg_color #16A34A;
+@define-color success_bg_color #15803D;
 @define-color success_fg_color #FFFFFF;
 @define-color success_color #4ADE80;
 @define-color error_bg_color #E11D48;
@@ -259,13 +259,13 @@ const TEAL_LIGHT: &str = r#"
 @define-color popover_fg_color #0E2226;
 @define-color popover_shade_color alpha(#0E2226, 0.10);
 @define-color shade_color alpha(#0E2226, 0.08);
-@define-color accent_bg_color #0D9488;
+@define-color accent_bg_color #0F766E;
 @define-color accent_fg_color #FFFFFF;
 @define-color accent_color #0F766E;
-@define-color warning_bg_color #D97706;
+@define-color warning_bg_color #B45309;
 @define-color warning_fg_color #FFFFFF;
 @define-color warning_color #B45309;
-@define-color success_bg_color #16A34A;
+@define-color success_bg_color #15803D;
 @define-color success_fg_color #FFFFFF;
 @define-color success_color #15803D;
 @define-color error_bg_color #E11D48;
@@ -295,13 +295,13 @@ const COPPER_DARK: &str = r#"
 @define-color popover_fg_color #F4EFEA;
 @define-color popover_shade_color alpha(#080605, 0.42);
 @define-color shade_color alpha(#080605, 0.40);
-@define-color accent_bg_color #C2691E;
+@define-color accent_bg_color #9A4E10;
 @define-color accent_fg_color #FFFFFF;
 @define-color accent_color #EC9A4C;
-@define-color warning_bg_color #B47B09;
+@define-color warning_bg_color #9A6304;
 @define-color warning_fg_color #FFFFFF;
 @define-color warning_color #F5B942;
-@define-color success_bg_color #2F855A;
+@define-color success_bg_color #276749;
 @define-color success_fg_color #FFFFFF;
 @define-color success_color #6CC58A;
 @define-color error_bg_color #C53030;
@@ -331,13 +331,13 @@ const COPPER_LIGHT: &str = r#"
 @define-color popover_fg_color #1F1A16;
 @define-color popover_shade_color alpha(#1F1A16, 0.10);
 @define-color shade_color alpha(#1F1A16, 0.08);
-@define-color accent_bg_color #C2691E;
+@define-color accent_bg_color #9A4E10;
 @define-color accent_fg_color #FFFFFF;
 @define-color accent_color #9A4E10;
-@define-color warning_bg_color #B47B09;
+@define-color warning_bg_color #9A6304;
 @define-color warning_fg_color #FFFFFF;
 @define-color warning_color #9A6304;
-@define-color success_bg_color #2F855A;
+@define-color success_bg_color #276749;
 @define-color success_fg_color #FFFFFF;
 @define-color success_color #276749;
 @define-color error_bg_color #C53030;
@@ -489,6 +489,59 @@ mod tests {
                 ] {
                     assert!(dark.contains(token), "{palette:?} dark missing {token}");
                     assert!(light.contains(token), "{palette:?} light missing {token}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn custom_palettes_meet_wcag_aa_contrast_for_semantic_bg_fg_pairs() {
+        fn parse_hex(css: &str, name: &str) -> (f64, f64, f64) {
+            let prefix = format!("@define-color {name} #");
+            let line = css
+                .lines()
+                .find(|l| l.trim_start().starts_with(&prefix))
+                .unwrap_or_else(|| panic!("missing {name}"));
+            let hex = line
+                .trim_start()
+                .strip_prefix(&prefix)
+                .unwrap()
+                .trim_end_matches(';')
+                .trim();
+            let v = u32::from_str_radix(hex, 16).unwrap();
+            let c = |shift: u32| {
+                let s = f64::from((v >> shift) & 0xffu32) / 255.0;
+                if s <= 0.03928 {
+                    s / 12.92
+                } else {
+                    ((s + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            (c(16), c(8), c(0))
+        }
+        fn contrast(css: &str, bg: &str, fg: &str) -> f64 {
+            let lum = |(r, g, b)| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let (l1, l2) = (lum(parse_hex(css, bg)), lum(parse_hex(css, fg)));
+            let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
+            (hi + 0.05) / (lo + 0.05)
+        }
+        for palette in ThemePalette::ALL
+            .into_iter()
+            .filter(|p| *p != ThemePalette::AdwaitaNeutral)
+        {
+            for dark in [true, false] {
+                let css = palette.css(dark);
+                for (bg, fg) in [
+                    ("accent_bg_color", "accent_fg_color"),
+                    ("warning_bg_color", "warning_fg_color"),
+                    ("success_bg_color", "success_fg_color"),
+                    ("error_bg_color", "error_fg_color"),
+                ] {
+                    let ratio = contrast(css, bg, fg);
+                    assert!(
+                        ratio >= 4.5,
+                        "{palette:?} (dark={dark}) {bg}/{fg} contrast {ratio:.2}:1 < 4.5:1"
+                    );
                 }
             }
         }

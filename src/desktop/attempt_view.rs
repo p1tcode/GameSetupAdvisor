@@ -339,6 +339,8 @@ impl AttemptView {
         self.previous.set_visible(show_previous);
         self.evidence.set_visible(show_evidence);
         self.new_result.set_visible(show_new_result);
+        self.actions
+            .set_visible(show_attempt || show_previous || show_evidence || show_new_result);
         let has_content = record.is_some() || active.is_some();
         let clean_success = self.quiet_on_clean_success
             && !library

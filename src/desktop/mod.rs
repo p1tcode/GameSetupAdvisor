@@ -1132,6 +1132,8 @@ impl DesktopController {
     fn focus_workspace(&self) {
         if self.assess.is_sensitive() && self.assess.is_visible() {
             self.assess.grab_focus();
+        } else if self.compact_assess.is_sensitive() && self.compact_assess.is_mapped() {
+            self.compact_assess.grab_focus();
         } else if !self.history.focus_open() {
             self.back.grab_focus();
         }
