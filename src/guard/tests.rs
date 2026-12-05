@@ -197,3 +197,15 @@ fn target_on_later_poll_aborts_and_denies_both_levels() {
         assert!(guard.permit::<()>(level, || panic!("aborted")).is_err());
     }
 }
+
+#[test]
+fn matches_target_detects_wine_forward_slash_z_drive_exe() {
+    let mut proc = process(
+        77,
+        1,
+        "/usr/bin/wine64",
+        &["wine64", "Z:/games/target/bin/game.exe"],
+    );
+    proc.cwd = Some(PathBuf::from("/home/user/.wine/drive_c"));
+    assert!(matches_target(&proc, Path::new("/games/target")));
+}

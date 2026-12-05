@@ -3,6 +3,7 @@ use super::label;
 use crate::{guard::physical_syntax, privacy::PrivatePath};
 use adw::prelude::*;
 use std::{
+    cell::Cell,
     fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -55,11 +56,24 @@ fn valid_steam_app_id(app_id: &str) -> bool {
         && app_id.parse::<u32>().is_ok_and(|id| id > 0)
 }
 
-fn verify_non_symlink_dir(dir: &Path) -> Option<PathBuf> {
-    if !physical_syntax(dir) {
+fn verify_non_symlink_chain(path: &Path) -> Option<PathBuf> {
+    if !physical_syntax(path) {
         return None;
     }
-    let normalized: PathBuf = dir.components().collect();
+    let normalized: PathBuf = path.components().collect();
+    let mut cur = PathBuf::new();
+    for comp in normalized.components() {
+        cur.push(comp);
+        let meta = fs::symlink_metadata(&cur).ok()?;
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+    }
+    Some(normalized)
+}
+
+fn verify_non_symlink_dir(dir: &Path) -> Option<PathBuf> {
+    let normalized = verify_non_symlink_chain(dir)?;
     let meta = fs::symlink_metadata(&normalized).ok()?;
     let file_type = meta.file_type();
     if file_type.is_symlink() || !file_type.is_dir() {
@@ -81,7 +95,7 @@ fn validate_chosen_log_path(path: Option<PathBuf>) -> Result<PrivatePath, &'stat
     let Some(path) = path.and_then(|p| PrivatePath::new(p).ok()) else {
         return Err("Choose a local file. Remote locations cannot be imported.");
     };
-    if !physical_syntax(path.for_local_storage())
+    if verify_non_symlink_chain(path.for_local_storage()).is_none()
         || verify_regular_local_log(path.for_local_storage()).is_none()
     {
         return Err(
@@ -253,6 +267,16 @@ pub(super) fn open_with_home(
     choose_btn.set_halign(gtk::Align::Start);
 
     let on_import = Rc::new(on_import);
+    let closed_state = Rc::new(Cell::new(false));
+    let cancellable = gtk::gio::Cancellable::new();
+    {
+        let closed_on_close = closed_state.clone();
+        let cancellable_on_close = cancellable.clone();
+        dialog.connect_closed(move |_| {
+            closed_on_close.set(true);
+            cancellable_on_close.cancel();
+        });
+    }
     let detected = home.and_then(|home_dir| detect_session_log_in(home_dir, valid_app_id));
 
     if let Some(detected) = detected {
@@ -284,10 +308,14 @@ pub(super) fn open_with_home(
 
         let weak_dialog = dialog.downgrade();
         let on_import = on_import.clone();
-        let banner = banner.clone();
-        let choose_btn_ref = choose_btn.clone();
-        let detected_card_ref = detected_card.clone();
+        let weak_banner = banner.downgrade();
+        let weak_choose = choose_btn.downgrade();
+        let weak_detected_card = detected_card.downgrade();
+        let closed_for_detected = closed_state.clone();
         import_btn.connect_clicked(move |_| {
+            if closed_for_detected.get() {
+                return;
+            }
             let log_path = detected.path.for_local_storage();
             let still_valid = log_path
                 .parent()
@@ -295,18 +323,25 @@ pub(super) fn open_with_home(
                 .is_some()
                 && verify_regular_local_log(log_path).is_some();
             if still_valid {
+                closed_for_detected.set(true);
                 if let Some(d) = weak_dialog.upgrade() {
                     d.close();
                 }
                 on_import(detected.path.clone());
             } else {
                 const MSG: &str = "The detected log is no longer available as a regular local file. Capture a new log or choose another file.";
-                banner.set_title(MSG);
-                banner.set_revealed(true);
-                detected_card_ref.set_visible(false);
-                choose_btn_ref.add_css_class("suggested-action");
-                choose_btn_ref.grab_focus();
-                choose_btn_ref.announce(MSG, gtk::AccessibleAnnouncementPriority::Medium);
+                if let Some(banner) = weak_banner.upgrade() {
+                    banner.set_title(MSG);
+                    banner.set_revealed(true);
+                }
+                if let Some(card) = weak_detected_card.upgrade() {
+                    card.set_visible(false);
+                }
+                if let Some(choose_btn) = weak_choose.upgrade() {
+                    choose_btn.add_css_class("suggested-action");
+                    choose_btn.grab_focus();
+                    choose_btn.announce(MSG, gtk::AccessibleAnnouncementPriority::Medium);
+                }
             }
         });
     } else {
@@ -325,34 +360,50 @@ pub(super) fn open_with_home(
     body.append(&import_box);
 
     {
-        let parent_window = parent.root().and_then(|r| r.downcast::<gtk::Window>().ok());
+        let weak_parent = parent
+            .root()
+            .and_then(|r| r.downcast::<gtk::Window>().ok())
+            .map(|w| w.downgrade());
         let weak_dialog = dialog.downgrade();
-        let banner = banner.clone();
+        let weak_banner = banner.downgrade();
         let on_import = on_import.clone();
+        let closed_for_picker = closed_state.clone();
+        let cancellable = cancellable.clone();
         choose_btn.connect_clicked(move |btn| {
+            if closed_for_picker.get() {
+                return;
+            }
             let picker = gtk::FileDialog::builder()
                 .title("Import a Proton session log")
                 .modal(true)
                 .build();
             let weak_dialog = weak_dialog.clone();
-            let banner = banner.clone();
+            let weak_banner = weak_banner.clone();
             let on_import = on_import.clone();
-            let btn_ref = btn.clone();
-            picker.open(
-                parent_window.as_ref(),
-                None::<&gtk::gio::Cancellable>,
-                move |result| match result {
+            let weak_btn = btn.downgrade();
+            let closed_cb = closed_for_picker.clone();
+            let parent_window = weak_parent.as_ref().and_then(gtk::glib::WeakRef::upgrade);
+            picker.open(parent_window.as_ref(), Some(&cancellable), move |result| {
+                if closed_cb.get() {
+                    return;
+                }
+                match result {
                     Ok(file) => match validate_chosen_log_path(file.path()) {
                         Ok(path) => {
+                            closed_cb.set(true);
                             if let Some(d) = weak_dialog.upgrade() {
                                 d.close();
                             }
                             on_import(path);
                         }
                         Err(msg) => {
-                            banner.set_title(msg);
-                            banner.set_revealed(true);
-                            btn_ref.announce(msg, gtk::AccessibleAnnouncementPriority::Medium);
+                            if let Some(banner) = weak_banner.upgrade() {
+                                banner.set_title(msg);
+                                banner.set_revealed(true);
+                            }
+                            if let Some(btn_ref) = weak_btn.upgrade() {
+                                btn_ref.announce(msg, gtk::AccessibleAnnouncementPriority::Medium);
+                            }
                         }
                     },
                     Err(error)
@@ -361,13 +412,15 @@ pub(super) fn open_with_home(
                             Some(gtk::DialogError::Cancelled | gtk::DialogError::Dismissed)
                         ) => {}
                     Err(_) => {
-                        banner.set_title(
-                            "The log picker could not open. You can retry importing the file.",
-                        );
-                        banner.set_revealed(true);
+                        if let Some(banner) = weak_banner.upgrade() {
+                            banner.set_title(
+                                "The log picker could not open. You can retry importing the file.",
+                            );
+                            banner.set_revealed(true);
+                        }
                     }
-                },
-            );
+                }
+            });
         });
     }
 

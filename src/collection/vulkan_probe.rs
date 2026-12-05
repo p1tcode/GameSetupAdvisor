@@ -1,12 +1,16 @@
 //! Bounded, unprivileged user-space Vulkan capability probe via `vulkaninfo --text`.
 //! Never requests elevation, writes files, or uses unsafe code.
 use super::model::CollectionIssue;
-use crate::{guard::Guard, model::GpuVendor};
+use crate::{
+    guard::{CollectionLevel, Guard, PermitError},
+    model::GpuVendor,
+};
+use rustix::process::{Pid, Signal, kill_process_group};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
     io::{BufRead, BufReader, Read},
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::Path,
     process::{Child, Command, Stdio},
     sync::mpsc,
@@ -279,11 +283,17 @@ fn find_vulkaninfo() -> Option<&'static Path> {
     })
 }
 
-struct ChildGuard(Child);
+struct ChildGuard {
+    child: Child,
+    pid: Option<Pid>,
+}
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        if let Some(pid) = self.pid {
+            let _ = kill_process_group(pid, Signal::KILL);
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -307,10 +317,29 @@ pub(crate) fn probe_host(guard: Option<&Guard>) -> Result<Vec<VulkanDevice>, Col
         .env("__GL_SHADER_DISK_CACHE", "0")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .stdout(Stdio::piped());
+        .stdout(Stdio::piped())
+        .process_group(0);
 
-    let mut child = ChildGuard(command.spawn().map_err(|_| CollectionIssue::Unreadable)?);
-    let stdout = child.0.stdout.take().ok_or(CollectionIssue::Unreadable)?;
+    let spawned = if let Some(guard) = guard {
+        guard
+            .permit(CollectionLevel::Configuration, || command.spawn())
+            .map_err(|error| match error {
+                PermitError::Guard(_) => CollectionIssue::Cancelled,
+                PermitError::Io => CollectionIssue::Unreadable,
+            })?
+    } else {
+        command.spawn().map_err(|_| CollectionIssue::Unreadable)?
+    };
+    let pid = Pid::from_raw(spawned.id() as i32);
+    let mut child = ChildGuard {
+        child: spawned,
+        pid,
+    };
+    let stdout = child
+        .child
+        .stdout
+        .take()
+        .ok_or(CollectionIssue::Unreadable)?;
 
     let (tx, rx) = mpsc::channel();
     let reader_handle = thread::spawn(move || {
@@ -345,12 +374,19 @@ pub(crate) fn probe_host(guard: Option<&Guard>) -> Result<Vec<VulkanDevice>, Col
 
     let _ = reader_handle.join();
     let status = loop {
-        match child.0.try_wait() {
+        if guard.is_some_and(|g| g.reason().is_some()) {
+            drop(child);
+            return Err(CollectionIssue::Cancelled);
+        }
+        match child.child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if started.elapsed() <= WALL_LIMIT => thread::sleep(Duration::from_millis(10)),
             _ => break None,
         }
     };
+    if guard.is_some_and(|g| g.reason().is_some()) {
+        return Err(CollectionIssue::Cancelled);
+    }
     if !status.is_some_and(|s| s.success()) {
         return Err(CollectionIssue::Unreadable);
     }

@@ -410,7 +410,7 @@ fn matches_target(process: &Process, root: &Path) -> bool {
         }
         let path = if text.len() > 3
             && text.as_bytes()[..2].eq_ignore_ascii_case(b"z:")
-            && text.as_bytes()[2] == b'\\'
+            && matches!(text.as_bytes()[2], b'\\' | b'/')
         {
             PathBuf::from(text[2..].replace('\\', "/"))
         } else {
