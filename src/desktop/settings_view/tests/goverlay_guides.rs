@@ -442,7 +442,7 @@ fn goverlay_setup_guide_splits_global_per_game_and_copies_custom_vars_individual
         assert!(!global_written.contains("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"));
         assert!(!global_written.contains("VKD3D_CONFIG"));
         let game_written =
-            std::fs::read_to_string(gov_root.join("gameconfig/Space_Marine_2/bgmod.conf")).unwrap();
+            std::fs::read_to_string(gov_root.join("gameconfig/Space Marine 2/bgmod.conf")).unwrap();
         assert!(game_written.contains("VKD3D_CONFIG=descriptor_heap"));
         assert!(!game_written.contains("PROTON_DXVK_D3D8"));
         assert!(!game_written.contains("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"));

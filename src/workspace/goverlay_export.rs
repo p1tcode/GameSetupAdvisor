@@ -200,26 +200,26 @@ fn display_compact_path(path: &Path) -> String {
     path.display().to_string()
 }
 
-/// Sanitize a game title into a safe single directory component for a new GOverlay per-game profile.
+/// Sanitize a game title into a safe single directory component matching GOverlay 2.0's
+/// `gameconfig/<Title>` folder naming (preserves ASCII alphanumerics, spaces, and hyphens;
+/// replaces punctuation and non-ASCII characters with `_`).
 pub fn sanitize_profile_name(title: &str) -> String {
-    let mut out = String::new();
-    let mut last_sep = false;
+    let mut out = String::with_capacity(title.len());
     for ch in title.chars() {
-        if ch.is_ascii_alphanumeric() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, ' ' | '-') {
             out.push(ch);
-            last_sep = false;
-        } else if matches!(ch, ' ' | '_' | '-') && !out.is_empty() && !last_sep {
+        } else {
             out.push('_');
-            last_sep = true;
         }
     }
-    while out.ends_with('_') {
-        out.pop();
-    }
-    if out.is_empty() || out.eq_ignore_ascii_case("global") {
+    let trimmed = out.trim().trim_start_matches('.');
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("global")
+        || trimmed.chars().all(|c| c == '_')
+    {
         "game_profile".into()
     } else {
-        out.chars().take(64).collect()
+        trimmed.chars().take(96).collect()
     }
 }
 
@@ -264,11 +264,19 @@ fn validate_goverlay_item(item: &GoverlayItem) -> Result<(), String> {
 }
 
 /// Best-effort match of an existing GOverlay per-game profile folder for `game_title` / `game_key`.
+/// Prefers an exact GOverlay 2.0 folder-name match before Steam AppID or normalized fallback.
 pub fn match_existing_profile<'a>(
     profiles: &'a [String],
     game_title: &str,
     game_key: &str,
 ) -> Option<&'a str> {
+    let exact_name = sanitize_profile_name(game_title);
+    if let Some(found) = profiles
+        .iter()
+        .find(|p| p.eq_ignore_ascii_case(&exact_name))
+    {
+        return Some(found.as_str());
+    }
     let norm = |s: &str| -> String {
         s.chars()
             .filter(|c| c.is_ascii_alphanumeric())
@@ -665,6 +673,8 @@ pub fn patch_bgmod_ini(existing: &str, items: &[GoverlayItem], enable_tweaks: bo
     let mut config_updates: Vec<(String, String)> = Vec::new();
     let mut env_set: Vec<(String, Option<String>)> = Vec::new();
     let mut env_remove: Vec<String> = Vec::new();
+    let mut custom_set: Vec<(String, String)> = Vec::new();
+    let mut custom_remove: Vec<String> = Vec::new();
 
     if enable_tweaks {
         config_updates.push(("GOVERLAY_TWEAKS".into(), "1".into()));
@@ -673,6 +683,7 @@ pub fn patch_bgmod_ini(existing: &str, items: &[GoverlayItem], enable_tweaks: bo
         if validate_goverlay_item(item).is_err() {
             continue;
         }
+        let is_custom = !item.control.is_premade();
         match (item.name.as_str(), item.action) {
             ("gamemoderun", GoverlayAction::Enable | GoverlayAction::Keep) => {
                 config_updates.push(("gamemode".into(), "1".into()));
@@ -695,13 +706,22 @@ pub fn patch_bgmod_ini(existing: &str, items: &[GoverlayItem], enable_tweaks: bo
             (name, GoverlayAction::Disable) => {
                 if let Some(val) = &item.value {
                     env_set.push((name.to_owned(), Some(val.clone())));
+                    if is_custom {
+                        custom_set.push((name.to_owned(), val.clone()));
+                    }
                 } else {
                     env_remove.push(name.to_owned());
+                    if is_custom {
+                        custom_remove.push(name.to_owned());
+                    }
                 }
             }
             (name, GoverlayAction::Enable | GoverlayAction::Keep) => {
                 if let Some(val) = &item.value {
                     env_set.push((name.to_owned(), Some(val.clone())));
+                    if is_custom {
+                        custom_set.push((name.to_owned(), val.clone()));
+                    }
                 }
             }
         }
@@ -807,6 +827,51 @@ pub fn patch_bgmod_ini(existing: &str, items: &[GoverlayItem], enable_tweaks: bo
                     .split_once('=')
                     .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(&key));
                 if matches_bare || matches_kv {
+                    if !replaced {
+                        *line = formatted.clone();
+                        replaced = true;
+                        return true;
+                    }
+                    return false;
+                }
+                true
+            });
+            if !replaced {
+                lines.push(formatted);
+            }
+        }
+    }
+
+    // Mirror custom (non-premade) variables in `[CustomVariables]` so GOverlay 2.0's UI
+    // displays them under Tweaks and preserves them when clicking Apply.
+    if !custom_set.is_empty() || !custom_remove.is_empty() {
+        let idx = get_or_create(&mut sections, "CustomVariables");
+        let lines = &mut sections[idx].1;
+        for remove_key in &custom_remove {
+            lines.retain(|line| {
+                let t = line.trim();
+                if t.is_empty() || t.starts_with(['#', ';']) {
+                    return true;
+                }
+                if let Some((k, _)) = t.split_once('=')
+                    && k.trim().eq_ignore_ascii_case(remove_key)
+                {
+                    return false;
+                }
+                true
+            });
+        }
+        for (key, val) in custom_set {
+            let formatted = format!("{key}={val}");
+            let mut replaced = false;
+            lines.retain_mut(|line| {
+                let t = line.trim();
+                if t.is_empty() || t.starts_with(['#', ';']) {
+                    return true;
+                }
+                if t.split_once('=')
+                    .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(&key))
+                {
                     if !replaced {
                         *line = formatted.clone();
                         replaced = true;
@@ -1029,14 +1094,47 @@ steam=1
 
     #[test]
     fn profile_name_validation_rejects_traversal_and_global() {
+        assert_eq!(sanitize_profile_name("Cyberpunk 2077"), "Cyberpunk 2077");
         assert_eq!(
             sanitize_profile_name("Cyberpunk 2077: Phantom"),
-            "Cyberpunk_2077_Phantom"
+            "Cyberpunk 2077_ Phantom"
+        );
+        assert_eq!(
+            sanitize_profile_name("Warhammer 40,000: Space Marine 2"),
+            "Warhammer 40_000_ Space Marine 2"
+        );
+        assert_eq!(
+            sanitize_profile_name("STAR WARS: Galactic Racer™"),
+            "STAR WARS_ Galactic Racer_"
+        );
+        // Prefer exact GOverlay folder name over legacy underscore variant when both exist.
+        assert_eq!(
+            match_existing_profile(
+                &["Cyberpunk_2077".into(), "Cyberpunk 2077".into()],
+                "Cyberpunk 2077",
+                "steam-native-1091500-0123456789ab"
+            ),
+            Some("Cyberpunk 2077")
         );
         assert!(validate_profile_name("global").is_err());
         assert!(validate_profile_name("../escape").is_err());
         assert!(validate_profile_name("foo/bar").is_err());
+        assert!(validate_profile_name("Space Marine 2").is_ok());
         assert!(validate_profile_name("Space_Marine_2").is_ok());
+
+        // Custom (non-premade) variables are mirrored to [CustomVariables] for GOverlay 2.0 UI.
+        let custom_item = GoverlayItem {
+            name: "PROTON_USE_PIPEWIRE".into(),
+            value: Some("1".into()),
+            control: GoverlayControlKind::CustomVariable,
+            scope: GoverlayScopeAdvice::GlobalDefault,
+            action: GoverlayAction::Enable,
+            scope_reason: "test",
+        };
+        let patched = patch_bgmod_ini("", &[custom_item], true);
+        assert!(patched.contains("[Config]\nGOVERLAY_TWEAKS=1\n"));
+        assert!(patched.contains("[Env]\nPROTON_USE_PIPEWIRE=1\n"));
+        assert!(patched.contains("[CustomVariables]\nPROTON_USE_PIPEWIRE=1\n"));
     }
 
     #[test]
