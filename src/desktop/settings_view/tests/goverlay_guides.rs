@@ -403,6 +403,22 @@ fn goverlay_setup_guide_splits_global_per_game_and_copies_custom_vars_individual
         skip_per_game.set_active(false);
         apply_global_row.set_active(true);
         settle();
+
+        // With both profiles active, the warning banner offers a 1-click "Use one profile" button.
+        let banner_btn = descendants(&dialog)
+            .into_iter()
+            .find(|w| w.widget_name() == "goverlay-banner-action")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .expect("banner action button");
+        assert!(banner_btn.is_visible());
+        assert_eq!(banner_btn.label().as_deref(), Some("Use one profile"));
+        banner_btn.emit_clicked();
+        settle();
+        assert!(!apply_global_row.is_active());
+        assert!(apply_per_game_row.is_active());
+        // Re-enable Global to verify dual-profile import writes both files cleanly.
+        apply_global_row.set_active(true);
+        settle();
         assert!(
             !preview
                 .text()

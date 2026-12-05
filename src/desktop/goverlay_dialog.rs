@@ -17,8 +17,127 @@ use adw::prelude::*;
 use gtk::accessible::Property;
 use std::{
     cell::{Cell, RefCell},
+    path::Path,
     rc::Rc,
 };
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BannerAction {
+    SwitchToPerGame,
+    UseGlobalInstead,
+    UseOneProfile,
+    AlsoUpdatePerGame(String),
+    CopyBgmodPath(String),
+}
+
+#[derive(Clone)]
+struct NoticeBanner {
+    revealer: gtk::Revealer,
+    row: gtk::Box,
+    icon: gtk::Image,
+    text: gtk::Label,
+    button: gtk::Button,
+}
+
+#[derive(Clone)]
+struct WeakNoticeBanner {
+    revealer: gtk::glib::WeakRef<gtk::Revealer>,
+    row: gtk::glib::WeakRef<gtk::Box>,
+    icon: gtk::glib::WeakRef<gtk::Image>,
+    text: gtk::glib::WeakRef<gtk::Label>,
+    button: gtk::glib::WeakRef<gtk::Button>,
+}
+
+impl NoticeBanner {
+    fn new() -> Self {
+        let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+        icon.set_valign(gtk::Align::Start);
+        icon.set_margin_top(2);
+
+        let text = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .hexpand(true)
+            .build();
+        text.add_css_class("gsa-goverlay-notice-text");
+
+        let button = gtk::Button::new();
+        button.set_widget_name("goverlay-banner-action");
+        button.add_css_class("gsa-goverlay-notice-btn");
+        button.set_valign(gtk::Align::Center);
+        button.set_visible(false);
+
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        row.set_widget_name("goverlay-import-banner");
+        row.add_css_class("gsa-goverlay-notice");
+        row.append(&icon);
+        row.append(&text);
+        row.append(&button);
+
+        let revealer = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .reveal_child(false)
+            .child(&row)
+            .build();
+
+        Self {
+            revealer,
+            row,
+            icon,
+            text,
+            button,
+        }
+    }
+
+    fn downgrade(&self) -> WeakNoticeBanner {
+        WeakNoticeBanner {
+            revealer: self.revealer.downgrade(),
+            row: self.row.downgrade(),
+            icon: self.icon.downgrade(),
+            text: self.text.downgrade(),
+            button: self.button.downgrade(),
+        }
+    }
+
+    fn show_warning(&self, message: &str, button_label: Option<&str>) {
+        self.row.remove_css_class("gsa-error");
+        self.icon.set_icon_name(Some("dialog-warning-symbolic"));
+        self.text.set_label(message);
+        if let Some(label) = button_label {
+            self.button.set_label(label);
+            self.button.set_visible(true);
+        } else {
+            self.button.set_visible(false);
+        }
+        self.revealer.set_reveal_child(true);
+    }
+
+    fn show_error(&self, message: &str) {
+        self.row.add_css_class("gsa-error");
+        self.icon.set_icon_name(Some("dialog-error-symbolic"));
+        self.text.set_label(message);
+        self.button.set_visible(false);
+        self.revealer.set_reveal_child(true);
+    }
+
+    fn hide(&self) {
+        self.button.set_visible(false);
+        self.revealer.set_reveal_child(false);
+    }
+}
+
+impl WeakNoticeBanner {
+    fn upgrade(&self) -> Option<NoticeBanner> {
+        Some(NoticeBanner {
+            revealer: self.revealer.upgrade()?,
+            row: self.row.upgrade()?,
+            icon: self.icon.upgrade()?,
+            text: self.text.upgrade()?,
+            button: self.button.upgrade()?,
+        })
+    }
+}
 
 fn format_item_title(item: &GoverlayItem) -> String {
     match item.action {
@@ -116,10 +235,7 @@ pub(super) fn open_with_installs_and_scope(
     header.pack_start(&cancel);
     header.pack_end(&confirm);
 
-    let banner = adw::Banner::builder()
-        .use_markup(false)
-        .revealed(false)
-        .build();
+    let banner = NoticeBanner::new();
 
     let body = super::column();
     body.set_spacing(16);
@@ -295,7 +411,7 @@ pub(super) fn open_with_installs_and_scope(
     body.append(&preview_group);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    content.append(&banner);
+    content.append(&banner.revealer);
     content.append(&super::scroll(&body));
 
     let toolbar = adw::ToolbarView::new();
@@ -304,6 +420,7 @@ pub(super) fn open_with_installs_and_scope(
     dialog.set_child(Some(&toolbar));
 
     let current_plan: Rc<RefCell<Option<GoverlayImportPlan>>> = Rc::new(RefCell::new(None));
+    let banner_action: Rc<RefCell<Option<BannerAction>>> = Rc::new(RefCell::new(None));
     let item_toggles_weak: Rc<Vec<(GoverlayItem, gtk::glib::WeakRef<adw::SwitchRow>)>> = Rc::new(
         item_toggles
             .iter()
@@ -376,6 +493,7 @@ pub(super) fn open_with_installs_and_scope(
         let weak_confirm = confirm.downgrade();
         let weak_banner = banner.downgrade();
         let current_plan = current_plan.clone();
+        let banner_action = banner_action.clone();
         let item_toggles_weak = item_toggles_weak.clone();
         let launcher_rc = launcher_rc.clone();
         let game_title_rc = game_title_rc.clone();
@@ -474,11 +592,12 @@ pub(super) fn open_with_installs_and_scope(
             let installs = installs_state.borrow();
             let Some(install) = installs.get(install_row.selected() as usize) else {
                 current_plan.replace(None);
+                banner_action.replace(None);
                 confirm.set_sensitive(false);
                 preview_label.set_label(
                     "No GOverlay installation detected automatically. Use Choose folder… above to pick your GOverlay directory.",
                 );
-                banner.set_revealed(false);
+                banner.hide();
                 return;
             };
 
@@ -509,53 +628,101 @@ pub(super) fn open_with_installs_and_scope(
                         &game_title_rc,
                         &game_key_for_preview,
                     );
-                    let profile_notice: Option<String> = if plan.global_path.is_some()
-                        && plan.per_game_path.is_some()
-                    {
-                        Some(
-                            "Updating both Global and Per-game profiles: GOverlay per-game profiles do not inherit Global, so Global settings will be written to both files.".into(),
-                        )
-                    } else if plan.per_game_path.is_some()
-                        && active_scope != Some(GoverlayScope::PerGame)
-                    {
-                        Some(match active_scope {
-                            Some(GoverlayScope::Global) => format!(
-                                "This {launcher_rc} entry currently uses GOverlay’s Global profile — switch it to this per-game profile in GOverlay after importing (other launchers using Global stay unaffected)."
-                            ),
-                            _ => format!(
-                                "GOverlay per-game profiles are standalone — select this profile for this {launcher_rc} entry in GOverlay so it launches its bgmod wrapper (other launchers using Global stay unaffected)."
-                            ),
-                        })
-                    } else if plan.global_path.is_some()
-                        && active_scope == Some(GoverlayScope::PerGame)
-                    {
-                        Some(format!(
-                            "This {launcher_rc} entry uses a per-game GOverlay profile, which does not inherit Global — update its per-game profile instead to affect this launcher."
-                        ))
-                    } else if plan.global_path.is_some()
-                        && let Some(existing_profile) = matched_existing
-                    {
-                        Some(format!(
-                            "Note: a separate per-game GOverlay profile ({existing_profile}) also exists for this game. Any launcher pointing at that per-game profile will ignore Global changes."
-                        ))
-                    } else {
-                        None
-                    };
+                    let notice_and_action: Option<(String, Option<(&'static str, BannerAction)>)> =
+                        if plan.global_path.is_some() && plan.per_game_path.is_some() {
+                            Some((
+                                "Updating both Global and Per-game profiles: GOverlay per-game profiles do not inherit Global, so Global settings will be written to both files.".into(),
+                                Some(("Use one profile", BannerAction::UseOneProfile)),
+                            ))
+                        } else if plan.per_game_path.is_some()
+                            && active_scope != Some(GoverlayScope::PerGame)
+                        {
+                            if selected_per_game_count == 0 && selected_global_count > 0 {
+                                Some((
+                                    format!(
+                                        "All selected settings are global — updating Global alone is enough for this {launcher_rc} entry."
+                                    ),
+                                    Some(("Use Global instead", BannerAction::UseGlobalInstead)),
+                                ))
+                            } else {
+                                let existing_bgmod = plan
+                                    .per_game_path
+                                    .as_deref()
+                                    .and_then(Path::parent)
+                                    .map(|dir| dir.join("bgmod"))
+                                    .filter(|p| p.is_file());
+                                if let Some(bgmod_path) = existing_bgmod {
+                                    Some((
+                                        format!(
+                                            "This {launcher_rc} entry does not use this per-game profile yet — replace only global/bgmod with this profile’s bgmod in {launcher_rc} to keep your other launch options."
+                                        ),
+                                        Some((
+                                            "Copy bgmod path",
+                                            BannerAction::CopyBgmodPath(
+                                                bgmod_path.to_string_lossy().into_owned(),
+                                            ),
+                                        )),
+                                    ))
+                                } else {
+                                    Some((
+                                        match active_scope {
+                                            Some(GoverlayScope::Global) => format!(
+                                                "This {launcher_rc} entry currently uses GOverlay’s Global profile — switch it to this per-game profile in GOverlay after importing (other launchers using Global stay unaffected)."
+                                            ),
+                                            _ => format!(
+                                                "GOverlay per-game profiles are standalone — select this profile for this {launcher_rc} entry in GOverlay so it launches its bgmod wrapper (other launchers using Global stay unaffected)."
+                                            ),
+                                        },
+                                        None,
+                                    ))
+                                }
+                            }
+                        } else if plan.global_path.is_some()
+                            && active_scope == Some(GoverlayScope::PerGame)
+                        {
+                            Some((
+                                format!(
+                                    "This {launcher_rc} entry uses a per-game GOverlay profile, which does not inherit Global — update its per-game profile instead to affect this launcher."
+                                ),
+                                Some(("Switch to per-game", BannerAction::SwitchToPerGame)),
+                            ))
+                        } else if plan.global_path.is_some()
+                            && let Some(existing_profile) = matched_existing
+                        {
+                            Some((
+                                format!(
+                                    "A separate per-game GOverlay profile ({existing_profile}) also exists for this game. Any launcher pointing at that per-game profile will ignore Global changes."
+                                ),
+                                Some((
+                                    "Update both",
+                                    BannerAction::AlsoUpdatePerGame(existing_profile.to_owned()),
+                                )),
+                            ))
+                        } else {
+                            None
+                        };
                     preview_label.set_label(&preview_plan(&plan));
                     current_plan.replace(Some(plan));
                     confirm.set_sensitive(!submitted_check.get());
-                    if let Some(notice) = profile_notice {
-                        banner.set_title(&notice);
-                        banner.set_revealed(true);
+                    if let Some((notice, action)) = notice_and_action {
+                        if let Some((btn_label, act)) = action {
+                            banner.show_warning(&notice, Some(btn_label));
+                            banner_action.replace(Some(act));
+                        } else {
+                            banner.show_warning(&notice, None);
+                            banner_action.replace(None);
+                        }
                     } else {
-                        banner.set_revealed(false);
+                        banner_action.replace(None);
+                        banner.hide();
                     }
                 }
                 Err(message) => {
                     current_plan.replace(None);
+                    banner_action.replace(None);
                     confirm.set_sensitive(false);
                     preview_label.set_label(&message);
-                    banner.set_revealed(false);
+                    banner.hide();
                 }
             }
         })
@@ -662,6 +829,89 @@ pub(super) fn open_with_installs_and_scope(
         let refresh_preview = refresh_preview.clone();
         profile_entry.connect_changed(move |_| refresh_preview());
     }
+    {
+        let banner_action = banner_action.clone();
+        let weak_banner = banner.downgrade();
+        let weak_apply_global = apply_global.downgrade();
+        let weak_apply_per_game = apply_per_game.downgrade();
+        let weak_include_global = include_global_in_per_game.downgrade();
+        let weak_profile_combo = profile_combo.downgrade();
+        let weak_profile_model = profile_model.downgrade();
+        let suppress_refresh = suppress_refresh.clone();
+        let user_overrode_profiles = user_overrode_profiles.clone();
+        let refresh_preview = refresh_preview.clone();
+        banner.button.connect_clicked(move |_| {
+            let Some(action) = banner_action.borrow().clone() else {
+                return;
+            };
+            let (
+                Some(banner),
+                Some(apply_global),
+                Some(apply_per_game),
+                Some(include_global),
+                Some(profile_combo),
+                Some(profile_model),
+            ) = (
+                weak_banner.upgrade(),
+                weak_apply_global.upgrade(),
+                weak_apply_per_game.upgrade(),
+                weak_include_global.upgrade(),
+                weak_profile_combo.upgrade(),
+                weak_profile_model.upgrade(),
+            )
+            else {
+                return;
+            };
+            let select_profile_by_name = |target: &str| {
+                for idx in 1..profile_model.n_items() {
+                    if profile_model
+                        .string(idx)
+                        .is_some_and(|s| s.as_str() == target)
+                    {
+                        profile_combo.set_selected(idx);
+                        break;
+                    }
+                }
+            };
+            match action {
+                BannerAction::SwitchToPerGame => {
+                    suppress_refresh.set(true);
+                    user_overrode_profiles.set(true);
+                    apply_global.set_active(false);
+                    apply_per_game.set_active(true);
+                    include_global.set_active(true);
+                    suppress_refresh.set(false);
+                    refresh_preview();
+                }
+                BannerAction::UseGlobalInstead => {
+                    suppress_refresh.set(true);
+                    user_overrode_profiles.set(true);
+                    apply_global.set_active(true);
+                    apply_per_game.set_active(false);
+                    suppress_refresh.set(false);
+                    refresh_preview();
+                }
+                BannerAction::UseOneProfile => {
+                    user_overrode_profiles.set(false);
+                    refresh_preview();
+                }
+                BannerAction::AlsoUpdatePerGame(profile_name) => {
+                    suppress_refresh.set(true);
+                    user_overrode_profiles.set(true);
+                    apply_global.set_active(true);
+                    apply_per_game.set_active(true);
+                    include_global.set_active(true);
+                    select_profile_by_name(&profile_name);
+                    suppress_refresh.set(false);
+                    refresh_preview();
+                }
+                BannerAction::CopyBgmodPath(path) => {
+                    banner.button.clipboard().set_text(&path);
+                    banner.button.set_label("Copied");
+                }
+            }
+        });
+    }
 
     // Custom folder picker
     {
@@ -694,8 +944,7 @@ pub(super) fn open_with_installs_and_scope(
                 }
                 let announce_error = |msg: &str| {
                     if let Some(banner) = weak_banner.upgrade() {
-                        banner.set_title(msg);
-                        banner.set_revealed(true);
+                        banner.show_error(msg);
                     }
                     if let Some(b) = weak_btn.upgrade() {
                         b.announce(msg, gtk::AccessibleAnnouncementPriority::Medium);
@@ -710,7 +959,7 @@ pub(super) fn open_with_installs_and_scope(
                         match inspect_custom_folder(&path) {
                             Ok(install) => {
                                 if let Some(banner) = weak_banner.upgrade() {
-                                    banner.set_revealed(false);
+                                    banner.hide();
                                 }
                                 let idx = {
                                     let mut list = installs_state.borrow_mut();
@@ -773,8 +1022,7 @@ pub(super) fn open_with_installs_and_scope(
                 current_plan.replace(Some(plan));
                 btn.set_sensitive(true);
                 if let Some(banner) = weak_banner.upgrade() {
-                    banner.set_title(&error);
-                    banner.set_revealed(true);
+                    banner.show_error(&error);
                 }
                 btn.announce(&error, gtk::AccessibleAnnouncementPriority::Medium);
             }
