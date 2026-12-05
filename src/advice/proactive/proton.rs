@@ -178,7 +178,7 @@ pub(super) fn eval_wayland(report: &AutomaticReport, finding: &mut Finding) -> O
     let use_active = use_on && use_supported != Some(false);
     let any_wayland = enable_on || use_on;
     let effective_wayland = enable_on || use_active;
-    let in_gamescope = report.launch_chain.wrappers.contains(&Wrapper::Gamescope);
+    let in_gamescope = in_gamescope(report);
     let location = edit_location(report)?;
 
     if any_wayland && (session == "x11" || in_gamescope) {
@@ -274,7 +274,7 @@ pub(super) fn eval_hdr(report: &AutomaticReport, finding: &mut Finding) -> Optio
     let wayland_on = proton_enabled(report, PKey::EnableWayland)
         || (proton_enabled(report, PKey::UseWayland)
             && runner_supports(report, "PROTON_USE_WAYLAND") != Some(false));
-    let in_gamescope = report.launch_chain.wrappers.contains(&Wrapper::Gamescope);
+    let in_gamescope = in_gamescope(report);
     if in_gamescope || (session == "wayland" && wayland_on) {
         return None;
     }
@@ -522,7 +522,15 @@ pub(super) fn eval_unsupported_flag(
 }
 
 pub(super) fn eval_dxvk_d3d8(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
+    let lutris_dxvk_off = report
+        .launcher_configuration
+        .as_ref()
+        .and_then(|c| c.wine.as_ref())
+        .and_then(|w| w.dxvk.as_ref())
+        .and_then(|s| s.value)
+        == Some(false);
     if !is_windows(report)
+        || lutris_dxvk_off
         || proton_enabled(report, PKey::UseWined3d)
         || proton_enabled(report, PKey::UseWined3d11)
         || matches!(
@@ -673,14 +681,32 @@ pub(super) fn eval_optiscaler_anticheat(
     report: &AutomaticReport,
     finding: &mut Finding,
 ) -> Option<Action> {
-    if !is_windows(report)
-        || report.anti_cheat_hints.is_empty()
-        || !proton_enabled(report, PKey::UseOptiscaler)
-    {
+    if !is_windows(report) || report.anti_cheat_hints.is_empty() {
         return None;
     }
-    let location = edit_location(report)?;
+    let proton_on = proton_enabled(report, PKey::UseOptiscaler);
+    let goverlay_on = report.configured_tools.get("goverlay.GOVERLAY_OPTISCALER")
+        == Some(&crate::model::SettingValue::Boolean(true));
+    if !proton_on && !goverlay_on {
+        return None;
+    }
     let ac = anti_cheat_label(&report.anti_cheat_hints);
+    if !proton_on && goverlay_on {
+        finding.basis.push(format!(
+            "GOVERLAY_OPTISCALER=1 is enabled in GOverlay, and {ac} files were detected in the game installation."
+        ));
+        return Some(action(
+            Operation::RemoveDeclaration,
+            "PROTON_USE_OPTISCALER",
+            None,
+            "OptiScaler injects modified upscaler DLLs that can trigger anti-cheat integrity failures or kicks. Turn off OptiScaler (GOVERLAY_OPTISCALER=0) in your GOverlay profile.",
+            &[
+                "Keep OptiScaler only if you confirmed this title runs offline without active anti-cheat enforcement.",
+            ],
+            Some("Re-enable OptiScaler in GOverlay to undo this change."),
+        ));
+    }
+    let location = edit_location(report)?;
     finding.basis.push(format!(
         "PROTON_USE_OPTISCALER is enabled, and {ac} files were detected in the game installation."
     ));

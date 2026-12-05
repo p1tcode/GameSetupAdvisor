@@ -1141,3 +1141,261 @@ fn goverlay_game_performance_keeps_instead_of_recommending_add() {
         Operation::Set
     );
 }
+
+#[test]
+fn cross_launcher_proactive_guards_gamescope_wined3d_faugus_envar_and_goverlay_flags() {
+    use crate::{
+        collection::{
+            AntiCheatHint, Area, Binary, ChainStatus, HostCapabilities, Method, Observation,
+            RunnerCapabilities, graphics_config,
+            launcher_config::{
+                ControlSource, EnvironmentOrder, LauncherConfiguration, LauncherControl,
+                SavedControl,
+            },
+            lutris_wine::{Layout, Setup, Switch},
+            pacing::Selection,
+            proton_config,
+        },
+        inspection::{
+            Architecture, EvidenceKind, FileReport, Library, PeEvidence, PeFormat, Unknown,
+        },
+    };
+    use std::collections::BTreeSet;
+
+    // 1. GOverlay OptiScaler anti-cheat + GOverlay MangoHud DXVK_HUD overlap
+    let mut gov = report(999_990, false);
+    gov.launch_chain.status = ChainStatus::Supported;
+    gov.observations.push(Observation {
+        source: "steam.launch_options".into(),
+        method: Method::Configuration,
+        kind: FactKind::Configured,
+        sha256: Some("0".repeat(64)),
+    });
+    gov.anti_cheat_hints.push(AntiCheatHint::EasyAntiCheat);
+    gov.configured_tools.insert(
+        "goverlay.GOVERLAY_OPTISCALER".into(),
+        SettingValue::Boolean(true),
+    );
+    gov.configured_tools.insert(
+        "goverlay.GOVERLAY_MANGOHUD".into(),
+        SettingValue::Boolean(true),
+    );
+    graphics_config::record(
+        &mut gov.graphics_configuration,
+        "DXVK_HUD",
+        "fps",
+        "steam.launch_options",
+        Selection::Configured,
+    );
+    let gov_out = assess(&gov, false).unwrap();
+    assert!(
+        gov_out
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "proton.optiscaler_anticheat" && f.action.is_some()),
+        "GOverlay OptiScaler on anti-cheat game must trigger warning"
+    );
+    assert!(
+        gov_out
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "graphics.leftover_debug_flags" && f.action.is_some()),
+        "DXVK_HUD + GOverlay MangoHud must trigger overlap cleanup"
+    );
+
+    // 2. Heroic launcher-requested Gamescope suppresses Wayland Set and satisfies HDR prerequisite
+    let mut heroic = report(999_991, false);
+    heroic.integration.launcher = Launcher::Heroic;
+    heroic.advice_context.as_mut().unwrap().steam_app_id = None;
+    heroic.system.session = Some("wayland".into());
+    heroic.system.host_capabilities = Some(HostCapabilities {
+        ntsync_device: true,
+        game_performance_installed: true,
+        ..Default::default()
+    });
+    heroic.runner_capabilities = Some(RunnerCapabilities {
+        script_scanned: true,
+        supported_vars: vec![
+            "PROTON_USE_NTSYNC".into(),
+            "PROTON_ENABLE_WAYLAND".into(),
+            "PROTON_ENABLE_HDR".into(),
+        ],
+    });
+    heroic.launcher_configuration = Some(LauncherConfiguration {
+        wine: None,
+        complete: true,
+        launch_unresolved: false,
+        environment_order: EnvironmentOrder::HeroicGameList,
+        controls: vec![SavedControl {
+            key: LauncherControl::Gamescope,
+            value: Some(true),
+            source: ControlSource::HeroicGame,
+        }],
+    });
+    heroic.launch_chain.wrappers.push(Wrapper::GamePerformance);
+    proton_config::record(
+        &mut heroic.proton_configuration,
+        "PROTON_ENABLE_HDR",
+        "1",
+        "heroic.game",
+        Selection::Configured,
+    );
+    let heroic_out = assess(&heroic, false).unwrap();
+    assert!(
+        !heroic_out
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "proton.wayland" && f.action.is_some()),
+        "Heroic gamescope toggle must suppress PROTON_ENABLE_WAYLAND recommendation"
+    );
+    assert!(
+        !heroic_out
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "proton.hdr_prerequisites" && f.action.is_some()),
+        "Heroic gamescope toggle must satisfy HDR prerequisite"
+    );
+    let gp = heroic_out
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "cpu.power_wrapper")
+        .expect("Heroic wrapperOptions game-performance must emit Keep");
+    assert_eq!(gp.action.as_ref().unwrap().operation, Operation::Keep);
+    assert_eq!(gp.action.as_ref().unwrap().target, "game-performance");
+
+    // 3. Lutris wine.dxvk=false suppresses proton.dxvk_d3d8
+    let mut lutris = heroic.clone();
+    lutris.integration.launcher = Launcher::Lutris;
+    lutris.execution.as_mut().unwrap().source = Some("lutris.library.runner".into());
+    lutris.observations.push(Observation {
+        source: "lutris.library_index".into(),
+        method: Method::Index,
+        kind: FactKind::Included,
+        sha256: Some("4".repeat(64)),
+    });
+    lutris.observations.push(Observation {
+        source: "lutris.game".into(),
+        method: Method::Configuration,
+        kind: FactKind::Configured,
+        sha256: Some("5".repeat(64)),
+    });
+    lutris.launcher_configuration = Some(LauncherConfiguration {
+        wine: Some(Setup {
+            layout: Layout::Proton,
+            issue: None,
+            dxvk: Some(Switch {
+                value: Some(false),
+                source: ControlSource::LutrisGame,
+            }),
+            vkd3d: None,
+            dll_overrides: false,
+            umu_found: false,
+        }),
+        complete: true,
+        launch_unresolved: false,
+        environment_order: EnvironmentOrder::LutrisCascade,
+        controls: Vec::new(),
+    });
+    lutris
+        .runner_capabilities
+        .as_mut()
+        .unwrap()
+        .supported_vars
+        .push("PROTON_DXVK_D3D8".into());
+    lutris.binaries = vec![Binary {
+        area: Area::Game,
+        role: "executable".into(),
+        result: FileReport {
+            slot: 1,
+            identity: None,
+            sha256: None,
+            evidence: Some(PeEvidence {
+                format: PeFormat::Pe32,
+                architecture: Architecture::X86,
+                kind: EvidenceKind::Included,
+                import_count: 1,
+                export_count: 0,
+                imported_libraries: [Library::D3d8].into_iter().collect(),
+                imported_symbols: BTreeSet::new(),
+                exported_symbols: BTreeSet::new(),
+                fixed_version: None,
+                configured_use: Unknown::Unknown,
+                runtime_use: Unknown::Unknown,
+                component_identity: Unknown::Unknown,
+            }),
+            issue: None,
+        },
+    }];
+    let lutris_out = assess(&lutris, false).unwrap();
+    assert!(
+        !lutris_out
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "proton.dxvk_d3d8" && f.action.is_some()),
+        "Lutris wine.dxvk=false must suppress PROTON_DXVK_D3D8 recommendation"
+    );
+
+    // 4. Faugus envar.json guard suppresses clobbered Set and rewrites shared-layer RemoveDeclaration
+    let mut faugus = report(999_992, false);
+    faugus.integration.launcher = Launcher::Faugus;
+    faugus.advice_context.as_mut().unwrap().steam_app_id = None;
+    faugus.system.session = Some("x11".into());
+    faugus.system.host_capabilities = Some(HostCapabilities {
+        ntsync_device: true,
+        ..Default::default()
+    });
+    faugus.runner_capabilities = Some(RunnerCapabilities {
+        script_scanned: true,
+        supported_vars: vec!["PROTON_USE_NTSYNC".into(), "PROTON_ENABLE_WAYLAND".into()],
+    });
+    faugus.launcher_configuration = Some(LauncherConfiguration {
+        wine: None,
+        complete: true,
+        launch_unresolved: false,
+        environment_order: EnvironmentOrder::FaugusGlobalLast,
+        controls: Vec::new(),
+    });
+    // envar.json sets PROTON_USE_NTSYNC=0 -> Set in Launch arguments would be clobbered!
+    proton_config::record(
+        &mut faugus.proton_configuration,
+        "PROTON_USE_NTSYNC",
+        "0",
+        "faugus.environment",
+        Selection::Configured,
+    );
+    // envar.json sets PROTON_ENABLE_WAYLAND=1 on X11 -> RemoveDeclaration must point to envar.json!
+    proton_config::record(
+        &mut faugus.proton_configuration,
+        "PROTON_ENABLE_WAYLAND",
+        "1",
+        "faugus.environment",
+        Selection::Configured,
+    );
+    let faugus_out = assess(&faugus, false).unwrap();
+    let ntsync = faugus_out
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "proton.ntsync");
+    assert!(
+        ntsync.is_none_or(|f| f.action.is_none()),
+        "Faugus envar.json override must suppress clobbered per-game Set"
+    );
+    let wayland_rm = faugus_out
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "proton.wayland")
+        .and_then(|f| f.action.as_ref())
+        .expect("PROTON_ENABLE_WAYLAND on X11 removal");
+    assert_eq!(wayland_rm.operation, Operation::RemoveDeclaration);
+    assert!(
+        wayland_rm.instruction.contains("envar.json"),
+        "shared RemoveDeclaration must point to envar.json, got: {}",
+        wayland_rm.instruction
+    );
+    assert!(
+        wayland_rm
+            .conditions
+            .iter()
+            .any(|c| c.contains("shared/global profile"))
+    );
+}

@@ -51,6 +51,27 @@ pub(super) fn eval_power_wrapper(
                 )),
             ));
         }
+        if report.integration.launcher != Launcher::Steam
+            && launcher_gamemode == Some(true)
+            && chain_gamemode
+        {
+            let toggle_loc =
+                gamemode_toggle_location(report.integration.launcher).unwrap_or(location);
+            return Some(action(
+                Operation::RemoveDeclaration,
+                "gamemoderun",
+                None,
+                &format!(
+                    "Remove gamemoderun from {location} and turn off GameMode in {toggle_loc}. Bazzite manages performance policies without GameMode."
+                ),
+                &[
+                    "Keep it only if you explicitly installed a custom GameMode setup on this image.",
+                ],
+                Some(&format!(
+                    "Restore gamemoderun in {location} and re-enable GameMode in {toggle_loc} to undo this change."
+                )),
+            ));
+        }
         return Some(action(
             Operation::RemoveDeclaration,
             "gamemoderun",

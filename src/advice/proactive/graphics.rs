@@ -323,7 +323,11 @@ pub(super) fn eval_leftover_debug_flags(
                 .launch_chain
                 .gamescope
                 .iter()
-                .any(|g| g.mangoapp_requested);
+                .any(|g| g.mangoapp_requested)
+            || report.configured_tools.get("goverlay.GOVERLAY_MANGOHUD")
+                == Some(&crate::model::SettingValue::Boolean(true))
+            || report.configured_tools.get("mangohud.launcher_requested")
+                == Some(&crate::model::SettingValue::Boolean(true));
         if mangohud_active {
             finding.basis.push(format!(
                 "DXVK_HUD={val} is active alongside MangoHud or Gamescope mangoapp, producing overlapping overlays."

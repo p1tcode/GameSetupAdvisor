@@ -654,14 +654,34 @@ pub(super) fn vkd3d_descriptor_heap(
     }
 
     // 2. WineD3D override bypasses VKD3D-Proton altogether.
-    if matches!(wined3d(report), Wined3d::Requested(_)) {
+    let proton_wined3d = crate::collection::proton_config::settings(report)
+        .into_iter()
+        .any(|s| {
+            !s.disabled
+                && matches!(
+                    s.key,
+                    crate::collection::proton_config::Key::UseWined3d
+                        | crate::collection::proton_config::Key::UseWined3d11
+                )
+                && s.value
+                    .as_deref()
+                    .is_some_and(|v| !v.is_empty() && v != "0")
+        });
+    let lutris_dxvk_off = report
+        .launcher_configuration
+        .as_ref()
+        .and_then(|c| c.wine.as_ref())
+        .and_then(|w| w.dxvk.as_ref())
+        .and_then(|s| s.value)
+        == Some(false);
+    if matches!(wined3d(report), Wined3d::Requested(_)) || proton_wined3d || lutris_dxvk_off {
         if has_descriptor_heap {
             finding.basis.push(
                 "Saved configuration requests both VKD3D_CONFIG=descriptor_heap and WineD3D."
                     .into(),
             );
             finding.missing.push(
-                "An active VKD3D-Proton renderer path; saved PROTON_USE_WINED3D requests WineD3D instead."
+                "An active VKD3D-Proton renderer path; saved WineD3D or disabled DXVK bypasses VKD3D-Proton."
                     .into(),
             );
         }

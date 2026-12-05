@@ -367,6 +367,92 @@ fn is_flatpak(report: &AutomaticReport) -> bool {
     report.integration.installation == InstallationKind::Flatpak
 }
 
+fn in_gamescope(report: &AutomaticReport) -> bool {
+    report.launch_chain.wrappers.contains(&Wrapper::Gamescope)
+        || report.configured_tools.get("gamescope.launcher_requested")
+            == Some(&crate::model::SettingValue::Boolean(true))
+        || report.launcher_configuration.as_ref().is_some_and(|c| {
+            c.controls
+                .iter()
+                .rev()
+                .find(|ctrl| ctrl.key == launcher_config::LauncherControl::Gamescope)
+                .and_then(|ctrl| ctrl.value)
+                == Some(true)
+        })
+}
+
+fn declaration_origin(
+    report: &AutomaticReport,
+    var: &str,
+) -> Option<crate::collection::pacing::Origin> {
+    if let Some(key) = PKey::from_name(var)
+        && let Some(origin) = proton_config::settings(report)
+            .into_iter()
+            .find(|s| s.key == key && !s.disabled)
+            .and_then(|s| s.origin)
+    {
+        return Some(origin);
+    }
+    if let Some(key) = GKey::from_name(var)
+        && let Some(origin) = graphics_config::settings(report)
+            .into_iter()
+            .find(|s| s.key == key && !s.disabled)
+            .and_then(|s| s.origin)
+    {
+        return Some(origin);
+    }
+    report
+        .advice_context
+        .as_ref()
+        .and_then(|ctx| ctx.environment.get(var))
+        .and_then(|decl| crate::collection::pacing::Origin::parse(&decl.source))
+}
+
+fn shared_origin_location(
+    report: &AutomaticReport,
+    origin: crate::collection::pacing::Origin,
+) -> Option<&'static str> {
+    use crate::collection::{environment::GoverlayScope, pacing::Origin};
+    match origin {
+        Origin::FaugusEnvironment => Some("Faugus global environment (envar.json)"),
+        Origin::FaugusGlobalSettings => Some("Faugus → Settings (global)"),
+        Origin::LutrisSystem => {
+            Some("Lutris → Preferences → System options → Environment variables")
+        }
+        Origin::LutrisRunner => {
+            Some("Lutris → Runners → Wine → Configure → System options → Environment variables")
+        }
+        Origin::HeroicGlobal => Some("Heroic → Settings → Game Defaults"),
+        Origin::GoverlayConfig
+            if report
+                .goverlay_profiles
+                .first()
+                .is_some_and(|p| p.scope == GoverlayScope::Global) =>
+        {
+            Some("GOverlay global profile")
+        }
+        _ => None,
+    }
+}
+
+fn faugus_envar_defines(report: &AutomaticReport, var: &str) -> bool {
+    use crate::collection::pacing::Origin;
+    report.integration.launcher == Launcher::Faugus
+        && (report
+            .proton_configuration
+            .iter()
+            .any(|d| d.key.name() == var && d.origin == Some(Origin::FaugusEnvironment))
+            || report
+                .graphics_configuration
+                .iter()
+                .any(|d| d.key.name() == var && d.origin == Some(Origin::FaugusEnvironment))
+            || report
+                .advice_context
+                .as_ref()
+                .and_then(|ctx| ctx.environment.get(var))
+                .is_some_and(|d| d.source == "faugus.environment"))
+}
+
 pub(crate) fn gamemode_toggle_location(launcher: Launcher) -> Option<&'static str> {
     match launcher {
         Launcher::Lutris => {
@@ -541,7 +627,7 @@ pub(super) fn evaluate(
     context: &Context,
     finding: &mut Finding,
 ) -> Option<Action> {
-    match rule_id {
+    let mut act = match rule_id {
         "proton.ntsync" => eval_ntsync(report, context, finding),
         "proton.wayland" => eval_wayland(report, finding),
         "proton.hdr_prerequisites" => eval_hdr(report, finding),
@@ -566,5 +652,54 @@ pub(super) fn evaluate(
         "graphics.amd_vulkan_icd" => eval_amd_vulkan_icd(report, finding),
         "cpu.power_wrapper" => eval_power_wrapper(report, finding),
         _ => None,
+    }?;
+    // In Faugus, global `envar.json` overrides per-game `launch_arguments`
+    // (`FaugusGlobalLast`). Suppress per-game `Set` edits that would be clobbered.
+    if act.operation == Operation::Set && faugus_envar_defines(report, &act.target) {
+        finding.missing.push(format!(
+            "{} is defined in Faugus global environment (envar.json), which overrides per-game Launch arguments; update or remove it in envar.json first.",
+            act.target
+        ));
+        return None;
     }
+    // When a RemoveDeclaration targets variable(s) saved in a shared/global layer,
+    // point instructions at that actual layer instead of per-game settings.
+    if act.operation == Operation::RemoveDeclaration
+        && let Some(per_game_loc) = edit_location(report)
+    {
+        let vars: Vec<&str> = match &act.value {
+            Some(Value::Tokens(tokens)) if !tokens.is_empty() => {
+                tokens.iter().map(String::as_str).collect()
+            }
+            _ => vec![act.target.as_str()],
+        };
+        let mut shared_locs: Vec<&'static str> = vars
+            .iter()
+            .filter_map(|v| declaration_origin(report, v))
+            .filter_map(|origin| shared_origin_location(report, origin))
+            .collect();
+        shared_locs.sort_unstable();
+        shared_locs.dedup();
+        if shared_locs.len() == 1
+            && vars.iter().all(|v| {
+                declaration_origin(report, v).and_then(|o| shared_origin_location(report, o))
+                    == Some(shared_locs[0])
+            })
+        {
+            let shared = shared_locs[0];
+            if act.instruction.contains(per_game_loc) {
+                act.instruction = act.instruction.replace(per_game_loc, shared);
+            }
+            if let Some(rollback) = &mut act.rollback
+                && rollback.contains(per_game_loc)
+            {
+                *rollback = rollback.replace(per_game_loc, shared);
+            }
+            let note = "This setting is saved in a shared/global profile and affects other games that inherit it.";
+            if !act.conditions.iter().any(|c| c == note) {
+                act.conditions.push(note.into());
+            }
+        }
+    }
+    Some(act)
 }
