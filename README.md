@@ -14,16 +14,15 @@ Settings and recommendations should be understandable at a glance: clear
 categories, current and suggested values side by side, visible status, and
 relationships between settings. Explanations and sources open on demand.
 
-**Development preview.** Assess opens the newest attempt on **Advice**.
-Each matching change shows the current value, suggested setting, reason and edit
-location. The game header shows the identified platform, such as **Lutris · Windows
-via Wine**. **How to change** opens the instructions and undo. After saving an edit,
-choose **Recheck this change** to see the newly collected value and its source.
-**Settings to keep**
-explains when the game's existing setup already follows a reviewed default. For
-example, leaving a verified Proton runner in charge of the renderer and thread
-synchronization usually needs no launch options. **Settings** contains the searchable
-inventory. **Evidence** contains component checks and collection gaps.
+**Development preview.** Assess opens the game workspace. The left side lists the
+**Recommended changes**, one short row each; select one to see it on the right:
+the current and recommended values, why it matters, and where to change it. After
+saving an edit, choose **Recheck this change** to see the newly collected value and
+its source. **Already good** lists settings that already follow a reviewed default.
+For example, leaving a verified Proton runner in charge of the renderer and thread
+synchronization usually needs no launch options. **Inspect** opens the technical
+views: **Diagnostics**, the searchable **Settings** inventory, and **Evidence** with
+component checks and collection gaps.
 Nineteen reviewed rules cover specific settings and combinations. For example,
 GSA can flag Cyberpunk 2077’s saved stock DLSS multiplier when it exceeds the
 identified GPU’s support. For native Lutris, GSA matches a saved Wine or Proton
@@ -38,14 +37,22 @@ for unfamiliar games with the same setup.
   beneath the search box show how many titles match on each launcher as you type.
   Select a launcher to browse its matches. **All launchers** keeps your search.
   **Has suggested changes** shows games with reviewed edits in their latest result.
+  **Assess all** assesses every available game in turn, with live progress and **Stop**.
   Cards show the capture date and distinguish this session from saved history.
   **Manual profiles** shows saved profiles when available. GSA reads artwork from
   local Steam, Lutris, Faugus and Heroic/Epic caches. Games without a cover get an initials tile.
   Each card opens its own installation. **Manage profiles** adds, edits and removes saved inputs.
-- **Visual settings:** exact assignments such as `PROTON_VKD3D_LOWLATENCY=1`,
-  source, labeled verdict and a short explanation. Search and category/status/priority
-  filters help focus the results. Conditions, manual changes, undo and sources open
-  in **More info**, with full-text selection and **Copy all**.
+- **Game workspace:** a two-pane view on wide windows and a single list on narrow
+  ones. Exact assignments such as `PROTON_VKD3D_LOWLATENCY=1` show current and
+  recommended values side by side. Priority, scope (**All games** or **This game**),
+  conditions, undo steps and sources stay one click away, with full-text selection
+  and **Copy all**.
+- **Quick apply:** switch between **Steam** and **GOverlay**. Steam mode copies one
+  ready-made launch options line. GOverlay mode marks each item as a built-in
+  toggle or a custom `KEY=VALUE` variable and suggests the global or per-game profile.
+  **Import to GOverlay…** finds Native or Flatpak installs (or a folder you choose),
+  lets you switch off any setting you don't want, previews the exact `bgmod.conf`
+  changes, and writes them only after you confirm, keeping a `.bak` backup.
 - **Graphics checks:** selected GOverlay profiles and Steam overrides; low-latency
   request recognition; installed DXVK/VKD3D/NVAPI file identity; GPU inventory and
   selectors; renderer, shader-cache and Vulkan driver-filter configuration.
@@ -68,9 +75,10 @@ for unfamiliar games with the same setup.
   Interrupted attempts can be saved with advice withheld. Nothing is saved automatically.
   Individual saved copies can be removed after confirmation.
 - **Recovery and accessibility:** earlier usable results survive failed retries.
-  Keyboard navigation, named controls, quiet elapsed-time updates, narrow windows
-  and System/Light/Dark themes are supported. Host-Wayland recovery/keyboard and
-  actual screen-reader acceptance still need testing.
+  Keyboard navigation, named controls, quiet elapsed-time updates and narrow windows
+  are supported. **Appearance** offers System/Light/Dark mode and five color
+  palettes. Host-Wayland recovery/keyboard and actual screen-reader acceptance still
+  need testing.
 - **CLI:** the same assessment core, text/JSON output, immutable snapshots and
   offline comparison. Draft previews are explicit and do not approve a change.
 
@@ -103,49 +111,55 @@ Run as a normal user. Stop the game, select a discovered installation, and choos
 **Assess**. The app reads the supported parts of its setup and displays the
 available results. Missing evidence and unsupported checks remain explicit.
 
-On **Advice**, compare **Current** with the arrow-marked **Recommended** value.
-For assignments such as `PROTON_VKD3D_LOWLATENCY=1`, the value after the equals
-sign is emphasized when a change is suggested. The suggested edit uses your
-desktop accent color. Red marks an established problem, amber a change to consider,
-and green a reviewed **Keep** or an optional cleanup. Gray marks unranked findings,
-including **No recommendation yet**. Open the card for conditions, instructions,
-undo and sources. Related checks for one variable share a card.
+Select a row under **Recommended changes** and compare **Current** with the
+arrow-marked **Recommended** value on the right (on narrow windows the row opens
+it as a sheet). For assignments such as `PROTON_VKD3D_LOWLATENCY=1`, the value
+after the equals sign is emphasized when a change is suggested. Red marks an
+established problem, amber a change to consider, and green a reviewed **Keep** or
+an optional cleanup. Gray marks unranked findings, including **No recommendation
+yet**. **Before you change & undo** and **Technical evidence & sources** expand
+under each item. Related checks for one variable share an item.
 
 **Unset in launch settings** means GSA read the selected configuration and found
-no explicit override. A green **Why keep it** card explains when upstream guidance
-supports leaving it that way. **No matching recommendation** explains the coverage
-for that installation. A **Partial result** names what GSA could verify and a
-remaining gap. For example, it can identify the installed Proton build while the
-game's active renderer remains unknown.
+no explicit override. **Already good** explains when upstream guidance supports
+leaving it that way. **No matching recommendation** explains the coverage for that
+installation. A **Partial result** names what GSA could verify and a remaining
+gap. For example, it can identify the installed Proton build while the game's
+active renderer remains unknown. A clean result shows no status bar at all;
+otherwise a compact bar shows the outcome, and its **Details** button opens the
+guard status, attempt timing and full assessment summary.
 
 Steam accepts `NAME=value %command%` or `NAME=value wrapper %command%`; `env` is
-not required. When GOverlay stores the setting, use its generated launch line.
+not required. When GOverlay stores the setting, use **Quick apply → GOverlay**.
 Supported overlaps show each assignment and established precedence. Per-game and
 unselected global profiles remain separate; global values are not merged into
 per-game values. Disabled Tweaks do not silently become active settings.
 
 If a game's entire Steam launch option is `mangohud`, Steam passes it to the game
-as an argument. When you meant to start MangoHud, **Advice** shows the exact edit
+as an argument. When you meant to start MangoHud, the workspace shows the exact edit
 to `mangohud %command%`. GSA also recognizes misplaced GameMode and Gamescope
 commands and the separate `--mangoapp` option for a Gamescope overlay.
 
-Choose **Save assessment** to keep the displayed attempt. Open **Saved assessments**
-in the library for all games, or in a game for its own captures. Select **Remove**
-beside a capture and confirm, or select two captures for the same installation and
-choose **Compare selected**. Saved results retain their capture times and findings.
+The **More** menu (**⋯**) holds **Save assessment**, **Saved assessments** and
+**Collection details**. Open **Saved assessments** in the library for all games, or
+in a game for its own captures. Select **Remove** beside a capture and confirm, or
+select two captures for the same installation and choose **Compare selected**.
+Saved results retain their capture times and findings.
 
-Optional: **Import session log** reads one existing local Proton log and reassesses
-saved configuration. The importer streams the full file with bounded memory and a
-two-minute budget, validates the App ID, and rejects changing or mixed-session
-files. Only recognized, redacted evidence is retained. **Imported log · Earlier
-session** shows component labels, DLL-load names, Reflex/waitable observations and
-limitations. Missing messages stay inconclusive. Assess/Retry does not reopen the
-log; no fresh gameplay session is required. CLI equivalent:
+Optional, Steam games only: **More → Import Proton log…** explains how to capture
+a log (add `PROTON_LOG=1` to the launch options, start the game once, then remove
+it) and offers a detected `~/steam-<appid>.log` or a file you choose. The log adds
+historical context only; it never creates or changes recommendations. The importer
+streams the full file with bounded memory and a two-minute budget, validates the
+App ID, and rejects changing or mixed-session files. Only recognized, redacted
+evidence is retained: component labels, DLL-load names, Reflex/waitable
+observations and limitations. Missing messages stay inconclusive. Assess/Retry
+does not reopen the log. CLI equivalent:
 `gsadvisor analyze GAME_KEY --session-log /absolute/path/to/log`.
 
-Evidence dialogs support cross-paragraph selection, **Ctrl+A → Ctrl+C** while the
-text area is focused, and **Copy all**. If a retry fails, copy **Assessment details**
-or save that interrupted attempt before retrying again.
+Evidence views support cross-paragraph selection, **Ctrl+A → Ctrl+C** while the
+text area is focused, and **Copy all**. If a retry fails, open **Details** and copy
+the **Assessment details**, or save that interrupted attempt before retrying again.
 
 The quick launcher builds and opens the app without running the full test suite.
 See [development setup](docs/development.md) for tooling and validation details.
@@ -201,10 +215,13 @@ Exit status `3` means partial coverage, `4` blocked, and `5` aborted.
 
 ## Data and settings
 
-GameSetupAdvisor does not modify game or launcher settings. You make any changes
-manually. Collection runs without elevated privileges and uses bounded reads;
-inspected game files are never executed. The app can save its own registrations,
-collection preferences and assessment snapshots locally.
+GameSetupAdvisor does not modify game or launcher settings on its own. You make
+changes manually, with one opt-in exception: **Import to GOverlay…** writes the
+settings you selected to GOverlay's `bgmod.conf` after showing a preview and asking
+for confirmation, keeps unrelated entries and comments, saves a `.bak` backup
+first and refuses to follow symlinks. Collection runs without elevated privileges
+and uses bounded reads; inspected game files are never executed. The app can save
+its own registrations, collection preferences and assessment snapshots locally.
 
 The current application makes no network requests, sends no telemetry and needs
 no LLM or API key. Static evidence does not prove runtime behavior or performance.

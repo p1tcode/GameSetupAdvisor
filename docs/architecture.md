@@ -13,7 +13,7 @@ this map replaces the generated codebase inventory.
 | Core settings | `src/model.rs`, `src/catalog.rs`, `src/rules.rs`, `src/rules/` | Typed facts, version-scoped settings and same-setting resolution |
 | Advice | `src/advice/` | Separate source-scoped decision/case evaluation |
 | Workspace | `src/workspace/` | Background service, installation/session state and redacted report projections |
-| Desktop | `src/desktop/` | Native library, attempt and report views |
+| Desktop | `src/desktop/` | Native library, workspace (advice / inspect), dialogs and themes |
 | History / storage | `src/snapshots/`, `src/storage.rs` | Immutable captures, comparison, marks and private manual registrations |
 | Knowledge / contracts | `data/`, `schemas/`, `tests/` | Embedded catalogs, versioned schemas and synthetic/golden contracts |
 
@@ -50,11 +50,23 @@ available when a later attempt fails.
 
 There are two assessment representations: `report.settings` and `report.advice`.
 `workspace/settings.rs` projects both into typed display rows without changing the
-capture. `desktop/settings_view.rs` renders value comparisons, filters and evidence
-sections; the controller opens details in a native dialog. Review status, withheld
-actions and redaction remain part of the projection boundary.
+capture. `desktop/settings_view.rs` switches between two modes:
+`settings_view/workspace_view.rs` renders the advice split view (recommended-change
+list, single-item detail pane, Quick apply), and Inspect renders Diagnostics
+(`settings_view/overview.rs`), the Settings inventory and Evidence. Narrow windows
+open item details in a native dialog. Review status, withheld actions and redaction
+remain part of the projection boundary.
 Explicit draft preview recreates proposals through the shared evaluator only when
 the captured catalog matches. It leaves captured bytes and published actions intact.
+
+`workspace/launch_builder.rs` turns actionable advice into copyable Steam launch
+options and GOverlay items (global vs per-game scope, built-in toggle vs custom
+variable). `workspace/goverlay_export.rs` is the only code that writes outside the
+app's own data: it finds GOverlay installs, builds an import plan from the items
+the user selected, and patches `bgmod.conf` only after the confirmation dialog in
+`desktop/goverlay_dialog.rs`, with symlink rejection, a `.bak` backup and atomic
+replacement. `desktop/session_log_dialog.rs` guides the optional Proton log import;
+`desktop/theme.rs` holds the color palettes.
 
 Advice currently consumes the full automatic report. New evaluator work should
 prefer focused typed inputs; avoid building another collection path or frontend
