@@ -45,9 +45,17 @@ pub(super) fn settings(
     for setting in collection::graphics_config::settings(report) {
         // One card per variable: the advice projection adds conditions/preview to this value.
         if report.advice.as_ref().is_some_and(|a| {
-            a.findings
-                .iter()
-                .any(|f| crate::advice::graphics_key(&f.rule_id) == Some(setting.key))
+            a.findings.iter().any(|f| {
+                crate::advice::graphics_key(&f.rule_id) == Some(setting.key)
+                    || f.action.as_ref().is_some_and(|act| {
+                        act.target == setting.key.name()
+                            || matches!(
+                                &act.value,
+                                Some(crate::advice::Value::Tokens(tokens))
+                                    if tokens.iter().any(|t| t == setting.key.name())
+                            )
+                    })
+            })
         }) {
             continue;
         }

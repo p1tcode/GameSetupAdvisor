@@ -799,11 +799,50 @@ pub(super) fn project(
             {
                 multi_target_current(report, &graphics, keys)
                     .unwrap_or_else(|| "Unset in launch settings".into())
+            } else if finding.rule_id == "cpu.power_wrapper" {
+                match target {
+                    "game-performance"
+                        if report
+                            .launch_chain
+                            .wrappers
+                            .contains(&collection::Wrapper::GamePerformance) =>
+                    {
+                        "game-performance".into()
+                    }
+                    "gamemoderun"
+                        if report
+                            .launch_chain
+                            .wrappers
+                            .contains(&collection::Wrapper::Gamemode) =>
+                    {
+                        "gamemoderun".into()
+                    }
+                    "launcher.gamemode"
+                        if report.launcher_configuration.as_ref().is_some_and(|c| {
+                            c.controls
+                                .iter()
+                                .rev()
+                                .find(|ctrl| {
+                                    ctrl.key
+                                        == collection::launcher_config::LauncherControl::GameMode
+                                })
+                                .and_then(|ctrl| ctrl.value)
+                                == Some(true)
+                        }) =>
+                    {
+                        "On".into()
+                    }
+                    _ => "Unset in launch settings".into(),
+                }
             } else if cache_default
                 || (finding.rule_id == "graphics.vkd3d_descriptor_heap"
                     && graphics_setting.is_none())
                 || (advice::proactive::is_proactive_rule(&finding.rule_id)
                     && graphics_setting.is_none()
+                    && !report
+                        .advice_context
+                        .as_ref()
+                        .is_some_and(|c| c.environment.contains_key(target))
                     && !report.proton_configuration.iter().any(|d| {
                         d.key.name() == target
                             && !matches!(

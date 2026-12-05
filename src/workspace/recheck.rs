@@ -103,15 +103,16 @@ fn fields_for(report: &AutomaticReport, action: &Action) -> Option<Vec<Field>> {
         {
             (vec![action.target.clone()], Some("2×".into()))
         }
+        (Operation::Set, Some(Value::Boolean(true)))
+            if matches!(action.target.as_str(), "gamemoderun" | "game-performance") =>
+        {
+            (vec![action.target.clone()], Some(action.target.clone()))
+        }
         (Operation::Set, Some(value)) => (
             vec![action.target.clone()],
             Some(cards::advice_literal(value)?),
         ),
-        (Operation::RemoveDeclaration, Some(Value::Tokens(keys)))
-            if action.target == "cs2.per_game_proton_declarations" =>
-        {
-            (keys.clone(), None)
-        }
+        (Operation::RemoveDeclaration, Some(Value::Tokens(keys))) => (keys.clone(), None),
         (Operation::RemoveDeclaration, None) => (vec![action.target.clone()], None),
         _ => return None,
     };
@@ -121,7 +122,12 @@ fn fields_for(report: &AutomaticReport, action: &Action) -> Option<Vec<Field>> {
     let fields = names
         .into_iter()
         .map(|name| {
-            let original_source = read(report, &name, expected.is_none()).map(|r| r.source);
+            // Only lock `original_source` when the setting already had a saved value;
+            // newly added variables legitimately move from the unset scope label to
+            // a concrete declaration origin (e.g. Steam launch options or GOverlay).
+            let original_source = read(report, &name, expected.is_none())
+                .filter(|r| r.value.is_some())
+                .map(|r| r.source);
             let goverlay_scope = original_source
                 .filter(|s| *s == collection::pacing::Origin::GoverlayConfig.label())
                 .and_then(|_| report.goverlay_profiles.first().map(|p| p.scope));
@@ -142,6 +148,10 @@ fn supported(name: &str) -> bool {
         || matches!(
             name,
             "gamemoderun"
+                | "game-performance"
+                | "DXVK_FRAME_RATE"
+                | "WINEFSYNC"
+                | "WINEESYNC"
                 | "VKD3D_LOW_LATENCY_OFFSET"
                 | "cs2.r_low_latency"
                 | "FrameGeneration"
@@ -188,19 +198,32 @@ impl Recheck {
                     return format!("{} · {reason}", field.name);
                 };
                 let exact_source = field.original_source.is_none_or(|s| s == current.source);
-                let matches = !current.disabled && current.value == field.expected;
+                let value_matches = current.value == field.expected
+                    || (field.name == "gamemoderun"
+                        && field.expected.as_deref() == Some("gamemoderun")
+                        && current.value.as_deref() == Some("gamemode=1"));
+                let matches = !current.disabled && value_matches;
                 let result = match (&current.value, &field.expected) {
                     (Some(value), _) if current.disabled => format!(
                         "{}={value} is still saved in {} with its settings disabled.",
                         field.name, current.source
                     ),
-                    (Some(value), Some(wanted)) if value != wanted => format!(
+                    (Some(value), Some(wanted)) if !value_matches => format!(
                         "{} supplies {}={value}. Expected {}={wanted}.",
                         current.source, field.name, field.name
                     ),
-                    (Some(value), None) if field.name == "gamemoderun" => format!("{} still contains {value}.", current.source),
+                    (Some(value), None)
+                        if matches!(field.name.as_str(), "gamemoderun" | "game-performance") =>
+                    {
+                        format!("{} still contains {value}.", current.source)
+                    }
                     (Some(value), None) => {
                         format!("{} still contains {}={value}.", current.source, field.name)
+                    }
+                    (Some(value), _)
+                        if matches!(field.name.as_str(), "gamemoderun" | "game-performance") =>
+                    {
+                        format!("{value} · {}", current.source)
                     }
                     (Some(value), _) => format!("{}={} · {}", field.name, value, current.source),
                     (None, Some(wanted)) => format!(
@@ -328,6 +351,12 @@ fn read(r: &AutomaticReport, name: &str, removal: bool) -> Option<Reading> {
         {
             "the selected Lutris settings"
         }
+        Launcher::Heroic if collection::launcher_config::saved_order_known(r) => {
+            "the selected Heroic settings"
+        }
+        Launcher::Faugus if collection::launcher_config::saved_order_known(r) => {
+            "the selected Faugus settings"
+        }
         _ => return None,
     };
     let absent = || {
@@ -337,6 +366,17 @@ fn read(r: &AutomaticReport, name: &str, removal: bool) -> Option<Reading> {
             disabled: false,
         })
     };
+    if name == "game-performance" {
+        if r.launch_chain.wrappers.contains(&Wrapper::GamePerformance) {
+            let src = if r.launch_chain.wrappers.contains(&Wrapper::Goverlay) {
+                "GOverlay selected config"
+            } else {
+                "Steam launch options"
+            };
+            return observed("game-performance".into(), src);
+        }
+        return absent();
+    }
     if name == "gamemoderun" {
         if r.launch_chain.wrappers.contains(&Wrapper::Gamemode) {
             return observed("gamemoderun".into(), "Steam launch options");
@@ -349,6 +389,13 @@ fn read(r: &AutomaticReport, name: &str, removal: bool) -> Option<Reading> {
             .any(|p| p.selected.gamemode == Some(environment::GoverlayGamemode::OtherValue))
         {
             return None;
+        }
+        return absent();
+    }
+    if matches!(name, "DXVK_FRAME_RATE" | "WINEFSYNC" | "WINEESYNC") {
+        let env = &r.advice_context.as_ref()?.environment;
+        if let Some(decl) = env.get(name) {
+            return observed(cards::advice_literal(&decl.value)?, scope);
         }
         return absent();
     }
@@ -873,5 +920,60 @@ mod tests {
                 .recheck_result()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn recheck_confirms_newly_added_env_var_and_gamemoderun_wrapper() {
+        // 1. Newly added Proton env var (started unset) must confirm as Confirmed, not Unverified.
+        let mut before = advice::defaults::tests::clean();
+        before.proton_configuration.clear();
+        let set_ntsync = Action {
+            operation: Operation::Set,
+            target: "PROTON_USE_NTSYNC".into(),
+            value: Some(Value::Integer(1)),
+            instruction: "Add PROTON_USE_NTSYNC=1".into(),
+            conditions: Vec::new(),
+            rollback: None,
+        };
+        let fields = fields_for(&before, &set_ntsync).expect("unset env var is recheckable");
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].original_source, None);
+        let recheck = Recheck {
+            key: before.game.key.clone(),
+            original_attempt: AttemptToken(1),
+            target: Target::Fields(fields),
+        };
+        let mut after = before.clone();
+        proton_config::record(
+            &mut after.proton_configuration,
+            "PROTON_USE_NTSYNC",
+            "1",
+            "steam.launch_options",
+            Selection::Configured,
+        );
+        let (status, detail) = recheck.verify(Some(&view(after, 2)));
+        assert_eq!(status, RecheckStatus::Confirmed, "detail: {detail}");
+        assert!(detail.contains("PROTON_USE_NTSYNC=1"));
+
+        // 2. Setting gamemoderun via cpu.power_wrapper (Boolean(true)) confirms when wrapper is added.
+        let set_gm = Action {
+            operation: Operation::Set,
+            target: "gamemoderun".into(),
+            value: Some(Value::Boolean(true)),
+            instruction: "Add gamemoderun".into(),
+            conditions: Vec::new(),
+            rollback: None,
+        };
+        let gm_fields = fields_for(&before, &set_gm).expect("gamemoderun Set is recheckable");
+        let gm_recheck = Recheck {
+            key: before.game.key.clone(),
+            original_attempt: AttemptToken(1),
+            target: Target::Fields(gm_fields),
+        };
+        let mut after_gm = before;
+        after_gm.launch_chain.wrappers.push(Wrapper::Gamemode);
+        let (gm_status, gm_detail) = gm_recheck.verify(Some(&view(after_gm, 2)));
+        assert_eq!(gm_status, RecheckStatus::Confirmed, "detail: {gm_detail}");
+        assert!(gm_detail.contains("gamemoderun"));
     }
 }

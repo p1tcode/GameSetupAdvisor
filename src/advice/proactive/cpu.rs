@@ -14,7 +14,11 @@ pub(super) fn eval_power_wrapper(
             .and_then(|ctrl| ctrl.value)
     });
     let chain_gamemode = report.launch_chain.wrappers.contains(&Wrapper::Gamemode);
-    let has_gamemode = chain_gamemode || launcher_gamemode == Some(true);
+    let misplaced_gamemode = report
+        .launch_chain
+        .steam_wrapper_argument
+        .is_some_and(|a| a.wrapper() == Wrapper::Gamemode);
+    let has_gamemode = chain_gamemode || misplaced_gamemode || launcher_gamemode == Some(true);
     let has_game_perf = report
         .launch_chain
         .wrappers
@@ -92,13 +96,20 @@ pub(super) fn eval_power_wrapper(
                 "The game-performance wrapper is installed on this host and no CPU power wrapper is currently configured for this game."
                     .into(),
             );
+            let instruction = if uses_goverlay_per_game(report) {
+                format!(
+                    "Enable game-performance in {location} to switch your CPU power profile to performance during play."
+                )
+            } else {
+                format!(
+                    "Add game-performance before %command% in {location} (for example, game-performance %command%) to switch your CPU power profile to performance during play."
+                )
+            };
             return Some(action(
                 Operation::Set,
                 "game-performance",
                 Some(Value::Boolean(true)),
-                &format!(
-                    "Add game-performance before %command% in {location} (for example, game-performance %command%) to switch your CPU power profile to performance during play."
-                ),
+                &instruction,
                 &[
                     "Requires an active power-profiles-daemon or tuned-ppd service supporting the performance profile.",
                     "Avoid combining game-performance with gamemoderun on Intel P-state systems.",
@@ -122,13 +133,20 @@ pub(super) fn eval_power_wrapper(
                     "gamemoderun is installed on this host and neither ananicy-cpp nor falcond was observed managing CPU policies."
                         .into(),
                 );
+                let instruction = if uses_goverlay_per_game(report) {
+                    format!(
+                        "Enable GameMode in {location} to apply GameMode performance tuning during play."
+                    )
+                } else {
+                    format!(
+                        "Add gamemoderun before %command% in {location} (for example, gamemoderun %command%) to apply GameMode performance tuning during play."
+                    )
+                };
                 return Some(action(
                     Operation::Set,
                     "gamemoderun",
                     Some(Value::Boolean(true)),
-                    &format!(
-                        "Add gamemoderun before %command% in {location} (for example, gamemoderun %command%) to apply GameMode performance tuning during play."
-                    ),
+                    &instruction,
                     &[
                         "Skip GameMode if you later enable ananicy-cpp or falcond to manage CPU policies.",
                     ],

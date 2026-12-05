@@ -378,6 +378,19 @@ pub(crate) fn gamemode_toggle_location(launcher: Launcher) -> Option<&'static st
     }
 }
 
+fn uses_goverlay_per_game(report: &AutomaticReport) -> bool {
+    if !report.launch_chain.wrappers.contains(&Wrapper::Goverlay) {
+        return false;
+    }
+    if report.goverlay_profiles.is_empty() {
+        return true;
+    }
+    report.goverlay_profiles.len() == 1
+        && report.goverlay_profiles[0].scope
+            == crate::collection::environment::GoverlayScope::PerGame
+        && report.goverlay_profiles[0].selected.tweaks_enabled
+}
+
 fn edit_location(report: &AutomaticReport) -> Option<&'static str> {
     if !matches!(
         report.integration.installation,
@@ -390,7 +403,7 @@ fn edit_location(report: &AutomaticReport) -> Option<&'static str> {
             if crate::collection::environment::resolved(report)
                 && crate::collection::environment::selected_steam_sources_read(report)
             {
-                if report.launch_chain.wrappers.contains(&Wrapper::Goverlay) {
+                if uses_goverlay_per_game(report) {
                     Some("GOverlay (selected profile)")
                 } else {
                     Some("Steam Properties → General → Launch Options")
@@ -432,9 +445,15 @@ fn set_env_action(
     conditions: &[&str],
 ) -> Action {
     let instruction = if report.integration.launcher == Launcher::Steam {
-        format!(
-            "Add {var}={val} before %command% in {location} (or add {var}={val} under [Env] in your per-game GOverlay profile). Preserve existing wrappers and options."
-        )
+        if uses_goverlay_per_game(report) {
+            format!(
+                "Add {var}={val} under [Env] in {location}. Preserve existing settings and options."
+            )
+        } else {
+            format!(
+                "Add {var}={val} before %command% in {location} (or add {var}={val} under [Env] in your per-game GOverlay profile). Preserve existing wrappers and options."
+            )
+        }
     } else {
         format!("Add {var}={val} in {location}. Preserve all other options.")
     };

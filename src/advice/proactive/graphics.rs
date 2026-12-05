@@ -264,9 +264,15 @@ pub(super) fn eval_shader_cache_size(
             "An AMD or Intel Mesa GPU was detected and MESA_SHADER_CACHE_MAX_SIZE is unset.".into(),
         );
         let instruction = if report.integration.launcher == Launcher::Steam {
-            format!(
-                "Add MESA_SHADER_CACHE_MAX_SIZE=12G before %command% in {location} (or add MESA_SHADER_CACHE_MAX_SIZE=12G under [Env] in your per-game GOverlay profile). Preserve existing wrappers and options."
-            )
+            if uses_goverlay_per_game(report) {
+                format!(
+                    "Add MESA_SHADER_CACHE_MAX_SIZE=12G under [Env] in {location}. Preserve existing settings and options."
+                )
+            } else {
+                format!(
+                    "Add MESA_SHADER_CACHE_MAX_SIZE=12G before %command% in {location} (or add MESA_SHADER_CACHE_MAX_SIZE=12G under [Env] in your per-game GOverlay profile). Preserve existing wrappers and options."
+                )
+            }
         } else {
             format!("Add MESA_SHADER_CACHE_MAX_SIZE=12G in {location}. Preserve all other options.")
         };
@@ -384,9 +390,15 @@ pub(super) fn eval_amd_vulkan_icd(
         "AMD_VULKAN_ICD=AMDVLK is configured while Mesa RADV is available for this AMD GPU.".into(),
     );
     let instruction = if report.integration.launcher == Launcher::Steam {
-        format!(
-            "Switch AMD_VULKAN_ICD=RADV (or remove AMD_VULKAN_ICD=AMDVLK) before %command% in {location} so games use Mesa RADV for DXVK and VKD3D-Proton compatibility."
-        )
+        if uses_goverlay_per_game(report) {
+            format!(
+                "Switch AMD_VULKAN_ICD=RADV (or remove AMD_VULKAN_ICD=AMDVLK) under [Env] in {location} so games use Mesa RADV for DXVK and VKD3D-Proton compatibility."
+            )
+        } else {
+            format!(
+                "Switch AMD_VULKAN_ICD=RADV (or remove AMD_VULKAN_ICD=AMDVLK) before %command% in {location} so games use Mesa RADV for DXVK and VKD3D-Proton compatibility."
+            )
+        }
     } else {
         format!(
             "Switch AMD_VULKAN_ICD=RADV (or remove AMD_VULKAN_ICD=AMDVLK) in {location} so games use Mesa RADV."

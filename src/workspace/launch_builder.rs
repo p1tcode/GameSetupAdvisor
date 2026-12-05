@@ -739,11 +739,18 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
                         val
                     };
                     env.insert(target.to_owned(), formatted.clone());
+                    let gov_action = if formatted == "0"
+                        && goverlay_control_kind(target, Some(&formatted)).is_premade()
+                    {
+                        GoverlayAction::Disable
+                    } else {
+                        GoverlayAction::Enable
+                    };
                     push_goverlay_item(
                         &mut goverlay_mod_items,
                         target,
                         Some(formatted.clone()),
-                        GoverlayAction::Enable,
+                        gov_action,
                         report,
                     );
                     changes.push(format!("Set {target}={formatted}"));

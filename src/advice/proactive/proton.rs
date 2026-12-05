@@ -172,43 +172,51 @@ pub(super) fn eval_wayland(report: &AutomaticReport, finding: &mut Finding) -> O
     }
     let session = report.system.session.as_deref()?;
     let supported = runner_supports(report, "PROTON_ENABLE_WAYLAND");
+    let use_supported = runner_supports(report, "PROTON_USE_WAYLAND");
     let enable_on = proton_enabled(report, PKey::EnableWayland);
     let use_on = proton_enabled(report, PKey::UseWayland);
+    let use_active = use_on && use_supported != Some(false);
     let any_wayland = enable_on || use_on;
+    let effective_wayland = enable_on || use_active;
     let in_gamescope = report.launch_chain.wrappers.contains(&Wrapper::Gamescope);
     let location = edit_location(report)?;
 
-    if any_wayland && session == "x11" {
-        let var = if enable_on {
-            "PROTON_ENABLE_WAYLAND"
+    if any_wayland && (session == "x11" || in_gamescope) {
+        let mut vars = Vec::new();
+        if enable_on {
+            vars.push("PROTON_ENABLE_WAYLAND".to_owned());
+        }
+        if use_on {
+            vars.push("PROTON_USE_WAYLAND".to_owned());
+        }
+        let joined = vars.join(" and ");
+        let (basis, why, cond) = if session == "x11" {
+            (
+                format!("{joined} is enabled, but the collected session type is X11."),
+                "Native Wine Wayland requires a Wayland session.",
+                "Keep this variable only if you normally launch this game from a Wayland session.",
+            )
         } else {
-            "PROTON_USE_WAYLAND"
+            (
+                format!("{joined} is combined with Gamescope in the launch command."),
+                "Gamescope provides its own nested display bridge and commonly conflicts with PROTON_ENABLE_WAYLAND.",
+                "Keep it only if you have verified Gamescope with native Wine Wayland on this game.",
+            )
         };
-        finding.basis.push(format!(
-            "{var} is enabled, but the collected session type is X11."
-        ));
-        return Some(remove_env_action(
-            var,
-            location,
-            "Native Wine Wayland requires a Wayland session.",
-            &["Keep this variable only if you normally launch this game from a Wayland session."],
-        ));
-    }
-
-    if any_wayland && in_gamescope {
-        let var = if enable_on {
-            "PROTON_ENABLE_WAYLAND"
-        } else {
-            "PROTON_USE_WAYLAND"
-        };
-        finding.basis.push(format!(
-            "{var} is combined with Gamescope in the launch command."
-        ));
-        return Some(remove_env_action(
-            var,
-            location,
-            "Gamescope provides its own nested display bridge and commonly conflicts with PROTON_ENABLE_WAYLAND.",
-            &["Keep it only if you have verified Gamescope with native Wine Wayland on this game."],
+        finding.basis.push(basis);
+        if vars.len() == 1 {
+            return Some(remove_env_action(&vars[0], location, why, &[cond]));
+        }
+        let instruction =
+            format!("{why} Remove {joined} from {location}. Preserve all other options.");
+        let rollback = format!("Restore {joined} in {location} to undo this change.");
+        return Some(action(
+            Operation::RemoveDeclaration,
+            "PROTON_ENABLE_WAYLAND",
+            Some(Value::Tokens(vars)),
+            &instruction,
+            &[cond],
+            Some(&rollback),
         ));
     }
 
@@ -217,12 +225,19 @@ pub(super) fn eval_wayland(report: &AutomaticReport, finding: &mut Finding) -> O
             "Wayland desktop session detected and the selected Proton script supports PROTON_ENABLE_WAYLAND."
                 .into(),
         );
-        if any_wayland {
+        if effective_wayland {
+            let keep_target = if enable_on {
+                "PROTON_ENABLE_WAYLAND"
+            } else {
+                "PROTON_USE_WAYLAND"
+            };
             return Some(action(
                 Operation::Keep,
-                "PROTON_ENABLE_WAYLAND",
+                keep_target,
                 None,
-                "Keep PROTON_ENABLE_WAYLAND=1 for native Wayland display and lower input latency.",
+                &format!(
+                    "Keep {keep_target}=1 for native Wayland display and lower input latency."
+                ),
                 &[],
                 None,
             ));
@@ -256,8 +271,9 @@ pub(super) fn eval_hdr(report: &AutomaticReport, finding: &mut Finding) -> Optio
         return None;
     }
     let session = report.system.session.as_deref()?;
-    let wayland_on =
-        proton_enabled(report, PKey::EnableWayland) || proton_enabled(report, PKey::UseWayland);
+    let wayland_on = proton_enabled(report, PKey::EnableWayland)
+        || (proton_enabled(report, PKey::UseWayland)
+            && runner_supports(report, "PROTON_USE_WAYLAND") != Some(false));
     let in_gamescope = report.launch_chain.wrappers.contains(&Wrapper::Gamescope);
     if in_gamescope || (session == "wayland" && wayland_on) {
         return None;
@@ -371,8 +387,14 @@ pub(super) fn eval_wow64_and_laa(
         ));
     }
 
-    // 2. Recommend PROTON_USE_WOW64=1 for 32-bit games when the runner supports it.
-    if has_32bit && !has_64bit && runner_supports(report, "PROTON_USE_WOW64") == Some(true) {
+    // 2. Recommend PROTON_USE_WOW64=1 for 32-bit games when the runner supports it
+    //    and PROTON_NVIDIA_LIBS is not enabled (incompatible in Proton-CachyOS).
+    if game_binary_scan_complete(report)
+        && has_32bit
+        && !has_64bit
+        && runner_supports(report, "PROTON_USE_WOW64") == Some(true)
+        && (proton_enabled(report, PKey::UseWow64) || !proton_enabled(report, PKey::NvidiaLibs))
+    {
         finding.basis.push(
             "Static PE inspection identified 32-bit Windows executable(s) and the selected Proton script supports PROTON_USE_WOW64."
                 .into(),
