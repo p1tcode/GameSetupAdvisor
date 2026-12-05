@@ -149,7 +149,7 @@ Remove this install, keeping saved registrations and captures:
   python3 scripts/install_desktop.py --uninstall
 
 Settings are read-only. Stop the selected game before assessment. Saving history
-is explicit; nothing is uploaded. This development build is not a signed release.
+is explicit; nothing is uploaded. Verify the SHA-256 checksum before installing.
 
 manifest.json records binary hashes and resolved normal/build dependency notices.
 Target-conditional/build dependencies are included conservatively; system GTK,

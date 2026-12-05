@@ -1,6 +1,6 @@
 [package]
 name = "gamesetupadvisor"
-version = "0.1.0-dev"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.99.1"
 description = "Read-only, per-game setup advice for Linux"

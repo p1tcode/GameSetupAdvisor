@@ -19,5 +19,7 @@
   <categories><category>Game</category></categories>
   <supports><control>keyboard</control><control>pointing</control></supports>
   <content_rating type="oars-1.1"/>
-  <releases><release version="0.1.0-dev" type="development" date="2026-11-18"/></releases>
+  <releases>
+    <release version="0.1.0" type="stable" date="2026-12-05"/>
+  </releases>
 </component>
