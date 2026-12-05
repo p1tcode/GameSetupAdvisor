@@ -9,6 +9,7 @@ pub mod guard;
 pub mod inspection;
 pub mod launch;
 pub mod launch_profile;
+pub mod launcher_setup;
 pub mod model;
 pub mod privacy;
 pub mod reports;

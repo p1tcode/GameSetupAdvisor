@@ -3,6 +3,7 @@ use super::{AttemptToken, DiscoveryView, JobProgress, ProgressSlot, ReportView};
 use crate::{
     collection::{self, AnalysisObserver, AutomaticReport, DiscoveryReport, Game},
     launch_profile::GsaLookupEntry,
+    launcher_setup::LauncherTarget,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -11,7 +12,13 @@ use std::{
     thread,
 };
 
-type LookupSlot = Arc<Mutex<BTreeMap<String, GsaLookupEntry>>>;
+#[derive(Clone, Debug)]
+pub(super) struct PrivateGameTargets {
+    lookup: Option<GsaLookupEntry>,
+    launcher: Option<LauncherTarget>,
+}
+
+type LookupSlot = Arc<Mutex<BTreeMap<String, PrivateGameTargets>>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JobRequest {
@@ -111,8 +118,10 @@ impl Backend for ProductionBackend {
         if let Ok(mut map) = self.lookup_slot.lock() {
             map.clear();
             for game in &games {
-                if let Some(entry) = game.lookup_entry() {
-                    map.insert(game.key.clone(), entry);
+                let lookup = game.lookup_entry();
+                let launcher = game.launcher_target();
+                if lookup.is_some() || launcher.is_some() {
+                    map.insert(game.key.clone(), PrivateGameTargets { lookup, launcher });
                 }
             }
         }
@@ -193,7 +202,13 @@ impl WorkspaceService {
 
     /// Return the strictly local, never-exported `gsa-run` lookup metadata for `key`.
     pub fn lookup_entry(&self, key: &str) -> Option<GsaLookupEntry> {
-        self.lookup_slot.lock().ok()?.get(key).cloned()
+        self.lookup_slot.lock().ok()?.get(key)?.lookup.clone()
+    }
+
+    /// Return the strictly local, never-exported opt-in launcher config target for `key`
+    /// (Lutris, Heroic, or Faugus only; `None` for Steam and Flatpak).
+    pub fn launcher_target(&self, key: &str) -> Option<LauncherTarget> {
+        self.lookup_slot.lock().ok()?.get(key)?.launcher.clone()
     }
 
     pub fn with_backend(mut backend: impl Backend + 'static) -> Result<Self, ServiceError> {

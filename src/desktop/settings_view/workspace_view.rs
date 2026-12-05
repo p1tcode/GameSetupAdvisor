@@ -44,6 +44,7 @@ impl WorkspaceAdvice {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build(
     view: &ReportView,
     open: OpenDetail,
@@ -51,6 +52,7 @@ pub(super) fn build(
     on_open_inspect: Rc<dyn Fn()>,
     on_reassess: Option<Rc<dyn Fn()>>,
     lookup: Option<crate::launch_profile::GsaLookupEntry>,
+    launcher_target: Option<crate::launcher_setup::LauncherTarget>,
     quick_apply_modes: super::QuickApplyModes,
 ) -> WorkspaceAdvice {
     let left_content = gtk::Box::new(gtk::Orientation::Vertical, 14);
@@ -118,6 +120,7 @@ pub(super) fn build(
             &view.installation.title,
             &view.installation.key,
             lookup,
+            launcher_target,
             on_reassess,
             Some(quick_apply_modes),
         ));
@@ -659,15 +662,18 @@ pub(super) fn suggested_launch_card(launch: &SuggestedLaunch, launcher: &str) ->
         None,
         None,
         None,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn quick_apply_card(
     launch: &SuggestedLaunch,
     launcher: &str,
     game_title: &str,
     game_key: &str,
     lookup: Option<crate::launch_profile::GsaLookupEntry>,
+    launcher_target: Option<crate::launcher_setup::LauncherTarget>,
     on_reassess: Option<Rc<dyn Fn()>>,
     saved_modes: Option<super::QuickApplyModes>,
 ) -> gtk::Box {
@@ -702,7 +708,7 @@ fn quick_apply_card(
         saved_modes
             .as_ref()
             .and_then(|modes| modes.borrow().get(game_key).copied())
-            .unwrap_or(launch.gsa_wrapper_active)
+            .unwrap_or(true)
     } else {
         has_gsa_profile
     };
@@ -727,14 +733,14 @@ fn quick_apply_card(
         } else {
             "Manual"
         };
-        let primary_btn = gtk::ToggleButton::with_label(primary_label);
-        primary_btn.set_widget_name("quick-apply-primary-mode");
         let gsa_btn = gtk::ToggleButton::with_label("GSA Profile");
         gsa_btn.set_widget_name("quick-apply-gsa-mode");
-        gsa_btn.set_group(Some(&primary_btn));
+        let primary_btn = gtk::ToggleButton::with_label(primary_label);
+        primary_btn.set_widget_name("quick-apply-primary-mode");
+        primary_btn.set_group(Some(&gsa_btn));
 
-        toggle_box.append(&primary_btn);
         toggle_box.append(&gsa_btn);
+        toggle_box.append(&primary_btn);
         header.append(&toggle_box);
         mode_buttons = Some((primary_btn, gsa_btn));
     }
@@ -861,6 +867,7 @@ fn quick_apply_card(
         let setup_note_owned = launch.gsa_setup_note.clone();
         let reassess_apply = on_reassess.clone();
         let lookup_apply = lookup;
+        let launcher_target_apply = launcher_target;
         apply_btn.connect_clicked(move |btn| {
             let host = btn.clone();
             let reassess_cb = reassess_apply.clone();
@@ -870,26 +877,36 @@ fn quick_apply_card(
                 &title_owned,
                 &key_owned,
                 lookup_apply.clone(),
+                launcher_target_apply.clone(),
                 wrapper_active,
                 setup_label_owned.as_deref(),
                 setup_cmd_owned.as_deref(),
                 setup_note_owned.as_deref(),
                 items_owned.clone(),
                 move |outcome| {
-                    let count = outcome.written_files.len();
-                    let backup_note = if outcome.backup_files.is_empty() {
-                        ""
-                    } else {
-                        " · backup saved"
-                    };
-                    show_toast(
-                        &host,
-                        &format!(
+                    let mut parts = Vec::new();
+                    if let Some(prof) = &outcome.profile {
+                        let count = prof.written_files.len();
+                        let backup_note = if prof.backup_files.is_empty() {
+                            ""
+                        } else {
+                            " · backup saved"
+                        };
+                        parts.push(format!(
                             "Applied to GSA profile ({count} file{}{backup_note})",
                             if count == 1 { "" } else { "s" }
-                        ),
-                    );
-                    if wrapper_active && let Some(cb) = &reassess_cb {
+                        ));
+                    }
+                    let launcher_enabled = outcome.launcher.is_some();
+                    if let Some(l_out) = &outcome.launcher {
+                        parts.push(l_out.summary.clone());
+                    }
+                    if !parts.is_empty() {
+                        show_toast(&host, &parts.join(" · "));
+                    }
+                    if (wrapper_active || launcher_enabled)
+                        && let Some(cb) = &reassess_cb
+                    {
                         cb();
                     }
                 },

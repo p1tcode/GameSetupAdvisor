@@ -1,16 +1,26 @@
 //! Native GTK4/Adwaita dialogs for applying recommendations to GSA cascading launch profiles
 //! (`global.json` -> `games/<key>.json`) and managing saved profiles.
-use super::{label, preferences_group, show_toast};
+use super::{expander, label, preferences_group, show_toast};
 use crate::{
     launch_profile::{
         ApplyOperation, GsaApplyOutcome, GsaLaunchProfile, GsaLookupEntry, GsaProfileStore,
         GsaWrapper, apply_plan_with_lookup, build_apply_plan, preview_apply_plan,
+    },
+    launcher_setup::{
+        LauncherSetupOutcome, LauncherTarget, LauncherWriteScope, enable_gsa_run,
+        preview_enable_gsa_run,
     },
     workspace::{ProfileAction, ProfileItem, ProfileScopeAdvice},
 };
 use adw::prelude::*;
 use gtk::glib;
 use std::{cell::RefCell, rc::Rc};
+
+#[derive(Clone, Debug)]
+pub(super) struct ApplyDialogOutcome {
+    pub profile: Option<GsaApplyOutcome>,
+    pub launcher: Option<LauncherSetupOutcome>,
+}
 
 fn format_item_title(item: &ProfileItem) -> String {
     if GsaWrapper::from_name(&item.name).is_some() {
@@ -48,12 +58,13 @@ pub(super) fn present(
     game_title: &str,
     game_key: &str,
     lookup: Option<GsaLookupEntry>,
+    launcher_target: Option<LauncherTarget>,
     gsa_wrapper_active: bool,
     setup_label: Option<&str>,
     setup_command: Option<&str>,
     setup_note: Option<&str>,
     items: Vec<ProfileItem>,
-    on_applied: impl Fn(GsaApplyOutcome) + 'static,
+    on_applied: impl Fn(ApplyDialogOutcome) + 'static,
 ) {
     let store = match GsaProfileStore::from_environment() {
         Ok(s) => s,
@@ -68,6 +79,7 @@ pub(super) fn present(
         game_title,
         game_key,
         lookup,
+        launcher_target,
         gsa_wrapper_active,
         setup_label,
         setup_command,
@@ -86,12 +98,13 @@ pub(super) fn open_with_store(
     game_title: &str,
     game_key: &str,
     lookup: Option<GsaLookupEntry>,
+    launcher_target: Option<LauncherTarget>,
     gsa_wrapper_active: bool,
     setup_label: Option<&str>,
     setup_command: Option<&str>,
     setup_note: Option<&str>,
     items: Vec<ProfileItem>,
-    on_applied: impl Fn(GsaApplyOutcome) + 'static,
+    on_applied: impl Fn(ApplyDialogOutcome) + 'static,
 ) -> adw::Dialog {
     let dialog = adw::Dialog::builder()
         .title("Apply to GSA Launch Profile")
@@ -110,43 +123,113 @@ pub(super) fn open_with_store(
     content.set_margin_start(16);
     content.set_margin_end(16);
 
-    // 1. One-time wrapper setup banner when `gsa-run` is not yet configured on this game.
-    if !gsa_wrapper_active && let Some(cmd) = setup_command {
-        let banner = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        banner.set_widget_name("gsa-setup-banner");
-        banner.add_css_class("gsa-goverlay-notice");
+    // 1. Launcher wrapper setup: automated opt-in switches for Lutris/Heroic/Faugus,
+    //    or manual one-time copy banner for Steam.
+    let mut enable_launcher_row: Option<adw::SwitchRow> = None;
+    let mut launcher_global_row: Option<adw::SwitchRow> = None;
 
-        let heading_text = setup_label
-            .map(|l| format!("One-time setup needed · {l}"))
-            .unwrap_or_else(|| format!("One-time setup needed in {launcher}"));
-        let headline = label(&heading_text, "caption-heading");
-        banner.append(&headline);
-
-        if let Some(note) = setup_note {
-            banner.append(&label(note, "gsa-notice-body"));
-        }
-
-        let code_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        code_box.add_css_class("gsa-code-block");
-        let cmd_lbl = label(cmd, "monospace");
-        cmd_lbl.set_selectable(true);
-        code_box.append(&cmd_lbl);
-        banner.append(&code_box);
-
-        let copy_btn = gtk::Button::with_label("Copy setup command");
-        copy_btn.set_widget_name("gsa-copy-setup-command");
-        copy_btn.set_halign(gtk::Align::Start);
-        let payload = cmd.to_owned();
-        copy_btn.connect_clicked(move |btn| {
-            btn.clipboard().set_text(&payload);
-            show_toast(btn, "Copied gsa-run setup command");
-            btn.announce(
-                "Copied gsa-run setup command",
-                gtk::AccessibleAnnouncementPriority::Medium,
+    if !gsa_wrapper_active {
+        if let Some(target) = &launcher_target {
+            let l_name = target.launcher_name();
+            let launcher_group = preferences_group(
+                &format!("Enable gsa-run in {l_name}"),
+                Some(&format!(
+                    "GSA can add `gsa-run` to {l_name} automatically (saving a .bak backup) so applied settings take effect immediately."
+                )),
             );
-        });
-        banner.append(&copy_btn);
-        content.append(&banner);
+            let enable_row = adw::SwitchRow::builder()
+                .title(format!("Also enable gsa-run in {l_name}"))
+                .subtitle(format!(
+                    "Updates {l_name}'s config for {game_title} so future launches load your GSA profiles automatically."
+                ))
+                .use_markup(false)
+                .active(true)
+                .build();
+            enable_row.set_widget_name("gsa-enable-launcher");
+            launcher_group.add(&enable_row);
+
+            if target.supports_global() {
+                let global_l_row = adw::SwitchRow::builder()
+                    .title(format!("Apply to all {l_name} games (global)"))
+                    .subtitle(format!(
+                        "Set gsa-run once in {l_name}'s global defaults instead of only this game."
+                    ))
+                    .use_markup(false)
+                    .active(false)
+                    .build();
+                global_l_row.set_widget_name("gsa-launcher-global");
+                let global_w = global_l_row.downgrade();
+                enable_row.connect_active_notify(move |r| {
+                    if let Some(g) = global_w.upgrade() {
+                        g.set_sensitive(r.is_active());
+                    }
+                });
+                launcher_group.add(&global_l_row);
+                launcher_global_row = Some(global_l_row);
+            }
+            enable_launcher_row = Some(enable_row);
+            content.append(&launcher_group);
+
+            if let Some(cmd) = setup_command {
+                let manual_exp = expander("Or set up manually");
+                let manual_body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+                manual_body.set_margin_top(6);
+                if let Some(note) = setup_note {
+                    manual_body.append(&label(note, "metadata"));
+                }
+                let copy_btn = gtk::Button::with_label(&format!("Copy `{cmd}`"));
+                copy_btn.set_widget_name("gsa-copy-setup-command");
+                copy_btn.set_halign(gtk::Align::Start);
+                let payload = cmd.to_owned();
+                copy_btn.connect_clicked(move |btn| {
+                    btn.clipboard().set_text(&payload);
+                    show_toast(btn, "Copied gsa-run setup command");
+                    btn.announce(
+                        "Copied gsa-run setup command",
+                        gtk::AccessibleAnnouncementPriority::Medium,
+                    );
+                });
+                manual_body.append(&copy_btn);
+                manual_exp.set_child(Some(&manual_body));
+                content.append(&manual_exp);
+            }
+        } else if let Some(cmd) = setup_command {
+            let banner = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            banner.set_widget_name("gsa-setup-banner");
+            banner.add_css_class("gsa-goverlay-notice");
+
+            let heading_text = setup_label
+                .map(|l| format!("One-time setup needed · {l}"))
+                .unwrap_or_else(|| format!("One-time setup needed in {launcher}"));
+            let headline = label(&heading_text, "caption-heading");
+            banner.append(&headline);
+
+            if let Some(note) = setup_note {
+                banner.append(&label(note, "gsa-notice-body"));
+            }
+
+            let code_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            code_box.add_css_class("gsa-code-block");
+            let cmd_lbl = label(cmd, "monospace");
+            cmd_lbl.set_selectable(true);
+            code_box.append(&cmd_lbl);
+            banner.append(&code_box);
+
+            let copy_btn = gtk::Button::with_label("Copy setup command");
+            copy_btn.set_widget_name("gsa-copy-setup-command");
+            copy_btn.set_halign(gtk::Align::Start);
+            let payload = cmd.to_owned();
+            copy_btn.connect_clicked(move |btn| {
+                btn.clipboard().set_text(&payload);
+                show_toast(btn, "Copied gsa-run setup command");
+                btn.announce(
+                    "Copied gsa-run setup command",
+                    gtk::AccessibleAnnouncementPriority::Medium,
+                );
+            });
+            banner.append(&copy_btn);
+            content.append(&banner);
+        }
     }
 
     // 2. Settings selection list (each setting individually toggleable + All / None).
@@ -267,6 +350,9 @@ pub(super) fn open_with_store(
     );
     let current_plan: Rc<RefCell<Option<crate::launch_profile::GsaApplyPlan>>> =
         Rc::new(RefCell::new(None));
+    let launcher_target_rc = Rc::new(launcher_target);
+    let enable_launcher_w = enable_launcher_row.as_ref().map(adw::SwitchRow::downgrade);
+    let launcher_global_w = launcher_global_row.as_ref().map(adw::SwitchRow::downgrade);
 
     let recompute: Rc<dyn Fn()> = {
         let store_rc = store_rc.clone();
@@ -278,6 +364,9 @@ pub(super) fn open_with_store(
         let error_w = error_label.downgrade();
         let apply_w = apply_btn.downgrade();
         let plan_slot = current_plan.clone();
+        let l_target_rc = launcher_target_rc.clone();
+        let l_enable_w = enable_launcher_w.clone();
+        let l_global_w = launcher_global_w.clone();
         Rc::new(move || {
             let (Some(g_row), Some(p_row), Some(preview_lbl), Some(err_lbl), Some(apply_b)) = (
                 global_w.upgrade(),
@@ -290,6 +379,19 @@ pub(super) fn open_with_store(
             };
             let write_global = g_row.is_active();
             let write_game = p_row.is_active();
+            let enable_launcher = l_enable_w
+                .as_ref()
+                .and_then(glib::WeakRef::upgrade)
+                .is_some_and(|r| r.is_active());
+            let launcher_scope = if l_global_w
+                .as_ref()
+                .and_then(glib::WeakRef::upgrade)
+                .is_some_and(|r| r.is_active())
+            {
+                LauncherWriteScope::Global
+            } else {
+                LauncherWriteScope::PerGame
+            };
 
             let mut global_ops: Vec<ApplyOperation> = Vec::new();
             let mut game_ops: Vec<ApplyOperation> = Vec::new();
@@ -318,36 +420,52 @@ pub(super) fn open_with_store(
                 }
             }
 
-            if !write_global && !write_game {
+            let launcher_preview = if enable_launcher && let Some(target) = l_target_rc.as_ref() {
+                Some(preview_enable_gsa_run(target, launcher_scope))
+            } else {
+                None
+            };
+
+            let profile_wanted =
+                (write_global || write_game) && (!global_ops.is_empty() || !game_ops.is_empty());
+
+            if !profile_wanted && launcher_preview.is_none() {
                 *plan_slot.borrow_mut() = None;
-                preview_lbl.set_label("Select at least one target profile above.");
-                err_lbl.set_visible(false);
-                apply_b.set_sensitive(false);
-                return;
-            }
-            if global_ops.is_empty() && game_ops.is_empty() {
-                *plan_slot.borrow_mut() = None;
-                preview_lbl.set_label("No settings selected for the enabled target profiles.");
+                preview_lbl.set_label(if !write_global && !write_game {
+                    "Select at least one target profile above."
+                } else {
+                    "No settings selected for the enabled target profiles."
+                });
                 err_lbl.set_visible(false);
                 apply_b.set_sensitive(false);
                 return;
             }
 
-            match build_apply_plan(&store_rc, &game_key_rc, &global_ops, &game_ops) {
-                Ok(plan) => {
-                    preview_lbl.set_label(&preview_apply_plan(&plan));
-                    err_lbl.set_visible(false);
-                    apply_b.set_sensitive(true);
-                    *plan_slot.borrow_mut() = Some(plan);
+            let mut preview_parts = Vec::new();
+            if profile_wanted {
+                match build_apply_plan(&store_rc, &game_key_rc, &global_ops, &game_ops) {
+                    Ok(plan) => {
+                        preview_parts.push(preview_apply_plan(&plan));
+                        *plan_slot.borrow_mut() = Some(plan);
+                    }
+                    Err(err) => {
+                        *plan_slot.borrow_mut() = None;
+                        preview_lbl.set_label("");
+                        err_lbl.set_label(&err);
+                        err_lbl.set_visible(true);
+                        apply_b.set_sensitive(false);
+                        return;
+                    }
                 }
-                Err(err) => {
-                    *plan_slot.borrow_mut() = None;
-                    preview_lbl.set_label("");
-                    err_lbl.set_label(&err);
-                    err_lbl.set_visible(true);
-                    apply_b.set_sensitive(false);
-                }
+            } else {
+                *plan_slot.borrow_mut() = None;
             }
+            if let Some(lp) = launcher_preview {
+                preview_parts.push(lp);
+            }
+            preview_lbl.set_label(&preview_parts.join("\n\n"));
+            err_lbl.set_visible(false);
+            apply_b.set_sensitive(true);
         })
     };
 
@@ -389,6 +507,14 @@ pub(super) fn open_with_store(
         let rec = recompute.clone();
         game_row.connect_active_notify(move |_| rec());
     }
+    if let Some(row) = &enable_launcher_row {
+        let rec = recompute.clone();
+        row.connect_active_notify(move |_| rec());
+    }
+    if let Some(row) = &launcher_global_row {
+        let rec = recompute.clone();
+        row.connect_active_notify(move |_| rec());
+    }
 
     {
         let dlg_w = dialog.downgrade();
@@ -403,28 +529,68 @@ pub(super) fn open_with_store(
         let store_rc = store_rc.clone();
         let lookup_rc = Rc::new(lookup);
         let plan_slot = current_plan.clone();
+        let l_target_rc = launcher_target_rc.clone();
+        let l_enable_w = enable_launcher_w;
+        let l_global_w = launcher_global_w;
         let err_w = error_label.downgrade();
         let dlg_w = dialog.downgrade();
         let on_applied = Rc::new(on_applied);
         apply_btn.connect_clicked(move |_| {
             let plan_opt = plan_slot.borrow().clone();
-            let Some(plan) = plan_opt else {
-                return;
+            let do_launcher = l_enable_w
+                .as_ref()
+                .and_then(glib::WeakRef::upgrade)
+                .is_some_and(|r| r.is_active());
+            let launcher_scope = if l_global_w
+                .as_ref()
+                .and_then(glib::WeakRef::upgrade)
+                .is_some_and(|r| r.is_active())
+            {
+                LauncherWriteScope::Global
+            } else {
+                LauncherWriteScope::PerGame
             };
-            match apply_plan_with_lookup(&store_rc, &plan, lookup_rc.as_ref().as_ref()) {
-                Ok(outcome) => {
-                    if let Some(dlg) = dlg_w.upgrade() {
-                        dlg.close();
+
+            let profile_outcome = if let Some(plan) = plan_opt {
+                match apply_plan_with_lookup(&store_rc, &plan, lookup_rc.as_ref().as_ref()) {
+                    Ok(outcome) => Some(outcome),
+                    Err(err) => {
+                        if let Some(err_lbl) = err_w.upgrade() {
+                            err_lbl.set_label(&err);
+                            err_lbl.set_visible(true);
+                        }
+                        return;
                     }
-                    on_applied(outcome);
                 }
-                Err(err) => {
-                    if let Some(err_lbl) = err_w.upgrade() {
-                        err_lbl.set_label(&err);
-                        err_lbl.set_visible(true);
+            } else {
+                None
+            };
+
+            let launcher_outcome = if do_launcher && let Some(target) = l_target_rc.as_ref() {
+                match enable_gsa_run(target, launcher_scope) {
+                    Ok(outcome) => Some(outcome),
+                    Err(err) => {
+                        if let Some(err_lbl) = err_w.upgrade() {
+                            err_lbl.set_label(&err);
+                            err_lbl.set_visible(true);
+                        }
+                        return;
                     }
                 }
+            } else {
+                None
+            };
+
+            if profile_outcome.is_none() && launcher_outcome.is_none() {
+                return;
             }
+            if let Some(dlg) = dlg_w.upgrade() {
+                dlg.close();
+            }
+            on_applied(ApplyDialogOutcome {
+                profile: profile_outcome,
+                launcher: launcher_outcome,
+            });
         });
     }
 

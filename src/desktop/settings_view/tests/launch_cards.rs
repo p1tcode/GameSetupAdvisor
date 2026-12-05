@@ -163,13 +163,13 @@ pub(super) fn non_steam_launch_card_and_polish_checks() {
         .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
         .expect("Faugus single-var primary mode toggle");
     assert_eq!(single_faugus_primary.label().as_deref(), Some("Faugus"));
-    assert!(single_faugus_primary.is_active());
+    assert!(!single_faugus_primary.is_active());
     let single_faugus_gsa = descendants(&single_faugus_card)
         .into_iter()
         .find(|w| w.widget_name() == "quick-apply-gsa-mode")
         .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
         .expect("Faugus single-var GSA Profile mode toggle");
-    assert!(!single_faugus_gsa.is_active());
+    assert!(single_faugus_gsa.is_active());
     let single_faugus_copy = descendants(&single_faugus_card)
         .into_iter()
         .find(|w| w.widget_name() == "copy-launcher-command")
@@ -186,6 +186,9 @@ pub(super) fn non_steam_launch_card_and_polish_checks() {
         .build();
     single_faugus_win.present();
     crate::desktop::tests::until(|| single_faugus_win.is_mapped());
+    settle();
+    assert!(!single_faugus_copy.is_visible());
+    single_faugus_primary.set_active(true);
     settle();
     assert!(single_faugus_copy.is_visible());
     single_faugus_gsa.set_active(true);
@@ -249,12 +252,12 @@ pub(super) fn non_steam_launch_card_and_polish_checks() {
         .build();
     test_win.present();
     settle();
-    let copy_args_btn = descendants(&faugus_settings.root)
+    let apply_gsa_btn = descendants(&faugus_settings.root)
         .into_iter()
-        .find(|w| w.widget_name() == "copy-launcher-command")
+        .find(|w| w.widget_name() == "apply-to-gsa-profile")
         .and_then(|w| w.downcast::<gtk::Button>().ok())
-        .expect("Faugus copy-launcher-command button");
-    assert!(copy_args_btn.grab_focus());
+        .expect("Faugus apply-to-gsa-profile button");
+    assert!(apply_gsa_btn.grab_focus());
     settle();
     let mut visited_row = false;
     for _ in 0..16 {
@@ -366,7 +369,20 @@ fn diagnostics_panel_and_multi_launcher_launch_cards_cover_all_paths() {
         keep_exp.set_expanded(false);
         settle();
 
-        // Verify Quick Apply Steam + GOverlay clipboard readback & ToastOverlay notifications
+        // Verify Quick Apply GSA Profile (default) + Steam clipboard readback & ToastOverlay notifications
+        let gsa_toggle = descendants(&master_pane)
+            .into_iter()
+            .find(|w| w.widget_name() == "quick-apply-gsa-mode")
+            .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
+            .expect("GSA Profile mode toggle");
+        assert!(gsa_toggle.is_active());
+        let primary_toggle = descendants(&master_pane)
+            .into_iter()
+            .find(|w| w.widget_name() == "quick-apply-primary-mode")
+            .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
+            .expect("Steam mode toggle");
+        primary_toggle.set_active(true);
+        settle();
         let copy_steam = descendants(&window)
             .into_iter()
             .find(|w| w.widget_name() == "copy-steam-launch-options")
@@ -381,11 +397,6 @@ fn diagnostics_panel_and_multi_launcher_launch_cards_cover_all_paths() {
         let clip_steam = read_clipboard_text(&copy_steam).unwrap_or_default();
         assert!(clip_steam.contains("%command%"), "{clip_steam}");
 
-        let gsa_toggle = descendants(&master_pane)
-            .into_iter()
-            .find(|w| w.widget_name() == "quick-apply-gsa-mode")
-            .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
-            .expect("GSA Profile mode toggle");
         gsa_toggle.set_active(true);
         settle();
         let setup_exp = descendants(&master_pane)
@@ -713,13 +724,12 @@ fn diagnostics_panel_and_multi_launcher_launch_cards_cover_all_paths() {
             crate::desktop::tests::until(|| l_win.is_mapped());
             settle();
 
-            if let Some(exp) = descendants(&l_win)
+            if let Some(primary_toggle) = descendants(&l_win)
                 .into_iter()
-                .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-                .find(|e| e.label().as_deref() == Some("View profile settings"))
+                .find(|w| w.widget_name() == "quick-apply-primary-mode")
+                .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
             {
-                assert!(!exp.is_expanded());
-                exp.set_expanded(true);
+                primary_toggle.set_active(true);
                 settle();
             }
             let btn = descendants(&l_win)

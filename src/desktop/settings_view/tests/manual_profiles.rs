@@ -624,6 +624,7 @@ pub(super) fn reviewed_defaults_and_edits() {
         )),
         None,
         None,
+        None,
     );
     let rechecks: Vec<_> = descendants(&settings.advice_page)
         .into_iter()

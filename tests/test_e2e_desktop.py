@@ -181,6 +181,10 @@ def _ensure_quick_apply_mode(bridge: fx.XvfbBridge, pid: int, mode: str) -> list
         if not any(it["name"] == "Copy Steam launch options" for it in items):
             bridge.activate(pid, "Steam", roles=["ATSPI_ROLE_TOGGLE_BUTTON"], description="")
             items = bridge.wait_name(pid, "Copy Steam launch options")
+    elif mode == "Lutris":
+        if not any(it["name"] == "Copy Lutris environment variables" for it in items):
+            bridge.activate(pid, "Lutris", roles=["ATSPI_ROLE_TOGGLE_BUTTON"], description="")
+            items = bridge.wait_name(pid, "Copy Lutris environment variables")
     elif mode == "GSA Profile":
         if not any(it["name"] == "Apply to GSA Profile…" for it in items):
             bridge.activate(pid, "GSA Profile", roles=["ATSPI_ROLE_TOGGLE_BUTTON"], description="")
@@ -284,7 +288,8 @@ class TestDesktopTier1Workspace(unittest.TestCase):
         cls.identity = f"Synthetic Observatory · Steam (native launcher) · {cls.key}"
         cls.bridge.wait_name(cls.pid, cls.identity)
         cls.items = _open_saved_report(cls.bridge, cls.pid)
-        cls.bridge.wait_name(cls.pid, "Copy Steam launch options")
+        cls.bridge.wait_name(cls.pid, "Apply to GSA Profile…")
+        cls.items = _ensure_quick_apply_mode(cls.bridge, cls.pid, "Steam")
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -531,7 +536,8 @@ class TestDesktopTier1Workspace(unittest.TestCase):
             self.bridge.send_key("Escape")
         finally:
             _open_saved_report(self.bridge, self.pid)
-            self.bridge.wait_name(self.pid, "Copy Steam launch options")
+            self.bridge.wait_name(self.pid, "Apply to GSA Profile…")
+            _ensure_quick_apply_mode(self.bridge, self.pid, "Steam")
 
     def test_t1_f11_library_and_workspace_distinct_png_screenshots(self) -> None:
         with fx.make_temp_dir("gsa-t1-f11-dist-") as sb_tmp:
@@ -548,7 +554,7 @@ class TestDesktopTier1Workspace(unittest.TestCase):
                 fx.validate_png_file(lib_shot, min_width=800, min_height=600)
 
                 _open_saved_report(self.bridge, pid2)
-                self.bridge.wait_name(pid2, "Copy Steam launch options")
+                self.bridge.wait_name(pid2, "Apply to GSA Profile…")
                 ws_shot = sb2 / "workspace-wide.png"
                 self.bridge.screenshot(ws_shot, window_only=True)
                 fx.validate_png_file(ws_shot, min_width=800, min_height=600)
@@ -1168,6 +1174,9 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
                 items = _open_saved_report(self.bridge, pid)
                 names = {it["name"] for it in items}
                 self.assertIn("Quick apply", names)
+                self.assertIn("Apply to GSA Profile…", names)
+                items = _ensure_quick_apply_mode(self.bridge, pid, "Lutris")
+                names = {it["name"] for it in items}
                 self.assertIn("Copy Lutris environment variables", names)
                 self.assertNotIn("Import to GOverlay…", names)
                 self.assertNotIn("Copy Steam launch options", names)
@@ -1220,6 +1229,7 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
             try:
                 self.bridge.wait_name(pid, "Saved assessments")
                 _open_saved_report(self.bridge, pid)
+                _ensure_quick_apply_mode(self.bridge, pid, "Steam")
                 clip = _click_copy(self.bridge, pid, "Copy Steam launch options")
                 # M1/M2 F4/F7 requirement: preserve gamescope + args + --mangoapp + fgmod + trailing args
                 self.assertIn("gamescope", clip)
@@ -1252,6 +1262,7 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
             try:
                 self.bridge.wait_name(pid, "Saved assessments")
                 items = _open_saved_report(self.bridge, pid)
+                items = _ensure_quick_apply_mode(self.bridge, pid, "Steam")
                 clip = _click_copy(self.bridge, pid, "Copy Steam launch options")
                 self.assertIn("%command%", clip)
                 self.assertIn("PROTON_USE_NTSYNC=1", clip)
@@ -1514,7 +1525,7 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
                 self.bridge.wait_absent(pid, "More")
                 self.bridge.wait_name(pid, "Game library")
                 _open_saved_report(self.bridge, pid)
-                ws_items = self.bridge.wait_name(pid, "Copy Steam launch options")
+                ws_items = self.bridge.wait_name(pid, "Apply to GSA Profile…")
                 self.assertIn("Enable kernel NTSync synchronization", _all_text(ws_items))
                 shot = sb / "compact-390x800-workspace.png"
                 self.bridge.screenshot(shot, window_only=True)
@@ -2111,7 +2122,8 @@ class TestDesktopTier3Pairwise(unittest.TestCase):
                 self.assertIn("64-bit", diag_text)
                 self.assertIn("DLSS", diag_text)
                 self.bridge.click(pid, "Back to Advice")
-                self.bridge.wait_name(pid, "Copy Steam launch options")
+                self.bridge.wait_name(pid, "Apply to GSA Profile…")
+                _ensure_quick_apply_mode(self.bridge, pid, "Steam")
                 clip = _click_copy(self.bridge, pid, "Copy Steam launch options")
                 self.bridge.wait_substring(pid, "Copied", timeout=2.0)
                 self.assertIn("%command%", clip)
@@ -2247,6 +2259,7 @@ class TestDesktopTier3Pairwise(unittest.TestCase):
                 self.bridge.wait_name(pid, "Saved assessments")
                 _open_saved_report(self.bridge, pid)
                 self.assertTrue(cli_targets)
+                _ensure_quick_apply_mode(self.bridge, pid, "Steam")
                 clip = _click_copy(self.bridge, self.pid if hasattr(self, "pid") else pid, "Copy Steam launch options")
                 for target in cli_targets:
                     self.assertIn(target, clip)
@@ -2346,6 +2359,7 @@ class TestDesktopTier4Scenarios(unittest.TestCase):
             try:
                 self.bridge.wait_name(pid, "Saved assessments")
                 _open_saved_report(self.bridge, pid)
+                _ensure_quick_apply_mode(self.bridge, pid, "Steam")
                 clip = _click_copy(self.bridge, pid, "Copy Steam launch options")
                 self.assertIn("PROTON_USE_NTSYNC=1", clip)
                 self.assertNotIn("PROTON_DLSS_UPGRADE=1", clip)
@@ -2420,6 +2434,7 @@ class TestDesktopTier4Scenarios(unittest.TestCase):
                 self.bridge.wait_name(pid, "Open saved assessment")
                 self.bridge.click(pid, "Open saved assessment")
                 self.bridge.wait_name(pid, "Quick apply")
+                _ensure_quick_apply_mode(self.bridge, pid, "Lutris")
                 items = _ensure_expander_open(self.bridge, pid, "View environment variables", "PROTON_ENABLE_WAYLAND=1")
                 text = _all_text(items)
                 self.assertIn("PROTON_ENABLE_WAYLAND=1", text)
@@ -2503,6 +2518,7 @@ class TestDesktopTier4Scenarios(unittest.TestCase):
             try:
                 self.bridge.wait_name(pid, "Saved assessments")
                 _open_saved_report(self.bridge, pid)
+                _ensure_quick_apply_mode(self.bridge, pid, "Steam")
                 clip = _click_copy(self.bridge, pid, "Copy Steam launch options")
                 self.assertIn("%command%", clip)
                 self.assertIn("PROTON_USE_WOW64=1", clip)
@@ -2613,7 +2629,8 @@ class TestDesktopTier4Scenarios(unittest.TestCase):
 
                 # 3. Open saved assessment -> inspect Advice, Launch Copy, Right Pane evidence
                 _open_saved_report(self.bridge, pid)
-                self.bridge.wait_name(pid, "Copy Steam launch options")
+                self.bridge.wait_name(pid, "Apply to GSA Profile…")
+                _ensure_quick_apply_mode(self.bridge, pid, "Steam")
                 self.assertIn("%command%", _click_copy(self.bridge, pid, "Copy Steam launch options"))
 
                 self.bridge.activate(pid, "Enable Proton's native Wayland driver", roles=["ATSPI_ROLE_LIST_ITEM"])

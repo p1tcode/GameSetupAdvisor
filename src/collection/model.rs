@@ -140,6 +140,62 @@ impl Game {
         entry.validate().ok()?;
         Some(entry)
     }
+
+    /// Build a strictly local, never-exported opt-in launcher setup target for Lutris, Heroic, or Faugus.
+    /// Returns `None` for Steam (manual setup) and Flatpak/Manual installations.
+    pub(crate) fn launcher_target(&self) -> Option<crate::launcher_setup::LauncherTarget> {
+        use crate::{guard::physical_syntax, launcher_setup::LauncherTarget};
+        if self.instance.installation != InstallationKind::Native {
+            return None;
+        }
+        match self.instance.launcher {
+            Launcher::Lutris => {
+                let system_yaml = self.launcher_root.join("system.yml");
+                if physical_syntax(&self.index) && physical_syntax(&system_yaml) {
+                    Some(LauncherTarget::Lutris {
+                        game_yaml: self.index.clone(),
+                        system_yaml,
+                    })
+                } else {
+                    None
+                }
+            }
+            Launcher::Heroic => {
+                if self.local_id.is_empty()
+                    || self.local_id.contains(['/', '\\'])
+                    || self.local_id == "."
+                    || self.local_id == ".."
+                {
+                    return None;
+                }
+                let game_json = self
+                    .config_root
+                    .join("GamesConfig")
+                    .join(format!("{}.json", self.local_id));
+                let global_json = self.config_root.join("config.json");
+                if physical_syntax(&game_json) && physical_syntax(&global_json) {
+                    Some(LauncherTarget::Heroic {
+                        local_id: self.local_id.clone(),
+                        game_json,
+                        global_json,
+                    })
+                } else {
+                    None
+                }
+            }
+            Launcher::Faugus => {
+                if !self.local_id.is_empty() && physical_syntax(&self.index) {
+                    Some(LauncherTarget::Faugus {
+                        local_id: self.local_id.clone(),
+                        games_json: self.index.clone(),
+                    })
+                } else {
+                    None
+                }
+            }
+            Launcher::Steam | Launcher::Manual => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

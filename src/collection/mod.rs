@@ -16,7 +16,7 @@ pub mod cyberpunk;
 mod discovery;
 pub mod environment;
 pub(crate) mod fgmod;
-mod formats;
+pub(crate) mod formats;
 pub mod frame_limits;
 mod gamescope;
 pub(crate) use gamescope::safe_flags as safe_gamescope_flags;

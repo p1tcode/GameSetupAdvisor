@@ -756,24 +756,9 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
             .find(|w| w.widget_name() == "quick-apply-gsa-mode")
             .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
             .expect("quick-apply-gsa-mode");
-        assert!(primary_mode.is_active());
+        assert!(gsa_mode.is_active());
+        assert!(!primary_mode.is_active());
 
-        let copy_steam = descendants(&controller.settings.root)
-            .into_iter()
-            .find(|w| w.widget_name() == "copy-steam-launch-options")
-            .and_then(|w| w.downcast::<gtk::Button>().ok())
-            .expect("copy-steam-launch-options button");
-        copy_steam.emit_clicked();
-        until(|| {
-            all_labels(&overlay)
-                .iter()
-                .any(|t| t == "Copied Steam launch options")
-        });
-        let steam_clip = read_clipboard_text(&copy_steam).unwrap_or_default();
-        assert!(steam_clip.contains("%command%"), "{steam_clip}");
-
-        gsa_mode.set_active(true);
-        settle();
         let apply_gsa = descendants(&controller.settings.root)
             .into_iter()
             .find(|w| w.widget_name() == "apply-to-gsa-profile")
@@ -808,7 +793,23 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
                 .iter()
                 .any(|t| t == "Copied gsa-run setup command")
         });
+
         primary_mode.set_active(true);
+        settle();
+        let copy_steam = descendants(&controller.settings.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "copy-steam-launch-options")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .expect("copy-steam-launch-options button");
+        copy_steam.emit_clicked();
+        until(|| {
+            all_labels(&overlay)
+                .iter()
+                .any(|t| t == "Copied Steam launch options")
+        });
+        let steam_clip = read_clipboard_text(&copy_steam).unwrap_or_default();
+        assert!(steam_clip.contains("%command%"), "{steam_clip}");
+        gsa_mode.set_active(true);
         settle();
 
         // Regression: Collapsed banners (Advice) & AvailOnly (availability revealed alone) Tab traversal

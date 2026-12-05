@@ -1668,6 +1668,11 @@ impl DesktopController {
             .borrow()
             .as_ref()
             .and_then(|svc| svc.lookup_entry(&view.installation.key));
+        let launcher_target = self
+            .service
+            .borrow()
+            .as_ref()
+            .and_then(|svc| svc.launcher_target(&view.installation.key));
         self.settings.render_with_recheck(
             view,
             move |evidence| {
@@ -1689,6 +1694,7 @@ impl DesktopController {
                 }
             })),
             lookup,
+            launcher_target,
         );
     }
     fn show_detail(self: &Rc<Self>, content: detail_view::DetailContent) {

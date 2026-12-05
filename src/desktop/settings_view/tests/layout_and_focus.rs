@@ -209,24 +209,21 @@ pub(super) fn collapsed_expanders_traverse_focus_without_criticals() {
         &ev_win,
         &settings.advice_page,
         &[
-            "View launch command",
+            "One-time wrapper setup",
+            "View profile settings",
             &keep_label,
             "Before you change & undo",
             "Technical evidence & sources",
         ],
     );
-    if let Some(gsa_toggle) = descendants(&settings.advice_page)
+    if let Some(primary_toggle) = descendants(&settings.advice_page)
         .into_iter()
-        .find(|w| w.widget_name() == "quick-apply-gsa-mode")
+        .find(|w| w.widget_name() == "quick-apply-primary-mode")
         .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
     {
-        gsa_toggle.set_active(true);
+        primary_toggle.set_active(true);
         settle();
-        assert_expander_focus_sweep(
-            &ev_win,
-            &settings.advice_page,
-            &["One-time wrapper setup", "View profile settings"],
-        );
+        assert_expander_focus_sweep(&ev_win, &settings.advice_page, &["View launch command"]);
     }
     ev_win.close();
     settle();

@@ -240,7 +240,7 @@ fn gsa_profile_quick_apply_dialog_and_manager_save_cascading_profiles() {
         // Open Apply to GSA Launch Profile dialog against an isolated store and verify end-to-end save.
         let tmp = tempfile::tempdir().unwrap();
         let store = crate::launch_profile::GsaProfileStore::with_root(tmp.path().join("launch"));
-        let applied: Rc<RefCell<Option<crate::launch_profile::GsaApplyOutcome>>> =
+        let applied: Rc<RefCell<Option<crate::desktop::apply_profile_dialog::ApplyDialogOutcome>>> =
             Rc::new(RefCell::new(None));
         let applied_slot = applied.clone();
         let dialog = crate::desktop::apply_profile_dialog::open_with_store(
@@ -255,6 +255,7 @@ fn gsa_profile_quick_apply_dialog_and_manager_save_cascading_profiles() {
                 executable: None,
                 prefix_dir: None,
             }),
+            None,
             false,
             launch.gsa_setup_label.as_deref(),
             launch.gsa_setup_command.as_deref(),
@@ -342,7 +343,9 @@ fn gsa_profile_quick_apply_dialog_and_manager_save_cascading_profiles() {
         settle();
 
         let outcome = applied.borrow().clone().expect("apply callback fired");
-        assert_eq!(outcome.written_files.len(), 2);
+        let prof_outcome = outcome.profile.expect("profile outcome");
+        assert!(outcome.launcher.is_none());
+        assert_eq!(prof_outcome.written_files.len(), 2);
 
         // Global file contains ONLY the global item; per-game contains ONLY the per-game item (no copying!).
         let saved_global = store.load_global().unwrap().unwrap();
@@ -396,7 +399,94 @@ fn gsa_profile_quick_apply_dialog_and_manager_save_cascading_profiles() {
         assert!(mgr_changed.get());
         assert!(store.load_global().unwrap().is_none());
         mgr.close();
+        crate::desktop::tests::until(|| !mgr.is_mapped());
         settle();
+
+        // Verify automated launcher enablement inside Apply dialog for Lutris (per-game + global toggle).
+        let lutris_dir = tmp.path().join("lutris");
+        let lutris_game_yml = lutris_dir.join("games/space-marine-2-1700000000.yml");
+        let lutris_sys_yml = lutris_dir.join("system.yml");
+        std::fs::create_dir_all(lutris_game_yml.parent().unwrap()).unwrap();
+        std::fs::write(
+            &lutris_game_yml,
+            "game:\n  exe: /games/SM2/sm2.exe\nsystem:\n  env:\n    FOO: '1'\n",
+        )
+        .unwrap();
+        let lutris_applied: Rc<
+            RefCell<Option<crate::desktop::apply_profile_dialog::ApplyDialogOutcome>>,
+        > = Rc::new(RefCell::new(None));
+        let lutris_slot = lutris_applied.clone();
+        let lutris_dlg = crate::desktop::apply_profile_dialog::open_with_store(
+            store,
+            "Lutris",
+            "Space Marine 2",
+            "lutris-native-abcd1234",
+            Some(crate::launch_profile::GsaLookupEntry {
+                launcher: "lutris".into(),
+                local_id: "space-marine-2-1700000000.yml".into(),
+                install_dir: "/games/SM2".into(),
+                executable: Some("/games/SM2/sm2.exe".into()),
+                prefix_dir: None,
+            }),
+            Some(crate::launcher_setup::LauncherTarget::Lutris {
+                game_yaml: lutris_game_yml.clone(),
+                system_yaml: lutris_sys_yml,
+            }),
+            false,
+            Some("Lutris → System options → Command prefix"),
+            Some("gsa-run"),
+            Some("Add gsa-run as Command prefix."),
+            launch.profile_items,
+            move |outcome| {
+                lutris_slot.replace(Some(outcome));
+            },
+        );
+        lutris_dlg.present(Some(&window));
+        crate::desktop::tests::until(|| lutris_dlg.is_mapped());
+        settle();
+        let enable_l = descendants(&lutris_dlg)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-enable-launcher")
+            .and_then(|w| w.downcast::<adw::SwitchRow>().ok())
+            .expect("Lutris enable switch");
+        assert!(enable_l.is_active());
+        let global_l = descendants(&lutris_dlg)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-launcher-global")
+            .and_then(|w| w.downcast::<adw::SwitchRow>().ok())
+            .expect("Lutris global switch");
+        assert!(!global_l.is_active());
+        let lutris_confirm = descendants(&lutris_dlg)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-apply-confirm")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .unwrap();
+        let lutris_err = descendants(&lutris_dlg)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-apply-error")
+            .and_then(|w| w.downcast::<gtk::Label>().ok())
+            .unwrap();
+        assert!(
+            lutris_confirm.is_sensitive(),
+            "Lutris confirm insensitive; err={}",
+            lutris_err.text()
+        );
+        lutris_confirm.emit_clicked();
+        settle();
+        assert!(
+            !lutris_err.is_visible(),
+            "Lutris apply error: {}",
+            lutris_err.text()
+        );
+        crate::desktop::tests::until(|| !lutris_dlg.is_mapped());
+        settle();
+        let l_out = lutris_applied.borrow().clone().expect("Lutris apply fired");
+        assert!(l_out.launcher.is_some());
+        let yml_saved = std::fs::read_to_string(&lutris_game_yml).unwrap();
+        assert!(
+            yml_saved.contains("prefix_command:") && yml_saved.contains("gsa-run"),
+            "{yml_saved}"
+        );
 
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::Default);
         window.close();
