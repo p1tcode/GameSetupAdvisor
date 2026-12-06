@@ -84,31 +84,134 @@ pub(super) fn build(
     divider.set_focusable(false);
     divider.set_can_focus(false);
 
-    let right_content = gtk::Box::new(gtk::Orientation::Vertical, 14);
-    right_content.set_margin_top(16);
-    right_content.set_margin_bottom(24);
-    right_content.set_margin_start(20);
-    right_content.set_margin_end(20);
+    let details_content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    details_content.set_margin_top(16);
+    details_content.set_margin_bottom(24);
+    details_content.set_margin_start(20);
+    details_content.set_margin_end(20);
 
     let selected_advice_card = gtk::Box::new(gtk::Orientation::Vertical, 10);
     selected_advice_card.add_css_class("gsa-selected-advice-card");
     selected_advice_card.set_widget_name("gsa-selected-advice-card");
-    right_content.append(&selected_advice_card);
+    details_content.append(&selected_advice_card);
 
     let right_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
         .hexpand(true)
-        .child(&right_content)
+        .child(&details_content)
         .build();
     right_scroll.add_css_class("gsa-detail-pane");
+
+    let tweaks_content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    tweaks_content.set_margin_top(14);
+    tweaks_content.set_margin_bottom(24);
+    tweaks_content.set_margin_start(20);
+    tweaks_content.set_margin_end(20);
+
+    let tweaks_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .hexpand(true)
+        .child(&tweaks_content)
+        .build();
+    tweaks_scroll.add_css_class("gsa-tweaks-pane");
+
+    let right_stack = gtk::Stack::builder()
+        .transition_type(gtk::StackTransitionType::None)
+        .hhomogeneous(false)
+        .vhomogeneous(false)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    right_stack.set_widget_name("gsa-right-panel-stack");
+    right_stack.add_named(&right_scroll, Some("details"));
+    right_stack.add_named(&tweaks_scroll, Some("tweaks"));
+    right_stack.set_visible_child_name("details");
+
+    let right_tab_bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    right_tab_bar.add_css_class("gsa-right-tabbar");
+
+    let tabs_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    tabs_group.add_css_class("linked");
+    tabs_group.add_css_class("gsa-right-tabs");
+
+    let make_tab_child = |icon_name: &str, text: &str| {
+        let b = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let ic = gtk::Image::from_icon_name(icon_name);
+        ic.set_pixel_size(15);
+        let lbl = gtk::Label::new(Some(text));
+        lbl.add_css_class("gsa-right-tab-label");
+        b.append(&ic);
+        b.append(&lbl);
+        b
+    };
+
+    let tab_details_btn = gtk::ToggleButton::builder()
+        .child(&make_tab_child(
+            "dialog-information-symbolic",
+            "Recommendation Details",
+        ))
+        .active(true)
+        .tooltip_text(
+            "Inspect the recommendation, overlap, or Already good item selected in the left panel",
+        )
+        .build();
+    tab_details_btn.add_css_class("gsa-tab-advice");
+    tab_details_btn.set_widget_name("gsa-tab-details");
+
+    let tab_tweaks_btn = gtk::ToggleButton::builder()
+        .child(&make_tab_child(
+            "preferences-system-symbolic",
+            "Tweaks Catalog",
+        ))
+        .group(&tab_details_btn)
+        .tooltip_text("Browse and toggle allowlisted gsa-run launch overrides for this game")
+        .build();
+    tab_tweaks_btn.add_css_class("gsa-tab-tweaks");
+    tab_tweaks_btn.set_widget_name("gsa-tab-tweaks");
+
+    tabs_group.append(&tab_details_btn);
+    tabs_group.append(&tab_tweaks_btn);
+    right_tab_bar.append(&tabs_group);
+
+    let tab_hint_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    tab_hint_box.set_hexpand(true);
+    tab_hint_box.set_halign(gtk::Align::End);
+    tab_hint_box.set_valign(gtk::Align::Center);
+
+    let details_hint = "Details for the item selected on the left";
+    let details_tip = "Click any recommendation, overlap, or Already good item in the left sidebar to view why it matters, compare current vs. recommended values, and read supporting evidence.";
+    let tab_hint_lbl = gtk::Label::builder()
+        .label(details_hint)
+        .xalign(1.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .width_chars(0)
+        .build();
+    tab_hint_lbl.add_css_class("gsa-right-tab-hint");
+    tab_hint_box.append(&tab_hint_lbl);
+
+    let tab_help_icon = gtk::Image::from_icon_name("dialog-question-symbolic");
+    tab_help_icon.set_pixel_size(15);
+    tab_help_icon.set_opacity(0.68);
+    tab_help_icon.set_valign(gtk::Align::Center);
+    tab_help_icon.set_tooltip_text(Some(details_tip));
+    tab_hint_box.append(&tab_help_icon);
+    right_tab_bar.append(&tab_hint_box);
+
+    let right_pane = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    right_pane.add_css_class("gsa-right-pane-shell");
+    right_pane.set_hexpand(true);
+    right_pane.set_vexpand(true);
+    right_pane.append(&right_tab_bar);
+    right_pane.append(&right_stack);
 
     let split = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     split.set_hexpand(true);
     split.set_vexpand(true);
     split.append(&left_scroll);
     split.append(&divider);
-    split.append(&right_scroll);
+    split.append(&right_pane);
 
     let bin = adw::BreakpointBin::builder()
         .width_request(300)
@@ -122,7 +225,9 @@ pub(super) fn build(
         820.0,
         adw::LengthUnit::Sp,
     ));
+    compact.add_setter(&right_pane, "visible", Some(&false.to_value()));
     compact.add_setter(&right_scroll, "visible", Some(&false.to_value()));
+    compact.add_setter(&tweaks_scroll, "visible", Some(&false.to_value()));
     compact.add_setter(&divider, "visible", Some(&false.to_value()));
     compact.add_setter(&left_scroll, "hexpand", Some(&true.to_value()));
     compact.add_setter(&left_scroll, "width-request", Some(&(-1i32).to_value()));
@@ -260,15 +365,65 @@ pub(super) fn build(
         let tw = tweaks.clone();
         let wide_ref = wide_right.clone();
         let bin_w = bin.downgrade();
+        let stack_bp = right_stack.clone();
+        let tab_tw_bp = tab_tweaks_btn.downgrade();
         bin.connect_current_breakpoint_notify(move |b| {
             let is_wide = b.current_breakpoint().as_ref() == Some(&wide_ref);
+            if stack_bp.is_visible() {
+                let target = if tab_tw_bp.upgrade().is_some_and(|t| t.is_active()) {
+                    "tweaks"
+                } else {
+                    "details"
+                };
+                stack_bp.set_visible_child_name(target);
+            }
             let tw_idle = tw.clone();
             let b_check = bin_w.clone();
             gtk::glib::idle_add_local_once(move || {
-                if b_check.upgrade().is_some_and(|w| w.is_mapped()) && tw_idle.root.is_mapped() {
+                if b_check.upgrade().is_some_and(|w| w.is_mapped()) {
                     tw_idle.set_two_columns(is_wide);
                 }
             });
+        });
+    }
+    {
+        let stack_d = right_stack.clone();
+        let hint_d = tab_hint_lbl.clone();
+        let help_d = tab_help_icon.clone();
+        tab_details_btn.connect_toggled(move |btn| {
+            if btn.is_active() {
+                stack_d.set_visible_child_name("details");
+                hint_d.set_label(details_hint);
+                help_d.set_tooltip_text(Some(details_tip));
+            }
+        });
+
+        let stack_t = right_stack.clone();
+        let hint_t = tab_hint_lbl.clone();
+        let help_t = tab_help_icon.clone();
+        let tw_t = tweaks.clone();
+        let bin_t = bin.downgrade();
+        let wide_t = wide_right.clone();
+        let tweaks_hint = if editable_native {
+            "Per-game gsa-run overrides · edits stage below before saving"
+        } else {
+            "Read-only snapshot of detected allowlisted tweaks"
+        };
+        let tweaks_tip = if editable_native {
+            "Switches and selectors here edit this game's gsa-run launch profile on top of your Global Profile. Nothing is written to disk until you click Review & Apply in the bottom bar."
+        } else {
+            "Historical snapshots, manual game folders, and Flatpak launchers cannot edit host gsa-run profiles directly."
+        };
+        tab_tweaks_btn.connect_toggled(move |btn| {
+            if btn.is_active() {
+                let is_wide = bin_t
+                    .upgrade()
+                    .is_some_and(|b| b.current_breakpoint().as_ref() == Some(&wide_t));
+                tw_t.set_two_columns(is_wide);
+                stack_t.set_visible_child_name("tweaks");
+                hint_t.set_label(tweaks_hint);
+                help_t.set_tooltip_text(Some(tweaks_tip));
+            }
         });
     }
 
@@ -319,7 +474,7 @@ pub(super) fn build(
             "caption-heading",
             3,
         );
-        header.add_css_class("dim-label");
+        header.add_css_class("gsa-section-accent");
         header.set_hexpand(true);
         header.set_valign(gtk::Align::Center);
         header_row.append(&header);
@@ -337,8 +492,12 @@ pub(super) fn build(
             ));
             let tw_stage = tweaks.clone();
             let items_stage = launch.profile_items.clone();
+            let tab_tw_w = tab_tweaks_btn.downgrade();
             stage_all_btn.connect_clicked(move |btn| {
                 let count = tw_stage.stage_recommended(&items_stage);
+                if let Some(tab) = tab_tw_w.upgrade() {
+                    tab.set_active(true);
+                }
                 if count > 0 {
                     show_toast(
                         btn,
@@ -370,6 +529,7 @@ pub(super) fn build(
 
     if !overlaps.is_empty() {
         let header = heading("Overlapping settings", "title-4", 3);
+        header.add_css_class("gsa-section-warning");
         left_content.append(&header);
 
         let overlap_list = checklist_box();
@@ -387,6 +547,7 @@ pub(super) fn build(
 
     if !keeps.is_empty() {
         let keep_exp = expander(&format!("Already good ({})", keeps.len()));
+        keep_exp.add_css_class("gsa-section-good");
         keep_exp.set_widget_name("already-good-expander");
         let keep_list = checklist_box();
         let mut items = Vec::with_capacity(keeps.len());
@@ -426,20 +587,10 @@ pub(super) fn build(
         (title.to_owned(), detail.to_owned())
     };
 
-    // Mount the Categorized Tweaks Catalog on the wide Right Canvas (2-col grid >= 640sp)
-    // right beneath the compact Selected-Advice Summary Card, keeping the left sidebar uncluttered.
+    // Mount the Categorized Tweaks Catalog on Tab 2 ("Tweaks Catalog") so both
+    // Recommendation Details and Tweaks Catalog each get the full right canvas cleanly.
     if editable_native {
-        let cat_head_row = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        cat_head_row.set_margin_top(4);
-        let cat_head = heading("TWEAKS CATALOG", "caption-heading", 3);
-        cat_head.add_css_class("dim-label");
-        cat_head_row.append(&cat_head);
-        cat_head_row.append(&label(
-            "Adjust allowlisted gsa-run overrides for this game — edits stage below before saving.",
-            "metadata",
-        ));
-        right_content.append(&cat_head_row);
-        right_content.append(&tweaks.root);
+        tweaks_content.append(&tweaks.root);
 
         // Narrow-viewport fallback button (hidden on wide screens; opens Tweaks Catalog sheet at <= 820sp)
         let compact_tweaks_btn = gtk::Button::with_label("Browse Tweaks Catalog…");
@@ -491,11 +642,12 @@ pub(super) fn build(
     } else {
         let cat_exp = expander("Allowlisted tweaks (read-only)");
         cat_exp.set_widget_name("gsa-readonly-tweaks-expander");
+        cat_exp.set_expanded(true);
         let wrap = gtk::Box::new(gtk::Orientation::Vertical, 6);
         wrap.set_margin_top(6);
         wrap.append(&tweaks.root);
         cat_exp.set_child(Some(&wrap));
-        right_content.append(&cat_exp);
+        tweaks_content.append(&cat_exp);
     }
 
     // Non-profile collected settings (game configs, redacted private paths, DXVK_CONFIG, Gamescope/MangoHud wrappers, GPU inventory)
@@ -591,6 +743,7 @@ pub(super) fn build(
         let selected_sel = selected.clone();
         let weak_advice_card = selected_advice_card.downgrade();
         let weak_right_scroll = right_scroll.downgrade();
+        let weak_tab_details = tab_details_btn.downgrade();
         let recheck_sel = recheck_action.clone();
         let weak_assess_sel = weak_assess.clone();
 
@@ -621,6 +774,11 @@ pub(super) fn build(
                     .as_ref()
                     .and_then(gtk::glib::WeakRef::upgrade);
                 render_inspector(&card_sel, item, recheck_sel.as_ref(), assess_sel.as_ref());
+            }
+            if let Some(tab) = weak_tab_details.upgrade()
+                && !tab.is_active()
+            {
+                tab.set_active(true);
             }
             if let Some(scroll) = weak_right_scroll.upgrade() {
                 scroll.vadjustment().set_value(0.0);

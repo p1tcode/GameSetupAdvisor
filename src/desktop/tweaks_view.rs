@@ -540,6 +540,24 @@ impl TweaksView {
                 };
 
                 let is_active = !matches!(effective, EffectiveRowState::NotSet);
+                let was_saved_active = if ctx.is_global_page {
+                    saved_g.as_ref().is_some_and(|g| match spec.target {
+                        TweakTarget::Env(k) => g.env.contains_key(k),
+                        TweakTarget::Wrapper(w) => g.wrappers.contains(&w),
+                    })
+                } else {
+                    saved_p.as_ref().is_some_and(|p| match spec.target {
+                        TweakTarget::Env(k) => {
+                            p.env.contains_key(k) || p.unset.iter().any(|u| u == k)
+                        }
+                        TweakTarget::Wrapper(w) => {
+                            p.wrappers.contains(&w) || p.disable_wrappers.contains(&w)
+                        }
+                    }) || saved_g.as_ref().is_some_and(|g| match spec.target {
+                        TweakTarget::Env(k) => g.env.contains_key(k),
+                        TweakTarget::Wrapper(w) => g.wrappers.contains(&w),
+                    })
+                };
                 let advice = ctx.advice_by_id.get(spec.id);
                 let is_recommended = advice.is_some_and(|a| a.state.actionable());
                 let has_external = ctx.external_by_id.contains_key(spec.id);
@@ -566,13 +584,19 @@ impl TweaksView {
 
                 match filter {
                     CatalogFilter::RecommendedAndActive => {
-                        if query.is_empty() && !is_active && !is_recommended && !has_external {
+                        if query.is_empty()
+                            && !is_active
+                            && !was_saved_active
+                            && !is_recommended
+                            && !has_external
+                        {
                             continue;
                         }
                         primary_rows.push(spec);
                     }
                     CatalogFilter::Compatible => {
                         if is_active
+                            || was_saved_active
                             || is_recommended
                             || has_external
                             || !query.is_empty()
@@ -594,26 +618,7 @@ impl TweaksView {
             }
             total_shown += primary_rows.len() + folded_rows.len();
 
-            // Sort primary rows: recommended first, then active, preserving catalog order
-            primary_rows.sort_by_key(|spec| {
-                let rec = ctx
-                    .advice_by_id
-                    .get(spec.id)
-                    .is_some_and(|a| a.state.actionable());
-                let act = if ctx.is_global_page {
-                    let g = draft.preview_global(saved_g.as_ref());
-                    match spec.target {
-                        TweakTarget::Env(k) => g.env.contains_key(k),
-                        TweakTarget::Wrapper(w) => g.wrappers.contains(&w),
-                    }
-                } else {
-                    !matches!(
-                        draft.effective_row_state(saved_g.as_ref(), saved_p.as_ref(), spec.target),
-                        EffectiveRowState::NotSet
-                    )
-                };
-                (u8::from(!rec), u8::from(!act))
-            });
+            // Keep rows in stable catalog order so toggling a switch never jumps rows around.
 
             let section = gtk::Box::new(gtk::Orientation::Vertical, 6);
             section.add_css_class("gsa-tweak-section");
@@ -627,9 +632,9 @@ impl TweaksView {
             cat_title.set_width_chars(0);
             head_row.append(&cat_title);
 
-            let cat_help = gtk::Image::from_icon_name("help-about-symbolic");
-            cat_help.set_pixel_size(14);
-            cat_help.set_opacity(0.55);
+            let cat_help = gtk::Image::from_icon_name("dialog-question-symbolic");
+            cat_help.set_pixel_size(15);
+            cat_help.set_opacity(0.62);
             cat_help.set_valign(gtk::Align::Center);
             cat_help.set_tooltip_text(Some(category.description()));
             head_row.append(&cat_help);
@@ -712,6 +717,11 @@ impl TweaksView {
                 let r = (idx / 2) as i32;
                 grid.attach(&row, col, r, 1, 1);
             }
+            if specs.len() == 1 {
+                let placeholder = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                placeholder.set_hexpand(true);
+                grid.attach(&placeholder, 1, 0, 1, 1);
+            }
             grid.upcast()
         } else {
             let col = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -764,8 +774,15 @@ impl TweaksView {
         row.set_widget_name(&format!("gsa-tweak-{}", spec.id));
         if advice.as_ref().is_some_and(|a| a.state.actionable()) {
             row.add_css_class("gsa-tweak-recommended");
-        } else if !matches!(effective, EffectiveRowState::NotSet) {
-            row.add_css_class("gsa-tweak-active");
+        }
+        match effective {
+            EffectiveRowState::GlobalOnly(_) | EffectiveRowState::PerGameOverride(_) => {
+                row.add_css_class("gsa-tweak-active");
+            }
+            EffectiveRowState::PerGameUnset => {
+                row.add_css_class("gsa-tweak-unset");
+            }
+            EffectiveRowState::NotSet => {}
         }
 
         let (state_text, state_cls) = match &effective {
@@ -825,7 +842,6 @@ impl TweaksView {
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .width_chars(0)
-            .max_width_chars(34)
             .build();
         title_lbl.add_css_class("gsa-tweak-title");
         title_row.append(&title_lbl);
@@ -884,7 +900,6 @@ impl TweaksView {
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .width_chars(0)
-            .max_width_chars(28)
             .build();
         key_lbl.add_css_class("gsa-tweak-key");
         sub_row.append(&key_lbl);
@@ -895,7 +910,6 @@ impl TweaksView {
                 .xalign(0.0)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .width_chars(0)
-                .max_width_chars(22)
                 .build();
             state_pill.add_css_class("gsa-tweak-micro-chip");
             state_pill.add_css_class(state_cls);
@@ -908,7 +922,6 @@ impl TweaksView {
                 .xalign(0.0)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .width_chars(0)
-                .max_width_chars(14)
                 .build();
             rec_chip.add_css_class("gsa-tweak-micro-chip");
             rec_chip.add_css_class("gsa-accent");
@@ -924,7 +937,7 @@ impl TweaksView {
         }
 
         let detail_btn = gtk::Button::builder()
-            .icon_name("help-about-symbolic")
+            .icon_name("dialog-question-symbolic")
             .tooltip_text(&tooltip)
             .valign(gtk::Align::Center)
             .build();

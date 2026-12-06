@@ -1,6 +1,7 @@
 @define-color gsa_high_ink mix(@window_fg_color, @error_color, 0.72);
 @define-color gsa_medium_ink mix(@window_fg_color, @warning_color, 0.72);
 @define-color gsa_low_ink mix(@window_fg_color, @success_color, 0.72);
+@define-color gsa_good_ink @gsa_low_ink;
 @define-color gsa_action_ink mix(@window_fg_color, @accent_color, 0.72);
 
 .gsa-workspace .display { font-size: 22pt; font-weight: 800; letter-spacing: -0.4px; }
@@ -493,37 +494,55 @@
 }
 .gsa-workspace .gsa-tweak-row {
   padding: 5px 8px;
-  border-radius: 6px;
-  border-left: 2px solid transparent;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  border-left: 3px solid transparent;
   background: transparent;
 }
 .gsa-workspace .gsa-tweak-row:hover {
-  background: alpha(@window_fg_color, 0.045);
+  background: alpha(@window_fg_color, 0.055);
 }
 .gsa-workspace .gsa-tweak-row.gsa-tweak-recommended {
+  border-color: alpha(@accent_color, 0.30);
   border-left-color: @accent_color;
-  background: alpha(@accent_bg_color, 0.07);
+  background: alpha(@accent_bg_color, 0.13);
+}
+.gsa-workspace .gsa-tweak-row.gsa-tweak-recommended:hover {
+  background: alpha(@accent_bg_color, 0.19);
+}
+.gsa-workspace .gsa-tweak-row.gsa-tweak-unset {
+  border-color: alpha(@warning_color, 0.34);
+  border-left-color: @warning_color;
+  background: alpha(@warning_bg_color, 0.12);
 }
 .gsa-workspace .gsa-tweak-row.gsa-tweak-active {
+  border-color: alpha(@success_color, 0.44);
   border-left-color: @success_color;
-  background: alpha(@success_color, 0.04);
+  background: alpha(@success_bg_color, 0.19);
+}
+.gsa-workspace .gsa-tweak-row.gsa-tweak-active:hover {
+  background: alpha(@success_bg_color, 0.25);
+}
+.gsa-workspace .gsa-tweak-row switch:checked {
+  background: @success_bg_color;
+  color: @success_fg_color;
 }
 .gsa-workspace .gsa-tweak-title {
-  font-size: 9.5pt;
+  font-size: 10pt;
   font-weight: 500;
 }
 .gsa-workspace .gsa-tweak-key {
   font-family: monospace;
-  font-size: 8pt;
-  color: alpha(@window_fg_color, 0.56);
+  font-size: 8.5pt;
+  color: alpha(@window_fg_color, 0.64);
 }
 .gsa-workspace .gsa-tweak-micro-chip {
   padding: 1px 6px;
   border-radius: 4px;
-  font-size: 7.5pt;
+  font-size: 8pt;
   font-weight: 700;
   background: alpha(@window_fg_color, 0.08);
-  color: alpha(@window_fg_color, 0.80);
+  color: alpha(@window_fg_color, 0.82);
 }
 .gsa-workspace .gsa-tweak-micro-chip.gsa-accent {
   background: alpha(@accent_bg_color, 0.18);
@@ -598,9 +617,58 @@
   color: @gsa_high_ink;
   border-color: alpha(@error_color, 0.34);
 }
+/* Tabbed Right-Area Workspace (Recommendation Details | Tweaks Catalog) */
+.gsa-workspace .gsa-right-pane-shell,
+.gsa-workspace .gsa-tweaks-pane {
+  background-color: @view_bg_color;
+  color: @view_fg_color;
+}
+.gsa-workspace .gsa-right-tabbar {
+  padding: 10px 20px;
+  border-bottom: 1px solid alpha(@window_fg_color, 0.12);
+  background: alpha(@window_fg_color, 0.03);
+}
+.gsa-workspace .gsa-right-tabs {
+  background: alpha(@window_fg_color, 0.06);
+  border-radius: 10px;
+  padding: 3px;
+}
+.gsa-workspace .gsa-right-tabs > button {
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  font-size: 10pt;
+  font-weight: 600;
+}
+.gsa-workspace .gsa-right-tabs > button:hover {
+  background: alpha(@window_fg_color, 0.07);
+}
+.gsa-workspace .gsa-right-tabs > button.gsa-tab-advice:checked {
+  background: @accent_bg_color;
+  color: @accent_fg_color;
+}
+.gsa-workspace .gsa-right-tabs > button.gsa-tab-tweaks:checked {
+  background: @success_bg_color;
+  color: @success_fg_color;
+}
+.gsa-workspace .gsa-section-accent {
+  color: @gsa_action_ink;
+}
+.gsa-workspace .gsa-section-warning {
+  color: @gsa_medium_ink;
+}
+.gsa-workspace .gsa-section-good > title {
+  color: @gsa_low_ink;
+}
+.gsa-workspace .gsa-right-tab-hint {
+  font-size: 9pt;
+  color: alpha(@window_fg_color, 0.68);
+}
 .gsa-workspace .gsa-selected-advice-card {
   background: @card_bg_color;
-  border: 1px solid alpha(@window_fg_color, 0.14);
+  border: 1px solid alpha(@window_fg_color, 0.12);
   border-radius: 12px;
-  padding: 14px 16px;
+  padding: 18px 20px;
 }
