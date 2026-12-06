@@ -483,36 +483,86 @@
 /* Categorized Tweaks Catalog, Pending Changes Bar & gsa-run Status Strip */
 .gsa-workspace .gsa-tweak-section {
   background: @card_bg_color;
-  border: 1px solid alpha(@window_fg_color, 0.12);
-  border-radius: 12px;
-  padding: 12px 14px;
+  border: 1px solid alpha(@window_fg_color, 0.10);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.gsa-workspace .gsa-tweak-section-head {
+  padding-bottom: 6px;
+  border-bottom: 1px solid alpha(@window_fg_color, 0.08);
 }
 .gsa-workspace .gsa-tweak-row {
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid alpha(@window_fg_color, 0.08);
-  background: alpha(@window_fg_color, 0.025);
+  padding: 5px 8px;
+  border-radius: 6px;
+  border-left: 2px solid transparent;
+  background: transparent;
+}
+.gsa-workspace .gsa-tweak-row:hover {
+  background: alpha(@window_fg_color, 0.045);
 }
 .gsa-workspace .gsa-tweak-row.gsa-tweak-recommended {
-  border-color: alpha(@accent_color, 0.35);
+  border-left-color: @accent_color;
   background: alpha(@accent_bg_color, 0.07);
 }
 .gsa-workspace .gsa-tweak-row.gsa-tweak-active {
-  border-color: alpha(@success_color, 0.35);
+  border-left-color: @success_color;
+  background: alpha(@success_color, 0.04);
+}
+.gsa-workspace .gsa-tweak-title {
+  font-size: 9.5pt;
+  font-weight: 500;
 }
 .gsa-workspace .gsa-tweak-key {
   font-family: monospace;
-  font-size: 8.5pt;
-  color: alpha(@window_fg_color, 0.72);
+  font-size: 8pt;
+  color: alpha(@window_fg_color, 0.56);
 }
-.gsa-workspace .gsa-active-pill {
-  padding: 2px 9px;
-  border-radius: 99px;
-  font-size: 8.5pt;
+.gsa-workspace .gsa-tweak-micro-chip {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 7.5pt;
   font-weight: 700;
+  background: alpha(@window_fg_color, 0.08);
+  color: alpha(@window_fg_color, 0.80);
+}
+.gsa-workspace .gsa-tweak-micro-chip.gsa-accent {
+  background: alpha(@accent_bg_color, 0.18);
+  color: @gsa_action_ink;
+}
+.gsa-workspace .gsa-tweak-micro-chip.gsa-good {
   background: alpha(@success_color, 0.18);
   color: @gsa_good_ink;
-  border: 1px solid alpha(@success_color, 0.35);
+}
+.gsa-workspace .gsa-tweak-micro-chip.gsa-medium {
+  background: alpha(@warning_color, 0.20);
+  color: @gsa_medium_ink;
+}
+.gsa-workspace .gsa-tweak-micro-chip.gsa-high {
+  background: alpha(@error_color, 0.18);
+  color: @gsa_high_ink;
+}
+.gsa-workspace .gsa-tweak-help-btn {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0 3px;
+  opacity: 0.62;
+}
+.gsa-workspace .gsa-tweak-help-btn:hover {
+  opacity: 1.0;
+}
+.gsa-workspace .gsa-tweak-ctrl > button {
+  min-height: 24px;
+  padding: 2px 6px;
+  font-size: 8.5pt;
+}
+.gsa-workspace .gsa-active-pill {
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 8pt;
+  font-weight: 700;
+  background: alpha(@success_color, 0.16);
+  color: @gsa_good_ink;
+  border: 1px solid alpha(@success_color, 0.32);
 }
 .gsa-workspace .gsa-pending-bar {
   padding: 10px 16px;

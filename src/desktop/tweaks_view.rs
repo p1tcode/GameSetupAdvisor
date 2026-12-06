@@ -615,32 +615,46 @@ impl TweaksView {
                 (u8::from(!rec), u8::from(!act))
             });
 
-            let section = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            let section = gtk::Box::new(gtk::Orientation::Vertical, 6);
             section.add_css_class("gsa-tweak-section");
             section.set_widget_name(&format!("gsa-category-{}", category_slug(category)));
 
-            let head_col = gtk::Box::new(gtk::Orientation::Vertical, 4);
-            head_col.append(&super::heading(category.title(), "heading", 2));
-            head_col.append(&label(category.description(), "metadata"));
-            if recommended_count > 0 || active_count > 0 {
-                let pills = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                if recommended_count > 0 {
-                    let rec_pill = label(
-                        &format!("{recommended_count} recommended"),
-                        "gsa-scope-pill",
-                    );
-                    rec_pill.add_css_class("gsa-accent");
-                    rec_pill.set_wrap(false);
-                    pills.append(&rec_pill);
-                }
-                if active_count > 0 {
-                    let act_pill = label(&format!("{active_count} active"), "gsa-active-pill");
-                    act_pill.set_wrap(false);
-                    pills.append(&act_pill);
-                }
-                head_col.append(&pills);
+            let head_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            head_row.add_css_class("gsa-tweak-section-head");
+            let cat_title = super::heading(category.title(), "heading", 2);
+            cat_title.set_wrap(false);
+            cat_title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            cat_title.set_width_chars(0);
+            head_row.append(&cat_title);
+
+            let cat_help = gtk::Image::from_icon_name("help-about-symbolic");
+            cat_help.set_pixel_size(14);
+            cat_help.set_opacity(0.55);
+            cat_help.set_valign(gtk::Align::Center);
+            cat_help.set_tooltip_text(Some(category.description()));
+            head_row.append(&cat_help);
+
+            let head_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            head_spacer.set_hexpand(true);
+            head_row.append(&head_spacer);
+
+            if recommended_count > 0 {
+                let rec_pill = label(
+                    &format!("{recommended_count} recommended"),
+                    "gsa-tweak-micro-chip",
+                );
+                rec_pill.add_css_class("gsa-accent");
+                rec_pill.set_valign(gtk::Align::Center);
+                rec_pill.set_wrap(false);
+                head_row.append(&rec_pill);
             }
-            section.append(&head_col);
+            if active_count > 0 {
+                let act_pill = label(&format!("{active_count} active"), "gsa-active-pill");
+                act_pill.set_valign(gtk::Align::Center);
+                act_pill.set_wrap(false);
+                head_row.append(&act_pill);
+            }
+            section.append(&head_row);
 
             if !primary_rows.is_empty() {
                 section.append(&self.build_rows_container(&primary_rows, two_cols));
@@ -649,7 +663,7 @@ impl TweaksView {
                 let fold_exp = expander(&format!("More options ({})", folded_rows.len()));
                 fold_exp.set_widget_name(&format!("gsa-fold-{}", category_slug(category)));
                 let inner = self.build_rows_container(&folded_rows, two_cols);
-                inner.set_margin_top(6);
+                inner.set_margin_top(4);
                 fold_exp.set_child(Some(&inner));
                 section.append(&fold_exp);
             }
@@ -687,8 +701,8 @@ impl TweaksView {
     fn build_rows_container(&self, specs: &[&'static TweakSpec], two_cols: bool) -> gtk::Widget {
         if two_cols {
             let grid = gtk::Grid::builder()
-                .column_spacing(10)
-                .row_spacing(8)
+                .column_spacing(14)
+                .row_spacing(2)
                 .column_homogeneous(true)
                 .hexpand(true)
                 .build();
@@ -700,7 +714,7 @@ impl TweaksView {
             }
             grid.upcast()
         } else {
-            let col = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            let col = gtk::Box::new(gtk::Orientation::Vertical, 2);
             col.set_hexpand(true);
             for spec in specs {
                 col.append(&self.build_tweak_row(spec));
@@ -744,7 +758,8 @@ impl TweaksView {
         drop(saved_g);
         drop(ctx);
 
-        let row = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.set_valign(gtk::Align::Center);
         row.add_css_class("gsa-tweak-row");
         row.set_widget_name(&format!("gsa-tweak-{}", spec.id));
         if advice.as_ref().is_some_and(|a| a.state.actionable()) {
@@ -753,41 +768,10 @@ impl TweaksView {
             row.add_css_class("gsa-tweak-active");
         }
 
-        let is_switch = matches!(
-            spec.control,
-            TweakControl::Bool01 | TweakControl::BoolTrueFalse
-        );
-
-        let top_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let title_lbl = label(spec.title, "body");
-        title_lbl.add_css_class("heading");
-        title_lbl.set_hexpand(true);
-        top_line.append(&title_lbl);
-
-        let ctrl_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        ctrl_box.set_valign(gtk::Align::Center);
-        let inline_ctrl = if !read_only && is_switch {
-            Some(self.build_control_widget(spec, &effective, is_global_page))
-        } else {
-            None
-        };
-        let footer_ctrl = if !read_only && !is_switch {
-            Some(self.build_control_widget(spec, &effective, is_global_page))
-        } else {
-            None
-        };
-
-        if let Some(ctrl) = inline_ctrl {
-            ctrl_box.append(&ctrl);
-        }
-        if !read_only && !is_global_page {
-            ctrl_box.append(&self.build_cascade_menu(spec, &effective, external.is_some()));
-        }
-
         let (state_text, state_cls) = match &effective {
             EffectiveRowState::NotSet => (
                 if let Some(ext) = &external {
-                    format!("Also in {launcher_name}: {ext}")
+                    format!("In {launcher_name}: {ext}")
                 } else {
                     "Not set".into()
                 },
@@ -811,18 +795,149 @@ impl TweaksView {
             ),
         };
 
+        let mut tip_lines = vec![
+            format!("{} ({})", spec.title, spec.id),
+            spec.description.to_owned(),
+            format!("Current: {state_text}"),
+        ];
+        if let Some(ext) = &external {
+            tip_lines.push(format!("Detected in {launcher_name}: {ext}"));
+        }
+        if let Some(rec) = advice.as_ref().and_then(|a| a.recommended_value.as_ref()) {
+            tip_lines.push(format!("GSA recommends: {rec}"));
+        }
+        if spec.anti_cheat_caution {
+            tip_lines.push("Caution: anti-cheat games may reject this flag.".into());
+        }
+        tip_lines.push(format!("Allowed: {}", grammar_description(spec.control)));
+        tip_lines.push("Click ? for full details & inheritance rules.".into());
+        let tooltip = tip_lines.join("\n");
+
+        let info = gtk::Box::new(gtk::Orientation::Vertical, 1);
+        info.set_hexpand(true);
+        info.set_valign(gtk::Align::Center);
+        info.set_tooltip_text(Some(&tooltip));
+
+        let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        title_row.set_valign(gtk::Align::Center);
+        let title_lbl = gtk::Label::builder()
+            .label(spec.title)
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .width_chars(0)
+            .max_width_chars(34)
+            .build();
+        title_lbl.add_css_class("gsa-tweak-title");
+        title_row.append(&title_lbl);
+
+        // Keep at most ONE high-signal inline tag next to the title (advice priority takes
+        // precedence; otherwise anti-cheat warning or primary vendor/platform chip). Full
+        // badges and explanations always live in the `?` hover tooltip and detail drawer.
+        if let Some(adv) = &advice {
+            let (text, cls) = match adv.priority {
+                FindingPriority::High => ("High", "gsa-high"),
+                FindingPriority::Medium => ("Medium", "gsa-medium"),
+                FindingPriority::Low => ("Low", "gsa-good"),
+                FindingPriority::None => match adv.state {
+                    FindingState::Keep => ("Keep", "gsa-good"),
+                    FindingState::Conflict | FindingState::Overlap => ("Conflict", "gsa-medium"),
+                    FindingState::Draft => ("Draft", "gsa-neutral"),
+                    _ => (adv.state.label(), "gsa-neutral"),
+                },
+            };
+            let pill = gtk::Label::new(Some(text));
+            pill.add_css_class("gsa-tweak-micro-chip");
+            pill.add_css_class(cls);
+            title_row.append(&pill);
+        } else if spec.anti_cheat_caution && has_ac {
+            let ac = gtk::Label::new(Some("Anti-cheat"));
+            ac.add_css_class("gsa-tweak-micro-chip");
+            ac.add_css_class("gsa-high");
+            title_row.append(&ac);
+        } else if let Some((badge, cls)) = spec.badges.iter().find_map(|b| {
+            let cls = match *b {
+                "NVIDIA" => Some("gsa-good"),
+                "Radeon" => Some("gsa-high"),
+                "CachyOS" | "Mesa" | "Multi-GPU" => Some("gsa-accent"),
+                "Anti-cheat" | "Caution" | "Debug" | "Legacy" | "Fork-only" => Some("gsa-medium"),
+                _ => None,
+            }?;
+            Some((*b, cls))
+        }) {
+            let chip = gtk::Label::new(Some(badge));
+            chip.add_css_class("gsa-tweak-micro-chip");
+            chip.add_css_class(cls);
+            title_row.append(&chip);
+        }
+        info.append(&title_row);
+
+        let sub_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        sub_row.set_valign(gtk::Align::Center);
+        let key_text = match (spec.target, spec.control) {
+            (TweakTarget::Env(k), TweakControl::Bool01 | TweakControl::BoolTrueFalse) => {
+                format!("{k}={}", spec.default_on)
+            }
+            _ => spec.id.to_owned(),
+        };
+        let key_lbl = gtk::Label::builder()
+            .label(&key_text)
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .width_chars(0)
+            .max_width_chars(28)
+            .build();
+        key_lbl.add_css_class("gsa-tweak-key");
+        sub_row.append(&key_lbl);
+
+        if !matches!(effective, EffectiveRowState::NotSet) || external.is_some() {
+            let state_pill = gtk::Label::builder()
+                .label(&state_text)
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .width_chars(0)
+                .max_width_chars(22)
+                .build();
+            state_pill.add_css_class("gsa-tweak-micro-chip");
+            state_pill.add_css_class(state_cls);
+            sub_row.append(&state_pill);
+        } else if let Some(adv) = &advice
+            && let Some(rec) = &adv.recommended_value
+        {
+            let rec_chip = gtk::Label::builder()
+                .label(format!("→ {rec}"))
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .width_chars(0)
+                .max_width_chars(14)
+                .build();
+            rec_chip.add_css_class("gsa-tweak-micro-chip");
+            rec_chip.add_css_class("gsa-accent");
+            sub_row.append(&rec_chip);
+        }
+        info.append(&sub_row);
+        row.append(&info);
+
+        let ctrl_box = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        ctrl_box.set_valign(gtk::Align::Center);
+        if !read_only {
+            ctrl_box.append(&self.build_control_widget(spec, &effective, is_global_page));
+        }
+
         let detail_btn = gtk::Button::builder()
-            .icon_name("dialog-information-symbolic")
-            .tooltip_text("Show details and allowed values")
+            .icon_name("help-about-symbolic")
+            .tooltip_text(&tooltip)
             .valign(gtk::Align::Center)
             .build();
         detail_btn.add_css_class("flat");
+        detail_btn.add_css_class("gsa-tweak-help-btn");
         detail_btn.set_widget_name(&format!("gsa-tweak-detail-{}", spec.id));
         {
             let on_detail = self.on_detail.clone();
             let adv_opt = advice.clone();
-            let eff_text = state_text.clone();
-            let ext_text = external.map(|e| format!("Detected in {launcher_name}: {e}"));
+            let eff_text = state_text;
+            let ext_text = external
+                .as_ref()
+                .map(|e| format!("Detected in {launcher_name}: {e}"));
             let has_ac_c = has_ac;
             detail_btn.connect_clicked(move |_| {
                 if let Some(setting) = adv_opt.as_ref().and_then(|a| a.setting.as_ref()) {
@@ -860,97 +975,12 @@ impl TweaksView {
             });
         }
         ctrl_box.append(&detail_btn);
-        top_line.append(&ctrl_box);
-        row.append(&top_line);
 
-        let key_lbl = gtk::Label::builder()
-            .label(spec.id)
-            .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .width_chars(0)
-            .max_width_chars(30)
-            .build();
-        key_lbl.add_css_class("gsa-tweak-key");
-        row.append(&key_lbl);
-
-        let chips_flow = gtk::FlowBox::builder()
-            .focusable(false)
-            .can_focus(false)
-            .selection_mode(gtk::SelectionMode::None)
-            .max_children_per_line(4)
-            .column_spacing(4)
-            .row_spacing(4)
-            .build();
-        let add_chip = |widget: &gtk::Label| {
-            let child = gtk::FlowBoxChild::builder()
-                .focusable(false)
-                .child(widget)
-                .build();
-            chips_flow.insert(&child, -1);
-        };
-
-        if let Some(adv) = &advice {
-            let (text, cls) = match adv.priority {
-                FindingPriority::High => ("High", "gsa-high"),
-                FindingPriority::Medium => ("Medium", "gsa-medium"),
-                FindingPriority::Low => ("Low", "gsa-good"),
-                FindingPriority::None => match adv.state {
-                    FindingState::Keep => ("Keep", "gsa-good"),
-                    FindingState::Conflict | FindingState::Overlap => ("Conflict", "gsa-medium"),
-                    FindingState::Draft => ("Draft · not approved", "gsa-neutral"),
-                    _ => (adv.state.label(), "gsa-neutral"),
-                },
-            };
-            let pill = label(text, "gsa-scope-pill");
-            pill.add_css_class(cls);
-            pill.set_wrap(false);
-            add_chip(&pill);
+        if !read_only && !is_global_page {
+            ctrl_box.append(&self.build_cascade_menu(spec, &effective, external.is_some()));
         }
 
-        let state_pill = gtk::Label::builder()
-            .label(&state_text)
-            .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .width_chars(0)
-            .max_width_chars(24)
-            .build();
-        state_pill.add_css_class("gsa-scope-pill");
-        state_pill.add_css_class(state_cls);
-        add_chip(&state_pill);
-
-        for badge in spec.badges {
-            let chip = label(badge, "gsa-diag-chip");
-            if matches!(
-                *badge,
-                "Caution" | "Debug" | "Anti-cheat" | "Legacy" | "Fork-only"
-            ) {
-                chip.add_css_class("gsa-medium");
-            } else {
-                chip.add_css_class("gsa-neutral");
-            }
-            chip.set_wrap(false);
-            add_chip(&chip);
-        }
-        if spec.anti_cheat_caution && has_ac {
-            let ac = label("Anti-cheat caution", "gsa-diag-chip");
-            ac.add_css_class("gsa-high");
-            ac.set_wrap(false);
-            add_chip(&ac);
-        }
-        row.append(&chips_flow);
-
-        if let Some(adv) = &advice
-            && let Some(rec) = &adv.recommended_value
-        {
-            let rec_hint = label(&format!("Recommended: {rec}"), "caption");
-            row.append(&rec_hint);
-        }
-
-        if let Some(ctrl) = footer_ctrl {
-            ctrl.set_halign(gtk::Align::Start);
-            row.append(&ctrl);
-        }
-
+        row.append(&ctrl_box);
         row
     }
 
@@ -997,6 +1027,7 @@ impl TweaksView {
                 labels.extend(options.iter().map(|(_, label)| *label));
                 let model = gtk::StringList::new(&labels);
                 let dropdown = gtk::DropDown::new(Some(model), gtk::Expression::NONE);
+                dropdown.add_css_class("gsa-tweak-ctrl");
                 dropdown.set_valign(gtk::Align::Center);
                 dropdown.set_widget_name(&format!("gsa-ctrl-{}", spec.id));
                 let selected_idx = current_val
@@ -1052,11 +1083,14 @@ impl TweaksView {
             })
             .unwrap_or_default();
         let caption = if active_tokens.is_empty() {
-            "Select flags…".to_owned()
-        } else if active_tokens.len() <= 2 {
-            active_tokens.join(",")
+            "Flags…".to_owned()
         } else {
-            format!("{} flags", active_tokens.len())
+            let joined = active_tokens.join(",");
+            if joined.len() <= 14 {
+                joined
+            } else {
+                format!("{} flags", active_tokens.len())
+            }
         };
         let pop_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
         pop_box.set_margin_top(8);
@@ -1135,7 +1169,11 @@ impl TweaksView {
         current_val: Option<&str>,
         is_global_page: bool,
     ) -> gtk::Widget {
-        let caption = current_val.unwrap_or("Configure HUD…");
+        let caption = match current_val {
+            None => "HUD…",
+            Some(v) if v.len() <= 14 => v,
+            Some(_) => "Custom HUD",
+        };
         let pop_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
         pop_box.set_margin_top(8);
         pop_box.set_margin_bottom(8);
@@ -1231,7 +1269,11 @@ impl TweaksView {
         current_val: Option<&str>,
         is_global_page: bool,
     ) -> gtk::Widget {
-        let caption = current_val.unwrap_or("Set value…");
+        let caption: String = match current_val {
+            None => "Set…".to_owned(),
+            Some(v) if v.chars().count() <= 14 => v.to_owned(),
+            Some(v) => format!("{}…", v.chars().take(12).collect::<String>()),
+        };
         let pop_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
         pop_box.set_margin_top(8);
         pop_box.set_margin_bottom(8);
@@ -1415,6 +1457,7 @@ impl TweaksView {
             .valign(gtk::Align::Center)
             .build();
         menu.add_css_class("flat");
+        menu.add_css_class("gsa-tweak-help-btn");
         menu.set_widget_name(&format!("gsa-cascade-{}", spec.id));
         menu.upcast()
     }
