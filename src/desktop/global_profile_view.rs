@@ -139,8 +139,17 @@ impl GlobalProfilePage {
         bp_bin.add_breakpoint(wide_bp);
         {
             let tw = tweaks.clone();
+            let bp_w = bp_bin.downgrade();
             bp_bin.connect_current_breakpoint_notify(move |bin| {
-                tw.set_two_columns(bin.current_breakpoint().is_some());
+                let is_wide = bin.current_breakpoint().is_some();
+                let tw_idle = tw.clone();
+                let bp_check = bp_w.clone();
+                gtk::glib::idle_add_local_once(move || {
+                    if bp_check.upgrade().is_some_and(|w| w.is_mapped()) && tw_idle.root.is_mapped()
+                    {
+                        tw_idle.set_two_columns(is_wide);
+                    }
+                });
             });
         }
 

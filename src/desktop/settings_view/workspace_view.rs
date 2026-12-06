@@ -84,11 +84,16 @@ pub(super) fn build(
     divider.set_focusable(false);
     divider.set_can_focus(false);
 
-    let right_content = gtk::Box::new(gtk::Orientation::Vertical, 16);
-    right_content.set_margin_top(20);
+    let right_content = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    right_content.set_margin_top(16);
     right_content.set_margin_bottom(24);
-    right_content.set_margin_start(24);
-    right_content.set_margin_end(24);
+    right_content.set_margin_start(20);
+    right_content.set_margin_end(20);
+
+    let selected_advice_card = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    selected_advice_card.add_css_class("gsa-selected-advice-card");
+    selected_advice_card.set_widget_name("gsa-selected-advice-card");
+    right_content.append(&selected_advice_card);
 
     let right_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -121,6 +126,11 @@ pub(super) fn build(
     compact.add_setter(&divider, "visible", Some(&false.to_value()));
     compact.add_setter(&left_scroll, "hexpand", Some(&true.to_value()));
     compact.add_setter(&left_scroll, "width-request", Some(&(-1i32).to_value()));
+    let wide_right = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MinWidth,
+        1020.0,
+        adw::LengthUnit::Sp,
+    ));
 
     let is_live = on_reassess.is_some();
     let is_flatpak = view
@@ -233,6 +243,7 @@ pub(super) fn build(
     };
     let open_for_tweaks = open.clone();
     let reassess_for_tweaks = on_reassess.clone();
+    let tweaks_ctx_narrow = tweaks_ctx.clone();
     let tweaks = TweaksView::new(
         None,
         tweaks_ctx,
@@ -245,6 +256,21 @@ pub(super) fn build(
             }
         },
     );
+    {
+        let tw = tweaks.clone();
+        let wide_ref = wide_right.clone();
+        let bin_w = bin.downgrade();
+        bin.connect_current_breakpoint_notify(move |b| {
+            let is_wide = b.current_breakpoint().as_ref() == Some(&wide_ref);
+            let tw_idle = tw.clone();
+            let b_check = bin_w.clone();
+            gtk::glib::idle_add_local_once(move || {
+                if b_check.upgrade().is_some_and(|w| w.is_mapped()) && tw_idle.root.is_mapped() {
+                    tw_idle.set_two_columns(is_wide);
+                }
+            });
+        });
+    }
 
     let finalizable = view.finalizable();
     let recommended: Vec<SettingView> = if finalizable {
@@ -400,12 +426,68 @@ pub(super) fn build(
         (title.to_owned(), detail.to_owned())
     };
 
-    // Categorized Tweaks Catalog (editable directly on live native launchers; collapsed read-only on historical/Flatpak/Manual)
+    // Mount the Categorized Tweaks Catalog on the wide Right Canvas (2-col grid >= 640sp)
+    // right beneath the compact Selected-Advice Summary Card, keeping the left sidebar uncluttered.
     if editable_native {
+        let cat_head_row = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        cat_head_row.set_margin_top(4);
         let cat_head = heading("TWEAKS CATALOG", "caption-heading", 3);
         cat_head.add_css_class("dim-label");
-        left_content.append(&cat_head);
-        left_content.append(&tweaks.root);
+        cat_head_row.append(&cat_head);
+        cat_head_row.append(&label(
+            "Adjust allowlisted gsa-run overrides for this game — edits stage below before saving.",
+            "metadata",
+        ));
+        right_content.append(&cat_head_row);
+        right_content.append(&tweaks.root);
+
+        // Narrow-viewport fallback button (hidden on wide screens; opens Tweaks Catalog sheet at <= 820sp)
+        let compact_tweaks_btn = gtk::Button::with_label("Browse Tweaks Catalog…");
+        compact_tweaks_btn.set_widget_name("gsa-narrow-open-tweaks");
+        compact_tweaks_btn.set_visible(false);
+        compact.add_setter(&compact_tweaks_btn, "visible", Some(&true.to_value()));
+        let open_narrow = open.clone();
+        let reassess_narrow = on_reassess.clone();
+        let game_title_narrow = view.installation.title.clone();
+        compact_tweaks_btn.connect_clicked(move |btn| {
+            let dlg = adw::Dialog::builder()
+                .title(format!("Tweaks Catalog · {game_title_narrow}"))
+                .content_width(520)
+                .content_height(680)
+                .build();
+            let tb = adw::ToolbarView::new();
+            tb.add_top_bar(&adw::HeaderBar::builder().show_title(true).build());
+            let open_cb = open_narrow.clone();
+            let reassess_cb = reassess_narrow.clone();
+            let modal_tweaks = TweaksView::new(
+                None,
+                tweaks_ctx_narrow.clone(),
+                move |c| open_cb(c),
+                move |outcome| {
+                    if (wrapper_active || outcome.launcher.is_some())
+                        && let Some(cb) = &reassess_cb
+                    {
+                        cb();
+                    }
+                },
+            );
+            let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+            body.set_margin_top(12);
+            body.set_margin_bottom(16);
+            body.set_margin_start(14);
+            body.set_margin_end(14);
+            body.append(&modal_tweaks.root);
+            let sc = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .vexpand(true)
+                .child(&body)
+                .build();
+            tb.set_content(Some(&sc));
+            tb.add_bottom_bar(&modal_tweaks.pending_bar);
+            dlg.set_child(Some(&tb));
+            dlg.present(Some(btn));
+        });
+        left_content.append(&compact_tweaks_btn);
     } else {
         let cat_exp = expander("Allowlisted tweaks (read-only)");
         cat_exp.set_widget_name("gsa-readonly-tweaks-expander");
@@ -413,7 +495,7 @@ pub(super) fn build(
         wrap.set_margin_top(6);
         wrap.append(&tweaks.root);
         cat_exp.set_child(Some(&wrap));
-        left_content.append(&cat_exp);
+        right_content.append(&cat_exp);
     }
 
     // Non-profile collected settings (game configs, redacted private paths, DXVK_CONFIG, Gamescope/MangoHud wrappers, GPU inventory)
@@ -492,6 +574,7 @@ pub(super) fn build(
     }
 
     bin.add_breakpoint(compact);
+    bin.add_breakpoint(wide_right);
 
     let all_listboxes: Vec<gtk::ListBox> = list_data.iter().map(|(l, _)| l.clone()).collect();
     let recheck_action = recheck.as_ref().map(|(action, _)| action.clone());
@@ -506,7 +589,7 @@ pub(super) fn build(
         let items_sel = items.clone();
         let updating_sel = updating.clone();
         let selected_sel = selected.clone();
-        let weak_right = right_content.downgrade();
+        let weak_advice_card = selected_advice_card.downgrade();
         let weak_right_scroll = right_scroll.downgrade();
         let recheck_sel = recheck_action.clone();
         let weak_assess_sel = weak_assess.clone();
@@ -533,11 +616,11 @@ pub(super) fn build(
             }
             updating_sel.set(false);
             *selected_sel.borrow_mut() = Some(item.setting.detail.id.clone());
-            if let Some(right_sel) = weak_right.upgrade() {
+            if let Some(card_sel) = weak_advice_card.upgrade() {
                 let assess_sel = weak_assess_sel
                     .as_ref()
                     .and_then(gtk::glib::WeakRef::upgrade);
-                render_inspector(&right_sel, item, recheck_sel.as_ref(), assess_sel.as_ref());
+                render_inspector(&card_sel, item, recheck_sel.as_ref(), assess_sel.as_ref());
             }
             if let Some(scroll) = weak_right_scroll.upgrade() {
                 scroll.vadjustment().set_value(0.0);
@@ -545,7 +628,7 @@ pub(super) fn build(
         });
 
         let items_act = items.clone();
-        let weak_right_scroll_act = right_scroll.downgrade();
+        let weak_right_pane_act = right_scroll.downgrade();
         let open_act = open.clone();
         list.connect_row_activated(move |lb, row| {
             let idx = row.index();
@@ -556,9 +639,9 @@ pub(super) fn build(
                 return;
             };
             lb.select_row(Some(row));
-            if weak_right_scroll_act
+            if weak_right_pane_act
                 .upgrade()
-                .is_some_and(|scroll| !scroll.is_visible())
+                .is_some_and(|pane| !pane.is_visible())
             {
                 open_act(DetailContent::Setting {
                     setting: Box::new(item.setting.clone()),
@@ -576,7 +659,7 @@ pub(super) fn build(
         }
     } else {
         render_empty_right(
-            &right_content,
+            &selected_advice_card,
             &empty_summary.0,
             &empty_summary.1,
             on_open_inspect,
@@ -876,7 +959,7 @@ fn render_inspector(
     bar.append(&area);
     right.append(&bar);
 
-    right.append(&heading(setting.headline(false), "title-2", 2));
+    right.append(&heading(setting.headline(false), "title-3", 2));
 
     let change_opt = setting.change(false);
     if let Some(change) = change_opt {
@@ -899,18 +982,12 @@ fn render_inspector(
         })
         .unwrap_or(setting.area.title());
 
-    let where_card = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    where_card.add_css_class("card");
-    where_card.add_css_class("gsa-detail-section");
-    let where_inner = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    where_inner.set_margin_top(12);
-    where_inner.set_margin_bottom(12);
-    where_inner.set_margin_start(14);
-    where_inner.set_margin_end(14);
+    let where_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let where_inner = gtk::Box::new(gtk::Orientation::Vertical, 2);
     where_inner.set_hexpand(true);
     where_inner.append(&label("Where to change", "gsa-value-caption"));
     where_inner.append(&label(location, "body"));
-    where_card.append(&where_inner);
+    where_row.append(&where_inner);
 
     if let (Some(run), Some(assess_btn)) = (recheck.filter(|_| item.can_recheck), assess) {
         let recheck_btn = gtk::Button::with_label("Recheck this change");
@@ -918,7 +995,6 @@ fn render_inspector(
         recheck_btn.add_css_class("flat");
         recheck_btn.add_css_class("gsa-goverlay-copy");
         recheck_btn.set_valign(gtk::Align::Center);
-        recheck_btn.set_margin_end(12);
         assess_btn
             .bind_property("sensitive", &recheck_btn, "sensitive")
             .sync_create()
@@ -931,20 +1007,19 @@ fn render_inspector(
         }
         let (token, id, run) = (item.token, setting.detail.id.clone(), run.clone());
         recheck_btn.connect_clicked(move |_| run(token, id.clone()));
-        where_card.append(&recheck_btn);
+        where_row.append(&recheck_btn);
     }
-    right.append(&where_card);
+    right.append(&where_row);
 
+    let details_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
     if let Some(steps) = change_opt.and_then(|c| c.steps.as_ref()) {
         let steps_exp = expander(if keep {
             "When this applies & setup"
         } else {
             "Before you change & undo"
         });
-        steps_exp.add_css_class("card");
-        steps_exp.add_css_class("gsa-evidence");
-        let steps_body = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        steps_body.set_margin_top(10);
+        let steps_body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        steps_body.set_margin_top(6);
 
         if !steps.conditions.is_empty() {
             steps_body.append(&label(
@@ -976,21 +1051,20 @@ fn render_inspector(
         }
 
         steps_exp.set_child(Some(&steps_body));
-        right.append(&steps_exp);
+        details_box.append(&steps_exp);
     }
 
     let ev_exp = expander("Technical evidence & sources");
-    ev_exp.add_css_class("card");
-    ev_exp.add_css_class("gsa-evidence");
     let ev_body = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    ev_body.set_margin_top(10);
+    ev_body.set_margin_top(6);
     crate::desktop::detail_view::append_text(
         &ev_body,
         &setting.details(false).facts.join("\n\n"),
         "evidence",
     );
     ev_exp.set_child(Some(&ev_body));
-    right.append(&ev_exp);
+    details_box.append(&ev_exp);
+    right.append(&details_box);
 }
 
 fn build_empty_card(title: &str, description: &str, on_open_inspect: Rc<dyn Fn()>) -> gtk::Box {
@@ -1014,13 +1088,19 @@ fn build_empty_card(title: &str, description: &str, on_open_inspect: Rc<dyn Fn()
 }
 
 fn render_empty_right(
-    right: &gtk::Box,
+    card: &gtk::Box,
     title: &str,
     description: &str,
     on_open_inspect: Rc<dyn Fn()>,
 ) {
-    clear(right);
-    right.append(&build_empty_card(title, description, on_open_inspect));
+    clear(card);
+    card.append(&heading(title, "title-3", 2));
+    card.append(&label(description, "dim-label"));
+    let inspect_btn = gtk::Button::with_label("Open Inspect");
+    inspect_btn.set_widget_name("open-inspect-button");
+    inspect_btn.set_halign(gtk::Align::Start);
+    inspect_btn.connect_clicked(move |_| on_open_inspect());
+    card.append(&inspect_btn);
 }
 
 #[cfg(test)]

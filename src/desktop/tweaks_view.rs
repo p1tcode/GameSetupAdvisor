@@ -90,7 +90,9 @@ pub(super) struct TweaksView {
     pub root: gtk::Box,
     pub pending_bar: gtk::Box,
     sections_box: gtk::Box,
+    toolbar_row: gtk::Box,
     search_entry: gtk::SearchEntry,
+    filter_compat_btn: gtk::ToggleButton,
     filter: Rc<Cell<CatalogFilter>>,
     two_columns: Rc<Cell<bool>>,
     entries_pill: gtk::Label,
@@ -162,7 +164,6 @@ impl TweaksView {
         filter_box.append(&f_rec);
         filter_box.append(&f_compat);
         filter_box.append(&f_all);
-        controls.append(&filter_box);
 
         let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let active_lbl = label("Profile active", "caption");
@@ -183,11 +184,16 @@ impl TweaksView {
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
 
+        status_row.set_hexpand(true);
+        status_row.append(&spacer);
         status_row.append(&active_lbl);
         status_row.append(&active_switch);
-        status_row.append(&spacer);
         status_row.append(&entries_pill);
-        controls.append(&status_row);
+
+        let toolbar_row = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        toolbar_row.append(&filter_box);
+        toolbar_row.append(&status_row);
+        controls.append(&toolbar_row);
 
         let paused_banner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         paused_banner.add_css_class("gsa-goverlay-notice");
@@ -231,7 +237,9 @@ impl TweaksView {
             root,
             pending_bar,
             sections_box,
+            toolbar_row,
             search_entry,
+            filter_compat_btn: f_compat.clone(),
             filter: Rc::new(Cell::new(initial_filter)),
             two_columns: Rc::new(Cell::new(false)),
             entries_pill,
@@ -313,6 +321,11 @@ impl TweaksView {
     }
 
     pub fn set_two_columns(&self, two_cols: bool) {
+        self.toolbar_row.set_orientation(if two_cols {
+            gtk::Orientation::Horizontal
+        } else {
+            gtk::Orientation::Vertical
+        });
         if self.two_columns.replace(two_cols) != two_cols {
             self.rebuild();
         }
@@ -492,7 +505,7 @@ impl TweaksView {
         let ctx = self.ctx.borrow().clone();
         let query = self.search_entry.text().trim().to_ascii_lowercase();
         let filter = self.filter.get();
-        let two_cols = self.two_columns.get() && ctx.is_global_page;
+        let two_cols = self.two_columns.get();
         let saved_g = self.saved_global.borrow().clone();
         let saved_p = self.saved_game.borrow().clone();
         let draft = self.draft.borrow().clone();
@@ -645,16 +658,28 @@ impl TweaksView {
         }
 
         if total_shown == 0 {
-            let empty = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            let empty = gtk::Box::new(gtk::Orientation::Vertical, 8);
             empty.add_css_class("gsa-tweak-section");
             empty.append(&label(
                 if !query.is_empty() {
                     "No allowlisted tweaks match your search."
                 } else {
-                    "No active or recommended tweaks yet. Switch filter to Compatible or All to browse."
+                    "No active or recommended tweaks for this game yet."
                 },
                 "dim-label",
             ));
+            if query.is_empty() && filter == CatalogFilter::RecommendedAndActive {
+                let browse_btn = gtk::Button::with_label("Browse Compatible tweaks");
+                browse_btn.set_halign(gtk::Align::Start);
+                browse_btn.set_widget_name("gsa-browse-compatible-tweaks");
+                let compat_w = self.filter_compat_btn.downgrade();
+                browse_btn.connect_clicked(move |_| {
+                    if let Some(btn) = compat_w.upgrade() {
+                        btn.set_active(true);
+                    }
+                });
+                empty.append(&browse_btn);
+            }
             self.sections_box.append(&empty);
         }
     }
