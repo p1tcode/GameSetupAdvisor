@@ -25,8 +25,10 @@ use std::{
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const INDEX_SCHEMA_VERSION: u32 = 1;
+pub const RECEIPT_SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROFILE_BYTES: u64 = 64 * 1024;
 pub const MAX_INDEX_BYTES: u64 = 256 * 1024;
+pub const MAX_RECEIPT_BYTES: u64 = 32 * 1024;
 pub const MAX_ENV_ENTRIES: usize = 64;
 const MAX_UNSET_ENTRIES: usize = 64;
 const MAX_VALUE_BYTES: usize = 512;
@@ -34,6 +36,10 @@ const MAX_INDEX_ENTRIES: usize = 2048;
 
 fn default_true() -> bool {
     true
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -67,7 +73,8 @@ impl GsaWrapper {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ProfileScope {
     Global,
     PerGame,
@@ -80,6 +87,13 @@ impl ProfileScope {
             Self::PerGame => "This game only",
         }
     }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Global => "Global",
+            Self::PerGame => "This game",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +102,8 @@ pub struct GsaLaunchProfile {
     pub schema_version: u32,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub show_launch_splash: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -109,6 +125,7 @@ impl GsaLaunchProfile {
         Self {
             schema_version: SCHEMA_VERSION,
             enabled: true,
+            show_launch_splash: false,
             env: BTreeMap::new(),
             unset: BTreeSet::new(),
             wrappers: Vec::new(),
@@ -171,13 +188,15 @@ impl GsaLaunchProfile {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ResolvedEnvEntry {
     pub value: String,
     pub scope: ProfileScope,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ResolvedWrapper {
     pub wrapper: GsaWrapper,
     pub scope: ProfileScope,
@@ -189,6 +208,91 @@ pub struct EffectiveGsaProfile {
     pub unset: BTreeSet<String>,
     pub wrappers: Vec<ResolvedWrapper>,
     pub disable_wrappers: BTreeSet<GsaWrapper>,
+    pub show_launch_splash: bool,
+}
+
+/// Strictly local, never-exported record written by `gsa-run` on game launch so the
+/// desktop UI and optional launch splash can display the exact applied overrides.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GsaLaunchReceipt {
+    pub schema_version: u32,
+    pub timestamp_ms: u64,
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, ResolvedEnvEntry>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unset: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrappers: Vec<ResolvedWrapper>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_wrappers: Vec<GsaWrapper>,
+}
+
+impl GsaLaunchReceipt {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != RECEIPT_SCHEMA_VERSION {
+            return Err(format!(
+                "Unsupported GSA launch receipt schema_version {}.",
+                self.schema_version
+            ));
+        }
+        if self.mode.is_empty()
+            || self.mode.len() > 160
+            || self.mode.chars().any(|c| c.is_control())
+        {
+            return Err("Invalid mode in GSA launch receipt.".into());
+        }
+        if let Some(id) = &self.profile_id {
+            validate_profile_id(id)?;
+        }
+        if self.env.len() > MAX_ENV_ENTRIES || self.unset.len() > MAX_UNSET_ENTRIES {
+            return Err("GSA launch receipt exceeds entry bounds.".into());
+        }
+        if self.wrappers.len() > 8 || self.skipped_wrappers.len() > 8 {
+            return Err("GSA launch receipt exceeds wrapper bounds.".into());
+        }
+        for (k, entry) in &self.env {
+            if !is_allowed_env_key(k) {
+                return Err(format!("Disallowed env key in receipt: {k}"));
+            }
+            validate_env_value(k, &entry.value)?;
+        }
+        for k in &self.unset {
+            if !is_allowed_env_key(k) {
+                return Err(format!("Disallowed unset key in receipt: {k}"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn total_overrides(&self) -> usize {
+        self.env.len() + self.unset.len() + self.wrappers.len()
+    }
+}
+
+/// Validate a receipt lookup key: either `"global"` or a valid single-component game profile ID.
+pub fn validate_receipt_key(key: &str) -> Result<(), String> {
+    if key == "global" {
+        return Ok(());
+    }
+    validate_profile_id(key)
+}
+
+/// Format a human-readable relative age (`just now`, `4m ago`, `2h ago`, `3d ago`).
+pub fn format_relative_age(timestamp_ms: u64, now_ms: u64) -> String {
+    let elapsed_secs = now_ms.saturating_sub(timestamp_ms) / 1000;
+    if elapsed_secs < 60 {
+        "just now".into()
+    } else if elapsed_secs < 3600 {
+        format!("{}m ago", elapsed_secs / 60)
+    } else if elapsed_secs < 86_400 {
+        format!("{}h ago", elapsed_secs / 3600)
+    } else {
+        format!("{}d ago", elapsed_secs / 86_400)
+    }
 }
 
 /// Closed allowlist of environment variables GSA launch profiles are permitted to set or unset.
@@ -271,6 +375,7 @@ pub fn resolve(
     let mut eff = EffectiveGsaProfile::default();
 
     if let Some(g) = global.filter(|p| p.enabled) {
+        eff.show_launch_splash = g.show_launch_splash;
         for key in &g.unset {
             eff.env.remove(key);
             eff.unset.insert(key.clone());
@@ -468,6 +573,17 @@ impl GsaProfileStore {
         let removed = delete_profile_file(&self.root.join("games"), &format!("{id}.json"))?;
         let _ = self.remove_index_entry(id);
         Ok(removed)
+    }
+
+    pub fn save_receipt(&self, key: &str, receipt: &GsaLaunchReceipt) -> Result<(), String> {
+        validate_receipt_key(key)?;
+        receipt.validate()?;
+        write_receipt_file(&self.root.join("receipts"), &format!("{key}.json"), receipt)
+    }
+
+    pub fn load_receipt(&self, key: &str) -> Result<Option<GsaLaunchReceipt>, String> {
+        validate_receipt_key(key)?;
+        read_receipt_file(&self.root.join("receipts"), &format!("{key}.json"))
     }
 
     pub fn list_games(&self) -> Result<Vec<String>, String> {
@@ -1309,6 +1425,82 @@ fn write_profile_file(
     Ok(backup)
 }
 
+fn read_receipt_file(dir: &Path, filename: &str) -> Result<Option<GsaLaunchReceipt>, String> {
+    let dir_fd = match open_dir_pinned(dir, false) {
+        Ok(fd) => fd,
+        Err(OpenDirErr::Missing) => return Ok(None),
+        Err(OpenDirErr::Error(msg)) => return Err(msg),
+    };
+    let fd = match openat(
+        &dir_fd,
+        filename,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(Errno::LOOP) => {
+            return Err(format!(
+                "Refusing to read symlinked GSA launch receipt: {filename}"
+            ));
+        }
+        Err(err) => {
+            return Err(format!(
+                "Could not open GSA launch receipt {filename}: {err}"
+            ));
+        }
+    };
+    let st =
+        fstat(&fd).map_err(|e| format!("Could not stat GSA launch receipt {filename}: {e}"))?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+        return Err(format!(
+            "Refusing to read non-regular GSA launch receipt: {filename}"
+        ));
+    }
+    let mut buf = Vec::new();
+    File::from(fd)
+        .take(MAX_RECEIPT_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Could not read GSA launch receipt {filename}: {e}"))?;
+    if buf.len() as u64 > MAX_RECEIPT_BYTES {
+        return Err(format!(
+            "GSA launch receipt {filename} exceeds {MAX_RECEIPT_BYTES}-byte safety limit."
+        ));
+    }
+    let receipt: GsaLaunchReceipt = serde_json::from_slice(&buf)
+        .map_err(|e| format!("Malformed GSA launch receipt JSON: {e}"))?;
+    receipt.validate()?;
+    Ok(Some(receipt))
+}
+
+fn write_receipt_file(
+    dir: &Path,
+    filename: &str,
+    receipt: &GsaLaunchReceipt,
+) -> Result<(), String> {
+    let dir_fd = open_dir_pinned(dir, true).map_err(|err| match err {
+        OpenDirErr::Missing => "GSA receipt directory missing.".into(),
+        OpenDirErr::Error(msg) => msg,
+    })?;
+    match statat(&dir_fd, filename, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile => {
+            return Err("Refusing to overwrite symlink or non-regular GSA launch receipt.".into());
+        }
+        Ok(_) | Err(Errno::NOENT) => {}
+        Err(err) => {
+            return Err(format!("Could not inspect existing launch receipt: {err}"));
+        }
+    }
+    let mut serialized = serde_json::to_string_pretty(receipt)
+        .map_err(|e| format!("Could not encode GSA launch receipt: {e}"))?;
+    serialized.push('\n');
+    if serialized.len() as u64 > MAX_RECEIPT_BYTES {
+        return Err("Encoded GSA launch receipt exceeds safety size limit.".into());
+    }
+    atomic::publish(&dir_fd, filename, serialized.as_bytes(), true).map_err(str::to_owned)?;
+    Ok(())
+}
+
 fn read_index_from_dir(dir_fd: &OwnedFd) -> Result<GsaProfileIndex, String> {
     let fd = match openat(
         dir_fd,
@@ -1690,5 +1882,58 @@ mod tests {
             resolve_game_id(&index, &unknown_ctx),
             LookupResolution::NotFound
         );
+    }
+
+    #[test]
+    fn launch_receipt_roundtrip_symlink_refusal_and_splash_setting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+
+        let mut global = GsaLaunchProfile::new_empty();
+        global.show_launch_splash = true;
+        global.env.insert("PROTON_USE_PIPEWIRE".into(), "1".into());
+        store.save_global(&global).unwrap();
+        let eff = store.load_effective(None).unwrap();
+        assert!(eff.show_launch_splash);
+        assert_eq!(eff.env["PROTON_USE_PIPEWIRE"].value, "1");
+
+        let receipt = GsaLaunchReceipt {
+            schema_version: RECEIPT_SCHEMA_VERSION,
+            timestamp_ms: 1_700_000_000_000,
+            mode: "auto (matched steam-native-2272360-abcd)".into(),
+            profile_id: Some("steam-native-2272360-abcd".into()),
+            env: eff.env.clone(),
+            unset: BTreeSet::new(),
+            wrappers: Vec::new(),
+            skipped_wrappers: Vec::new(),
+        };
+        store
+            .save_receipt("steam-native-2272360-abcd", &receipt)
+            .unwrap();
+        let loaded = store
+            .load_receipt("steam-native-2272360-abcd")
+            .unwrap()
+            .expect("saved receipt");
+        assert_eq!(loaded, receipt);
+        assert_eq!(loaded.total_overrides(), 1);
+
+        // Invalid keys and symlinks must fail closed.
+        assert!(validate_receipt_key("../escape").is_err());
+        assert!(validate_receipt_key("global").is_ok());
+
+        let symlink_target = tmp.path().join("outside.json");
+        std::fs::write(&symlink_target, b"{}").unwrap();
+        std::os::unix::fs::symlink(
+            &symlink_target,
+            tmp.path().join("launch/receipts/global.json"),
+        )
+        .unwrap();
+        assert!(store.load_receipt("global").is_err());
+        assert!(store.save_receipt("global", &receipt).is_err());
+
+        assert_eq!(format_relative_age(10_000, 30_000), "just now");
+        assert_eq!(format_relative_age(0, 180_000), "3m ago");
+        assert_eq!(format_relative_age(0, 7_200_000), "2h ago");
+        assert_eq!(format_relative_age(0, 172_800_000), "2d ago");
     }
 }

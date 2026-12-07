@@ -880,12 +880,142 @@ fn build_gsa_status_strip(
 
     if wrapper_active {
         strip.add_css_class("gsa-active");
-        text_col.append(&label("gsa-run active", "heading"));
-        text_col.append(&label(
-            "Your Global & per-game GSA launch profiles apply automatically when you launch this game.",
-            "metadata",
-        ));
+        let store = crate::launch_profile::GsaProfileStore::from_environment().ok();
+        let effective = store
+            .as_ref()
+            .and_then(|s| s.load_effective(Some(&view.installation.key)).ok())
+            .unwrap_or_default();
+        let receipt = store.as_ref().and_then(|s| {
+            s.load_receipt(&view.installation.key)
+                .ok()
+                .flatten()
+                .or_else(|| s.load_receipt("global").ok().flatten())
+        });
+        let total_active = effective.env.len() + effective.wrappers.len() + effective.unset.len();
+
+        let head_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let head_lbl = label("gsa-run active", "heading");
+        head_lbl.set_hexpand(true);
+        head_row.append(&head_lbl);
+        if total_active > 0 {
+            let pill = gtk::Label::new(Some(&format!("{total_active} active")));
+            pill.add_css_class("gsa-active-pill");
+            pill.set_valign(gtk::Align::Center);
+            head_row.append(&pill);
+        }
+        text_col.append(&head_row);
+
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+            .unwrap_or(0);
+        let summary_text = if let Some(rcpt) = &receipt {
+            let age = crate::launch_profile::format_relative_age(rcpt.timestamp_ms, now_ms);
+            let n = rcpt.total_overrides();
+            format!(
+                "Last launch: {age} · {n} {} applied automatically.",
+                if n == 1 { "override" } else { "overrides" }
+            )
+        } else if total_active > 0 {
+            format!(
+                "{total_active} {} configured — will apply automatically next time you launch this game.",
+                if total_active == 1 {
+                    "override"
+                } else {
+                    "overrides"
+                }
+            )
+        } else {
+            "Your Global & per-game GSA launch profiles apply automatically when you launch this game."
+                .to_owned()
+        };
+        text_col.append(&label(&summary_text, "metadata"));
         strip.append(&text_col);
+
+        if total_active > 0 {
+            let exp = expander(&format!("Applied launch options ({total_active})"));
+            exp.set_widget_name("gsa-active-overrides-expander");
+            let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            body.set_margin_top(6);
+            for w in &effective.wrappers {
+                let r = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let tok = gtk::Label::builder()
+                    .label(w.wrapper.binary_name())
+                    .xalign(0.0)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .width_chars(0)
+                    .hexpand(true)
+                    .build();
+                tok.add_css_class("gsa-tweak-key");
+                r.append(&tok);
+                let chip = gtk::Label::new(Some(w.scope.short_label()));
+                chip.add_css_class("gsa-tweak-micro-chip");
+                chip.add_css_class("gsa-good");
+                r.append(&chip);
+                body.append(&r);
+            }
+            for (k, e) in &effective.env {
+                let r = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let tok = gtk::Label::builder()
+                    .label(format!("{k}={}", e.value))
+                    .xalign(0.0)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .width_chars(0)
+                    .hexpand(true)
+                    .build();
+                tok.add_css_class("gsa-tweak-key");
+                r.append(&tok);
+                let chip = gtk::Label::new(Some(e.scope.short_label()));
+                chip.add_css_class("gsa-tweak-micro-chip");
+                chip.add_css_class(match e.scope {
+                    crate::launch_profile::ProfileScope::Global => "gsa-accent",
+                    crate::launch_profile::ProfileScope::PerGame => "gsa-good",
+                });
+                r.append(&chip);
+                body.append(&r);
+            }
+            for k in &effective.unset {
+                let r = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let tok = gtk::Label::builder()
+                    .label(format!("unset {k}"))
+                    .xalign(0.0)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .width_chars(0)
+                    .hexpand(true)
+                    .build();
+                tok.add_css_class("gsa-tweak-key");
+                r.append(&tok);
+                let chip = gtk::Label::new(Some("Unset"));
+                chip.add_css_class("gsa-tweak-micro-chip");
+                chip.add_css_class("gsa-medium");
+                r.append(&chip);
+                body.append(&r);
+            }
+            let preview_btn = gtk::Button::with_label("Preview launch popup");
+            preview_btn.add_css_class("flat");
+            preview_btn.add_css_class("gsa-goverlay-copy");
+            preview_btn.set_halign(gtk::Align::Start);
+            preview_btn.set_margin_top(4);
+            let title_preview = view.installation.title.clone();
+            let key_preview = view.installation.key.clone();
+            let eff_preview = effective;
+            preview_btn.connect_clicked(move |btn| {
+                let rcpt = crate::launch_profile::GsaLaunchReceipt {
+                    schema_version: crate::launch_profile::RECEIPT_SCHEMA_VERSION,
+                    timestamp_ms: 0,
+                    mode: "preview".into(),
+                    profile_id: Some(key_preview.clone()),
+                    env: eff_preview.env.clone(),
+                    unset: eff_preview.unset.clone(),
+                    wrappers: eff_preview.wrappers.clone(),
+                    skipped_wrappers: Vec::new(),
+                };
+                super::super::launch_splash::present_preview(btn, &title_preview, &rcpt);
+            });
+            body.append(&preview_btn);
+            exp.set_child(Some(&body));
+            strip.append(&exp);
+        }
         return strip;
     }
 

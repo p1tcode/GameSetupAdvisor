@@ -680,3 +680,50 @@
   border-radius: 12px;
   padding: 18px 20px;
 }
+
+/* Compact gsa-run launch splash popup */
+.gsa-workspace.gsa-launch-splash-win {
+  background: transparent;
+}
+.gsa-workspace .gsa-launch-splash-card {
+  background: @card_bg_color;
+  color: @window_fg_color;
+  border: 1px solid alpha(@success_color, 0.45);
+  border-top: 3px solid @success_color;
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+.gsa-workspace .gsa-splash-icon {
+  color: @gsa_low_ink;
+}
+.gsa-workspace .gsa-splash-title {
+  font-size: 11pt;
+  font-weight: 700;
+}
+.gsa-workspace .gsa-splash-subtitle {
+  font-size: 8.5pt;
+  color: alpha(@window_fg_color, 0.68);
+}
+.gsa-workspace .gsa-splash-row {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: alpha(@window_fg_color, 0.04);
+}
+.gsa-workspace .gsa-splash-token {
+  font-family: monospace;
+  font-size: 8.5pt;
+}
+.gsa-workspace .gsa-splash-progress trough {
+  min-height: 4px;
+  border-radius: 99px;
+  background: alpha(@window_fg_color, 0.12);
+}
+.gsa-workspace .gsa-splash-progress progress {
+  min-height: 4px;
+  border-radius: 99px;
+  background: @success_color;
+}
+.gsa-workspace .gsa-splash-hint {
+  font-size: 8pt;
+  color: alpha(@window_fg_color, 0.58);
+}

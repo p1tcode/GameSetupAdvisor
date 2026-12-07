@@ -4,6 +4,7 @@ mod attempt_view;
 mod detail_view;
 mod global_profile_view;
 mod history_view;
+mod launch_splash;
 mod library_view;
 mod profiles;
 mod session_log_dialog;
@@ -16,6 +17,7 @@ use crate::workspace::*;
 use adw::prelude::*;
 use attempt_view::AttemptView;
 use gtk::{accessible::Property, glib};
+pub use launch_splash::run_launch_splash;
 pub use library_view::LibraryView;
 use std::{
     cell::{Cell, RefCell},

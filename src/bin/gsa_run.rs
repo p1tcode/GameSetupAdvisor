@@ -14,15 +14,17 @@
 //! back cleanly to `global.json` when no per-game override matches.
 
 use gamesetupadvisor::launch_profile::{
-    EffectiveGsaProfile, GsaLaunchContext, GsaProfileStore, GsaWrapper, LookupResolution,
-    resolve_game_id, validate_profile_id,
+    EffectiveGsaProfile, GsaLaunchContext, GsaLaunchReceipt, GsaProfileStore, GsaWrapper,
+    LookupResolution, RECEIPT_SCHEMA_VERSION, ResolvedWrapper, resolve_game_id,
+    validate_profile_id,
 };
 use std::{
     ffi::OsString,
     io::ErrorKind,
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::{Command, ExitCode, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const USAGE: &str = "\
@@ -109,10 +111,16 @@ fn run() -> Result<ExitCode, (u8, String)> {
                 .map_err(|e| (1, e))?;
 
             let mut exec_argv: Vec<OsString> = Vec::new();
+            let mut applied_wrappers: Vec<ResolvedWrapper> = Vec::new();
+            let mut skipped_wrappers: Vec<GsaWrapper> = Vec::new();
             for resolved in &eff.wrappers {
                 match resolve_system_wrapper(resolved.wrapper) {
-                    Some(path) => exec_argv.push(path.into_os_string()),
+                    Some(path) => {
+                        exec_argv.push(path.into_os_string());
+                        applied_wrappers.push(*resolved);
+                    }
                     None => {
+                        skipped_wrappers.push(resolved.wrapper);
                         eprintln!(
                             "gsa-run: warning: wrapper '{}' is not installed; skipping",
                             resolved.wrapper.binary_name()
@@ -130,6 +138,23 @@ fn run() -> Result<ExitCode, (u8, String)> {
             let Some((program, rest)) = exec_argv.split_first() else {
                 return Err((2, "missing target command".into()));
             };
+
+            let receipt_key = game_id.as_deref().unwrap_or("global");
+            let receipt = GsaLaunchReceipt {
+                schema_version: RECEIPT_SCHEMA_VERSION,
+                timestamp_ms: now_unix_ms(),
+                mode: mode_label.clone(),
+                profile_id: game_id.clone(),
+                env: eff.env.clone(),
+                unset: eff.unset.clone(),
+                wrappers: applied_wrappers,
+                skipped_wrappers,
+            };
+            log_applied_summary(&receipt);
+            let receipt_saved = store.save_receipt(receipt_key, &receipt).is_ok();
+            if eff.show_launch_splash && receipt_saved && receipt.total_overrides() > 0 {
+                spawn_launch_splash(receipt_key);
+            }
 
             let mut cmd = Command::new(program);
             cmd.args(rest);
@@ -240,6 +265,78 @@ fn is_executable(path: &Path) -> bool {
     std::fs::metadata(path)
         .map(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
         .unwrap_or(false)
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0)
+}
+
+fn log_applied_summary(receipt: &GsaLaunchReceipt) {
+    let mut parts: Vec<String> = Vec::new();
+    if !receipt.env.is_empty() {
+        let items: Vec<String> = receipt
+            .env
+            .iter()
+            .map(|(k, e)| format!("{k}={}", e.value))
+            .collect();
+        parts.push(format!(
+            "{} env var{} ({})",
+            receipt.env.len(),
+            if receipt.env.len() == 1 { "" } else { "s" },
+            items.join(", ")
+        ));
+    }
+    if !receipt.wrappers.is_empty() {
+        let items: Vec<&str> = receipt
+            .wrappers
+            .iter()
+            .map(|w| w.wrapper.binary_name())
+            .collect();
+        parts.push(format!(
+            "{} wrapper{} ({})",
+            receipt.wrappers.len(),
+            if receipt.wrappers.len() == 1 { "" } else { "s" },
+            items.join(", ")
+        ));
+    }
+    if !receipt.unset.is_empty() {
+        let items: Vec<&str> = receipt.unset.iter().map(String::as_str).collect();
+        parts.push(format!("unset {}", items.join(", ")));
+    }
+    if parts.is_empty() {
+        eprintln!("gsa-run: applied {}: no active overrides", receipt.mode);
+    } else {
+        eprintln!("gsa-run: applied {}: {}", receipt.mode, parts.join("; "));
+    }
+}
+
+fn spawn_launch_splash(receipt_key: &str) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(dir) = exe.parent() else {
+        return;
+    };
+    let desktop = dir.join("gsadvisor-desktop");
+    let Ok(meta) = std::fs::symlink_metadata(&desktop) else {
+        return;
+    };
+    if !meta.file_type().is_file() || (meta.permissions().mode() & 0o111 == 0) {
+        return;
+    }
+    // Strip Steam's LD_PRELOAD / LD_LIBRARY_PATH so host GTK4 never loads steam-runtime libs.
+    let mut cmd = Command::new(&desktop);
+    cmd.arg("--launch-splash")
+        .arg(receipt_key)
+        .env_remove("LD_PRELOAD")
+        .env_remove("LD_LIBRARY_PATH")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _ = cmd.spawn();
 }
 
 fn print_dry_run(mode_label: &str, eff: &EffectiveGsaProfile, exec_argv: &[OsString]) {

@@ -5,15 +5,19 @@
 use super::{
     apply_profile_dialog::{self, ApplyDialogOutcome},
     detail_view::DetailContent,
-    label, show_toast,
+    label, launch_splash, show_toast,
     tweaks_view::{TweaksContext, TweaksView},
 };
 use crate::{
-    launch_profile::{GsaProfileStore, display_compact_command, resolve_gsa_run_command},
+    launch_profile::{
+        GsaLaunchProfile, GsaLaunchReceipt, GsaProfileStore, RECEIPT_SCHEMA_VERSION,
+        display_compact_command, resolve_gsa_run_command,
+    },
     tweak_catalog::RelevanceContext,
 };
 use adw::prelude::*;
-use std::collections::BTreeMap;
+use gtk::glib;
+use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
 #[derive(Clone)]
 pub(super) struct GlobalProfilePage {
@@ -21,6 +25,8 @@ pub(super) struct GlobalProfilePage {
     pub tweaks: TweaksView,
     readiness_title: gtk::Label,
     readiness_detail: gtk::Label,
+    splash_switch: gtk::Switch,
+    suppress_splash: Rc<Cell<bool>>,
 }
 
 impl GlobalProfilePage {
@@ -108,12 +114,96 @@ impl GlobalProfilePage {
 
         let tweaks = TweaksView::new(None, TweaksContext::default(), on_detail, on_saved);
 
+        // Opt-in Launch Summary Popup card (persists `show_launch_splash` in global.json)
+        let splash_card = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        splash_card.add_css_class("gsa-status-strip");
+        splash_card.set_widget_name("global-splash-card");
+        let splash_text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        splash_text.set_hexpand(true);
+        splash_text.append(&label("Launch summary popup", "heading"));
+        splash_text.append(&label(
+            "Briefly show a small non-blocking window listing active gsa-run variables & wrappers as a game starts (~3s, auto-closes).",
+            "metadata",
+        ));
+        splash_card.append(&splash_text);
+
+        let preview_btn = gtk::Button::with_label("Preview");
+        preview_btn.add_css_class("flat");
+        preview_btn.set_valign(gtk::Align::Center);
+        preview_btn.set_widget_name("global-splash-preview");
+        preview_btn.set_tooltip_text(Some(
+            "Preview the launch summary popup with your current Global Launch Profile",
+        ));
+        preview_btn.connect_clicked(move |btn| {
+            let eff = GsaProfileStore::from_environment()
+                .and_then(|s| s.load_effective(None))
+                .unwrap_or_default();
+            let preview_receipt = GsaLaunchReceipt {
+                schema_version: RECEIPT_SCHEMA_VERSION,
+                timestamp_ms: 0,
+                mode: "preview".into(),
+                profile_id: None,
+                env: eff.env,
+                unset: eff.unset,
+                wrappers: eff.wrappers,
+                skipped_wrappers: Vec::new(),
+            };
+            launch_splash::present_preview(
+                btn,
+                "Preview · Global Launch Profile",
+                &preview_receipt,
+            );
+        });
+        splash_card.append(&preview_btn);
+
+        let splash_switch = gtk::Switch::new();
+        splash_switch.set_valign(gtk::Align::Center);
+        splash_switch.set_widget_name("global-splash-switch");
+        let suppress_splash = Rc::new(Cell::new(false));
+        {
+            let suppress_c = suppress_splash.clone();
+            let tw_c = tweaks.clone();
+            splash_switch.connect_state_set(move |sw, active| {
+                if suppress_c.get() {
+                    return glib::Propagation::Proceed;
+                }
+                let res = GsaProfileStore::from_environment().and_then(|store| {
+                    let mut profile = store
+                        .load_global()?
+                        .unwrap_or_else(GsaLaunchProfile::new_empty);
+                    profile.show_launch_splash = active;
+                    store.save_global(&profile)?;
+                    Ok(())
+                });
+                match res {
+                    Ok(()) => {
+                        tw_c.reload_from_store();
+                        show_toast(
+                            sw,
+                            if active {
+                                "Enabled gsa-run launch summary popup"
+                            } else {
+                                "Disabled gsa-run launch summary popup"
+                            },
+                        );
+                        glib::Propagation::Proceed
+                    }
+                    Err(err) => {
+                        show_toast(sw, &format!("Could not update setting: {err}"));
+                        glib::Propagation::Stop
+                    }
+                }
+            });
+        }
+        splash_card.append(&splash_switch);
+
         let body = gtk::Box::new(gtk::Orientation::Vertical, 14);
         body.set_margin_top(16);
         body.set_margin_bottom(24);
         body.set_margin_start(16);
         body.set_margin_end(16);
         body.append(&readiness_card);
+        body.append(&splash_card);
         body.append(&tweaks.root);
 
         let clamp = adw::Clamp::builder()
@@ -180,12 +270,17 @@ impl GlobalProfilePage {
         {
             let tw = tweaks.clone();
             let pop_w = more_popover.downgrade();
+            let sw_del = splash_switch.clone();
+            let sup_del = suppress_splash.clone();
             delete_btn.connect_clicked(move |btn| {
                 if let Some(p) = pop_w.upgrade() {
                     p.popdown();
                 }
                 match GsaProfileStore::from_environment().and_then(|s| s.delete_global()) {
                     Ok(true) => {
+                        sup_del.set(true);
+                        sw_del.set_active(false);
+                        sup_del.set(false);
                         tw.reload_from_store();
                         show_toast(btn, "Deleted global.json");
                     }
@@ -210,6 +305,8 @@ impl GlobalProfilePage {
             tweaks,
             readiness_title,
             readiness_detail,
+            splash_switch,
+            suppress_splash,
         }
     }
 
@@ -226,6 +323,14 @@ impl GlobalProfilePage {
                 "Assess any game to populate host GPU & wrapper hints. Steam games use `gsa-run %command%`; Lutris, Heroic, and Faugus can enable `gsa-run` automatically inside Review & Apply.",
             );
         }
+        let splash_on = GsaProfileStore::from_environment()
+            .and_then(|s| s.load_global())
+            .ok()
+            .flatten()
+            .is_some_and(|g| g.show_launch_splash);
+        self.suppress_splash.set(true);
+        self.splash_switch.set_active(splash_on);
+        self.suppress_splash.set(false);
         self.tweaks.set_context(TweaksContext {
             is_global_page: true,
             relevance: host_relevance,
