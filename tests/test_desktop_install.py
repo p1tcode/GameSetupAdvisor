@@ -175,11 +175,17 @@ class DesktopInstall(unittest.TestCase):
                 update_live_session=True,
             )
         refresh_path.assert_called_once_with(self.binary.parent)
+        plasma_env = installer.plasma_env_destination(dropin)
         self.assertTrue(dropin.is_file())
         self.assertEqual(dropin.stat().st_mode & 0o777, 0o644)
+        self.assertTrue(plasma_env.is_file())
+        self.assertEqual(plasma_env.stat().st_mode & 0o777, 0o755)
         text = dropin.read_text()
         self.assertIn(installer.ENV_MARKER, text)
         self.assertIn(f"PATH={self.binary.parent}${{PATH:+:$PATH}}", text)
+        plasma_text = plasma_env.read_text()
+        self.assertIn(installer.ENV_MARKER, plasma_text)
+        self.assertIn(f'export PATH="{self.binary.parent}${{PATH:+:$PATH}}"', plasma_text)
 
         # Unmanaged drop-in or symlink must be refused on both install and uninstall.
         dropin.write_text("PATH=/custom/bin:$PATH\n")
@@ -199,11 +205,12 @@ class DesktopInstall(unittest.TestCase):
             installer.uninstall(self.binary, self.entry, env_dropin=dropin)
         self.assertEqual(target.read_text(), "keep")
 
-        # Restore managed drop-in and verify clean uninstall removes it.
+        # Restore managed drop-in and verify clean uninstall removes both PATH files.
         dropin.unlink()
         installer.install(self.source, self.binary, self.entry, env_dropin=dropin)
         installer.uninstall(self.binary, self.entry, env_dropin=dropin)
         self.assertFalse(dropin.exists())
+        self.assertFalse(plasma_env.exists())
 
     def test_refresh_session_path_updates_live_systemd_and_dbus_without_duplicates(self):
         bin_dir = self.root / "local-bin"

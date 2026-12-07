@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_ID = "io.github.p1tcode.GameSetupAdvisor"
 MARKER = "X-GameSetupAdvisor-Managed=true"
 ENV_DROPIN_NAME = "60-gamesetupadvisor-path.conf"
+PLASMA_ENV_NAME = "60-gamesetupadvisor-path.sh"
 ENV_MARKER = f"# {MARKER}"
 ASSETS = {
     f"icons/hicolor/scalable/apps/{APP_ID}.svg": ROOT / f"data/icons/{APP_ID}.svg",
@@ -35,15 +36,24 @@ def destinations(prefix=None):
     return root / "bin/gsadvisor-desktop", data / f"applications/{APP_ID}.desktop"
 
 
-def env_dropin_destination():
+def config_home():
     config_env = os.environ.get("XDG_CONFIG_HOME")
     if config_env:
         config = Path(config_env)
         if not config.is_absolute():
             raise ValueError("XDG_CONFIG_HOME must be an absolute path")
-    else:
-        config = Path.home() / ".config"
-    return config / "environment.d" / ENV_DROPIN_NAME
+        return config
+    return Path.home() / ".config"
+
+
+def env_dropin_destination():
+    return config_home() / "environment.d" / ENV_DROPIN_NAME
+
+
+def plasma_env_destination(env_dropin=None):
+    if env_dropin is not None:
+        return env_dropin.parent.parent / "plasma-workspace" / "env" / PLASMA_ENV_NAME
+    return config_home() / "plasma-workspace" / "env" / PLASMA_ENV_NAME
 
 
 def validate_path_dir(bin_dir):
@@ -69,14 +79,29 @@ def env_dropin_content(bin_dir):
     )
 
 
+def plasma_env_content(bin_dir):
+    validated = validate_path_dir(bin_dir)
+    home_local_bin = Path.home() / ".local/bin"
+    entry = "$HOME/.local/bin" if bin_dir == home_local_bin else validated
+    return (
+        f"{ENV_MARKER}\n"
+        "# Sourced by KDE Plasma after /etc/profile and before systemd import-environment.\n"
+        'case ":${PATH:-}:" in\n'
+        f'    *:"{entry}":*) ;;\n'
+        f'    *) export PATH="{entry}${{PATH:+:$PATH}}" ;;\n'
+        "esac\n"
+    )
+
+
 def check_owned_env_dropin(dropin):
     if dropin is None:
         return
-    if dropin.is_symlink() or (dropin.exists() and not dropin.is_file()):
-        raise ValueError(f"Refusing to replace or remove a non-regular file: {dropin}")
-    if dropin.exists():
-        if ENV_MARKER not in dropin.read_text().splitlines():
-            raise ValueError(f"An existing environment.d file is not managed by this script: {dropin}")
+    for path in (dropin, plasma_env_destination(dropin)):
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError(f"Refusing to replace or remove a non-regular file: {path}")
+        if path.exists():
+            if ENV_MARKER not in path.read_text().splitlines():
+                raise ValueError(f"An existing session PATH file is not managed by this script: {path}")
 
 
 def desktop_entry(binary):
@@ -310,6 +335,10 @@ def install(source, binary, entry, wrapper_source=None, env_dropin=None, update_
             staged_dropin = Path(staging) / ENV_DROPIN_NAME
             staged_dropin.write_text(env_dropin_content(binary.parent))
             updates[env_dropin] = (staged_dropin, 0o644)
+            plasma_env = plasma_env_destination(env_dropin)
+            staged_plasma = Path(staging) / PLASMA_ENV_NAME
+            staged_plasma.write_text(plasma_env_content(binary.parent))
+            updates[plasma_env] = (staged_plasma, 0o755)
         transaction(updates)
     refresh_menu(entry)
     path_status = None
@@ -319,16 +348,17 @@ def install(source, binary, entry, wrapper_source=None, env_dropin=None, update_
     if wrapper_source is not None:
         message += f"\nInstalled launch wrapper: {wrapper}"
     if env_dropin is not None:
+        plasma_env = plasma_env_destination(env_dropin)
         if path_status == "updated":
             message += (
-                f"\nInstalled session PATH config: {env_dropin}"
-                "\nUpdated systemd --user / D-Bus PATH. Note: some desktop launchers (like KDE's KRunner/app menu) "
-                "pass their login-time PATH until you log out and back in; until then GSA automatically uses the full path to gsa-run."
+                f"\nInstalled session PATH configs: {env_dropin} and {plasma_env}"
+                "\nUpdated systemd --user / D-Bus PATH. Note: on KDE Plasma, log out and back in once "
+                "so the plasma-workspace env script loads into Steam and desktop launchers; until then GSA automatically uses the full path to gsa-run."
             )
         elif path_status == "already_set":
-            message += f"\nInstalled session PATH config: {env_dropin} (already in live session PATH)"
+            message += f"\nInstalled session PATH configs: {env_dropin} and {plasma_env} (already in live session PATH)"
         else:
-            message += f"\nInstalled session PATH config: {env_dropin} (takes effect on next graphical login)"
+            message += f"\nInstalled session PATH configs: {env_dropin} and {plasma_env} (takes effect on next graphical login)"
     print(message)
 
 
@@ -339,7 +369,7 @@ def uninstall(binary, entry, env_dropin=None):
     owned_assets = check_assets(entry)
     removals = [binary, wrapper, entry, *(entry.parent.parent / name for name in owned_assets), asset_receipt(entry)]
     if env_dropin is not None:
-        removals.append(env_dropin)
+        removals.extend([env_dropin, plasma_env_destination(env_dropin)])
     transaction({}, removals)
     refresh_menu(entry)
     print("Removed the local desktop install. Saved app data is unchanged.")
