@@ -153,6 +153,104 @@ class DesktopInstall(unittest.TestCase):
         self.assertEqual(binary, self.root / ".local/bin/gsadvisor-desktop")
         self.assertEqual(entry.parent, self.root / "data/applications")
 
+    def test_env_dropin_destination_respects_xdg_config_home(self):
+        with mock.patch.object(Path, "home", return_value=self.root), mock.patch.dict(
+                os.environ, {"XDG_CONFIG_HOME": str(self.root / "cfg")}, clear=True):
+            dropin = installer.env_dropin_destination()
+        self.assertEqual(dropin, self.root / "cfg/environment.d" / installer.ENV_DROPIN_NAME)
+        with mock.patch.object(Path, "home", return_value=self.root), mock.patch.dict(
+                os.environ, {}, clear=True):
+            dropin_default = installer.env_dropin_destination()
+        self.assertEqual(dropin_default, self.root / ".config/environment.d" / installer.ENV_DROPIN_NAME)
+
+    @mock.patch.object(installer, "refresh_menu")
+    def test_install_manages_environment_d_dropin_ownership_and_uninstall(self, _refresh):
+        dropin = self.root / "config/environment.d" / installer.ENV_DROPIN_NAME
+        with mock.patch.object(installer, "refresh_session_path", return_value="updated") as refresh_path:
+            installer.install(
+                self.source,
+                self.binary,
+                self.entry,
+                env_dropin=dropin,
+                update_live_session=True,
+            )
+        refresh_path.assert_called_once_with(self.binary.parent)
+        self.assertTrue(dropin.is_file())
+        self.assertEqual(dropin.stat().st_mode & 0o777, 0o644)
+        text = dropin.read_text()
+        self.assertIn(installer.ENV_MARKER, text)
+        self.assertIn(f"PATH={self.binary.parent}${{PATH:+:$PATH}}", text)
+
+        # Unmanaged drop-in or symlink must be refused on both install and uninstall.
+        dropin.write_text("PATH=/custom/bin:$PATH\n")
+        for action in (
+            lambda: installer.install(self.source, self.binary, self.entry, env_dropin=dropin),
+            lambda: installer.uninstall(self.binary, self.entry, env_dropin=dropin),
+        ):
+            with self.assertRaisesRegex(ValueError, "not managed"):
+                action()
+        self.assertEqual(dropin.read_text(), "PATH=/custom/bin:$PATH\n")
+
+        target = self.root / "keep-env"
+        target.write_text("keep")
+        dropin.unlink()
+        dropin.symlink_to(target)
+        with self.assertRaisesRegex(ValueError, "non-regular"):
+            installer.uninstall(self.binary, self.entry, env_dropin=dropin)
+        self.assertEqual(target.read_text(), "keep")
+
+        # Restore managed drop-in and verify clean uninstall removes it.
+        dropin.unlink()
+        installer.install(self.source, self.binary, self.entry, env_dropin=dropin)
+        installer.uninstall(self.binary, self.entry, env_dropin=dropin)
+        self.assertFalse(dropin.exists())
+
+    def test_refresh_session_path_updates_live_systemd_and_dbus_without_duplicates(self):
+        bin_dir = self.root / "local-bin"
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append((cmd, kwargs.get("env")))
+            if "show-environment" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="HOME=/tmp\nPATH=/usr/bin:/bin\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with mock.patch.object(
+            installer.shutil,
+            "which",
+            side_effect=lambda name: f"/usr/bin/{name}" if name in ("systemctl", "dbus-update-activation-environment") else None,
+        ), mock.patch.object(installer.subprocess, "run", side_effect=fake_run):
+            status = installer.refresh_session_path(bin_dir)
+
+        self.assertEqual(status, "updated")
+        self.assertEqual(
+            calls[1][0],
+            ["/usr/bin/systemctl", "--user", "set-environment", f"PATH={bin_dir}:/usr/bin:/bin"],
+        )
+        self.assertEqual(
+            calls[2][0],
+            ["/usr/bin/dbus-update-activation-environment", "--systemd", "PATH"],
+        )
+        self.assertEqual(calls[2][1]["PATH"], f"{bin_dir}:/usr/bin:/bin")
+
+        # If bin_dir is already on systemd --user PATH, no set-environment call is issued.
+        calls.clear()
+        with mock.patch.object(
+            installer.shutil,
+            "which",
+            side_effect=lambda name: f"/usr/bin/{name}" if name == "systemctl" else None,
+        ), mock.patch.object(
+            installer.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess([], 0, stdout=f"PATH={bin_dir}:/usr/bin\n", stderr=""),
+        ):
+            status_existing = installer.refresh_session_path(bin_dir)
+        self.assertEqual(status_existing, "already_set")
+
+        # Missing tools fall back cleanly without raising.
+        with mock.patch.object(installer.shutil, "which", return_value=None):
+            self.assertEqual(installer.refresh_session_path(bin_dir), "persisted_only")
+
     def test_dev_launch_skips_validation_and_forwards_cli_arguments(self):
         fake_cargo = self.root / "cargo"
         fake_cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$GSA_TEST_ARGS"\n')

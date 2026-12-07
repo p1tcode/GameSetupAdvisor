@@ -15,6 +15,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 APP_ID = "io.github.p1tcode.GameSetupAdvisor"
 MARKER = "X-GameSetupAdvisor-Managed=true"
+ENV_DROPIN_NAME = "60-gamesetupadvisor-path.conf"
+ENV_MARKER = f"# {MARKER}"
 ASSETS = {
     f"icons/hicolor/scalable/apps/{APP_ID}.svg": ROOT / f"data/icons/{APP_ID}.svg",
     f"metainfo/{APP_ID}.metainfo.xml": ROOT / f"data/metainfo/{APP_ID}.metainfo.xml",
@@ -31,6 +33,50 @@ def destinations(prefix=None):
         if not data.is_absolute():
             raise ValueError("XDG_DATA_HOME must be an absolute path")
     return root / "bin/gsadvisor-desktop", data / f"applications/{APP_ID}.desktop"
+
+
+def env_dropin_destination():
+    config_env = os.environ.get("XDG_CONFIG_HOME")
+    if config_env:
+        config = Path(config_env)
+        if not config.is_absolute():
+            raise ValueError("XDG_CONFIG_HOME must be an absolute path")
+    else:
+        config = Path.home() / ".config"
+    return config / "environment.d" / ENV_DROPIN_NAME
+
+
+def validate_path_dir(bin_dir):
+    text = str(bin_dir)
+    if (
+        not bin_dir.is_absolute()
+        or text != text.strip()
+        or any(ch in text for ch in ':"\'`$\\\n\r\t')
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
+    ):
+        raise ValueError(f"Refusing to export unsafe PATH directory: {bin_dir}")
+    return text
+
+
+def env_dropin_content(bin_dir):
+    validated = validate_path_dir(bin_dir)
+    home_local_bin = Path.home() / ".local/bin"
+    entry = "${HOME}/.local/bin" if bin_dir == home_local_bin else validated
+    return (
+        f"{ENV_MARKER}\n"
+        "# Adds GameSetupAdvisor's bin directory to graphical session PATH so launchers can run gsa-run directly.\n"
+        f"PATH={entry}${{PATH:+:$PATH}}\n"
+    )
+
+
+def check_owned_env_dropin(dropin):
+    if dropin is None:
+        return
+    if dropin.is_symlink() or (dropin.exists() and not dropin.is_file()):
+        raise ValueError(f"Refusing to replace or remove a non-regular file: {dropin}")
+    if dropin.exists():
+        if ENV_MARKER not in dropin.read_text().splitlines():
+            raise ValueError(f"An existing environment.d file is not managed by this script: {dropin}")
 
 
 def desktop_entry(binary):
@@ -158,7 +204,77 @@ def refresh_menu(entry):
             print("Menu cache refresh failed; the application files are in place.", file=sys.stderr)
 
 
-def install(source, binary, entry, wrapper_source=None):
+def refresh_session_path(bin_dir):
+    """Update live systemd --user / D-Bus activation PATH (KDE Plasma, GNOME) without re-login."""
+    dir_str = validate_path_dir(bin_dir)
+    systemctl = shutil.which("systemctl")
+    dbus_update = shutil.which("dbus-update-activation-environment")
+    if not systemctl and not dbus_update:
+        return "persisted_only"
+
+    current_path = None
+    if systemctl:
+        try:
+            probe = subprocess.run(
+                [systemctl, "--user", "show-environment"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            probe = None
+        if probe is not None and probe.returncode == 0:
+            for line in probe.stdout.splitlines():
+                if line.startswith("PATH="):
+                    current_path = line[5:]
+                    break
+        else:
+            systemctl = None  # No reachable user systemd manager in this environment
+
+    if current_path is None:
+        current_path = os.environ.get("PATH", "")
+
+    entries = [p for p in current_path.split(":") if p]
+    if dir_str in entries:
+        return "already_set"
+
+    new_path = ":".join([dir_str, *entries])
+    updated = False
+    if systemctl:
+        try:
+            res = subprocess.run(
+                [systemctl, "--user", "set-environment", f"PATH={new_path}"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if res.returncode == 0:
+                updated = True
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if dbus_update:
+        env = {**os.environ, "PATH": new_path}
+        cmd = [dbus_update, "--systemd", "PATH"] if systemctl else [dbus_update, "PATH"]
+        try:
+            res = subprocess.run(
+                cmd,
+                env=env,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if res.returncode == 0:
+                updated = True
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    return "updated" if updated else "persisted_only"
+
+
+def install(source, binary, entry, wrapper_source=None, env_dropin=None, update_live_session=False):
     source = Path(source).resolve(strict=True)
     if not source.is_file() or not os.access(source, os.X_OK):
         raise ValueError(f"Desktop binary is not an executable file: {source}")
@@ -172,6 +288,7 @@ def install(source, binary, entry, wrapper_source=None):
             raise ValueError(f"Launch wrapper binary is not an executable file: {wrapper_source}")
     wrapper = wrapper_destination(binary)
     check_owned(binary, entry, wrapper)
+    check_owned_env_dropin(env_dropin)
     check_assets(entry)
     with tempfile.TemporaryDirectory(prefix="gsa-desktop-") as staging:
         staged_entry = Path(staging) / entry.name
@@ -189,19 +306,41 @@ def install(source, binary, entry, wrapper_source=None):
         updates.update({entry.parent.parent / name: (path, 0o644) for name, path in ASSETS.items()})
         updates[entry] = (staged_entry, 0o644)
         updates[asset_receipt(entry)] = (staged_receipt, 0o644)
+        if env_dropin is not None:
+            staged_dropin = Path(staging) / ENV_DROPIN_NAME
+            staged_dropin.write_text(env_dropin_content(binary.parent))
+            updates[env_dropin] = (staged_dropin, 0o644)
         transaction(updates)
     refresh_menu(entry)
+    path_status = None
+    if env_dropin is not None and update_live_session:
+        path_status = refresh_session_path(binary.parent)
     message = f"Installed executable: {binary}\nInstalled menu entry: {entry}"
     if wrapper_source is not None:
         message += f"\nInstalled launch wrapper: {wrapper}"
+    if env_dropin is not None:
+        if path_status == "updated":
+            message += (
+                f"\nInstalled session PATH config: {env_dropin}"
+                "\nUpdated live desktop session PATH (newly launched apps will find gsa-run immediately; "
+                "restart already-open launchers like Steam once)."
+            )
+        elif path_status == "already_set":
+            message += f"\nInstalled session PATH config: {env_dropin} (already in live session PATH)"
+        else:
+            message += f"\nInstalled session PATH config: {env_dropin} (takes effect on next graphical login)"
     print(message)
 
 
-def uninstall(binary, entry):
+def uninstall(binary, entry, env_dropin=None):
     wrapper = wrapper_destination(binary)
     check_owned(binary, entry, wrapper)
+    check_owned_env_dropin(env_dropin)
     owned_assets = check_assets(entry)
-    transaction({}, [binary, wrapper, entry, *(entry.parent.parent / name for name in owned_assets), asset_receipt(entry)])
+    removals = [binary, wrapper, entry, *(entry.parent.parent / name for name in owned_assets), asset_receipt(entry)]
+    if env_dropin is not None:
+        removals.append(env_dropin)
+    transaction({}, removals)
     refresh_menu(entry)
     print("Removed the local desktop install. Saved app data is unchanged.")
 
@@ -226,6 +365,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", type=Path, help="Install into PREFIX/bin and PREFIX/share/applications")
     parser.add_argument("--wrapper-binary", type=Path, help="Optional path to gsa-run wrapper executable")
+    parser.add_argument(
+        "--no-path",
+        action="store_true",
+        help="Do not write ~/.config/environment.d PATH config or refresh the live session PATH",
+    )
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--debug", action="store_true", help="Build a faster development binary")
     action.add_argument("--binary", type=Path, help="Install an existing executable without building")
@@ -233,9 +377,11 @@ def main():
     args = parser.parse_args()
     try:
         binary, entry = destinations(args.prefix)
+        env_dropin = None if (args.prefix is not None or args.no_path) else env_dropin_destination()
         check_owned(binary, entry, wrapper_destination(binary))
+        check_owned_env_dropin(env_dropin)
         if args.uninstall:
-            uninstall(binary, entry)
+            uninstall(binary, entry, env_dropin=env_dropin)
         else:
             desktop_entry(binary)  # Reject unusable paths before spending time building.
             install(
@@ -243,6 +389,8 @@ def main():
                 binary,
                 entry,
                 wrapper_source=args.wrapper_binary,
+                env_dropin=env_dropin,
+                update_live_session=(env_dropin is not None),
             )
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"Desktop installation failed: {error}", file=sys.stderr)
