@@ -28,20 +28,15 @@ struct LibraryFilter {
 
 impl LibraryFilter {
     fn matches(&self, row: &InstallationView) -> bool {
-        self.launcher
-            .is_none_or(|source| launcher_label(source) == row.launcher)
-            && self.matches_terms(row)
+        self.matches_launcher(row) && self.matches_terms(row)
     }
 
-    fn matches_terms(&self, row: &InstallationView) -> bool {
-        if self.changes_only
-            && !self
-                .results
-                .get(&row.key)
-                .is_some_and(LibraryResult::has_changes)
-        {
-            return false;
-        }
+    fn matches_launcher(&self, row: &InstallationView) -> bool {
+        self.launcher
+            .is_none_or(|source| launcher_label(source) == row.launcher)
+    }
+
+    fn matches_search(&self, row: &InstallationView) -> bool {
         if self.terms.is_empty() {
             return true;
         }
@@ -54,6 +49,19 @@ impl LibraryFilter {
         ));
         self.terms.iter().all(|term| text.contains(term))
     }
+
+    fn has_suggested_changes(&self, row: &InstallationView) -> bool {
+        self.results
+            .get(&row.key)
+            .is_some_and(LibraryResult::has_changes)
+    }
+
+    fn matches_terms(&self, row: &InstallationView) -> bool {
+        if self.changes_only && !self.has_suggested_changes(row) {
+            return false;
+        }
+        self.matches_search(row)
+    }
 }
 
 struct LibrarySearch {
@@ -61,6 +69,7 @@ struct LibrarySearch {
     entry: gtk::SearchEntry,
     launchers: launchers::LauncherFilters,
     changes: gtk::CheckButton,
+    changes_count: gtk::Label,
     history_notice: gtk::Label,
     filter: Rc<RefCell<LibraryFilter>>,
     predicate: gtk::CustomFilter,
@@ -91,13 +100,21 @@ impl LibrarySearch {
         root.append(&entry);
         let launchers = launchers::LauncherFilters::new();
         root.append(&launchers.row);
-        let changes = gtk::CheckButton::with_label("Has suggested changes");
+        let changes = gtk::CheckButton::new();
         changes.set_widget_name("library-changes-filter");
         changes.add_css_class("gsa-changes-filter");
         changes.set_valign(gtk::Align::Center);
+        changes.update_property(&[Property::Label("Has suggested changes")]);
         changes.set_tooltip_text(Some(
             "Show games with reviewed edits in their latest assessment.",
         ));
+        let changes_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        changes_box.append(&gtk::Label::new(Some("Has suggested changes")));
+        let changes_count = gtk::Label::new(Some("0"));
+        changes_count.set_widget_name("library-changes-count");
+        changes_count.add_css_class("gsa-launcher-count");
+        changes_box.append(&changes_count);
+        changes.set_child(Some(&changes_box));
         launchers.append_control(&changes);
         let history_notice = label("", "caption");
         history_notice.add_css_class("dim-label");
@@ -134,6 +151,7 @@ impl LibrarySearch {
             entry,
             launchers,
             changes,
+            changes_count,
             history_notice,
             filter,
             predicate,
@@ -169,6 +187,7 @@ impl LibrarySearch {
         search.launchers.connect_changed(move |launcher| {
             if let Some(search) = weak.upgrade() {
                 search.filter.borrow_mut().launcher = launcher;
+                search.update_changes_count();
                 search.refilter();
             }
         });
@@ -189,6 +208,33 @@ impl LibrarySearch {
         self.update();
     }
 
+    fn update_changes_count(&self) {
+        let mut with_changes = 0usize;
+        let filter = self.filter.borrow();
+        let mut visit = |row: &InstallationView| {
+            if filter.matches_launcher(row)
+                && filter.matches_search(row)
+                && filter.has_suggested_changes(row)
+            {
+                with_changes += 1;
+            }
+        };
+        let model = self.filtered.model().expect("installed games model");
+        for index in 0..model.n_items() {
+            if let Some(game) = model.item(index).and_downcast::<glib::BoxedAnyObject>() {
+                visit(&game.borrow::<InstallationView>());
+            }
+        }
+        self.manual_rows.borrow().iter().for_each(visit);
+        drop(filter);
+        self.changes_count.set_label(&with_changes.to_string());
+        if with_changes > 0 {
+            self.changes_count.add_css_class("gsa-changes-nonzero");
+        } else {
+            self.changes_count.remove_css_class("gsa-changes-nonzero");
+        }
+    }
+
     fn update_launcher_counts(&self) {
         let mut matches = BTreeMap::new();
         {
@@ -206,6 +252,7 @@ impl LibrarySearch {
         }
         // Removing a launcher can select All and call back into the filter.
         self.launchers.update_counts(&matches);
+        self.update_changes_count();
     }
 
     fn update(&self) {

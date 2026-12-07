@@ -324,6 +324,13 @@ fn library_assess_all_updates_badges_filters_and_supports_stop() {
         }
 
         // Toggling "Has suggested changes" filters directly to Space Marine 2.
+        let changes_count = descendants(&controller.library.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "library-changes-count")
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert_eq!(changes_count.text(), "1");
         let changes_filter = descendants(&controller.library.root)
             .into_iter()
             .find(|w| w.widget_name() == "library-changes-filter")

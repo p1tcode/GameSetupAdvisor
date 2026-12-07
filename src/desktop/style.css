@@ -436,6 +436,14 @@
   min-width: 14px;
   min-height: 14px;
 }
+.gsa-workspace .gsa-changes-filter .gsa-launcher-count.gsa-changes-nonzero {
+  background: alpha(@warning_bg_color, 0.24);
+  color: @gsa_medium_ink;
+}
+.gsa-workspace .gsa-changes-filter:checked .gsa-launcher-count.gsa-changes-nonzero {
+  background: alpha(currentColor, 0.16);
+  color: currentColor;
+}
 
 .gsa-workspace .gsa-scope-pill {
   padding: 3px 10px;
