@@ -335,3 +335,82 @@ fn gsa_run_collects_cascading_profiles_unsets_prior_env_and_fails_closed_on_corr
                 && g.issue == CollectionIssue::UnsupportedFormat)
     );
 }
+
+#[test]
+fn gamescope_standard_flags_and_gsa_run_chain_parse_and_fail_closed_on_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = ReadOnly::new(None);
+    let xdg_config = tmp.path().join("config");
+    let launch_dir = xdg_config.join("gamesetupadvisor").join("launch");
+    let store = crate::launch_profile::GsaProfileStore::with_root(launch_dir);
+    let mut global = crate::launch_profile::GsaLaunchProfile::new_empty();
+    global.env.insert("PROTON_USE_PIPEWIRE".into(), "1".into());
+    store.save_global(&global).unwrap();
+
+    let mut cfg = Configuration::default();
+    let mut c = Collector::new(&host);
+    c.config_dir = Some(xdg_config.clone());
+    c.game_key = Some("steam-native-999-abcd".into());
+    chain::collect(
+        &mut c,
+        &mut cfg,
+        "gamescope -f -W 3840 -H 2160 -w 2560 -h 1440 -F fsr --fsr-sharpness 2 --force-grab-cursor --cursor-scale-height 1080 -- gsa-run %command%",
+        tmp.path(),
+        "steam.launch_options",
+    );
+    assert_eq!(cfg.chain.status, ChainStatus::Supported);
+    assert!(cfg.chain.wrappers.contains(&Wrapper::Gamescope));
+    assert!(cfg.chain.wrappers.contains(&Wrapper::GsaRun));
+    assert_eq!(cfg.chain.gamescope.len(), 1);
+    let (safe, omitted) = crate::collection::safe_gamescope_flags(&cfg.chain.gamescope[0].flags);
+    assert!(!omitted, "standard gamescope flags must round-trip cleanly");
+    assert_eq!(
+        safe,
+        vec![
+            "-f",
+            "-W",
+            "3840",
+            "-H",
+            "2160",
+            "-w",
+            "2560",
+            "-h",
+            "1440",
+            "-F",
+            "fsr",
+            "--fsr-sharpness",
+            "2",
+            "--force-grab-cursor",
+            "--cursor-scale-height",
+            "1080",
+        ]
+    );
+    assert_eq!(
+        cfg.tuning_declarations["PROTON_USE_PIPEWIRE"].value,
+        crate::advice::Value::Integer(1)
+    );
+
+    // Path-bearing or unknown gamescope flags must still fail closed.
+    for bad in [
+        "gamescope --stats-path /tmp/secret.log -- gsa-run %command%",
+        "gamescope --cursor /home/user/c.png -- gsa-run %command%",
+        "gamescope -F unknown -- gsa-run %command%",
+        "gamescope --fsr-sharpness 99 -- gsa-run %command%",
+    ] {
+        let mut bad_cfg = Configuration::default();
+        let mut c_bad = Collector::new(&host);
+        c_bad.config_dir = Some(xdg_config.clone());
+        chain::collect(
+            &mut c_bad,
+            &mut bad_cfg,
+            bad,
+            tmp.path(),
+            "steam.launch_options",
+        );
+        assert_eq!(
+            bad_cfg.chain.status,
+            ChainStatus::Unsupported,
+            "expected fail-closed on {bad}"
+        );
+    }
+}

@@ -322,8 +322,8 @@ def install(source, binary, entry, wrapper_source=None, env_dropin=None, update_
         if path_status == "updated":
             message += (
                 f"\nInstalled session PATH config: {env_dropin}"
-                "\nUpdated live desktop session PATH (newly launched apps will find gsa-run immediately; "
-                "restart already-open launchers like Steam once)."
+                "\nUpdated systemd --user / D-Bus PATH. Note: some desktop launchers (like KDE's KRunner/app menu) "
+                "pass their login-time PATH until you log out and back in; until then GSA automatically uses the full path to gsa-run."
             )
         elif path_status == "already_set":
             message += f"\nInstalled session PATH config: {env_dropin} (already in live session PATH)"

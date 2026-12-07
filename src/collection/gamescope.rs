@@ -1,6 +1,101 @@
 //! Bounded literal option collection and shared display semantics, not runtime resolution.
 use super::model::{GamescopeInvocation, GamescopeLimit, GamescopeLimitKind};
 
+const BOOL_FLAGS: &[&str] = &[
+    "-f",
+    "-b",
+    "-g",
+    "-e",
+    "--fullscreen",
+    "--borderless",
+    "--grab",
+    "--steam",
+    "--force-grab-cursor",
+    "--force-windows-fullscreen",
+    "--hdr-enabled",
+    "--hdr-itm-enabled",
+    "--hdr-itm-enable",
+    "--hdr-debug-force-support",
+    "--hdr-debug-force-output",
+    "--adaptive-sync",
+    "--mangoapp",
+    "--expose-wayland",
+    "--immediate-flips",
+    "--rt",
+    "--force-composition",
+    "--disable-layers",
+    "--disable-color-management",
+    "--keep-alive",
+];
+
+fn enum_allowed_values(option: &str) -> Option<&'static [&'static str]> {
+    match option {
+        "-F" | "--filter" => Some(&["linear", "nearest", "fsr", "nis", "pixel", "sgsr"]),
+        "-S" | "--scaler" => Some(&["auto", "integer", "fit", "fill", "stretch"]),
+        "--backend" => Some(&["auto", "drm", "sdl", "openvr", "headless", "wayland"]),
+        "--force-orientation" => Some(&["left", "right", "normal", "upsidedown"]),
+        "--generate-drm-mode" => Some(&["cvt", "fixed"]),
+        _ => None,
+    }
+}
+
+fn integer_flag_bounds(option: &str) -> Option<(u32, u32)> {
+    match option {
+        "-w"
+        | "-h"
+        | "-W"
+        | "-H"
+        | "--nested-width"
+        | "--nested-height"
+        | "--output-width"
+        | "--output-height"
+        | "--cursor-scale-height" => Some((1, 65536)),
+        "--sharpness" | "--fsr-sharpness" => Some((0, 20)),
+        "--hdr-sdr-content-nits" | "--hdr-itm-target-nits" => Some((1, 10000)),
+        "--hdr-itm-sdr-nits" => Some((1, 1000)),
+        "-C" | "--hide-cursor-delay" => Some((0, 600_000)),
+        "--xwayland-count" => Some((1, 16)),
+        "--display-index" => Some((0, 32)),
+        _ => None,
+    }
+}
+
+fn is_decimal_flag(option: &str) -> bool {
+    matches!(
+        option,
+        "-s" | "--mouse-sensitivity" | "-m" | "--max-scale" | "--sdr-gamut-wideness"
+    )
+}
+
+fn is_valid_decimal(value: &str) -> bool {
+    if value.is_empty() || value.len() > 8 {
+        return false;
+    }
+    let mut parts = value.split('.');
+    let Some(whole) = parts.next() else {
+        return false;
+    };
+    if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    match parts.next() {
+        None => true,
+        Some(frac) => {
+            parts.next().is_none() && !frac.is_empty() && frac.bytes().all(|b| b.is_ascii_digit())
+        }
+    }
+}
+
+fn is_valid_pci_device_id(value: &str) -> bool {
+    let Some((vendor, device)) = value.split_once(':') else {
+        return false;
+    };
+    vendor.len() == 4
+        && device.len() == 4
+        && vendor.bytes().all(|b| b.is_ascii_hexdigit())
+        && device.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 pub(super) fn parse(words: &[crate::launch::Token], at: &mut usize) -> Option<GamescopeInvocation> {
     let mut invocation = GamescopeInvocation {
         wrapper_index: 0,
@@ -24,25 +119,17 @@ pub(super) fn parse(words: &[crate::launch::Token], at: &mut usize) -> Option<Ga
                 .split_once('=')
                 .map_or((argument.as_str(), None), |(key, value)| (key, Some(value)))
         } else if argument.len() > 2
-            && ["-r", "-o", "-w", "-h", "-W", "-H"]
-                .iter()
-                .any(|short| argument.starts_with(short))
+            && [
+                "-r", "-o", "-w", "-h", "-W", "-H", "-F", "-S", "-s", "-m", "-C",
+            ]
+            .iter()
+            .any(|short| argument.starts_with(short))
         {
             (&argument[..2], Some(&argument[2..]))
         } else {
             (argument.as_str(), None)
         };
-        if [
-            "-f",
-            "-b",
-            "--fullscreen",
-            "--borderless",
-            "--hdr-enabled",
-            "--adaptive-sync",
-            "--mangoapp",
-        ]
-        .contains(&option)
-        {
+        if BOOL_FLAGS.contains(&option) {
             if inline.is_some() {
                 return None;
             }
@@ -56,33 +143,71 @@ pub(super) fn parse(words: &[crate::launch::Token], at: &mut usize) -> Option<Ga
             }
             continue;
         }
-        let kind = match option {
+
+        let next_value = |inline: Option<&str>, at: &mut usize| -> Option<String> {
+            match inline {
+                Some(val) => Some(val.to_owned()),
+                None => {
+                    let next = words.get(*at)?;
+                    if !next.plain {
+                        return None;
+                    }
+                    *at += 1;
+                    Some(next.text.clone())
+                }
+            }
+        };
+
+        if let Some(allowed) = enum_allowed_values(option) {
+            let val = next_value(inline, at)?;
+            if !allowed.contains(&val.as_str()) || invocation.flags.len() + 2 > 64 {
+                return None;
+            }
+            invocation.flags.push(option.to_owned());
+            invocation.flags.push(val);
+            continue;
+        }
+
+        if is_decimal_flag(option) {
+            let val = next_value(inline, at)?;
+            if !is_valid_decimal(&val) || invocation.flags.len() + 2 > 64 {
+                return None;
+            }
+            invocation.flags.push(option.to_owned());
+            invocation.flags.push(val);
+            continue;
+        }
+
+        if option == "--prefer-vk-device" {
+            let val = next_value(inline, at)?;
+            if !is_valid_pci_device_id(&val) || invocation.flags.len() + 2 > 64 {
+                return None;
+            }
+            invocation.flags.push(option.to_owned());
+            invocation.flags.push(val);
+            continue;
+        }
+
+        let limit_kind = match option {
             "-r" | "--nested-refresh" => Some(GamescopeLimitKind::Foreground),
             "-o" | "--nested-unfocused-refresh" => Some(GamescopeLimitKind::Background),
             "--framerate-limit" => Some(GamescopeLimitKind::RefreshDivisor),
-            "-w" | "-h" | "-W" | "-H" | "--nested-width" | "--nested-height" | "--output-width"
-            | "--output-height" => None,
-            _ => return None,
+            _ => None,
         };
-        let number = match inline {
-            Some(number) => number,
-            None => {
-                let next = words.get(*at)?;
-                if !next.plain {
-                    return None;
-                }
-                *at += 1;
-                &next.text
-            }
+        let bounds = if limit_kind.is_some() {
+            (0, 65536)
+        } else {
+            integer_flag_bounds(option)?
         };
+        let number = next_value(inline, at)?;
         if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
         let value = number.parse::<u32>().ok()?;
-        if value > 65536 || (kind.is_none() && value == 0) {
+        if value < bounds.0 || value > bounds.1 {
             return None;
         }
-        if let Some(kind) = kind {
+        if let Some(kind) = limit_kind {
             if invocation.limits.len() == 64 {
                 return None;
             }
@@ -98,7 +223,7 @@ pub(super) fn parse(words: &[crate::launch::Token], at: &mut usize) -> Option<Ga
 }
 
 /// Re-validates stored `GamescopeInvocation.flags` at projection boundaries against
-/// the closed flag and canonical positive-dimension grammar.
+/// the closed flag, enum, decimal, PCI-ID, and bounded-integer grammar.
 pub(crate) fn safe_flags(raw: &[String]) -> (Vec<String>, bool) {
     let mut out = Vec::new();
     let mut omitted = false;
@@ -109,28 +234,50 @@ pub(crate) fn safe_flags(raw: &[String]) -> (Vec<String>, bool) {
             omitted = true;
             break;
         }
-        if matches!(
-            token.as_str(),
-            "-f" | "-b" | "--fullscreen" | "--borderless" | "--hdr-enabled" | "--adaptive-sync"
-        ) {
+        if token != "--mangoapp" && BOOL_FLAGS.contains(&token.as_str()) {
             out.push(token.clone());
             i += 1;
-        } else if matches!(
-            token.as_str(),
-            "-w" | "-h"
-                | "-W"
-                | "-H"
-                | "--nested-width"
-                | "--nested-height"
-                | "--output-width"
-                | "--output-height"
-        ) {
+        } else if let Some(allowed) = enum_allowed_values(token.as_str()) {
+            let valid = raw
+                .get(i + 1)
+                .is_some_and(|next| allowed.contains(&next.as_str()));
+            if valid && out.len() + 2 <= 64 {
+                out.push(token.clone());
+                out.push(raw[i + 1].clone());
+                i += 2;
+            } else {
+                omitted = true;
+                i += 1;
+            }
+        } else if is_decimal_flag(token.as_str()) {
+            let valid = raw.get(i + 1).is_some_and(|next| is_valid_decimal(next));
+            if valid && out.len() + 2 <= 64 {
+                out.push(token.clone());
+                out.push(raw[i + 1].clone());
+                i += 2;
+            } else {
+                omitted = true;
+                i += 1;
+            }
+        } else if token == "--prefer-vk-device" {
+            let valid = raw
+                .get(i + 1)
+                .is_some_and(|next| is_valid_pci_device_id(next));
+            if valid && out.len() + 2 <= 64 {
+                out.push(token.clone());
+                out.push(raw[i + 1].clone());
+                i += 2;
+            } else {
+                omitted = true;
+                i += 1;
+            }
+        } else if let Some((min_v, max_v)) = integer_flag_bounds(token.as_str()) {
             let valid_number = raw.get(i + 1).is_some_and(|next| {
                 !next.is_empty()
                     && next.bytes().all(|b| b.is_ascii_digit())
                     && next
                         .parse::<u32>()
-                        .is_ok_and(|n| (1..=65536).contains(&n) && n.to_string() == *next)
+                        .is_ok_and(|n| (min_v..=max_v).contains(&n) && n.to_string() == *next)
             });
             if valid_number && out.len() + 2 <= 64 {
                 out.push(token.clone());
