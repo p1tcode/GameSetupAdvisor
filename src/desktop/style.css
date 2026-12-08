@@ -749,10 +749,37 @@
   color: alpha(@window_fg_color, 0.58);
 }
 
-/* First-class Gamescope Compositor section inside Tweaks Catalog */
+/* First-class Gamescope Compositor panel & quick toggle */
 .gsa-workspace .gsa-gamescope-section.gsa-gamescope-active {
   border-color: alpha(@success_color, 0.45);
   border-top: 2px solid @success_color;
+}
+.gsa-workspace .gsa-gamescope-master-row {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: alpha(@window_fg_color, 0.045);
+  border: 1px solid alpha(@window_fg_color, 0.11);
+}
+.gsa-workspace .gsa-gamescope-master-row.gsa-gamescope-master-on {
+  background: alpha(@success_bg_color, 0.11);
+  border-color: alpha(@success_color, 0.42);
+}
+.gsa-workspace .gsa-gamescope-import-banner {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: alpha(@accent_bg_color, 0.07);
+  border: 1px solid alpha(@accent_color, 0.28);
+}
+.gsa-workspace .gsa-gamescope-quick-card {
+  padding: 9px 12px;
+  border-color: alpha(#7c3aed, 0.28);
+}
+.gsa-workspace .gsa-gamescope-quick-card.gsa-gamescope-quick-on {
+  background: alpha(@success_bg_color, 0.09);
+  border-color: alpha(@success_color, 0.45);
+}
+.gsa-workspace .gsa-gamescope-quick-icon {
+  color: #7c3aed;
 }
 .gsa-workspace .gsa-gamescope-essentials {
   padding: 10px 12px;

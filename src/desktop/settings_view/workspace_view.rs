@@ -289,6 +289,13 @@ pub(super) fn build(
         ));
     }
 
+    // Slot for the 1-click Gamescope Quick Toggle card (populated right after TweaksView is built
+    // so both controls stay bidirectionally synced)
+    let gamescope_quick_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    if editable_native {
+        left_content.append(&gamescope_quick_slot);
+    }
+
     if let Some(launch) = &view.suggested_launch {
         left_content.append(&quick_apply_card(
             launch,
@@ -336,7 +343,7 @@ pub(super) fn build(
         initial_filter: crate::desktop::tweaks_view::CatalogFilter::RecommendedAndActive,
         launcher: view.installation.launcher.to_owned(),
         game_key: Some(view.installation.key.clone()),
-        lookup,
+        lookup: lookup.clone(),
         gsa_wrapper_active: wrapper_active,
         relevance: relevance_from_report(view),
         advice_by_id,
@@ -347,11 +354,17 @@ pub(super) fn build(
     let open_for_tweaks = open.clone();
     let reassess_for_tweaks = on_reassess.clone();
     let tweaks_ctx_narrow = tweaks_ctx.clone();
+    type QuickRefreshSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+    let refresh_quick_slot: QuickRefreshSlot = Rc::new(RefCell::new(None));
+    let refresh_quick_on_save = refresh_quick_slot.clone();
     let tweaks = TweaksView::new(
         None,
         tweaks_ctx,
         move |content| open_for_tweaks(content),
         move |outcome| {
+            if let Some(cb) = refresh_quick_on_save.borrow().as_ref() {
+                cb();
+            }
             if (wrapper_active || outcome.launcher.is_some())
                 && let Some(cb) = &reassess_for_tweaks
             {
@@ -359,6 +372,19 @@ pub(super) fn build(
             }
         },
     );
+    if editable_native {
+        let (quick_card, refresh_quick) = build_gamescope_quick_card(
+            view.installation.key.clone(),
+            view.installation.launcher.to_owned(),
+            wrapper_active,
+            lookup,
+            tweaks.clone(),
+            tab_gamescope_btn.downgrade(),
+            on_reassess.clone(),
+        );
+        gamescope_quick_slot.append(&quick_card);
+        refresh_quick_slot.replace(Some(refresh_quick));
+    }
     {
         let tw = tweaks.clone();
         let wide_ref = wide_right.clone();
@@ -905,6 +931,198 @@ pub(super) fn build(
         selected,
         lists,
     }
+}
+
+fn build_gamescope_quick_card(
+    game_key: String,
+    launcher: String,
+    wrapper_active: bool,
+    lookup: Option<crate::launch_profile::GsaLookupEntry>,
+    tweaks: TweaksView,
+    tab_gamescope: gtk::glib::WeakRef<gtk::ToggleButton>,
+    on_reassess: Option<Rc<dyn Fn()>>,
+) -> (gtk::Box, Rc<dyn Fn()>) {
+    let card = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    card.add_css_class("gsa-status-strip");
+    card.add_css_class("gsa-gamescope-quick-card");
+    card.set_widget_name("gsa-gamescope-quick-card");
+
+    let icon = gtk::Image::from_icon_name("video-display-symbolic");
+    icon.set_pixel_size(18);
+    icon.set_valign(gtk::Align::Center);
+    icon.add_css_class("gsa-gamescope-quick-icon");
+    card.append(&icon);
+
+    let text_col = gtk::Box::new(gtk::Orientation::Vertical, 1);
+    text_col.set_hexpand(true);
+    text_col.set_valign(gtk::Align::Center);
+
+    let title_lbl = gtk::Label::builder()
+        .label("Gamescope")
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .width_chars(0)
+        .build();
+    title_lbl.add_css_class("heading");
+    text_col.append(&title_lbl);
+
+    let sub_lbl = gtk::Label::builder()
+        .label("Off")
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .width_chars(0)
+        .build();
+    sub_lbl.add_css_class("metadata");
+    text_col.append(&sub_lbl);
+    card.append(&text_col);
+
+    let config_btn = gtk::Button::with_label("Options");
+    config_btn.add_css_class("flat");
+    config_btn.add_css_class("gsa-goverlay-copy");
+    config_btn.set_valign(gtk::Align::Center);
+    config_btn.set_widget_name("gsa-gamescope-quick-configure");
+    config_btn.set_tooltip_text(Some("Open the Gamescope configuration tab for this game"));
+    config_btn.connect_clicked(move |_| {
+        if let Some(tab) = tab_gamescope.upgrade() {
+            tab.set_active(true);
+        }
+    });
+    card.append(&config_btn);
+
+    let sw = gtk::Switch::new();
+    sw.set_valign(gtk::Align::Center);
+    sw.set_widget_name("gsa-gamescope-quick-switch");
+    sw.update_property(&[Property::Label("Enable Gamescope for this game")]);
+    sw.set_tooltip_text(Some(
+        "Quickly turn Gamescope ON or OFF for this game (inherits Global Gamescope defaults)",
+    ));
+    card.append(&sw);
+
+    let suppress = Rc::new(Cell::new(false));
+    let refresh: Rc<dyn Fn()> = {
+        let game_key = game_key.clone();
+        let card_w = card.downgrade();
+        let sub_w = sub_lbl.downgrade();
+        let sw_w = sw.downgrade();
+        let sup = suppress.clone();
+        Rc::new(move || {
+            let (g_gs, p_gs) = crate::launch_profile::GsaProfileStore::from_environment()
+                .ok()
+                .map(|s| {
+                    let g = s
+                        .load_global()
+                        .ok()
+                        .flatten()
+                        .and_then(|p| p.gamescope)
+                        .unwrap_or_default();
+                    let p = s
+                        .load_game(&game_key)
+                        .ok()
+                        .flatten()
+                        .and_then(|p| p.gamescope)
+                        .unwrap_or_default();
+                    (g, p)
+                })
+                .unwrap_or_default();
+            let eff = g_gs.merge_with(&p_gs);
+            let is_on = eff.enabled == Some(true);
+            let has_global_defaults = !g_gs.is_empty();
+            let has_custom = !p_gs.is_empty() && p_gs.enabled != Some(false);
+            let sub_text = if is_on {
+                if p_gs.enabled == Some(true) || has_custom {
+                    "On · active for this game"
+                } else {
+                    "On · inherited from Global"
+                }
+            } else if p_gs.enabled == Some(false) && g_gs.enabled == Some(true) {
+                "Off for this game (Global is on)"
+            } else if has_global_defaults {
+                "Off · turn on to use Global defaults"
+            } else {
+                "Off · click Options to configure"
+            };
+            if let Some(lbl) = sub_w.upgrade() {
+                lbl.set_label(sub_text);
+            }
+            if let Some(c) = card_w.upgrade() {
+                if is_on {
+                    c.add_css_class("gsa-gamescope-quick-on");
+                } else {
+                    c.remove_css_class("gsa-gamescope-quick-on");
+                }
+            }
+            if let Some(s) = sw_w.upgrade() {
+                sup.set(true);
+                s.set_active(is_on);
+                sup.set(false);
+            }
+        })
+    };
+
+    refresh();
+
+    {
+        let sup = suppress;
+        let refresh_cb = refresh.clone();
+        sw.connect_state_set(move |switch, active| {
+            if sup.get() {
+                return gtk::glib::Propagation::Proceed;
+            }
+            let res = crate::launch_profile::GsaProfileStore::from_environment().and_then(|store| {
+                let g_enabled = store
+                    .load_global()?
+                    .and_then(|p| p.gamescope)
+                    .is_some_and(|g| g.enabled == Some(true));
+                let mut next = store
+                    .load_game(&game_key)?
+                    .and_then(|p| p.gamescope)
+                    .unwrap_or_default();
+                if active {
+                    next.enabled = if g_enabled { None } else { Some(true) };
+                } else {
+                    next.enabled = if g_enabled { Some(false) } else { None };
+                }
+                let op = if next.is_empty() {
+                    crate::launch_profile::ApplyOperation::ClearGamescope
+                } else {
+                    crate::launch_profile::ApplyOperation::SetGamescope(Box::new(next))
+                };
+                let plan = crate::launch_profile::build_apply_plan(&store, &game_key, &[], &[op])?;
+                crate::launch_profile::apply_plan_with_lookup(&store, &plan, lookup.as_ref())?;
+                Ok(())
+            });
+            match res {
+                Ok(()) => {
+                    tweaks.reload_from_store();
+                    refresh_cb();
+                    let msg = if active {
+                        if !wrapper_active && launcher == "Steam" {
+                            "Enabled Gamescope for this game — set `gsa-run %command%` in Steam to activate"
+                        } else if !wrapper_active {
+                            "Enabled Gamescope for this game — enable gsa-run above to activate"
+                        } else {
+                            "Enabled Gamescope for this game"
+                        }
+                    } else {
+                        "Disabled Gamescope for this game"
+                    };
+                    show_toast(switch, msg);
+                    if wrapper_active
+                        && let Some(cb) = &on_reassess
+                    {
+                        cb();
+                    }
+                    gtk::glib::Propagation::Proceed
+                }
+                Err(err) => {
+                    show_toast(switch, &format!("Could not update Gamescope: {err}"));
+                    gtk::glib::Propagation::Stop
+                }
+            }
+        });
+    }
+
+    (card, refresh)
 }
 
 fn build_gsa_status_strip(

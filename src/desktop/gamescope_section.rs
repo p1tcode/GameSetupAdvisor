@@ -159,30 +159,6 @@ pub(super) fn build(args: GamescopeSectionArgs) -> Option<gtk::Box> {
     spacer.set_hexpand(true);
     head.append(&spacer);
 
-    // 1-click import from outer Steam Gamescope flags
-    if !args.is_global_page
-        && !args.read_only
-        && let Some(ext_cfg) = args.external_steam_cfg.clone()
-    {
-        let import_btn = gtk::Button::with_label("Import Steam flags");
-        import_btn.add_css_class("flat");
-        import_btn.add_css_class("gsa-goverlay-copy");
-        import_btn.set_valign(gtk::Align::Center);
-        import_btn.set_widget_name("gsa-gamescope-import");
-        import_btn.set_tooltip_text(Some(
-            "Copy your current Steam Gamescope flags into this game's GSA profile so you can shorten Steam Launch Options to `gsa-run %command%`",
-        ));
-        let on_upd = args.on_update.clone();
-        import_btn.connect_clicked(move |btn| {
-            on_upd(Some(ext_cfg.clone()));
-            show_toast(
-                btn,
-                "Imported Steam Gamescope flags — click Apply below, then simplify Steam to `gsa-run %command%`",
-            );
-        });
-        head.append(&import_btn);
-    }
-
     // Reset per-game overrides to Global
     if !args.is_global_page && !args.read_only && has_per_game {
         let reset_btn = gtk::Button::builder()
@@ -200,17 +176,57 @@ pub(super) fn build(args: GamescopeSectionArgs) -> Option<gtk::Box> {
         head.append(&reset_btn);
     }
 
-    // Master ON/OFF switch
+    section.append(&head);
+
+    // ── Dedicated, clearly labeled Master Enable row ──────────────────────
     if !args.read_only {
+        let master_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        master_row.add_css_class("gsa-gamescope-master-row");
+        if is_enabled {
+            master_row.add_css_class("gsa-gamescope-master-on");
+        }
+        master_row.set_widget_name("gsa-gamescope-master-row");
+
+        let master_text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        master_text.set_hexpand(true);
+        let master_title = if args.is_global_page {
+            "Enable Gamescope for all games by default"
+        } else {
+            "Enable Gamescope for this game"
+        };
+        let master_subtitle = if args.is_global_page {
+            if is_enabled {
+                "Every game launched through gsa-run will start inside Gamescope unless turned off per game."
+            } else {
+                "Leave OFF to store your monitor defaults below and turn Gamescope ON only for individual games."
+            }
+        } else if is_enabled {
+            if args.game_cfg.enabled == Some(true) || has_per_game {
+                "Active for this game via gsa-run. Steam Launch Options can stay `gsa-run %command%`."
+            } else {
+                "Inherited ON from Global Gamescope Config — turn OFF to disable for this game only."
+            }
+        } else if args.game_cfg.enabled == Some(false) && args.global_cfg.enabled == Some(true) {
+            "Disabled for this game only (overrides Global Gamescope Config)."
+        } else if has_global_defaults {
+            "Turn ON to wrap this game in Gamescope using your Global defaults and any overrides below."
+        } else {
+            "Turn ON to launch this game inside Gamescope via gsa-run."
+        };
+        let m_title_lbl = label(master_title, "heading");
+        m_title_lbl.set_xalign(0.0);
+        let m_sub_lbl = label(master_subtitle, "metadata");
+        m_sub_lbl.set_xalign(0.0);
+        master_text.append(&m_title_lbl);
+        master_text.append(&m_sub_lbl);
+        master_row.append(&master_text);
+
         let master_sw = gtk::Switch::new();
         master_sw.set_valign(gtk::Align::Center);
         master_sw.set_active(is_enabled);
         master_sw.set_widget_name("gsa-gamescope-enabled-switch");
-        master_sw.set_tooltip_text(Some(if args.is_global_page {
-            "Enable Gamescope by default for all games (leave OFF to store monitor defaults only)"
-        } else {
-            "Enable or disable Gamescope for this game"
-        }));
+        master_sw.update_property(&[gtk::accessible::Property::Label(master_title)]);
+        master_sw.set_tooltip_text(Some(master_subtitle));
         let is_global = args.is_global_page;
         let g_enabled = args.global_cfg.enabled == Some(true);
         let cur_layer = if is_global {
@@ -231,10 +247,50 @@ pub(super) fn build(args: GamescopeSectionArgs) -> Option<gtk::Box> {
             on_upd(if next.is_empty() { None } else { Some(next) });
             glib::Propagation::Stop
         });
-        head.append(&master_sw);
+        master_row.append(&master_sw);
+        section.append(&master_row);
     }
 
-    section.append(&head);
+    // ── Separate 1-click import banner when outer Steam Gamescope flags exist ─
+    if !args.is_global_page
+        && !args.read_only
+        && let Some(ext_cfg) = args.external_steam_cfg.clone()
+    {
+        let import_banner = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        import_banner.add_css_class("gsa-gamescope-import-banner");
+        import_banner.set_widget_name("gsa-gamescope-import-banner");
+
+        let imp_text = gtk::Box::new(gtk::Orientation::Vertical, 1);
+        imp_text.set_hexpand(true);
+        let imp_title = label("Steam Gamescope flags detected", "caption-heading");
+        imp_title.set_xalign(0.0);
+        let imp_sub = label(
+            "Copy your current Steam Launch Options flags into this game's GSA config so Steam can use just `gsa-run %command%`.",
+            "metadata",
+        );
+        imp_sub.set_xalign(0.0);
+        imp_text.append(&imp_title);
+        imp_text.append(&imp_sub);
+        import_banner.append(&imp_text);
+
+        let import_btn = gtk::Button::with_label("Import Steam flags");
+        import_btn.add_css_class("gsa-goverlay-copy");
+        import_btn.set_valign(gtk::Align::Center);
+        import_btn.set_widget_name("gsa-gamescope-import");
+        import_btn.set_tooltip_text(Some(
+            "Copy your current Steam Gamescope flags into this game's GSA profile so you can shorten Steam Launch Options to `gsa-run %command%`",
+        ));
+        let on_upd = args.on_update.clone();
+        import_btn.connect_clicked(move |btn| {
+            on_upd(Some(ext_cfg.clone()));
+            show_toast(
+                btn,
+                "Imported Steam Gamescope flags — click Apply below, then simplify Steam to `gsa-run %command%`",
+            );
+        });
+        import_banner.append(&import_btn);
+        section.append(&import_banner);
+    }
 
     let body = gtk::Box::new(gtk::Orientation::Vertical, 10);
     body.set_margin_top(4);
