@@ -1,0 +1,1056 @@
+//! Typed, fail-closed Gamescope configuration for GSA cascading launch profiles.
+//!
+//! Every field is `Option<T>` so Global Launch Profile can store monitor/compositor baseline
+//! defaults while individual games toggle Gamescope on/off and override or explicitly clear
+//! any inherited option without raw CLI string injection.
+use crate::{
+    collection::{GamescopeInvocation, GamescopeLimit, GamescopeLimitKind},
+    launch_profile::ProfileScope,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GamescopeWindowMode {
+    Fullscreen,
+    Borderless,
+    Windowed,
+}
+
+impl GamescopeWindowMode {
+    pub const ALL: [Self; 3] = [Self::Fullscreen, Self::Borderless, Self::Windowed];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fullscreen => "Fullscreen (-f)",
+            Self::Borderless => "Borderless (-b)",
+            Self::Windowed => "Windowed",
+        }
+    }
+
+    pub const fn flag(self) -> Option<&'static str> {
+        match self {
+            Self::Fullscreen => Some("-f"),
+            Self::Borderless => Some("-b"),
+            Self::Windowed => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GamescopeFilter {
+    Off,
+    Fsr,
+    Nis,
+    Linear,
+    Nearest,
+    Pixel,
+    Sgsr,
+}
+
+impl GamescopeFilter {
+    pub const ALL: [Self; 7] = [
+        Self::Off,
+        Self::Fsr,
+        Self::Nis,
+        Self::Linear,
+        Self::Nearest,
+        Self::Pixel,
+        Self::Sgsr,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Default (Off)",
+            Self::Fsr => "FSR 1.0 (fsr)",
+            Self::Nis => "NVIDIA NIS (nis)",
+            Self::Linear => "Linear",
+            Self::Nearest => "Nearest",
+            Self::Pixel => "Pixel",
+            Self::Sgsr => "SGSR",
+        }
+    }
+
+    pub const fn cli_value(self) -> Option<&'static str> {
+        match self {
+            Self::Off => None,
+            Self::Fsr => Some("fsr"),
+            Self::Nis => Some("nis"),
+            Self::Linear => Some("linear"),
+            Self::Nearest => Some("nearest"),
+            Self::Pixel => Some("pixel"),
+            Self::Sgsr => Some("sgsr"),
+        }
+    }
+
+    pub fn from_cli(value: &str) -> Option<Self> {
+        match value {
+            "fsr" => Some(Self::Fsr),
+            "nis" => Some(Self::Nis),
+            "linear" => Some(Self::Linear),
+            "nearest" => Some(Self::Nearest),
+            "pixel" => Some("pixel").map(|_| Self::Pixel),
+            "sgsr" => Some(Self::Sgsr),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GamescopeScaler {
+    Auto,
+    Integer,
+    Fit,
+    Fill,
+    Stretch,
+}
+
+impl GamescopeScaler {
+    pub const ALL: [Self; 5] = [
+        Self::Auto,
+        Self::Integer,
+        Self::Fit,
+        Self::Fill,
+        Self::Stretch,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Integer => "Integer",
+            Self::Fit => "Fit",
+            Self::Fill => "Fill",
+            Self::Stretch => "Stretch",
+        }
+    }
+
+    pub const fn cli_value(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Integer => Some("integer"),
+            Self::Fit => Some("fit"),
+            Self::Fill => Some("fill"),
+            Self::Stretch => Some("stretch"),
+        }
+    }
+
+    pub fn from_cli(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "integer" => Some(Self::Integer),
+            "fit" => Some(Self::Fit),
+            "fill" => Some(Self::Fill),
+            "stretch" => Some(Self::Stretch),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GamescopeBackend {
+    Auto,
+    Wayland,
+    Sdl,
+    Drm,
+    Headless,
+    Openvr,
+}
+
+impl GamescopeBackend {
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::Wayland,
+        Self::Sdl,
+        Self::Drm,
+        Self::Headless,
+        Self::Openvr,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Wayland => "Wayland",
+            Self::Sdl => "SDL",
+            Self::Drm => "DRM",
+            Self::Headless => "Headless",
+            Self::Openvr => "OpenVR",
+        }
+    }
+
+    pub const fn cli_value(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Wayland => Some("wayland"),
+            Self::Sdl => Some("sdl"),
+            Self::Drm => Some("drm"),
+            Self::Headless => Some("headless"),
+            Self::Openvr => Some("openvr"),
+        }
+    }
+
+    pub fn from_cli(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "wayland" => Some(Self::Wayland),
+            "sdl" => Some(Self::Sdl),
+            "drm" => Some(Self::Drm),
+            "headless" => Some(Self::Headless),
+            "openvr" => Some(Self::Openvr),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GamescopeOrientation {
+    Normal,
+    Left,
+    Right,
+    Upsidedown,
+}
+
+impl GamescopeOrientation {
+    pub const ALL: [Self; 4] = [Self::Normal, Self::Left, Self::Right, Self::Upsidedown];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::Upsidedown => "Upside down",
+        }
+    }
+
+    pub const fn cli_value(self) -> Option<&'static str> {
+        match self {
+            Self::Normal => None,
+            Self::Left => Some("left"),
+            Self::Right => Some("right"),
+            Self::Upsidedown => Some("upsidedown"),
+        }
+    }
+
+    pub fn from_cli(value: &str) -> Option<Self> {
+        match value {
+            "normal" => Some(Self::Normal),
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "upsidedown" => Some(Self::Upsidedown),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GamescopeDrmMode {
+    Auto,
+    Cvt,
+    Fixed,
+}
+
+impl GamescopeDrmMode {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Cvt, Self::Fixed];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Cvt => "CVT",
+            Self::Fixed => "Fixed",
+        }
+    }
+
+    pub const fn cli_value(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Cvt => Some("cvt"),
+            Self::Fixed => Some("fixed"),
+        }
+    }
+
+    pub fn from_cli(value: &str) -> Option<Self> {
+        match value {
+            "cvt" => Some(Self::Cvt),
+            "fixed" => Some(Self::Fixed),
+            _ => None,
+        }
+    }
+}
+
+/// Strictly typed Gamescope configuration layer (`global.json` or `games/<id>.json`).
+///
+/// `None` means "inherit from Global" (or unset in Global). Explicit zero / `-1` / empty
+/// string / `Off` / `false` overrides an inherited Global value so per-game profiles can
+/// cleanly turn off or clear any inherited setting.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GsaGamescopeConfig {
+    // ── Essentials ("get it working" baseline) ────────────────────────────
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_mode: Option<GamescopeWindowMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_rate: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upscaler_filter: Option<GamescopeFilter>,
+    /// `-1` explicitly clears an inherited Global value; `0..=20` sets `--fsr-sharpness`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharpness: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adaptive_sync: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mangoapp: Option<bool>,
+
+    // ── Advanced: Display & Scaling ───────────────────────────────────────
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scaler: Option<GamescopeScaler>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_scale: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_orientation: Option<GamescopeOrientation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_windows_fullscreen: Option<bool>,
+    /// `-1` explicitly clears an inherited Global value; `0..=32` sets `--display-index`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_index: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefer_vk_device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generate_drm_mode: Option<GamescopeDrmMode>,
+
+    // ── Advanced: Refresh & Frame Pacing ──────────────────────────────────
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfocused_refresh_rate: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub framerate_limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub immediate_flips: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rt_scheduling: Option<bool>,
+
+    // ── Advanced: HDR & Color Tuning ──────────────────────────────────────
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr_itm_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr_sdr_content_nits: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr_itm_sdr_nits: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr_itm_target_nits: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdr_gamut_wideness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr_debug_force_support: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr_debug_force_output: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disable_color_management: Option<bool>,
+
+    // ── Advanced: Input & Cursor ──────────────────────────────────────────
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_grab_cursor: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_scale_height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grab_keyboard: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mouse_sensitivity: Option<String>,
+    /// `-1` explicitly clears an inherited Global value; `0..=600000` sets `-C`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_cursor_delay: Option<i32>,
+
+    // ── Advanced: Session & Compositor ────────────────────────────────────
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expose_wayland: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam_integration: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<GamescopeBackend>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xwayland_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_composition: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disable_layers: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_alive: Option<bool>,
+}
+
+impl GsaGamescopeConfig {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let check_u32 = |name: &str, v: Option<u32>, max: u32| -> Result<(), String> {
+            if let Some(n) = v
+                && n > max
+            {
+                return Err(format!("Gamescope {name} must be between 0 and {max}."));
+            }
+            Ok(())
+        };
+        check_u32("output_width", self.output_width, 65536)?;
+        check_u32("output_height", self.output_height, 65536)?;
+        check_u32("nested_width", self.nested_width, 65536)?;
+        check_u32("nested_height", self.nested_height, 65536)?;
+        check_u32("refresh_rate", self.refresh_rate, 65536)?;
+        check_u32("unfocused_refresh_rate", self.unfocused_refresh_rate, 65536)?;
+        check_u32("framerate_limit", self.framerate_limit, 65536)?;
+        check_u32("hdr_sdr_content_nits", self.hdr_sdr_content_nits, 10000)?;
+        check_u32("hdr_itm_sdr_nits", self.hdr_itm_sdr_nits, 1000)?;
+        check_u32("hdr_itm_target_nits", self.hdr_itm_target_nits, 10000)?;
+        check_u32("cursor_scale_height", self.cursor_scale_height, 65536)?;
+        check_u32("xwayland_count", self.xwayland_count, 16)?;
+
+        if let Some(s) = self.sharpness
+            && !(-1..=20).contains(&s)
+        {
+            return Err("Gamescope sharpness must be between 0 and 20 (or -1 to clear).".into());
+        }
+        if let Some(d) = self.display_index
+            && !(-1..=32).contains(&d)
+        {
+            return Err(
+                "Gamescope display_index must be between 0 and 32 (or -1 to clear).".into(),
+            );
+        }
+        if let Some(c) = self.hide_cursor_delay
+            && !(-1..=600_000).contains(&c)
+        {
+            return Err(
+                "Gamescope hide_cursor_delay must be between 0 and 600000 ms (or -1 to clear)."
+                    .into(),
+            );
+        }
+
+        for (name, val) in [
+            ("max_scale", &self.max_scale),
+            ("sdr_gamut_wideness", &self.sdr_gamut_wideness),
+            ("mouse_sensitivity", &self.mouse_sensitivity),
+        ] {
+            if let Some(s) = val
+                && !s.is_empty()
+                && !is_valid_decimal(s)
+            {
+                return Err(format!(
+                    "Gamescope {name} must be a positive decimal number (e.g. 1.5)."
+                ));
+            }
+        }
+        if let Some(dev) = &self.prefer_vk_device
+            && !dev.is_empty()
+            && !is_valid_pci_device_id(dev)
+        {
+            return Err("Gamescope prefer_vk_device must be formatted as VENDOR:DEVICE hex (e.g. 1002:7300).".into());
+        }
+        Ok(())
+    }
+
+    /// Merge `self` (base / Global) with `override_cfg` (Per-Game), returning effective config.
+    pub fn merge_with(&self, override_cfg: &Self) -> Self {
+        macro_rules! pick {
+            ($field:ident) => {
+                override_cfg.$field.clone().or_else(|| self.$field.clone())
+            };
+        }
+        Self {
+            enabled: pick!(enabled),
+            output_width: pick!(output_width),
+            output_height: pick!(output_height),
+            nested_width: pick!(nested_width),
+            nested_height: pick!(nested_height),
+            window_mode: pick!(window_mode),
+            refresh_rate: pick!(refresh_rate),
+            upscaler_filter: pick!(upscaler_filter),
+            sharpness: pick!(sharpness),
+            hdr_enabled: pick!(hdr_enabled),
+            adaptive_sync: pick!(adaptive_sync),
+            mangoapp: pick!(mangoapp),
+            scaler: pick!(scaler),
+            max_scale: pick!(max_scale),
+            force_orientation: pick!(force_orientation),
+            force_windows_fullscreen: pick!(force_windows_fullscreen),
+            display_index: pick!(display_index),
+            prefer_vk_device: pick!(prefer_vk_device),
+            generate_drm_mode: pick!(generate_drm_mode),
+            unfocused_refresh_rate: pick!(unfocused_refresh_rate),
+            framerate_limit: pick!(framerate_limit),
+            immediate_flips: pick!(immediate_flips),
+            rt_scheduling: pick!(rt_scheduling),
+            hdr_itm_enabled: pick!(hdr_itm_enabled),
+            hdr_sdr_content_nits: pick!(hdr_sdr_content_nits),
+            hdr_itm_sdr_nits: pick!(hdr_itm_sdr_nits),
+            hdr_itm_target_nits: pick!(hdr_itm_target_nits),
+            sdr_gamut_wideness: pick!(sdr_gamut_wideness),
+            hdr_debug_force_support: pick!(hdr_debug_force_support),
+            hdr_debug_force_output: pick!(hdr_debug_force_output),
+            disable_color_management: pick!(disable_color_management),
+            force_grab_cursor: pick!(force_grab_cursor),
+            cursor_scale_height: pick!(cursor_scale_height),
+            grab_keyboard: pick!(grab_keyboard),
+            mouse_sensitivity: pick!(mouse_sensitivity),
+            hide_cursor_delay: pick!(hide_cursor_delay),
+            expose_wayland: pick!(expose_wayland),
+            steam_integration: pick!(steam_integration),
+            backend: pick!(backend),
+            xwayland_count: pick!(xwayland_count),
+            force_composition: pick!(force_composition),
+            disable_layers: pick!(disable_layers),
+            keep_alive: pick!(keep_alive),
+        }
+    }
+
+    /// Build canonical validated Gamescope CLI arguments (excluding binary name and trailing `--`).
+    pub fn to_argv(&self) -> Vec<String> {
+        let mut args = Vec::new();
+
+        if let Some(mode) = self.window_mode
+            && let Some(flag) = mode.flag()
+        {
+            args.push(flag.to_owned());
+        }
+        if let Some(w) = self.output_width.filter(|&v| v > 0) {
+            args.push("-W".into());
+            args.push(w.to_string());
+        }
+        if let Some(h) = self.output_height.filter(|&v| v > 0) {
+            args.push("-H".into());
+            args.push(h.to_string());
+        }
+        if let Some(w) = self.nested_width.filter(|&v| v > 0) {
+            args.push("-w".into());
+            args.push(w.to_string());
+        }
+        if let Some(h) = self.nested_height.filter(|&v| v > 0) {
+            args.push("-h".into());
+            args.push(h.to_string());
+        }
+        if let Some(r) = self.refresh_rate.filter(|&v| v > 0) {
+            args.push("-r".into());
+            args.push(r.to_string());
+        }
+        if let Some(o) = self.unfocused_refresh_rate.filter(|&v| v > 0) {
+            args.push("-o".into());
+            args.push(o.to_string());
+        }
+        if let Some(lim) = self.framerate_limit.filter(|&v| v > 0) {
+            args.push("--framerate-limit".into());
+            args.push(lim.to_string());
+        }
+        if let Some(filter) = self.upscaler_filter
+            && let Some(v) = filter.cli_value()
+        {
+            args.push("-F".into());
+            args.push(v.to_owned());
+        }
+        if let Some(scaler) = self.scaler
+            && let Some(v) = scaler.cli_value()
+        {
+            args.push("-S".into());
+            args.push(v.to_owned());
+        }
+        if let Some(s) = self.sharpness.filter(|&v| (0..=20).contains(&v)) {
+            args.push("--fsr-sharpness".into());
+            args.push(s.to_string());
+        }
+        if let Some(m) = self.max_scale.as_deref().filter(|s| !s.is_empty()) {
+            args.push("-m".into());
+            args.push(m.to_owned());
+        }
+        if let Some(ori) = self.force_orientation
+            && let Some(v) = ori.cli_value()
+        {
+            args.push("--force-orientation".into());
+            args.push(v.to_owned());
+        }
+        if let Some(idx) = self.display_index.filter(|&v| v >= 0) {
+            args.push("--display-index".into());
+            args.push(idx.to_string());
+        }
+        if let Some(dev) = self.prefer_vk_device.as_deref().filter(|s| !s.is_empty()) {
+            args.push("--prefer-vk-device".into());
+            args.push(dev.to_owned());
+        }
+        if let Some(drm) = self.generate_drm_mode
+            && let Some(v) = drm.cli_value()
+        {
+            args.push("--generate-drm-mode".into());
+            args.push(v.to_owned());
+        }
+        if let Some(b) = self.backend
+            && let Some(v) = b.cli_value()
+        {
+            args.push("--backend".into());
+            args.push(v.to_owned());
+        }
+        if let Some(n) = self.xwayland_count.filter(|&v| v > 0) {
+            args.push("--xwayland-count".into());
+            args.push(n.to_string());
+        }
+        if let Some(n) = self.hdr_sdr_content_nits.filter(|&v| v > 0) {
+            args.push("--hdr-sdr-content-nits".into());
+            args.push(n.to_string());
+        }
+        if let Some(n) = self.hdr_itm_sdr_nits.filter(|&v| v > 0) {
+            args.push("--hdr-itm-sdr-nits".into());
+            args.push(n.to_string());
+        }
+        if let Some(n) = self.hdr_itm_target_nits.filter(|&v| v > 0) {
+            args.push("--hdr-itm-target-nits".into());
+            args.push(n.to_string());
+        }
+        if let Some(g) = self.sdr_gamut_wideness.as_deref().filter(|s| !s.is_empty()) {
+            args.push("--sdr-gamut-wideness".into());
+            args.push(g.to_owned());
+        }
+        if let Some(s) = self.mouse_sensitivity.as_deref().filter(|s| !s.is_empty()) {
+            args.push("-s".into());
+            args.push(s.to_owned());
+        }
+        if let Some(c) = self.hide_cursor_delay.filter(|&v| v >= 0) {
+            args.push("-C".into());
+            args.push(c.to_string());
+        }
+        if let Some(h) = self.cursor_scale_height.filter(|&v| v > 0) {
+            args.push("--cursor-scale-height".into());
+            args.push(h.to_string());
+        }
+
+        for (flag, val) in [
+            ("--hdr-enabled", self.hdr_enabled),
+            ("--hdr-itm-enabled", self.hdr_itm_enabled),
+            ("--hdr-debug-force-support", self.hdr_debug_force_support),
+            ("--hdr-debug-force-output", self.hdr_debug_force_output),
+            ("--disable-color-management", self.disable_color_management),
+            ("--adaptive-sync", self.adaptive_sync),
+            ("--mangoapp", self.mangoapp),
+            ("--force-grab-cursor", self.force_grab_cursor),
+            ("-g", self.grab_keyboard),
+            ("--force-windows-fullscreen", self.force_windows_fullscreen),
+            ("--expose-wayland", self.expose_wayland),
+            ("-e", self.steam_integration),
+            ("--immediate-flips", self.immediate_flips),
+            ("--rt", self.rt_scheduling),
+            ("--force-composition", self.force_composition),
+            ("--disable-layers", self.disable_layers),
+            ("--keep-alive", self.keep_alive),
+        ] {
+            if val == Some(true) {
+                args.push(flag.to_owned());
+            }
+        }
+
+        args
+    }
+
+    pub fn display_command(&self) -> String {
+        let args = self.to_argv();
+        if args.is_empty() {
+            "gamescope --".to_owned()
+        } else {
+            format!("gamescope {} --", args.join(" "))
+        }
+    }
+
+    /// Import an existing parsed `GamescopeInvocation` (e.g. from Steam Launch Options)
+    /// into a typed `GsaGamescopeConfig` with `enabled: Some(true)`.
+    pub fn from_invocation(inv: &GamescopeInvocation) -> Self {
+        let mut cfg = Self {
+            enabled: Some(true),
+            ..Self::default()
+        };
+        if inv.mangoapp_requested {
+            cfg.mangoapp = Some(true);
+        }
+        for limit in &inv.limits {
+            match limit.kind {
+                GamescopeLimitKind::Foreground => cfg.refresh_rate = Some(limit.value),
+                GamescopeLimitKind::Background => cfg.unfocused_refresh_rate = Some(limit.value),
+                GamescopeLimitKind::RefreshDivisor => cfg.framerate_limit = Some(limit.value),
+            }
+        }
+        let mut i = 0;
+        while i < inv.flags.len() {
+            let tok = inv.flags[i].as_str();
+            let next = inv.flags.get(i + 1).map(String::as_str);
+            match tok {
+                "-f" | "--fullscreen" => {
+                    cfg.window_mode = Some(GamescopeWindowMode::Fullscreen);
+                    i += 1;
+                }
+                "-b" | "--borderless" => {
+                    cfg.window_mode = Some(GamescopeWindowMode::Borderless);
+                    i += 1;
+                }
+                "-g" | "--grab" => {
+                    cfg.grab_keyboard = Some(true);
+                    i += 1;
+                }
+                "-e" | "--steam" => {
+                    cfg.steam_integration = Some(true);
+                    i += 1;
+                }
+                "--force-grab-cursor" => {
+                    cfg.force_grab_cursor = Some(true);
+                    i += 1;
+                }
+                "--force-windows-fullscreen" => {
+                    cfg.force_windows_fullscreen = Some(true);
+                    i += 1;
+                }
+                "--hdr-enabled" => {
+                    cfg.hdr_enabled = Some(true);
+                    i += 1;
+                }
+                "--hdr-itm-enabled" | "--hdr-itm-enable" => {
+                    cfg.hdr_itm_enabled = Some(true);
+                    i += 1;
+                }
+                "--hdr-debug-force-support" => {
+                    cfg.hdr_debug_force_support = Some(true);
+                    i += 1;
+                }
+                "--hdr-debug-force-output" => {
+                    cfg.hdr_debug_force_output = Some(true);
+                    i += 1;
+                }
+                "--adaptive-sync" => {
+                    cfg.adaptive_sync = Some(true);
+                    i += 1;
+                }
+                "--expose-wayland" => {
+                    cfg.expose_wayland = Some(true);
+                    i += 1;
+                }
+                "--immediate-flips" => {
+                    cfg.immediate_flips = Some(true);
+                    i += 1;
+                }
+                "--rt" => {
+                    cfg.rt_scheduling = Some(true);
+                    i += 1;
+                }
+                "--force-composition" => {
+                    cfg.force_composition = Some(true);
+                    i += 1;
+                }
+                "--disable-layers" => {
+                    cfg.disable_layers = Some(true);
+                    i += 1;
+                }
+                "--disable-color-management" => {
+                    cfg.disable_color_management = Some(true);
+                    i += 1;
+                }
+                "--keep-alive" => {
+                    cfg.keep_alive = Some(true);
+                    i += 1;
+                }
+                "-W" | "--output-width" => {
+                    cfg.output_width = next.and_then(|v| v.parse().ok());
+                    i += 2;
+                }
+                "-H" | "--output-height" => {
+                    cfg.output_height = next.and_then(|v| v.parse().ok());
+                    i += 2;
+                }
+                "-w" | "--nested-width" => {
+                    cfg.nested_width = next.and_then(|v| v.parse().ok());
+                    i += 2;
+                }
+                "-h" | "--nested-height" => {
+                    cfg.nested_height = next.and_then(|v| v.parse().ok());
+                    i += 2;
+                }
+                "-F" | "--filter" => {
+                    cfg.upscaler_filter = next.and_then(GamescopeFilter::from_cli);
+                    i += 2;
+                }
+                "-S" | "--scaler" => {
+                    cfg.scaler = next.and_then(GamescopeScaler::from_cli);
+                    i += 2;
+                }
+                "--sharpness" | "--fsr-sharpness" => {
+                    cfg.sharpness = next.and_then(|v| v.parse().ok());
+                    i += 2;
+                }
+                "--cursor-scale-height" => {
+                    cfg.cursor_scale_height = next.and_then(|v| v.parse().ok());
+                    i += 2;
+                }
+                "--hdr-sdr-content-nits" => {
+                    cfg.hdr_sdr_content_nits = next.and_then(|v| v.parse().ok());
+                    i += 2;
+                }
+                "--hdr-itm-sdr-nits" => {
+                    cfg.hdr_itm_sdr_nits = next.and_then(|v| v.parse().ok());
+                    i += 2;
+                }
+                "--hdr-itm-target-nits" => {
+                    cfg.hdr_itm_target_nits = next.and_then(|v| v.parse().ok());
+                    i += 2;
+                }
+                "-C" | "--hide-cursor-delay" => {
+                    cfg.hide_cursor_delay = next.and_then(|v| v.parse().ok());
+                    i += 2;
+                }
+                "--xwayland-count" => {
+                    cfg.xwayland_count = next.and_then(|v| v.parse().ok());
+                    i += 2;
+                }
+                "--display-index" => {
+                    cfg.display_index = next.and_then(|v| v.parse().ok());
+                    i += 2;
+                }
+                "-s" | "--mouse-sensitivity" => {
+                    cfg.mouse_sensitivity = next.map(str::to_owned);
+                    i += 2;
+                }
+                "-m" | "--max-scale" => {
+                    cfg.max_scale = next.map(str::to_owned);
+                    i += 2;
+                }
+                "--sdr-gamut-wideness" => {
+                    cfg.sdr_gamut_wideness = next.map(str::to_owned);
+                    i += 2;
+                }
+                "--prefer-vk-device" => {
+                    cfg.prefer_vk_device = next.map(str::to_owned);
+                    i += 2;
+                }
+                "--backend" => {
+                    cfg.backend = next.and_then(GamescopeBackend::from_cli);
+                    i += 2;
+                }
+                "--force-orientation" => {
+                    cfg.force_orientation = next.and_then(GamescopeOrientation::from_cli);
+                    i += 2;
+                }
+                "--generate-drm-mode" => {
+                    cfg.generate_drm_mode = next.and_then(GamescopeDrmMode::from_cli);
+                    i += 2;
+                }
+                _ => i += 1,
+            }
+        }
+        cfg
+    }
+}
+
+/// Effective, resolved Gamescope state after merging `global.json` and `games/<id>.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedGamescope {
+    pub scope: ProfileScope,
+    pub config: GsaGamescopeConfig,
+}
+
+impl ResolvedGamescope {
+    pub fn to_argv(&self) -> Vec<String> {
+        self.config.to_argv()
+    }
+
+    pub fn display_command(&self) -> String {
+        self.config.display_command()
+    }
+
+    /// Synthesize a `GamescopeInvocation` for read-only collection & advisor rules.
+    pub fn to_invocation(&self, wrapper_index: usize) -> GamescopeInvocation {
+        let mut limits = Vec::new();
+        if let Some(r) = self.config.refresh_rate.filter(|&v| v > 0) {
+            limits.push(GamescopeLimit {
+                kind: GamescopeLimitKind::Foreground,
+                value: r,
+            });
+        }
+        if let Some(o) = self.config.unfocused_refresh_rate.filter(|&v| v > 0) {
+            limits.push(GamescopeLimit {
+                kind: GamescopeLimitKind::Background,
+                value: o,
+            });
+        }
+        if let Some(f) = self.config.framerate_limit.filter(|&v| v > 0) {
+            limits.push(GamescopeLimit {
+                kind: GamescopeLimitKind::RefreshDivisor,
+                value: f,
+            });
+        }
+        // Build flags excluding limits and --mangoapp (which are stored separately in GamescopeInvocation).
+        let mut flags = Vec::new();
+        let argv = self.config.to_argv();
+        let mut i = 0;
+        while i < argv.len() {
+            match argv[i].as_str() {
+                "-r" | "-o" | "--framerate-limit" => i += 2,
+                "--mangoapp" => i += 1,
+                _ => {
+                    flags.push(argv[i].clone());
+                    i += 1;
+                }
+            }
+        }
+        GamescopeInvocation {
+            wrapper_index,
+            source: match self.scope {
+                ProfileScope::Global => "gsa.global".into(),
+                ProfileScope::PerGame => "gsa.game".into(),
+            },
+            limits,
+            mangoapp_requested: self.config.mangoapp == Some(true),
+            flags,
+        }
+    }
+}
+
+pub fn is_valid_decimal(value: &str) -> bool {
+    if value.is_empty() || value.len() > 8 {
+        return false;
+    }
+    let mut parts = value.split('.');
+    let Some(whole) = parts.next() else {
+        return false;
+    };
+    if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    match parts.next() {
+        None => true,
+        Some(frac) => {
+            parts.next().is_none() && !frac.is_empty() && frac.bytes().all(|b| b.is_ascii_digit())
+        }
+    }
+}
+
+pub fn is_valid_pci_device_id(value: &str) -> bool {
+    let Some((vendor, device)) = value.split_once(':') else {
+        return false;
+    };
+    vendor.len() == 4
+        && device.len() == 4
+        && vendor.bytes().all(|b| b.is_ascii_hexdigit())
+        && device.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launch_profile::{GsaLaunchProfile, resolve};
+
+    #[test]
+    fn gamescope_global_defaults_cascade_override_and_clear_per_game() {
+        let mut global = GsaLaunchProfile::new_empty();
+        global.gamescope = Some(GsaGamescopeConfig {
+            enabled: None, // Off globally, baseline defaults ready for per-game opt-in
+            output_width: Some(3840),
+            output_height: Some(2160),
+            window_mode: Some(GamescopeWindowMode::Fullscreen),
+            adaptive_sync: Some(true),
+            force_grab_cursor: Some(true),
+            cursor_scale_height: Some(1080),
+            ..Default::default()
+        });
+
+        // Without per-game opt-in, Gamescope stays off.
+        let eff_global_only = resolve(Some(&global), None);
+        assert!(eff_global_only.gamescope.is_none());
+
+        // Dawn of War IV turns Gamescope ON, adds nested 1440p + FSR sharpness 2,
+        // and inherits 4K output, fullscreen, VRR, force grab cursor, cursor scale height.
+        let mut dow4 = GsaLaunchProfile::new_empty();
+        dow4.gamescope = Some(GsaGamescopeConfig {
+            enabled: Some(true),
+            nested_width: Some(2560),
+            nested_height: Some(1440),
+            upscaler_filter: Some(GamescopeFilter::Fsr),
+            sharpness: Some(2),
+            ..Default::default()
+        });
+        let eff_dow4 = resolve(Some(&global), Some(&dow4));
+        let gs = eff_dow4.gamescope.expect("Gamescope enabled for DoW4");
+        assert_eq!(gs.scope, ProfileScope::PerGame);
+        assert_eq!(
+            gs.to_argv(),
+            vec![
+                "-f",
+                "-W",
+                "3840",
+                "-H",
+                "2160",
+                "-w",
+                "2560",
+                "-h",
+                "1440",
+                "-F",
+                "fsr",
+                "--fsr-sharpness",
+                "2",
+                "--cursor-scale-height",
+                "1080",
+                "--adaptive-sync",
+                "--force-grab-cursor",
+            ]
+        );
+
+        // Another game turns Gamescope ON but explicitly clears cursor settings inherited from Global.
+        let mut other = GsaLaunchProfile::new_empty();
+        other.gamescope = Some(GsaGamescopeConfig {
+            enabled: Some(true),
+            force_grab_cursor: Some(false),
+            cursor_scale_height: Some(0),
+            ..Default::default()
+        });
+        let eff_other = resolve(Some(&global), Some(&other));
+        let gs_other = eff_other.gamescope.expect("Gamescope enabled for other");
+        let argv = gs_other.to_argv();
+        assert!(!argv.contains(&"--force-grab-cursor".to_owned()));
+        assert!(!argv.contains(&"--cursor-scale-height".to_owned()));
+        assert!(argv.contains(&"--adaptive-sync".to_owned()));
+
+        // Round-trip via GamescopeInvocation matches losslessly.
+        let inv = gs.to_invocation(0);
+        assert_eq!(inv.source, "gsa.game");
+        let reimported = GsaGamescopeConfig::from_invocation(&inv);
+        assert_eq!(reimported.output_width, Some(3840));
+        assert_eq!(reimported.nested_width, Some(2560));
+        assert_eq!(reimported.upscaler_filter, Some(GamescopeFilter::Fsr));
+        assert_eq!(reimported.sharpness, Some(2));
+        assert_eq!(reimported.cursor_scale_height, Some(1080));
+        assert_eq!(reimported.force_grab_cursor, Some(true));
+    }
+
+    #[test]
+    fn gamescope_validation_rejects_out_of_bounds_values() {
+        let bad_sharp = GsaGamescopeConfig {
+            sharpness: Some(25),
+            ..Default::default()
+        };
+        assert!(bad_sharp.validate().is_err());
+
+        let bad_pci = GsaGamescopeConfig {
+            prefer_vk_device: Some("not-hex".into()),
+            ..Default::default()
+        };
+        assert!(bad_pci.validate().is_err());
+
+        let bad_dec = GsaGamescopeConfig {
+            mouse_sensitivity: Some("1.2.3".into()),
+            ..Default::default()
+        };
+        assert!(bad_dec.validate().is_err());
+    }
+}

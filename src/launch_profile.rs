@@ -3,6 +3,7 @@
 use crate::{
     advice,
     collection::{graphics_config, nvapi, proton_config},
+    gamescope_profile::{GsaGamescopeConfig, ResolvedGamescope},
     guard::physical_syntax,
     storage::atomic,
 };
@@ -112,6 +113,8 @@ pub struct GsaLaunchProfile {
     pub wrappers: Vec<GsaWrapper>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub disable_wrappers: BTreeSet<GsaWrapper>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gamescope: Option<GsaGamescopeConfig>,
 }
 
 impl Default for GsaLaunchProfile {
@@ -130,6 +133,7 @@ impl GsaLaunchProfile {
             unset: BTreeSet::new(),
             wrappers: Vec::new(),
             disable_wrappers: BTreeSet::new(),
+            gamescope: None,
         }
     }
 
@@ -138,6 +142,10 @@ impl GsaLaunchProfile {
             && self.unset.is_empty()
             && self.wrappers.is_empty()
             && self.disable_wrappers.is_empty()
+            && self
+                .gamescope
+                .as_ref()
+                .is_none_or(GsaGamescopeConfig::is_empty)
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -184,6 +192,9 @@ impl GsaLaunchProfile {
                 ));
             }
         }
+        if let Some(gs) = &self.gamescope {
+            gs.validate()?;
+        }
         Ok(())
     }
 }
@@ -208,6 +219,7 @@ pub struct EffectiveGsaProfile {
     pub unset: BTreeSet<String>,
     pub wrappers: Vec<ResolvedWrapper>,
     pub disable_wrappers: BTreeSet<GsaWrapper>,
+    pub gamescope: Option<ResolvedGamescope>,
     pub show_launch_splash: bool,
 }
 
@@ -229,6 +241,10 @@ pub struct GsaLaunchReceipt {
     pub wrappers: Vec<ResolvedWrapper>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_wrappers: Vec<GsaWrapper>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gamescope_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gamescope_scope: Option<ProfileScope>,
 }
 
 impl GsaLaunchReceipt {
@@ -254,6 +270,14 @@ impl GsaLaunchReceipt {
         if self.wrappers.len() > 8 || self.skipped_wrappers.len() > 8 {
             return Err("GSA launch receipt exceeds wrapper bounds.".into());
         }
+        if self.gamescope_args.len() > 96
+            || self
+                .gamescope_args
+                .iter()
+                .any(|a| a.len() > 64 || a.chars().any(|c| c.is_control()))
+        {
+            return Err("Invalid Gamescope args in GSA launch receipt.".into());
+        }
         for (k, entry) in &self.env {
             if !is_allowed_env_key(k) {
                 return Err(format!("Disallowed env key in receipt: {k}"));
@@ -269,7 +293,10 @@ impl GsaLaunchReceipt {
     }
 
     pub fn total_overrides(&self) -> usize {
-        self.env.len() + self.unset.len() + self.wrappers.len()
+        self.env.len()
+            + self.unset.len()
+            + self.wrappers.len()
+            + usize::from(self.gamescope_scope.is_some())
     }
 }
 
@@ -435,6 +462,31 @@ pub fn resolve(
                 });
             }
         }
+    }
+
+    // Resolve cascading Gamescope configuration (Global baseline -> Per-Game override/toggle).
+    let g_gs = global
+        .filter(|p| p.enabled)
+        .and_then(|g| g.gamescope.as_ref());
+    let pg_gs = per_game
+        .filter(|p| p.enabled)
+        .and_then(|pg| pg.gamescope.as_ref());
+    let merged_gs = match (g_gs, pg_gs) {
+        (Some(g), Some(pg)) => g.merge_with(pg),
+        (Some(g), None) => g.clone(),
+        (None, Some(pg)) => pg.clone(),
+        (None, None) => GsaGamescopeConfig::default(),
+    };
+    if merged_gs.enabled == Some(true) {
+        let scope = if pg_gs.is_some_and(|pg| !pg.is_empty()) {
+            ProfileScope::PerGame
+        } else {
+            ProfileScope::Global
+        };
+        eff.gamescope = Some(ResolvedGamescope {
+            scope,
+            config: merged_gs,
+        });
     }
 
     eff
@@ -626,6 +678,8 @@ pub enum ApplyOperation {
     DisableWrapper { wrapper: GsaWrapper },
     ClearWrapper { wrapper: GsaWrapper },
     SetProfileEnabled { enabled: bool },
+    SetGamescope(Box<GsaGamescopeConfig>),
+    ClearGamescope,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -827,6 +881,29 @@ fn apply_ops_to_profile(
                     "  * profile active (applied by gsa-run)".into()
                 } else {
                     "  * profile paused (ignored by gsa-run)".into()
+                });
+            }
+            ApplyOperation::SetGamescope(cfg) => {
+                cfg.validate()?;
+                if cfg.is_empty() {
+                    profile.gamescope = None;
+                    summary.push("  - clear Gamescope configuration".into());
+                } else {
+                    let status = match cfg.enabled {
+                        Some(true) => format!("enabled ({})", cfg.display_command()),
+                        Some(false) => "disabled".into(),
+                        None => format!("defaults ({})", cfg.display_command()),
+                    };
+                    profile.gamescope = Some((**cfg).clone());
+                    summary.push(format!("  + gamescope: {status}"));
+                }
+            }
+            ApplyOperation::ClearGamescope => {
+                profile.gamescope = None;
+                summary.push(if scope == ProfileScope::PerGame {
+                    "  ~ clear per-game Gamescope overrides (inherit Global)".into()
+                } else {
+                    "  - remove global Gamescope configuration".into()
                 });
             }
         }
@@ -1906,6 +1983,14 @@ mod tests {
             unset: BTreeSet::new(),
             wrappers: Vec::new(),
             skipped_wrappers: Vec::new(),
+            gamescope_args: vec![
+                "-f".into(),
+                "-W".into(),
+                "3840".into(),
+                "-H".into(),
+                "2160".into(),
+            ],
+            gamescope_scope: Some(ProfileScope::PerGame),
         };
         store
             .save_receipt("steam-native-2272360-abcd", &receipt)
@@ -1915,7 +2000,7 @@ mod tests {
             .unwrap()
             .expect("saved receipt");
         assert_eq!(loaded, receipt);
-        assert_eq!(loaded.total_overrides(), 1);
+        assert_eq!(loaded.total_overrides(), 2);
 
         // Invalid keys and symlinks must fail closed.
         assert!(validate_receipt_key("../escape").is_err());

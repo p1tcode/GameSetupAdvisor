@@ -1400,6 +1400,27 @@ fn gsa_run_profile<H: Host>(
         }
     }
 
+    if let Some(gs) = &eff.gamescope
+        && !config.chain.wrappers.contains(&Wrapper::Gamescope)
+    {
+        wrapper_file(
+            c,
+            config,
+            Wrapper::Gamescope,
+            false,
+            Path::new("/usr/bin/gamescope"),
+        );
+        let idx = config.chain.wrappers.len();
+        config.chain.wrappers.push(Wrapper::Gamescope);
+        config.chain.gamescope.push(gs.to_invocation(idx));
+        gap(
+            &mut c.gaps,
+            Area::Tools,
+            "gamescope.version_and_runtime_limits",
+            CollectionIssue::NotCollected,
+        );
+    }
+
     Ok(())
 }
 

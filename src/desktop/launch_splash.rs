@@ -155,6 +155,14 @@ fn build_splash_window(
         empty.add_css_class("dim-label");
         list_box.append(&empty);
     } else {
+        if let Some(gs_scope) = receipt.gamescope_scope {
+            let cmd = if receipt.gamescope_args.is_empty() {
+                "gamescope --".to_owned()
+            } else {
+                format!("gamescope {} --", receipt.gamescope_args.join(" "))
+            };
+            list_box.append(&splash_item_row(&cmd, "Gamescope", "gsa-good", gs_scope));
+        }
         for w in &receipt.wrappers {
             list_box.append(&splash_item_row(
                 w.wrapper.binary_name(),

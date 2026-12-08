@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod collection;
 #[cfg(feature = "desktop")]
 pub mod desktop;
+pub mod gamescope_profile;
 pub mod guard;
 pub mod inspection;
 pub mod launch;

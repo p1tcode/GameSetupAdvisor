@@ -513,6 +513,17 @@ impl ReportView {
             .contains(&collection::Wrapper::Goverlay)
     }
 
+    /// Returns a typed `GsaGamescopeConfig` imported from an outer Steam `gamescope`
+    /// invocation when present in the captured launch chain (never from GSA's own profile).
+    pub fn external_steam_gamescope(&self) -> Option<crate::gamescope_profile::GsaGamescopeConfig> {
+        self._captured
+            .launch_chain
+            .gamescope
+            .iter()
+            .find(|inv| inv.source == "steam.launch_options")
+            .map(crate::gamescope_profile::GsaGamescopeConfig::from_invocation)
+    }
+
     /// Returns the active GOverlay profile scope when a single `bgmod` profile was captured.
     pub fn goverlay_active_scope(&self) -> Option<collection::environment::GoverlayScope> {
         if self.goverlay_wrapper_active() && self._captured.goverlay_profiles.len() == 1 {

@@ -414,3 +414,58 @@ fn gamescope_standard_flags_and_gsa_run_chain_parse_and_fail_closed_on_paths() {
         );
     }
 }
+
+#[test]
+fn gsa_run_profile_synthesizes_gamescope_invocation_for_advisor() {
+    use crate::gamescope_profile::{GamescopeFilter, GamescopeWindowMode, GsaGamescopeConfig};
+    use crate::launch_profile::{GsaLaunchProfile, GsaProfileStore};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let host = ReadOnly::new(None);
+    let xdg_config = tmp.path().join("config");
+    let store = GsaProfileStore::with_root(xdg_config.join("gamesetupadvisor/launch"));
+
+    let mut global = GsaLaunchProfile::new_empty();
+    global.gamescope = Some(GsaGamescopeConfig {
+        output_width: Some(3840),
+        output_height: Some(2160),
+        window_mode: Some(GamescopeWindowMode::Fullscreen),
+        ..Default::default()
+    });
+    store.save_global(&global).unwrap();
+
+    let mut per_game = GsaLaunchProfile::new_empty();
+    per_game.gamescope = Some(GsaGamescopeConfig {
+        enabled: Some(true),
+        nested_width: Some(2560),
+        nested_height: Some(1440),
+        upscaler_filter: Some(GamescopeFilter::Fsr),
+        sharpness: Some(2),
+        mangoapp: Some(true),
+        ..Default::default()
+    });
+    store
+        .save_game("steam-native-2272360-abcd", &per_game)
+        .unwrap();
+
+    let mut cfg = Configuration::default();
+    let mut c = Collector::new(&host);
+    c.config_dir = Some(xdg_config);
+    c.game_key = Some("steam-native-2272360-abcd".into());
+    chain::collect(
+        &mut c,
+        &mut cfg,
+        "gsa-run %command%",
+        tmp.path(),
+        "steam.launch_options",
+    );
+    assert_eq!(cfg.chain.status, ChainStatus::Supported);
+    assert!(cfg.chain.wrappers.contains(&Wrapper::GsaRun));
+    assert!(cfg.chain.wrappers.contains(&Wrapper::Gamescope));
+    assert_eq!(cfg.chain.gamescope.len(), 1);
+    assert_eq!(
+        cfg.chain.gamescope[0].source_label(),
+        "GSA per-game launch profile"
+    );
+    assert!(cfg.chain.gamescope[0].mangoapp_requested);
+}

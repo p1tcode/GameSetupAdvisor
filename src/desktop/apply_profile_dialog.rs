@@ -1194,6 +1194,18 @@ fn describe_op(op: &ApplyOperation) -> (String, &'static str) {
             },
             "Profile active switch",
         ),
+        ApplyOperation::SetGamescope(cfg) => (
+            match cfg.enabled {
+                Some(true) => cfg.display_command(),
+                Some(false) => "Disable Gamescope".into(),
+                None => format!("Gamescope defaults ({})", cfg.display_command()),
+            },
+            "Update Gamescope configuration",
+        ),
+        ApplyOperation::ClearGamescope => (
+            "Clear Gamescope overrides".into(),
+            "Remove Gamescope settings (inherit Global)",
+        ),
     }
 }
 

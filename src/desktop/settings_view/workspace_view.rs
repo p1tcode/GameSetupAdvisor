@@ -344,6 +344,7 @@ pub(super) fn build(
         relevance: relevance_from_report(view),
         advice_by_id,
         external_by_id,
+        external_gamescope: view.external_steam_gamescope(),
         read_only_mode: !editable_native,
     };
     let open_for_tweaks = open.clone();
@@ -891,7 +892,10 @@ fn build_gsa_status_strip(
                 .flatten()
                 .or_else(|| s.load_receipt("global").ok().flatten())
         });
-        let total_active = effective.env.len() + effective.wrappers.len() + effective.unset.len();
+        let total_active = effective.env.len()
+            + effective.wrappers.len()
+            + effective.unset.len()
+            + usize::from(effective.gamescope.is_some());
 
         let head_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let head_lbl = label("gsa-run active", "heading");
@@ -937,6 +941,23 @@ fn build_gsa_status_strip(
             exp.set_widget_name("gsa-active-overrides-expander");
             let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
             body.set_margin_top(6);
+            if let Some(gs) = &effective.gamescope {
+                let r = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let tok = gtk::Label::builder()
+                    .label(gs.display_command())
+                    .xalign(0.0)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .width_chars(0)
+                    .hexpand(true)
+                    .build();
+                tok.add_css_class("gsa-tweak-key");
+                r.append(&tok);
+                let chip = gtk::Label::new(Some(gs.scope.short_label()));
+                chip.add_css_class("gsa-tweak-micro-chip");
+                chip.add_css_class("gsa-good");
+                r.append(&chip);
+                body.append(&r);
+            }
             for w in &effective.wrappers {
                 let r = gtk::Box::new(gtk::Orientation::Horizontal, 6);
                 let tok = gtk::Label::builder()
@@ -1009,6 +1030,12 @@ fn build_gsa_status_strip(
                     unset: eff_preview.unset.clone(),
                     wrappers: eff_preview.wrappers.clone(),
                     skipped_wrappers: Vec::new(),
+                    gamescope_args: eff_preview
+                        .gamescope
+                        .as_ref()
+                        .map(|g| g.to_argv())
+                        .unwrap_or_default(),
+                    gamescope_scope: eff_preview.gamescope.as_ref().map(|g| g.scope),
                 };
                 super::super::launch_splash::present_preview(btn, &title_preview, &rcpt);
             });

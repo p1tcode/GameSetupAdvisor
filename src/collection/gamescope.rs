@@ -334,6 +334,8 @@ impl GamescopeInvocation {
     pub fn source_label(&self) -> &'static str {
         match self.source.as_str() {
             "steam.launch_options" => "Steam launch options",
+            "gsa.global" => "GSA global launch profile",
+            "gsa.game" => "GSA per-game launch profile",
             _ => "Unmapped source (private label withheld)",
         }
     }

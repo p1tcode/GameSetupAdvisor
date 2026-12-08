@@ -2,6 +2,7 @@
 mod apply_profile_dialog;
 mod attempt_view;
 mod detail_view;
+mod gamescope_section;
 mod global_profile_view;
 mod history_view;
 mod launch_splash;

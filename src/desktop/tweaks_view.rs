@@ -5,9 +5,12 @@ use super::{
     apply_profile_dialog::{self, ApplyDialogOutcome, StagedReviewContext},
     clear,
     detail_view::{CatalogTweakDetail, DetailContent},
-    expander, label, show_toast,
+    expander,
+    gamescope_section::{self, GamescopeSectionArgs},
+    label, show_toast,
 };
 use crate::{
+    gamescope_profile::GsaGamescopeConfig,
     launch_profile::{GsaLaunchProfile, GsaLookupEntry, GsaProfileStore, MAX_ENV_ENTRIES},
     launcher_setup::LauncherTarget,
     tweak_catalog::{
@@ -58,6 +61,7 @@ pub(super) struct TweaksContext {
     pub relevance: RelevanceContext,
     pub advice_by_id: BTreeMap<String, AdviceOverlay>,
     pub external_by_id: BTreeMap<String, String>,
+    pub external_gamescope: Option<GsaGamescopeConfig>,
     pub read_only_mode: bool,
 }
 
@@ -78,6 +82,7 @@ impl Default for TweaksContext {
             relevance: RelevanceContext::default(),
             advice_by_id: BTreeMap::new(),
             external_by_id: BTreeMap::new(),
+            external_gamescope: None,
             read_only_mode: false,
         }
     }
@@ -95,6 +100,8 @@ pub(super) struct TweaksView {
     filter_compat_btn: gtk::ToggleButton,
     filter: Rc<Cell<CatalogFilter>>,
     two_columns: Rc<Cell<bool>>,
+    gamescope_expanded: Rc<Cell<bool>>,
+    gamescope_adv_expanded: Rc<Cell<bool>>,
     entries_pill: gtk::Label,
     active_switch: gtk::Switch,
     paused_banner: gtk::Box,
@@ -242,6 +249,8 @@ impl TweaksView {
             filter_compat_btn: f_compat.clone(),
             filter: Rc::new(Cell::new(initial_filter)),
             two_columns: Rc::new(Cell::new(false)),
+            gamescope_expanded: Rc::new(Cell::new(false)),
+            gamescope_adv_expanded: Rc::new(Cell::new(false)),
             entries_pill,
             active_switch,
             paused_banner,
@@ -511,6 +520,57 @@ impl TweaksView {
         let draft = self.draft.borrow().clone();
 
         let mut total_shown = 0usize;
+
+        // First-class Gamescope Compositor section (shown when Compatible/All, active,
+        // global defaults present, external Steam Gamescope detected, or matching search).
+        let preview_g = draft.preview_global(saved_g.as_ref());
+        let preview_p = draft.preview_game(saved_p.as_ref());
+        let g_gs = preview_g.gamescope.clone().unwrap_or_default();
+        let p_gs = preview_p.gamescope.clone().unwrap_or_default();
+        let gs_active_or_present = g_gs.enabled == Some(true)
+            || !g_gs.is_empty()
+            || !p_gs.is_empty()
+            || ctx.external_gamescope.is_some();
+        let show_gamescope_section = match filter {
+            CatalogFilter::RecommendedAndActive => !query.is_empty() || gs_active_or_present,
+            CatalogFilter::Compatible | CatalogFilter::All => true,
+        };
+        if show_gamescope_section {
+            let v_gs = self.clone();
+            let is_global_gs = ctx.is_global_page;
+            if let Some(gs_widget) = gamescope_section::build(GamescopeSectionArgs {
+                is_global_page: is_global_gs,
+                read_only: ctx.read_only_mode,
+                two_cols,
+                query: query.clone(),
+                global_cfg: g_gs,
+                game_cfg: p_gs,
+                external_steam_cfg: ctx.external_gamescope.clone(),
+                expanded: self.gamescope_expanded.clone(),
+                adv_expanded: self.gamescope_adv_expanded.clone(),
+                on_update: Rc::new(move |next_cfg| {
+                    let res = if is_global_gs {
+                        v_gs.draft
+                            .borrow_mut()
+                            .stage_global_gamescope(v_gs.saved_global.borrow().as_ref(), next_cfg)
+                    } else {
+                        v_gs.draft
+                            .borrow_mut()
+                            .stage_game_gamescope(v_gs.saved_game.borrow().as_ref(), next_cfg)
+                    };
+                    if let Err(err) = res {
+                        v_gs.error_label.set_label(&err);
+                        v_gs.error_label.set_visible(true);
+                    } else {
+                        v_gs.error_label.set_visible(false);
+                    }
+                    v_gs.rebuild();
+                }),
+            }) {
+                self.sections_box.append(&gs_widget);
+                total_shown += 1;
+            }
+        }
 
         for &category in TweakCategory::ALL {
             let mut primary_rows: Vec<&'static TweakSpec> = Vec::new();

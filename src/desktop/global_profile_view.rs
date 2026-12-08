@@ -147,6 +147,12 @@ impl GlobalProfilePage {
                 unset: eff.unset,
                 wrappers: eff.wrappers,
                 skipped_wrappers: Vec::new(),
+                gamescope_args: eff
+                    .gamescope
+                    .as_ref()
+                    .map(|g| g.to_argv())
+                    .unwrap_or_default(),
+                gamescope_scope: eff.gamescope.as_ref().map(|g| g.scope),
             };
             launch_splash::present_preview(
                 btn,

@@ -128,6 +128,27 @@ fn run() -> Result<ExitCode, (u8, String)> {
                     }
                 }
             }
+
+            let mut applied_gamescope_args: Vec<String> = Vec::new();
+            let mut applied_gamescope_scope = None;
+            if let Some(gs) = &eff.gamescope {
+                if already_inside_gamescope() {
+                    eprintln!(
+                        "gsa-run: warning: already running inside a gamescope session; skipping nested gamescope"
+                    );
+                } else if let Some(gs_bin) = resolve_gamescope_binary() {
+                    let gs_args = gs.to_argv();
+                    exec_argv.push(gs_bin.into_os_string());
+                    for arg in &gs_args {
+                        exec_argv.push(OsString::from(arg));
+                    }
+                    exec_argv.push(OsString::from("--"));
+                    applied_gamescope_args = gs_args;
+                    applied_gamescope_scope = Some(gs.scope);
+                } else {
+                    eprintln!("gsa-run: warning: gamescope is not installed; skipping");
+                }
+            }
             exec_argv.extend(command);
 
             if dry_run {
@@ -149,6 +170,8 @@ fn run() -> Result<ExitCode, (u8, String)> {
                 unset: eff.unset.clone(),
                 wrappers: applied_wrappers,
                 skipped_wrappers,
+                gamescope_args: applied_gamescope_args,
+                gamescope_scope: applied_gamescope_scope,
             };
             log_applied_summary(&receipt);
             let receipt_saved = store.save_receipt(receipt_key, &receipt).is_ok();
@@ -261,6 +284,21 @@ fn resolve_system_wrapper(wrapper: GsaWrapper) -> Option<PathBuf> {
     candidates.into_iter().find(|path| is_executable(path))
 }
 
+fn resolve_gamescope_binary() -> Option<PathBuf> {
+    let candidates = [
+        PathBuf::from("/usr/bin/gamescope"),
+        PathBuf::from("/usr/local/bin/gamescope"),
+    ];
+    candidates.into_iter().find(|path| is_executable(path))
+}
+
+fn already_inside_gamescope() -> bool {
+    std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+        || std::env::var("WAYLAND_DISPLAY")
+            .ok()
+            .is_some_and(|v| v.starts_with("gamescope-"))
+}
+
 fn is_executable(path: &Path) -> bool {
     std::fs::metadata(path)
         .map(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
@@ -301,6 +339,14 @@ fn log_applied_summary(receipt: &GsaLaunchReceipt) {
             if receipt.wrappers.len() == 1 { "" } else { "s" },
             items.join(", ")
         ));
+    }
+    if receipt.gamescope_scope.is_some() {
+        let cmd = if receipt.gamescope_args.is_empty() {
+            "gamescope".to_owned()
+        } else {
+            format!("gamescope {}", receipt.gamescope_args.join(" "))
+        };
+        parts.push(cmd);
     }
     if !receipt.unset.is_empty() {
         let items: Vec<&str> = receipt.unset.iter().map(String::as_str).collect();
@@ -364,6 +410,10 @@ fn print_dry_run(mode_label: &str, eff: &EffectiveGsaProfile, exec_argv: &[OsStr
         for w in &eff.wrappers {
             println!("  {} [{}]", w.wrapper.binary_name(), w.scope.label());
         }
+    }
+    match &eff.gamescope {
+        Some(gs) => println!("gamescope: {} [{}]", gs.display_command(), gs.scope.label()),
+        None => println!("gamescope: (none)"),
     }
     let rendered_cmd: Vec<String> = exec_argv
         .iter()

@@ -6,6 +6,7 @@
 //! or CLI arguments.
 use crate::{
     collection::graphics_config::{self, VKD3D_CONFIG_TOKENS},
+    gamescope_profile::GsaGamescopeConfig,
     launch_profile::{
         ApplyOperation, GsaLaunchProfile, GsaWrapper, MAX_ENV_ENTRIES, is_allowed_env_key,
         validate_env_value,
@@ -1492,6 +1493,13 @@ pub enum StagedWrapperAction {
     Clear,
 }
 
+/// Staged action for the typed Gamescope configuration layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StagedGamescopeAction {
+    Set(Box<GsaGamescopeConfig>),
+    Clear,
+}
+
 /// Effective tri-state display status for a single catalog tweak row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EffectiveRowState {
@@ -1507,9 +1515,11 @@ pub struct StagedProfileDraft {
     pub global_env: BTreeMap<String, StagedEnvAction>,
     pub global_wrappers: BTreeMap<GsaWrapper, StagedWrapperAction>,
     pub global_enabled: Option<bool>,
+    pub global_gamescope: Option<StagedGamescopeAction>,
     pub game_env: BTreeMap<String, StagedEnvAction>,
     pub game_wrappers: BTreeMap<GsaWrapper, StagedWrapperAction>,
     pub game_enabled: Option<bool>,
+    pub game_gamescope: Option<StagedGamescopeAction>,
 }
 
 impl StagedProfileDraft {
@@ -1517,18 +1527,22 @@ impl StagedProfileDraft {
         self.global_env.is_empty()
             && self.global_wrappers.is_empty()
             && self.global_enabled.is_none()
+            && self.global_gamescope.is_none()
             && self.game_env.is_empty()
             && self.game_wrappers.is_empty()
             && self.game_enabled.is_none()
+            && self.game_gamescope.is_none()
     }
 
     pub fn change_count(&self) -> usize {
         self.global_env.len()
             + self.global_wrappers.len()
             + usize::from(self.global_enabled.is_some())
+            + usize::from(self.global_gamescope.is_some())
             + self.game_env.len()
             + self.game_wrappers.len()
             + usize::from(self.game_enabled.is_some())
+            + usize::from(self.game_gamescope.is_some())
     }
 
     pub fn clear(&mut self) {
@@ -1564,6 +1578,16 @@ impl StagedProfileDraft {
                 StagedWrapperAction::Disable | StagedWrapperAction::Clear => {
                     p.wrappers.retain(|x| x != w);
                     p.disable_wrappers.remove(w);
+                }
+            }
+        }
+        if let Some(gs) = &self.global_gamescope {
+            match gs {
+                StagedGamescopeAction::Set(cfg) if !cfg.is_empty() => {
+                    p.gamescope = Some((**cfg).clone());
+                }
+                StagedGamescopeAction::Set(_) | StagedGamescopeAction::Clear => {
+                    p.gamescope = None;
                 }
             }
         }
@@ -1607,6 +1631,16 @@ impl StagedProfileDraft {
                 StagedWrapperAction::Clear => {
                     p.wrappers.retain(|x| x != w);
                     p.disable_wrappers.remove(w);
+                }
+            }
+        }
+        if let Some(gs) = &self.game_gamescope {
+            match gs {
+                StagedGamescopeAction::Set(cfg) if !cfg.is_empty() => {
+                    p.gamescope = Some((**cfg).clone());
+                }
+                StagedGamescopeAction::Set(_) | StagedGamescopeAction::Clear => {
+                    p.gamescope = None;
                 }
             }
         }
@@ -1729,6 +1763,52 @@ impl StagedProfileDraft {
         }
     }
 
+    pub fn stage_global_gamescope(
+        &mut self,
+        saved: Option<&GsaLaunchProfile>,
+        next: Option<GsaGamescopeConfig>,
+    ) -> Result<(), String> {
+        let normalized = next.filter(|c| !c.is_empty());
+        if let Some(cfg) = &normalized {
+            cfg.validate()?;
+        }
+        let saved_gs = saved
+            .and_then(|p| p.gamescope.as_ref())
+            .filter(|c| !c.is_empty());
+        if normalized.as_ref() == saved_gs {
+            self.global_gamescope = None;
+        } else {
+            self.global_gamescope = Some(match normalized {
+                Some(cfg) => StagedGamescopeAction::Set(Box::new(cfg)),
+                None => StagedGamescopeAction::Clear,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn stage_game_gamescope(
+        &mut self,
+        saved: Option<&GsaLaunchProfile>,
+        next: Option<GsaGamescopeConfig>,
+    ) -> Result<(), String> {
+        let normalized = next.filter(|c| !c.is_empty());
+        if let Some(cfg) = &normalized {
+            cfg.validate()?;
+        }
+        let saved_gs = saved
+            .and_then(|p| p.gamescope.as_ref())
+            .filter(|c| !c.is_empty());
+        if normalized.as_ref() == saved_gs {
+            self.game_gamescope = None;
+        } else {
+            self.game_gamescope = Some(match normalized {
+                Some(cfg) => StagedGamescopeAction::Set(Box::new(cfg)),
+                None => StagedGamescopeAction::Clear,
+            });
+        }
+        Ok(())
+    }
+
     /// Convert staged edits into `(global_ops, per_game_ops)` for `launch_profile::build_apply_plan`.
     pub fn to_apply_operations(&self) -> (Vec<ApplyOperation>, Vec<ApplyOperation>) {
         let mut global_ops = Vec::new();
@@ -1753,6 +1833,16 @@ impl StagedProfileDraft {
                 }
                 StagedWrapperAction::Disable | StagedWrapperAction::Clear => {
                     global_ops.push(ApplyOperation::ClearWrapper { wrapper: *wrapper });
+                }
+            }
+        }
+        if let Some(gs) = &self.global_gamescope {
+            match gs {
+                StagedGamescopeAction::Set(cfg) => {
+                    global_ops.push(ApplyOperation::SetGamescope(cfg.clone()));
+                }
+                StagedGamescopeAction::Clear => {
+                    global_ops.push(ApplyOperation::ClearGamescope);
                 }
             }
         }
@@ -1785,6 +1875,16 @@ impl StagedProfileDraft {
                 }
                 StagedWrapperAction::Clear => {
                     game_ops.push(ApplyOperation::ClearWrapper { wrapper: *wrapper });
+                }
+            }
+        }
+        if let Some(gs) = &self.game_gamescope {
+            match gs {
+                StagedGamescopeAction::Set(cfg) => {
+                    game_ops.push(ApplyOperation::SetGamescope(cfg.clone()));
+                }
+                StagedGamescopeAction::Clear => {
+                    game_ops.push(ApplyOperation::ClearGamescope);
                 }
             }
         }
