@@ -396,6 +396,58 @@ impl GsaGamescopeConfig {
         *self == Self::default()
     }
 
+    /// Count how many Advanced Gamescope options are actively configured (excluding clear sentinels).
+    pub fn advanced_active_count(&self) -> usize {
+        let mut n = 0usize;
+        n += usize::from(self.scaler.is_some_and(|v| v != GamescopeScaler::Auto));
+        n += usize::from(self.max_scale.as_deref().is_some_and(|s| !s.is_empty()));
+        n += usize::from(
+            self.force_orientation
+                .is_some_and(|v| v != GamescopeOrientation::Normal),
+        );
+        n += usize::from(self.force_windows_fullscreen == Some(true));
+        n += usize::from(self.display_index.is_some_and(|v| v >= 0));
+        n += usize::from(
+            self.prefer_vk_device
+                .as_deref()
+                .is_some_and(|s| !s.is_empty()),
+        );
+        n += usize::from(self.generate_drm_mode.is_some());
+        n += usize::from(self.unfocused_refresh_rate.is_some_and(|v| v > 0));
+        n += usize::from(self.framerate_limit.is_some_and(|v| v > 0));
+        n += usize::from(self.immediate_flips == Some(true));
+        n += usize::from(self.rt_scheduling == Some(true));
+        n += usize::from(self.hdr_itm_enabled == Some(true));
+        n += usize::from(self.hdr_sdr_content_nits.is_some_and(|v| v > 0));
+        n += usize::from(self.hdr_itm_sdr_nits.is_some_and(|v| v > 0));
+        n += usize::from(self.hdr_itm_target_nits.is_some_and(|v| v > 0));
+        n += usize::from(
+            self.sdr_gamut_wideness
+                .as_deref()
+                .is_some_and(|s| !s.is_empty()),
+        );
+        n += usize::from(self.hdr_debug_force_support == Some(true));
+        n += usize::from(self.hdr_debug_force_output == Some(true));
+        n += usize::from(self.disable_color_management == Some(true));
+        n += usize::from(self.force_grab_cursor == Some(true));
+        n += usize::from(self.cursor_scale_height.is_some_and(|v| v > 0));
+        n += usize::from(self.grab_keyboard == Some(true));
+        n += usize::from(
+            self.mouse_sensitivity
+                .as_deref()
+                .is_some_and(|s| !s.is_empty()),
+        );
+        n += usize::from(self.hide_cursor_delay.is_some_and(|v| v >= 0));
+        n += usize::from(self.expose_wayland == Some(true));
+        n += usize::from(self.steam_integration == Some(true));
+        n += usize::from(self.backend.is_some_and(|v| v != GamescopeBackend::Auto));
+        n += usize::from(self.xwayland_count.is_some_and(|v| v > 0));
+        n += usize::from(self.force_composition == Some(true));
+        n += usize::from(self.disable_layers == Some(true));
+        n += usize::from(self.keep_alive == Some(true));
+        n
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let check_u32 = |name: &str, v: Option<u32>, max: u32| -> Result<(), String> {
             if let Some(n) = v

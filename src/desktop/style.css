@@ -787,6 +787,38 @@
   border-left: 3px solid @accent_color;
   background: alpha(@accent_bg_color, 0.06);
 }
+.gsa-workspace .gsa-gamescope-advanced-card {
+  border-radius: 9px;
+  border: 1px solid alpha(#7c3aed, 0.34);
+  border-left: 3px solid #7c3aed;
+  background: alpha(#7c3aed, 0.06);
+}
+.gsa-workspace .gsa-gamescope-advanced-card.gsa-gamescope-advanced-has-active {
+  border-color: alpha(@success_color, 0.42);
+  border-left-color: #7c3aed;
+}
+.gsa-workspace .gsa-gamescope-advanced-btn {
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+.gsa-workspace .gsa-gamescope-advanced-btn:hover {
+  background: alpha(#7c3aed, 0.10);
+}
+.gsa-workspace .gsa-gamescope-adv-icon {
+  color: #7c3aed;
+}
+.gsa-workspace .gsa-gamescope-adv-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: alpha(#7c3aed, 0.16);
+  color: @window_fg_color;
+  font-size: 9pt;
+  font-weight: 600;
+}
+.gsa-workspace .gsa-gamescope-advanced-body {
+  padding: 6px 12px 12px 12px;
+  border-top: 1px solid alpha(@window_fg_color, 0.09);
+}
 .gsa-workspace .gsa-gamescope-preview {
   padding: 7px 10px;
   border-radius: 6px;

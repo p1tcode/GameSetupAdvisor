@@ -18,7 +18,7 @@ pub(super) struct GamescopeSectionArgs {
     pub global_cfg: GsaGamescopeConfig,
     pub game_cfg: GsaGamescopeConfig,
     pub external_steam_cfg: Option<GsaGamescopeConfig>,
-    pub adv_expanded: Rc<Cell<bool>>,
+    pub adv_expanded: Rc<Cell<Option<bool>>>,
     pub on_update: Rc<dyn Fn(Option<GsaGamescopeConfig>)>,
 }
 
@@ -515,29 +515,109 @@ pub(super) fn build(args: GamescopeSectionArgs) -> Option<gtk::Box> {
     essentials.append(&layout_rows(ess_rows, args.two_cols));
     body.append(&essentials);
 
-    // ── 2. Collapsible "Advanced Gamescope options" ───────────────────────
-    let adv_open = args.adv_expanded.get() || query_matches_adv;
-    let adv_exp_lbl = gtk::Label::builder()
-        .label("Advanced Gamescope options (Display, Pacing, HDR, Input & Cursor, Session)")
+    // ── 2. Prominent collapsible "Advanced Gamescope Options" card ────────
+    let adv_active = effective.advanced_active_count();
+    let adv_open = query_matches_adv || args.adv_expanded.get().unwrap_or(adv_active > 0);
+
+    let adv_card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    adv_card.add_css_class("gsa-gamescope-advanced-card");
+    if adv_active > 0 {
+        adv_card.add_css_class("gsa-gamescope-advanced-has-active");
+    }
+
+    let adv_head_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let adv_icon = gtk::Image::from_icon_name("preferences-other-symbolic");
+    adv_icon.set_pixel_size(18);
+    adv_icon.set_valign(gtk::Align::Center);
+    adv_icon.add_css_class("gsa-gamescope-adv-icon");
+    adv_head_row.append(&adv_icon);
+
+    let adv_titles = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    adv_titles.set_hexpand(true);
+    let adv_title_lbl = gtk::Label::builder()
+        .label("Advanced Gamescope Options")
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .width_chars(0)
         .build();
-    let adv_exp = gtk::Expander::builder()
-        .label_widget(&adv_exp_lbl)
-        .expanded(adv_open)
+    adv_title_lbl.add_css_class("heading");
+    adv_title_lbl.add_css_class("gsa-gamescope-adv-title");
+    let adv_sub_lbl = gtk::Label::builder()
+        .label("Input & Cursor · Display & Scaling · Refresh & Pacing · HDR & Color · Session")
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .width_chars(0)
         .build();
-    super::configure_expander(&adv_exp);
-    adv_exp.set_widget_name("gsa-gamescope-advanced-expander");
-    {
-        let adv_cell = args.adv_expanded.clone();
-        adv_exp.connect_expanded_notify(move |e| {
-            adv_cell.set(e.is_expanded());
-        });
-    }
+    adv_sub_lbl.add_css_class("metadata");
+    adv_titles.append(&adv_title_lbl);
+    adv_titles.append(&adv_sub_lbl);
+    adv_head_row.append(&adv_titles);
+
+    let adv_badge_text = if adv_active > 0 {
+        format!("{adv_active} active")
+    } else {
+        "31 options".to_owned()
+    };
+    let adv_badge = gtk::Label::new(Some(&adv_badge_text));
+    adv_badge.add_css_class("gsa-tweak-micro-chip");
+    adv_badge.add_css_class(if adv_active > 0 {
+        "gsa-good"
+    } else {
+        "gsa-accent"
+    });
+    adv_badge.set_valign(gtk::Align::Center);
+    adv_head_row.append(&adv_badge);
+
+    let adv_chevron_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    adv_chevron_box.add_css_class("gsa-gamescope-adv-pill");
+    adv_chevron_box.set_valign(gtk::Align::Center);
+    let adv_chevron_lbl = gtk::Label::new(Some(if adv_open { "Hide" } else { "Show" }));
+    let adv_chevron_icon = gtk::Image::from_icon_name(if adv_open {
+        "pan-up-symbolic"
+    } else {
+        "pan-down-symbolic"
+    });
+    adv_chevron_icon.set_pixel_size(14);
+    adv_chevron_box.append(&adv_chevron_lbl);
+    adv_chevron_box.append(&adv_chevron_icon);
+    adv_head_row.append(&adv_chevron_box);
+
+    let adv_toggle_btn = gtk::Button::builder()
+        .child(&adv_head_row)
+        .tooltip_text("Expand or collapse all 31 advanced Gamescope flags")
+        .build();
+    adv_toggle_btn.add_css_class("flat");
+    adv_toggle_btn.add_css_class("gsa-gamescope-advanced-btn");
+    adv_toggle_btn.set_widget_name("gsa-gamescope-advanced-expander");
+    adv_card.append(&adv_toggle_btn);
 
     let adv_box = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    adv_box.set_margin_top(8);
+    adv_box.add_css_class("gsa-gamescope-advanced-body");
+    adv_box.set_visible(adv_open);
+    {
+        let adv_cell = args.adv_expanded.clone();
+        let box_w = adv_box.downgrade();
+        let lbl_w = adv_chevron_lbl.downgrade();
+        let ic_w = adv_chevron_icon.downgrade();
+        adv_toggle_btn.connect_clicked(move |_| {
+            let Some(b) = box_w.upgrade() else {
+                return;
+            };
+            let next = !b.is_visible();
+            b.set_visible(next);
+            adv_cell.set(Some(next));
+            if let Some(l) = lbl_w.upgrade() {
+                l.set_label(if next { "Hide" } else { "Show" });
+            }
+            if let Some(ic) = ic_w.upgrade() {
+                ic.set_icon_name(Some(if next {
+                    "pan-up-symbolic"
+                } else {
+                    "pan-down-symbolic"
+                }));
+            }
+        });
+    }
 
     // 2a. Input & Cursor (put first in Advanced since users often tweak cursor grab/scale per game!)
     let mut input_rows = Vec::new();
@@ -1021,8 +1101,8 @@ pub(super) fn build(args: GamescopeSectionArgs) -> Option<gtk::Box> {
         args.two_cols,
     ));
 
-    adv_exp.set_child(Some(&adv_box));
-    body.append(&adv_exp);
+    adv_card.append(&adv_box);
+    body.append(&adv_card);
 
     // ── 3. Live Command Preview ───────────────────────────────────────────
     let preview_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);

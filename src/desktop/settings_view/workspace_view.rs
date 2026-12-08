@@ -1333,10 +1333,28 @@ fn build_gsa_status_strip(
 
     strip.add_css_class("gsa-setup");
     let launcher = view.installation.launcher;
-    text_col.append(&label(
-        &format!("gsa-run not yet enabled in {launcher}"),
-        "heading",
-    ));
+    let saved_game_overrides = crate::launch_profile::GsaProfileStore::from_environment()
+        .ok()
+        .and_then(|s| s.load_game(&view.installation.key).ok().flatten())
+        .map_or(0, |p| {
+            p.env.len()
+                + p.unset.len()
+                + p.wrappers.len()
+                + p.disable_wrappers.len()
+                + usize::from(p.gamescope.is_some())
+        });
+    let head_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let head_lbl = label(&format!("gsa-run not yet enabled in {launcher}"), "heading");
+    head_lbl.set_hexpand(true);
+    head_row.append(&head_lbl);
+    if saved_game_overrides > 0 {
+        let pill = gtk::Label::new(Some(&format!("{saved_game_overrides} saved waiting")));
+        pill.add_css_class("gsa-tweak-micro-chip");
+        pill.add_css_class("gsa-medium");
+        pill.set_valign(gtk::Align::Center);
+        head_row.append(&pill);
+    }
+    text_col.append(&head_row);
     let cmd = view
         .suggested_launch
         .as_ref()
@@ -1351,10 +1369,21 @@ fn build_gsa_status_strip(
         });
 
     if let Some(target) = launcher_target {
-        text_col.append(&label(
-            &format!("Enable gsa-run automatically in {launcher} (with .bak backup) so tweaks take effect."),
-            "metadata",
-        ));
+        let msg = if saved_game_overrides > 0 {
+            format!(
+                "You have {saved_game_overrides} saved GSA {} for this game. Enable gsa-run in {launcher} (with .bak backup) so recommendations update and tweaks take effect.",
+                if saved_game_overrides == 1 {
+                    "override"
+                } else {
+                    "overrides"
+                }
+            )
+        } else {
+            format!(
+                "Enable gsa-run automatically in {launcher} (with .bak backup) so tweaks take effect."
+            )
+        };
+        text_col.append(&label(&msg, "metadata"));
         strip.append(&text_col);
         let enable_btn = gtk::Button::with_label(&format!("Enable in {launcher}…"));
         enable_btn.set_halign(gtk::Align::Start);
@@ -1399,12 +1428,21 @@ fn build_gsa_status_strip(
         strip.append(&enable_btn);
     } else {
         let display_cmd = display_compact_command(&cmd);
-        text_col.append(&label(
-            &format!(
+        let msg = if saved_game_overrides > 0 {
+            format!(
+                "You have {saved_game_overrides} saved GSA {} for this game, but {launcher} Launch Options doesn't include `{display_cmd}` yet — recommendations won't update until you add it and reassess.",
+                if saved_game_overrides == 1 {
+                    "override"
+                } else {
+                    "overrides"
+                }
+            )
+        } else {
+            format!(
                 "Add `{display_cmd}` once in {launcher} Launch Options so GSA profiles apply automatically."
-            ),
-            "metadata",
-        ));
+            )
+        };
+        text_col.append(&label(&msg, "metadata"));
         strip.append(&text_col);
         let copy_btn = gtk::Button::with_label("Copy setup");
         copy_btn.set_halign(gtk::Align::Start);
