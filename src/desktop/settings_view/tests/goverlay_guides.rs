@@ -510,7 +510,7 @@ fn categorized_tweaks_catalog_staging_relevance_folding_and_titles_manager() {
         overlay.set_child(Some(&container));
         window.set_content(Some(&overlay));
 
-        // 1. Global mode TweaksView: staging writes nothing until Review & Apply -> Confirm & Save
+        // 1. Global mode TweaksView: staging writes nothing until direct Apply
         let detail_seen: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         let detail_slot = detail_seen.clone();
         let saved_count = Rc::new(Cell::new(0usize));
@@ -557,20 +557,14 @@ fn categorized_tweaks_catalog_staging_relevance_folding_and_titles_manager() {
             Some("Enable HDR output in Proton")
         );
 
-        // Save global.json via Review & Apply
-        let review_btn = descendants(&global_tweaks.pending_bar)
+        // Save global.json via direct 1-click Apply (no intermediate modal)
+        let apply_btn = descendants(&global_tweaks.pending_bar)
             .into_iter()
             .find(|w| w.widget_name() == "gsa-pending-review-apply")
             .and_then(|w| w.downcast::<gtk::Button>().ok())
-            .expect("Review & Apply button");
-        review_btn.emit_clicked();
-        settle();
-        let staged_confirm = descendants(&window)
-            .into_iter()
-            .find(|w| w.widget_name() == "gsa-staged-confirm")
-            .and_then(|w| w.downcast::<gtk::Button>().ok())
-            .expect("Confirm & Save button in Review & Apply sheet");
-        staged_confirm.emit_clicked();
+            .expect("Apply button");
+        assert_eq!(apply_btn.label().as_deref(), Some("Apply"));
+        apply_btn.emit_clicked();
         crate::desktop::tests::until(|| saved_count.get() == 1);
         settle();
         assert!(!global_tweaks.pending_bar.is_visible());
@@ -590,7 +584,6 @@ fn categorized_tweaks_catalog_staging_relevance_folding_and_titles_manager() {
             is_global_page: false,
             launcher: "Steam".into(),
             game_key: Some("steam-native-1091500-0123456789ab".into()),
-            game_title: Some("Cyberpunk 2077".into()),
             relevance: crate::tweak_catalog::RelevanceContext {
                 has_amd: true,
                 known_gpus: true,

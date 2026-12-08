@@ -7,6 +7,7 @@ mod global_profile_view;
 mod history_view;
 mod launch_splash;
 mod library_view;
+#[cfg(test)]
 mod profiles;
 mod session_log_dialog;
 mod settings_view;
@@ -187,6 +188,7 @@ pub(super) fn expander(label: &str) -> gtk::Expander {
     widget
 }
 
+#[cfg(test)]
 pub(super) fn entry_row(title: &str) -> adw::EntryRow {
     adw::EntryRow::builder()
         .title(title)
@@ -954,20 +956,6 @@ impl DesktopController {
                 c.history.open_all();
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller
-            .library
-            .manage_profiles
-            .connect_clicked(move |_| {
-                if let Some(c) = weak.upgrade() {
-                    let owner = weak.clone();
-                    profiles::present(&c.window, move || {
-                        if let Some(c) = owner.upgrade() {
-                            c.submit(true);
-                        }
-                    });
-                }
-            });
         let lib_app = library_appearance.downgrade();
         let lib_abt = library_about.downgrade();
         let ws_app = workspace_appearance.downgrade();
@@ -1294,7 +1282,6 @@ impl DesktopController {
         self.library
             .assess_all
             .set_sensitive(idle && session.can_assess_any());
-        self.library.manage_profiles.set_sensitive(idle);
         self.library.history.set_sensitive(idle);
         let unavailable = session
             .selected()

@@ -177,7 +177,7 @@ pub(super) fn build(args: GamescopeSectionArgs) -> Option<gtk::Box> {
             on_upd(Some(ext_cfg.clone()));
             show_toast(
                 btn,
-                "Imported Steam Gamescope flags — click Review & Apply below, then simplify Steam to `gsa-run %command%`",
+                "Imported Steam Gamescope flags — click Apply below, then simplify Steam to `gsa-run %command%`",
             );
         });
         head.append(&import_btn);

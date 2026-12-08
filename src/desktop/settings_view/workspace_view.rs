@@ -336,32 +336,8 @@ pub(super) fn build(
         initial_filter: crate::desktop::tweaks_view::CatalogFilter::RecommendedAndActive,
         launcher: view.installation.launcher.to_owned(),
         game_key: Some(view.installation.key.clone()),
-        game_title: Some(view.installation.title.clone()),
         lookup,
-        launcher_target,
         gsa_wrapper_active: wrapper_active,
-        setup_label: view
-            .suggested_launch
-            .as_ref()
-            .and_then(|l| l.gsa_setup_label.clone()),
-        setup_command: view
-            .suggested_launch
-            .as_ref()
-            .and_then(|l| l.gsa_setup_command.clone())
-            .or_else(|| {
-                (!is_flatpak && !is_manual).then(|| {
-                    let cmd = resolve_gsa_run_command();
-                    if view.installation.launcher == "Steam" {
-                        format!("{cmd} %command%")
-                    } else {
-                        cmd
-                    }
-                })
-            }),
-        setup_note: view
-            .suggested_launch
-            .as_ref()
-            .and_then(|l| l.gsa_setup_note.clone()),
         relevance: relevance_from_report(view),
         advice_by_id,
         external_by_id,
@@ -435,7 +411,7 @@ pub(super) fn build(
             "Read-only snapshot of detected allowlisted tweaks"
         };
         let tweaks_tip = if editable_native {
-            "Switches and selectors here edit this game's gsa-run launch profile on top of your Global Tweaks Profile. Nothing is written to disk until you click Review & Apply in the bottom bar."
+            "Switches and selectors here edit this game's gsa-run launch profile on top of your Global Tweaks Profile. Nothing is written to disk until you click Apply in the bottom bar."
         } else {
             "Historical snapshots, manual game folders, and Flatpak launchers cannot edit host gsa-run profiles directly."
         };
@@ -554,7 +530,7 @@ pub(super) fn build(
                 if count > 0 {
                     show_toast(
                         btn,
-                        &format!("Staged {count} recommended tweaks — click Review & Apply below"),
+                        &format!("Staged {count} recommended tweaks — click Apply below"),
                     );
                 } else {
                     show_toast(

@@ -610,9 +610,8 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
                 self.assertIn("Lutris Title Two", text)
                 self.assertIn("Heroic Title Three", text)
                 self.assertIn("Faugus Title Four", text)
-                self.bridge.activate(pid, "Saved manual profiles (1)", roles=["ATSPI_ROLE_BUTTON", "ATSPI_ROLE_TOGGLE_BUTTON"])
-                items_manual = self.bridge.wait_substring(pid, "Manual Five")
-                self.assertIn("Manual Five", _all_text(items_manual))
+                self.assertNotIn("Saved manual profiles", text)
+                self.assertNotIn("Manual folders", text)
 
                 # Search no match -> Clear filters
                 self.bridge.set_text(pid, "Search game library", "no_such_game_xyz")
@@ -626,44 +625,6 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
                 self.bridge.activate(pid, "All launchers", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
                 self.bridge.wait_name(pid, steam_id)
 
-                self.bridge.click(pid, "Close")
-                rc, _, stderr = self.bridge.wait_exit(pid)
-                pid = None
-                self.assertEqual(rc, 0)
-                fx.validate_desktop_stderr(stderr)
-            finally:
-                if pid is not None:
-                    self.bridge.close_app(pid)
-
-    def test_t1_f9_manage_profiles_crud_workflow(self) -> None:
-        with fx.make_temp_dir("gsa-t1-f9-prof-") as tmp:
-            sb = Path(tmp)
-            env = fx.isolated_env(sb)
-            gdir = sb / "my_manual_game"
-            gdir.mkdir()
-            (gdir / "game.exe").write_bytes((fx.ROOT / "tests/fixtures/pe/pe64.bin").read_bytes())
-            pid = self.bridge.launch(self.desktop, env, sb)
-            try:
-                self.bridge.wait_name(pid, "Manual folders")
-                self.bridge.click(pid, "Manual folders")
-                self.bridge.wait_name(pid, "Add profile")
-                self.bridge.click(pid, "Add profile")
-                self.bridge.wait_name(pid, "Save profile")
-                self.bridge.set_text(pid, "Game ID", "crud-test")
-                self.bridge.set_text(pid, "Profile ID", "default")
-                self.bridge.set_text(pid, "Game folder", str(gdir))
-                self.bridge.click(pid, "Save profile")
-                items = self.bridge.wait_name(pid, "crud-test")
-                self.assertIn("default", _all_text(items))
-
-                # Remove profile
-                self.bridge.click(pid, "Remove")
-                self.bridge.wait_name(pid, "Remove profile")
-                self.bridge.click(pid, "Remove profile")
-                self.bridge.wait_absent(pid, "Remove profile")
-                self.bridge.wait_absent(pid, "crud-test")
-                self.bridge.send_key("Escape")
-                self.bridge.wait_absent(pid, "Add profile")
                 self.bridge.click(pid, "Close")
                 rc, _, stderr = self.bridge.wait_exit(pid)
                 pid = None
@@ -1545,32 +1506,6 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
                     self.bridge.resize(1280, 900)
                 except AssertionError:
                     pass
-                if pid is not None:
-                    self.bridge.close_app(pid)
-
-    def test_t2_f9_manage_profiles_invalid_id_and_relative_path_rejected(self) -> None:
-        with fx.make_temp_dir("gsa-t2-f9-badprof-") as tmp:
-            sb = Path(tmp)
-            env = fx.isolated_env(sb)
-            pid = self.bridge.launch(self.desktop, env, sb)
-            try:
-                self.bridge.wait_name(pid, "Manual folders")
-                self.bridge.click(pid, "Manual folders")
-                self.bridge.wait_name(pid, "Add profile")
-                self.bridge.click(pid, "Add profile")
-                self.bridge.wait_name(pid, "Save profile")
-                self.bridge.set_text(pid, "Game ID", "INVALID_UPPER")
-                self.bridge.set_text(pid, "Game folder", "relative/path")
-                self.bridge.click(pid, "Save profile")
-                items = self.bridge.wait_substring(pid, "lowercase")
-                self.assertIn("Save profile", {it["name"] for it in items})
-                self.bridge.send_key("Escape")
-                self.bridge.click(pid, "Close")
-                rc, _, stderr = self.bridge.wait_exit(pid)
-                pid = None
-                self.assertEqual(rc, 0)
-                fx.validate_desktop_stderr(stderr)
-            finally:
                 if pid is not None:
                     self.bridge.close_app(pid)
 

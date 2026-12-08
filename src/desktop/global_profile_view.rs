@@ -105,7 +105,7 @@ impl GlobalProfilePage {
             "heading",
         );
         let readiness_detail = label(
-            "Assess any game to populate host GPU & wrapper hints. Steam games use `gsa-run %command%`; Lutris, Heroic, and Faugus can enable `gsa-run` automatically inside Review & Apply.",
+            "Assess any game to populate host GPU & wrapper hints. Steam games use `gsa-run %command%`; Lutris, Heroic, and Faugus can enable `gsa-run` automatically from each game's status card.",
             "metadata",
         );
         readiness_text.append(&readiness_title);
@@ -435,11 +435,11 @@ impl GlobalProfilePage {
             .set_label(&format!("gsa-run wrapper command: {gsa_cmd_display}"));
         if let Some(summary) = host_summary {
             self.readiness_detail.set_label(&format!(
-                "{summary} · Steam games use `{gsa_cmd_display} %command%`; Lutris, Heroic, and Faugus can enable `gsa-run` automatically inside Review & Apply."
+                "{summary} · Steam games use `{gsa_cmd_display} %command%`; Lutris, Heroic, and Faugus can enable `gsa-run` automatically from each game's status card."
             ));
         } else {
             self.readiness_detail.set_label(
-                "Assess any game to populate host GPU & wrapper hints. Steam games use `gsa-run %command%`; Lutris, Heroic, and Faugus can enable `gsa-run` automatically inside Review & Apply.",
+                "Assess any game to populate host GPU & wrapper hints. Steam games use `gsa-run %command%`; Lutris, Heroic, and Faugus can enable `gsa-run` automatically from each game's status card.",
             );
         }
         let splash_on = GsaProfileStore::from_environment()

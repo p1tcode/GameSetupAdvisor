@@ -143,26 +143,15 @@ pub(super) fn library_separates_manual_profiles() {
         }
     };
     check_covers();
-    let manual = widgets
-        .iter()
-        .find_map(|w| {
-            w.clone().downcast::<gtk::Expander>().ok().filter(|e| {
+    assert!(
+        !widgets.iter().any(|w| {
+            w.clone().downcast::<gtk::Expander>().ok().is_some_and(|e| {
                 e.label()
                     .is_some_and(|s| s.starts_with("Saved manual profiles"))
             })
-        })
-        .unwrap();
-    assert!(!manual.is_expanded());
-    manual.set_expanded(true);
-    let buttons: Vec<_> = descendants(&manual)
-        .into_iter()
-        .filter_map(|w| w.downcast::<gtk::Button>().ok())
-        .collect();
-    assert_eq!(buttons.len(), 2);
-    buttons[1].emit_clicked();
-    assert_eq!(selected.borrow().as_deref(), Some("manual-0123456789ac"));
-    selected.replace(None);
-    manual.set_expanded(false);
+        }),
+        "Saved manual profiles must not be shown in desktop library UI"
+    );
     let search = widgets
         .iter()
         .find_map(|w| w.clone().downcast::<gtk::SearchEntry>().ok())
@@ -186,7 +175,6 @@ pub(super) fn library_separates_manual_profiles() {
     };
     let all = launcher_button("All launchers");
     let lutris = launcher_button("Lutris");
-    let profiles = launcher_button("Manual profiles");
     let launcher_count = |name: &str| {
         descendants(&launcher_button(name))
             .into_iter()
@@ -201,7 +189,6 @@ pub(super) fn library_separates_manual_profiles() {
     assert!(all.is_active());
     assert_eq!(launcher_count("Steam"), 3);
     assert_eq!(launcher_count("Lutris"), 1);
-    assert_eq!(launcher_count("Manual profiles"), 2);
     for name in ["Steam", "Lutris", "Faugus", "Heroic"] {
         assert!(
             widgets.iter().any(|w| {
@@ -213,13 +200,6 @@ pub(super) fn library_separates_manual_profiles() {
             "missing {name} tag"
         );
     }
-    assert!(
-        buttons.iter().all(|button| descendants(button)
-            .iter()
-            .any(|w| w.has_css_class("gsa-launcher-manual")
-                && w.downcast_ref::<gtk::Label>()
-                    .is_some_and(|l| l.text() == "Manual")))
-    );
     search.set_text("  STRASSE e\u{301}CHO steam  ");
     settle();
     assert_eq!(
@@ -227,7 +207,6 @@ pub(super) fn library_separates_manual_profiles() {
         1,
         "Unicode and launcher search intersect"
     );
-    assert!(!manual.is_visible());
     assert!(!no_matches.is_visible());
     assert!(
         selected.borrow().is_none(),
@@ -282,34 +261,15 @@ pub(super) fn library_separates_manual_profiles() {
     );
     library.set_saved(Ok(Default::default()));
     library.render(&session);
-    search.set_text("low-latency");
-    settle();
-    assert_eq!(list.model().unwrap().n_items(), 0);
-    assert_eq!(launcher_count("Steam"), 0);
-    assert_eq!(launcher_count("Manual profiles"), 1);
-    assert!(manual.is_visible() && manual.is_expanded());
-    assert_eq!(buttons.iter().filter(|b| b.is_visible()).count(), 1);
-    assert!(!buttons[0].is_visible());
-    assert!(buttons[1].is_visible());
     window.set_default_size(620, 780);
     settle();
-    screenshot(&window, "library-profile-search.png");
     search.set_text("nothing matches");
     assert!(no_matches.is_visible());
-    assert!(!manual.is_visible());
     settle();
     screenshot(&window, "library-no-matches.png");
     search.emit_by_name::<()>("stop-search", &[]);
     assert!(search.text().is_empty());
     assert_eq!(list.model().unwrap().n_items(), 6);
-    assert!(
-        !manual.is_expanded(),
-        "Clearing search restores the manual section state"
-    );
-    assert!(buttons.iter().all(|b| b.property::<bool>("visible")));
-    manual.set_expanded(true);
-    assert!(buttons.iter().all(gtk::prelude::WidgetExt::is_visible));
-    manual.set_expanded(false);
     assert!(!no_matches.is_visible());
     window.set_default_size(380, 740);
     settle();
@@ -326,14 +286,7 @@ pub(super) fn library_separates_manual_profiles() {
     assert_eq!(masthead_box.orientation(), gtk::Orientation::Vertical);
     assert_eq!(tools_box.orientation(), gtk::Orientation::Vertical);
     check_covers();
-    for name in [
-        "All launchers",
-        "Steam",
-        "Lutris",
-        "Heroic",
-        "Faugus",
-        "Manual profiles",
-    ] {
+    for name in ["All launchers", "Steam", "Lutris", "Heroic", "Faugus"] {
         let bounds = launcher_button(name).compute_bounds(&window).unwrap();
         assert!(
             bounds.x() >= 0.0 && bounds.x() + bounds.width() <= window.width() as f32,
@@ -349,7 +302,11 @@ pub(super) fn library_separates_manual_profiles() {
     );
     assert_eq!(masthead_box.orientation(), gtk::Orientation::Vertical);
     assert_eq!(tools_box.orientation(), gtk::Orientation::Vertical);
-    for shortcut in [&library.history, &library.manage_profiles] {
+    for shortcut in [
+        &library.history,
+        &library.global_profile,
+        &library.global_gamescope,
+    ] {
         let bounds = shortcut.compute_bounds(&window).unwrap();
         assert!(
             bounds.x() >= 0.0 && bounds.x() + bounds.width() <= window.width() as f32,
@@ -385,7 +342,6 @@ pub(super) fn library_separates_manual_profiles() {
     search.set_text(&capture.game.title);
     lutris.set_active(true);
     assert_eq!(list.model().unwrap().n_items(), 1);
-    assert!(!manual.is_visible());
     list.emit_by_name::<()>("activate", &[&0u32]);
     assert_eq!(
         selected.borrow().as_deref(),
@@ -409,12 +365,6 @@ pub(super) fn library_separates_manual_profiles() {
     );
     search.emit_by_name::<()>("stop-search", &[]);
     assert!(lutris.is_active() && !no_matches.is_visible());
-    profiles.set_active(true);
-    assert_eq!(list.model().unwrap().n_items(), 0);
-    assert!(manual.is_visible() && manual.is_expanded());
-    assert_eq!(buttons.iter().filter(|b| b.is_visible()).count(), 2);
-    search.set_text("low-latency");
-    assert_eq!(buttons.iter().filter(|b| b.is_visible()).count(), 1);
     search.set_text("no such profile");
     assert!(no_matches.is_visible());
     descendants(no_matches)
@@ -423,7 +373,6 @@ pub(super) fn library_separates_manual_profiles() {
         .unwrap()
         .emit_clicked();
     assert!(all.is_active() && search.text().is_empty() && !no_matches.is_visible());
-    assert!(!manual.is_expanded());
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
 
     // A refreshed library keeps an available launcher and falls back when its last game disappears.

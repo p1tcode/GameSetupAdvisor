@@ -142,11 +142,7 @@ pub(super) fn collapsed_expanders_traverse_focus_without_criticals() {
     lib_win.add_css_class("gsa-workspace");
     lib_win.present();
     settle();
-    assert_expander_focus_sweep(
-        &lib_win,
-        &library.root,
-        &["Saved manual profiles (1)", "Discovery coverage"],
-    );
+    assert_expander_focus_sweep(&lib_win, &library.root, &["Discovery coverage"]);
     // Toggling expand -> collapse must keep child visibility synced and focus safe.
     let cov_exp = descendants(&library.root)
         .into_iter()

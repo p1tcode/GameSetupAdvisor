@@ -14,9 +14,6 @@ struct Manager {
     changed: Rc<Cell<bool>>,
 }
 
-pub(super) fn present(parent: &impl IsA<gtk::Widget>, refresh: impl Fn() + 'static) {
-    open(parent, Registry::from_environment(), refresh);
-}
 pub(super) fn open(
     parent: &impl IsA<gtk::Widget>,
     registry: Result<Registry, &'static str>,

@@ -2,7 +2,7 @@
 //! tri-state Global -> Per-Game inheritance, smart relevance folding, closed typed
 //! value controls, and zero-side-effect staging into a pinned Pending Changes bar.
 use super::{
-    apply_profile_dialog::{self, ApplyDialogOutcome, StagedReviewContext},
+    apply_profile_dialog::ApplyDialogOutcome,
     clear,
     detail_view::{CatalogTweakDetail, DetailContent},
     expander,
@@ -11,8 +11,10 @@ use super::{
 };
 use crate::{
     gamescope_profile::GsaGamescopeConfig,
-    launch_profile::{GsaLaunchProfile, GsaLookupEntry, GsaProfileStore, MAX_ENV_ENTRIES},
-    launcher_setup::LauncherTarget,
+    launch_profile::{
+        GsaLaunchProfile, GsaLookupEntry, GsaProfileStore, MAX_ENV_ENTRIES, apply_plan_with_lookup,
+        build_apply_plan, build_global_apply_plan,
+    },
     tweak_catalog::{
         self, DXVK_HUD_FLAGS, EffectiveRowState, RelevanceContext, StagedEnvAction,
         StagedProfileDraft, StagedWrapperAction, TweakCategory, TweakControl, TweakSpec,
@@ -51,13 +53,8 @@ pub(super) struct TweaksContext {
     pub initial_filter: CatalogFilter,
     pub launcher: String,
     pub game_key: Option<String>,
-    pub game_title: Option<String>,
     pub lookup: Option<GsaLookupEntry>,
-    pub launcher_target: Option<LauncherTarget>,
     pub gsa_wrapper_active: bool,
-    pub setup_label: Option<String>,
-    pub setup_command: Option<String>,
-    pub setup_note: Option<String>,
     pub relevance: RelevanceContext,
     pub advice_by_id: BTreeMap<String, AdviceOverlay>,
     pub external_by_id: BTreeMap<String, String>,
@@ -72,13 +69,8 @@ impl Default for TweaksContext {
             initial_filter: CatalogFilter::Compatible,
             launcher: "All launchers".into(),
             game_key: None,
-            game_title: None,
             lookup: None,
-            launcher_target: None,
             gsa_wrapper_active: false,
-            setup_label: None,
-            setup_command: None,
-            setup_note: None,
             relevance: RelevanceContext::default(),
             advice_by_id: BTreeMap::new(),
             external_by_id: BTreeMap::new(),
@@ -257,7 +249,7 @@ impl TweaksView {
         pending_label.set_hexpand(true);
         let discard_btn = gtk::Button::with_label("Discard");
         discard_btn.set_widget_name("gsa-pending-discard");
-        let review_btn = gtk::Button::with_label("Review & Apply…");
+        let review_btn = gtk::Button::with_label("Apply");
         review_btn.set_widget_name("gsa-pending-review-apply");
         review_btn.add_css_class("suggested-action");
 
@@ -344,7 +336,7 @@ impl TweaksView {
             });
         }
 
-        // Wire Discard & Review & Apply
+        // Wire Discard & direct Apply
         {
             let v = view.clone();
             discard_btn.connect_clicked(move |_| {
@@ -357,7 +349,7 @@ impl TweaksView {
         {
             let v = view.clone();
             review_btn.connect_clicked(move |btn| {
-                v.open_review_dialog(btn);
+                v.apply_staged_directly(btn);
             });
         }
 
@@ -456,60 +448,88 @@ impl TweaksView {
         staged
     }
 
-    fn open_review_dialog(&self, parent: &impl IsA<gtk::Widget>) {
+    fn apply_staged_directly(&self, parent: &impl IsA<gtk::Widget>) {
         let ctx = self.ctx.borrow().clone();
         let draft = self.draft.borrow().clone();
-        if draft.is_empty() && ctx.launcher_target.is_none() {
+        if draft.is_empty() {
             return;
         }
-        let review_ctx = StagedReviewContext {
-            launcher: ctx.launcher,
-            game_title: ctx.game_title,
-            game_key: ctx.game_key,
-            lookup: ctx.lookup,
-            launcher_target: ctx.launcher_target,
-            gsa_wrapper_active: ctx.gsa_wrapper_active,
-            setup_label: ctx.setup_label,
-            setup_command: ctx.setup_command,
-            setup_note: ctx.setup_note,
+        let store = match (*self.store)
+            .clone()
+            .map(Ok)
+            .unwrap_or_else(GsaProfileStore::from_environment)
+        {
+            Ok(s) => s,
+            Err(err) => {
+                self.show_apply_error(parent, &err);
+                return;
+            }
         };
-        let v = self.clone();
-        let host = parent.clone().upcast::<gtk::Widget>();
-        let callback = move |outcome: ApplyDialogOutcome| {
-            v.draft.borrow_mut().clear();
-            v.reload_from_store();
-            let mut parts = Vec::new();
-            if let Some(prof) = &outcome.profile {
-                let count = prof.written_files.len();
-                let bak = if prof.backup_files.is_empty() {
+
+        let (g_ops, p_ops) = draft.to_apply_operations();
+        let plan_res = if let Some(key) = &ctx.game_key {
+            build_apply_plan(&store, key, &g_ops, &p_ops)
+        } else {
+            build_global_apply_plan(&store, &g_ops)
+        };
+        let plan = match plan_res {
+            Ok(p) => p,
+            Err(err) => {
+                self.show_apply_error(parent, &err);
+                return;
+            }
+        };
+
+        match apply_plan_with_lookup(&store, &plan, ctx.lookup.as_ref()) {
+            Ok(out) => {
+                let change_count = draft.change_count();
+                self.draft.borrow_mut().clear();
+                self.error_label.set_visible(false);
+                self.gamescope_error_label.set_visible(false);
+                self.reload_from_store();
+                let target_label = if ctx.is_global_page {
+                    "Global profile"
+                } else {
+                    "game profile"
+                };
+                let bak = if out.backup_files.is_empty() {
                     ""
                 } else {
                     " · backup saved"
                 };
-                parts.push(format!(
-                    "Saved GSA profile ({count} file{}{bak})",
-                    if count == 1 { "" } else { "s" }
-                ));
+                let reminder = if !ctx.is_global_page && !ctx.gsa_wrapper_active {
+                    if ctx.launcher == "Steam" {
+                        " · set `gsa-run %command%` in Steam to activate"
+                    } else {
+                        " · enable gsa-run in the left card to activate"
+                    }
+                } else {
+                    ""
+                };
+                show_toast(
+                    parent,
+                    &format!(
+                        "Applied {change_count} change{} to {target_label}{bak}{reminder}",
+                        if change_count == 1 { "" } else { "s" }
+                    ),
+                );
+                (self.on_saved)(ApplyDialogOutcome {
+                    profile: Some(out),
+                    launcher: None,
+                });
             }
-            if let Some(l_out) = &outcome.launcher {
-                parts.push(l_out.summary.clone());
+            Err(err) => {
+                self.show_apply_error(parent, &err);
             }
-            if !parts.is_empty() {
-                show_toast(&host, &parts.join(" · "));
-            }
-            (v.on_saved)(outcome);
-        };
-        if let Some(store) = self.store.as_ref() {
-            let dlg = apply_profile_dialog::open_staged_with_store(
-                store.clone(),
-                review_ctx,
-                draft,
-                callback,
-            );
-            dlg.present(Some(parent));
-        } else {
-            apply_profile_dialog::present_staged(parent, review_ctx, draft, callback);
         }
+    }
+
+    fn show_apply_error(&self, parent: &impl IsA<gtk::Widget>, err: &str) {
+        self.error_label.set_label(err);
+        self.error_label.set_visible(true);
+        self.gamescope_error_label.set_label(err);
+        self.gamescope_error_label.set_visible(true);
+        show_toast(parent, &format!("Could not save profile: {err}"));
     }
 
     fn refresh_chrome(&self) {

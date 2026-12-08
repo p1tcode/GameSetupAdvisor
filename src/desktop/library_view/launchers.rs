@@ -63,11 +63,9 @@ impl LauncherFilters {
             Some(Launcher::Lutris),
             Some(Launcher::Heroic),
             Some(Launcher::Faugus),
-            Some(Launcher::Manual),
         ] {
             let caption = match source {
                 None => "All launchers",
-                Some(Launcher::Manual) => "Manual profiles",
                 Some(launcher) => launcher_label(launcher),
             };
             let button = if let Some(launcher) = source {

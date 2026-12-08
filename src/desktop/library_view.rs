@@ -76,22 +76,13 @@ struct LibrarySearch {
     filtered: gtk::FilterListModel,
     count: gtk::Label,
     empty: gtk::Box,
-    manual_section: gtk::Expander,
-    manual_rows: Rc<RefCell<Vec<InstallationView>>>,
-    buttons: RowButtons,
-    previous_expansion: Cell<Option<bool>>,
 }
 
 impl LibrarySearch {
-    fn new(
-        model: &gtk::gio::ListStore,
-        manual_section: &gtk::Expander,
-        manual_rows: Rc<RefCell<Vec<InstallationView>>>,
-        buttons: RowButtons,
-    ) -> Rc<Self> {
+    fn new(model: &gtk::gio::ListStore) -> Rc<Self> {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let entry = gtk::SearchEntry::builder()
-            .placeholder_text("Search games, launchers or profiles")
+            .placeholder_text("Search games or launchers")
             .hexpand(true)
             .build();
         entry.set_widget_name("library-search");
@@ -158,10 +149,6 @@ impl LibrarySearch {
             filtered,
             count,
             empty,
-            manual_section: manual_section.clone(),
-            manual_rows,
-            buttons,
-            previous_expansion: Cell::new(None),
         });
         let weak = Rc::downgrade(&search);
         search.entry.connect_changed(move |entry| {
@@ -225,7 +212,6 @@ impl LibrarySearch {
                 visit(&game.borrow::<InstallationView>());
             }
         }
-        self.manual_rows.borrow().iter().for_each(visit);
         drop(filter);
         self.changes_count.set_label(&with_changes.to_string());
         if with_changes > 0 {
@@ -248,7 +234,6 @@ impl LibrarySearch {
                     count(&game.borrow::<InstallationView>());
                 }
             }
-            self.manual_rows.borrow().iter().for_each(count);
         }
         // Removing a launcher can select All and call back into the filter.
         self.launchers.update_counts(&matches);
@@ -259,53 +244,14 @@ impl LibrarySearch {
         let filter = self.filter.borrow();
         let filtering =
             filter.changes_only || filter.launcher.is_some() || !filter.terms.is_empty();
-        let mut profiles = 0;
-        for row in self.manual_rows.borrow().iter() {
-            let visible = filter.matches(row);
-            profiles += usize::from(visible);
-            if let Some(button) = self
-                .buttons
-                .borrow()
-                .get(&row.key)
-                .and_then(glib::WeakRef::upgrade)
-            {
-                button.set_visible(visible);
-            }
-        }
-        self.manual_section.set_visible(profiles != 0);
-        if let Some(card) = self.manual_section.parent() {
-            card.set_visible(profiles != 0);
-        }
-        self.manual_section
-            .set_label(Some(&format!("Saved manual profiles ({profiles})")));
-        if filtering {
-            if self.previous_expansion.get().is_none() {
-                self.previous_expansion
-                    .set(Some(self.manual_section.is_expanded()));
-            }
-            if profiles != 0 {
-                self.manual_section.set_expanded(true);
-            }
-        } else if let Some(expanded) = self.previous_expansion.take() {
-            self.manual_section.set_expanded(expanded);
-        }
         let installations = self.filtered.n_items();
         self.count.set_visible(filtering);
         let games = format!(
             "{installations} installation{}",
             if installations == 1 { "" } else { "s" }
         );
-        let saved = format!(
-            "{profiles} saved profile{}",
-            if profiles == 1 { "" } else { "s" }
-        );
-        self.count.set_label(&match filter.launcher {
-            Some(Launcher::Manual) => saved,
-            Some(_) => games,
-            None => format!("{games} · {saved}"),
-        });
-        self.empty
-            .set_visible(filtering && installations == 0 && profiles == 0);
+        self.count.set_label(&games);
+        self.empty.set_visible(filtering && installations == 0);
     }
 }
 
@@ -367,7 +313,6 @@ pub struct LibraryView {
     global_profile_label: gtk::Label,
     pub(super) global_gamescope: gtk::Button,
     global_gamescope_label: gtk::Label,
-    pub(super) manage_profiles: gtk::Button,
     pub(super) history: gtk::Button,
     pub root: adw::Clamp,
     content: gtk::Box,
@@ -385,9 +330,6 @@ pub struct LibraryView {
     heading: gtk::Label,
     explanation: gtk::Label,
     coverage: gtk::Box,
-    manual_section: gtk::Expander,
-    manual_content: gtk::Box,
-    manual_rows: Rc<RefCell<Vec<InstallationView>>>,
     search: Rc<LibrarySearch>,
     handler: IntentHandler,
     buttons: RowButtons,
@@ -455,8 +397,6 @@ impl LibraryView {
             button
         };
         let history = shortcut("Saved assessments", "document-open-recent-symbolic");
-        let manage_profiles = shortcut("Manual folders", "folder-symbolic");
-        manage_profiles.set_widget_name("manage-profiles");
         tools.set_valign(gtk::Align::Center);
         actions_wrap.append(&tools);
         masthead.append(&actions_wrap);
@@ -546,20 +486,12 @@ impl LibraryView {
         page.append(&batch_card);
         let model = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
         let buttons: RowButtons = Rc::default();
-        let manual_section = super::expander("Saved manual profiles");
-        manual_section.add_css_class("gsa-evidence");
-        let manual_rows = Rc::new(RefCell::new(Vec::new()));
-        let search = LibrarySearch::new(
-            &model,
-            &manual_section,
-            manual_rows.clone(),
-            buttons.clone(),
-        );
+        let search = LibrarySearch::new(&model);
         page.append(&search.root);
         let empty_library = super::empty_state(
             "input-gaming-symbolic",
             "No games found",
-            "Installations discovered from Steam, Lutris, Heroic, Faugus, or Manual folders appear here.",
+            "Installations discovered from Steam, Lutris, Heroic, or Faugus appear here.",
             gtk::Widget::NONE,
         );
         empty_library.set_visible(false);
@@ -667,16 +599,6 @@ impl LibraryView {
             });
         page.append(&scroller);
         let footer = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        let manual_card = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        manual_card.add_css_class("card");
-        manual_card.add_css_class("gsa-evidence-card");
-        let manual_content = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        manual_content.set_margin_top(12);
-        manual_section.set_child(Some(&manual_content));
-        manual_section.set_visible(false);
-        manual_card.set_visible(false);
-        manual_card.append(&manual_section);
-        footer.append(&manual_card);
         let coverage = gtk::Box::new(gtk::Orientation::Vertical, 8);
         coverage.set_widget_name("library-coverage");
         coverage.update_property(&[Property::Label("Discovery coverage")]);
@@ -796,7 +718,6 @@ impl LibraryView {
             global_profile_label,
             global_gamescope,
             global_gamescope_label,
-            manage_profiles,
             history,
             content: page,
             batch_card,
@@ -813,9 +734,6 @@ impl LibraryView {
             heading,
             explanation,
             coverage,
-            manual_section,
-            manual_content,
-            manual_rows,
             search,
             handler,
             buttons,
@@ -888,12 +806,6 @@ impl LibraryView {
             .iter()
             .filter(|row| !row.is_manual())
             .collect();
-        let manual: Vec<_> = session
-            .installations()
-            .iter()
-            .filter(|row| row.is_manual())
-            .cloned()
-            .collect();
         let saved = self.saved_results.borrow();
         let results: LibraryResults = session
             .installations()
@@ -925,7 +837,6 @@ impl LibraryView {
                 .collect();
             self.model.splice(0, self.model.n_items(), &items);
         }
-        let manual_changed = self.render_manual(&manual);
         if badges_changed {
             // Keep the cover and focusable button alive when a result arrives.
             // A recycled or newly visible card reads the latest result when bound.
@@ -947,7 +858,7 @@ impl LibraryView {
                 }
             }
         }
-        if refreshed || !unchanged || manual_changed || badges_changed {
+        if refreshed || !unchanged || badges_changed {
             self.search.update_launcher_counts();
         }
         if badges_changed && self.search.filter.borrow().changes_only {
@@ -957,9 +868,8 @@ impl LibraryView {
             .entry
             .set_sensitive(session.discovery().is_some());
         self.search.update();
-        let no_games = session.discovery_state() == DiscoveryState::Ready
-            && self.model.n_items() == 0
-            && manual.is_empty();
+        let no_games =
+            session.discovery_state() == DiscoveryState::Ready && self.model.n_items() == 0;
         self.empty_library.set_visible(no_games);
         self.heading.set_label(&session.heading());
         self.explanation.set_label(session.explanation());
@@ -1093,56 +1003,7 @@ impl LibraryView {
             }
         }
     }
-    fn render_manual(&self, rows: &[InstallationView]) -> bool {
-        if self.manual_rows.borrow().as_slice() == rows {
-            return false;
-        }
-        for old in self.manual_rows.borrow().iter() {
-            self.buttons.borrow_mut().remove(&old.key);
-        }
-        clear(&self.manual_content);
-        self.manual_content.append(&label("Choose a profile to assess its game folder. Manual folders lets you edit or remove saved inputs.", "metadata"));
-        for row in rows {
-            let button = gtk::Button::new();
-            let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
-            content.append(&label(&row.title, "gsa-setting-title"));
-            content.append(&launchers::tags(row));
-            decorate_result(
-                &content,
-                &button,
-                self.search.filter.borrow().results.get(&row.key).copied(),
-            );
-            button.set_child(Some(&content));
-            button.update_property(&[Property::Label(&row.label())]);
-            let key = row.key.clone();
-            let handler = self.handler.clone();
-            let scroller = self.scroller.clone();
-            button.connect_clicked(move |_| {
-                if let Some(handler) = handler.borrow().as_ref() {
-                    handler(SessionIntent::RememberLibrary(ViewAnchor {
-                        focused_key: Some(key.clone()),
-                        scroll_y: scroller.vadjustment().value(),
-                    }));
-                    handler(SessionIntent::Activate(key.clone()));
-                }
-            });
-            self.buttons
-                .borrow_mut()
-                .insert(row.key.clone(), button.downgrade());
-            self.manual_content.append(&button);
-        }
-        self.manual_rows.replace(rows.to_vec());
-        true
-    }
     pub fn restore(&self, anchor: &ViewAnchor) {
-        if self
-            .manual_rows
-            .borrow()
-            .iter()
-            .any(|row| Some(&row.key) == anchor.focused_key.as_ref())
-        {
-            self.manual_section.set_expanded(true);
-        }
         let position = (0..self.search.filtered.n_items()).find(|position| {
             self.search
                 .filtered
