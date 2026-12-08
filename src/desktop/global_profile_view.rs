@@ -19,10 +19,20 @@ use adw::prelude::*;
 use gtk::glib;
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GlobalProfileTab {
+    Tweaks,
+    Gamescope,
+}
+
 #[derive(Clone)]
 pub(super) struct GlobalProfilePage {
     pub page: adw::NavigationPage,
     pub tweaks: TweaksView,
+    title_widget: adw::WindowTitle,
+    tab_tweaks_btn: gtk::ToggleButton,
+    tab_gamescope_btn: gtk::ToggleButton,
+    content_stack: gtk::Stack,
     readiness_title: gtk::Label,
     readiness_detail: gtk::Label,
     splash_switch: gtk::Switch,
@@ -49,7 +59,7 @@ impl GlobalProfilePage {
         header.pack_start(&back);
 
         let title_widget = adw::WindowTitle::new(
-            "Global Launch Profile",
+            "Global Tweaks Profile",
             "Baseline settings inherited by every game launched through gsa-run",
         );
         header.set_title_widget(Some(&title_widget));
@@ -203,14 +213,92 @@ impl GlobalProfilePage {
         }
         splash_card.append(&splash_switch);
 
+        // Dedicated 2-tab bar: Global Tweaks Profile | Global Gamescope Config
+        let tab_bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        tab_bar.add_css_class("gsa-right-tabbar");
+        tab_bar.add_css_class("gsa-global-tabbar");
+
+        let tabs_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        tabs_group.add_css_class("linked");
+        tabs_group.add_css_class("gsa-right-tabs");
+
+        let make_tab = |icon_name: &str, text: &str| {
+            let b = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let ic = gtk::Image::from_icon_name(icon_name);
+            ic.set_pixel_size(15);
+            let lbl = gtk::Label::new(Some(text));
+            lbl.add_css_class("gsa-right-tab-label");
+            b.append(&ic);
+            b.append(&lbl);
+            b
+        };
+
+        let tab_tweaks_btn = gtk::ToggleButton::builder()
+            .child(&make_tab("preferences-system-symbolic", "Tweaks Profile"))
+            .active(true)
+            .tooltip_text(
+                "Configure baseline environment variables and wrappers inherited by all games",
+            )
+            .build();
+        tab_tweaks_btn.add_css_class("gsa-tab-tweaks");
+        tab_tweaks_btn.set_widget_name("global-tab-tweaks");
+
+        let tab_gamescope_btn = gtk::ToggleButton::builder()
+            .child(&make_tab("video-display-symbolic", "Gamescope Config"))
+            .group(&tab_tweaks_btn)
+            .tooltip_text("Configure global Gamescope display, upscaling, and compositor defaults")
+            .build();
+        tab_gamescope_btn.add_css_class("gsa-tab-gamescope");
+        tab_gamescope_btn.set_widget_name("global-tab-gamescope");
+
+        tabs_group.append(&tab_tweaks_btn);
+        tabs_group.append(&tab_gamescope_btn);
+        tab_bar.append(&tabs_group);
+
+        let content_stack = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::None)
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .hexpand(true)
+            .build();
+        content_stack.set_widget_name("global-profile-stack");
+        content_stack.add_named(&tweaks.root, Some("tweaks"));
+        content_stack.add_named(&tweaks.gamescope_root, Some("gamescope"));
+        content_stack.set_visible_child_name("tweaks");
+
+        {
+            let stack_t = content_stack.clone();
+            let title_t = title_widget.clone();
+            tab_tweaks_btn.connect_toggled(move |btn| {
+                if btn.is_active() {
+                    stack_t.set_visible_child_name("tweaks");
+                    title_t.set_title("Global Tweaks Profile");
+                    title_t.set_subtitle(
+                        "Baseline environment variables & wrappers inherited by every game",
+                    );
+                }
+            });
+            let stack_g = content_stack.clone();
+            let title_g = title_widget.clone();
+            tab_gamescope_btn.connect_toggled(move |btn| {
+                if btn.is_active() {
+                    stack_g.set_visible_child_name("gamescope");
+                    title_g.set_title("Global Gamescope Config");
+                    title_g
+                        .set_subtitle("Baseline monitor & Gamescope defaults inherited by games");
+                }
+            });
+        }
+
         let body = gtk::Box::new(gtk::Orientation::Vertical, 14);
         body.set_margin_top(16);
         body.set_margin_bottom(24);
         body.set_margin_start(16);
         body.set_margin_end(16);
+        body.append(&tab_bar);
         body.append(&readiness_card);
         body.append(&splash_card);
-        body.append(&tweaks.root);
+        body.append(&content_stack);
 
         let clamp = adw::Clamp::builder()
             .maximum_size(1240)
@@ -241,7 +329,8 @@ impl GlobalProfilePage {
                 let tw_idle = tw.clone();
                 let bp_check = bp_w.clone();
                 gtk::glib::idle_add_local_once(move || {
-                    if bp_check.upgrade().is_some_and(|w| w.is_mapped()) && tw_idle.root.is_mapped()
+                    if bp_check.upgrade().is_some_and(|w| w.is_mapped())
+                        && (tw_idle.root.is_mapped() || tw_idle.gamescope_root.is_mapped())
                     {
                         tw_idle.set_two_columns(is_wide);
                     }
@@ -309,10 +398,34 @@ impl GlobalProfilePage {
         Self {
             page,
             tweaks,
+            title_widget,
+            tab_tweaks_btn,
+            tab_gamescope_btn,
+            content_stack,
             readiness_title,
             readiness_detail,
             splash_switch,
             suppress_splash,
+        }
+    }
+
+    pub fn select_tab(&self, tab: GlobalProfileTab) {
+        match tab {
+            GlobalProfileTab::Tweaks => {
+                self.tab_tweaks_btn.set_active(true);
+                self.content_stack.set_visible_child_name("tweaks");
+                self.title_widget.set_title("Global Tweaks Profile");
+                self.title_widget.set_subtitle(
+                    "Baseline environment variables & wrappers inherited by every game",
+                );
+            }
+            GlobalProfileTab::Gamescope => {
+                self.tab_gamescope_btn.set_active(true);
+                self.content_stack.set_visible_child_name("gamescope");
+                self.title_widget.set_title("Global Gamescope Config");
+                self.title_widget
+                    .set_subtitle("Baseline monitor & Gamescope defaults inherited by games");
+            }
         }
     }
 

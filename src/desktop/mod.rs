@@ -904,9 +904,18 @@ impl DesktopController {
         let weak = Rc::downgrade(&controller);
         controller.library.global_profile.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
-                c.open_global_profile();
+                c.open_global_profile(global_profile_view::GlobalProfileTab::Tweaks);
             }
         });
+        let weak = Rc::downgrade(&controller);
+        controller
+            .library
+            .global_gamescope
+            .connect_clicked(move |_| {
+                if let Some(c) = weak.upgrade() {
+                    c.open_global_profile(global_profile_view::GlobalProfileTab::Gamescope);
+                }
+            });
         let weak = Rc::downgrade(&controller);
         saved_overrides.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
@@ -1797,13 +1806,25 @@ impl DesktopController {
             .collect()
     }
     fn refresh_global_profile_badge(&self) {
-        let count = crate::launch_profile::GsaProfileStore::from_environment()
+        let global = crate::launch_profile::GsaProfileStore::from_environment()
             .ok()
-            .and_then(|s| s.load_global().ok().flatten())
+            .and_then(|s| s.load_global().ok().flatten());
+        let count = global
+            .as_ref()
             .map_or(0, |p| p.env.len() + p.wrappers.len());
+        let gs_enabled = global
+            .as_ref()
+            .and_then(|p| p.gamescope.as_ref())
+            .is_some_and(|g| g.enabled == Some(true));
+        let gs_defaults = global
+            .as_ref()
+            .and_then(|p| p.gamescope.as_ref())
+            .is_some_and(|g| !g.is_empty());
         self.library.set_global_profile_count(count);
+        self.library
+            .set_global_gamescope_status(gs_enabled, gs_defaults);
     }
-    fn open_global_profile(self: &Rc<Self>) {
+    fn open_global_profile(self: &Rc<Self>, tab: global_profile_view::GlobalProfileTab) {
         let (host_rel, host_summary) = {
             let session = self.session.borrow();
             let reports: Vec<&ReportView> = session
@@ -1836,6 +1857,7 @@ impl DesktopController {
             (rel, summary)
         };
         self.global_profile.refresh(host_rel, host_summary);
+        self.global_profile.select_tab(tab);
         self.nav.push_by_tag("global-profile");
     }
     fn show_detail(self: &Rc<Self>, content: detail_view::DetailContent) {

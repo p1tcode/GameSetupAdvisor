@@ -117,6 +117,20 @@ pub(super) fn build(
         .build();
     tweaks_scroll.add_css_class("gsa-tweaks-pane");
 
+    let gamescope_content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    gamescope_content.set_margin_top(14);
+    gamescope_content.set_margin_bottom(24);
+    gamescope_content.set_margin_start(20);
+    gamescope_content.set_margin_end(20);
+
+    let gamescope_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .hexpand(true)
+        .child(&gamescope_content)
+        .build();
+    gamescope_scroll.add_css_class("gsa-tweaks-pane");
+
     let right_stack = gtk::Stack::builder()
         .transition_type(gtk::StackTransitionType::None)
         .hhomogeneous(false)
@@ -127,6 +141,7 @@ pub(super) fn build(
     right_stack.set_widget_name("gsa-right-panel-stack");
     right_stack.add_named(&right_scroll, Some("details"));
     right_stack.add_named(&tweaks_scroll, Some("tweaks"));
+    right_stack.add_named(&gamescope_scroll, Some("gamescope"));
     right_stack.set_visible_child_name("details");
 
     let right_tab_bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -148,10 +163,7 @@ pub(super) fn build(
     };
 
     let tab_details_btn = gtk::ToggleButton::builder()
-        .child(&make_tab_child(
-            "dialog-information-symbolic",
-            "Recommendation Details",
-        ))
+        .child(&make_tab_child("dialog-information-symbolic", "Details"))
         .active(true)
         .tooltip_text(
             "Inspect the recommendation, overlap, or Already good item selected in the left panel",
@@ -161,18 +173,26 @@ pub(super) fn build(
     tab_details_btn.set_widget_name("gsa-tab-details");
 
     let tab_tweaks_btn = gtk::ToggleButton::builder()
-        .child(&make_tab_child(
-            "preferences-system-symbolic",
-            "Tweaks Catalog",
-        ))
+        .child(&make_tab_child("preferences-system-symbolic", "Tweaks"))
         .group(&tab_details_btn)
         .tooltip_text("Browse and toggle allowlisted gsa-run launch overrides for this game")
         .build();
     tab_tweaks_btn.add_css_class("gsa-tab-tweaks");
     tab_tweaks_btn.set_widget_name("gsa-tab-tweaks");
 
+    let tab_gamescope_btn = gtk::ToggleButton::builder()
+        .child(&make_tab_child("video-display-symbolic", "Gamescope"))
+        .group(&tab_details_btn)
+        .tooltip_text(
+            "Configure per-game Gamescope resolution, upscaling, HDR, VRR, and cursor overrides",
+        )
+        .build();
+    tab_gamescope_btn.add_css_class("gsa-tab-gamescope");
+    tab_gamescope_btn.set_widget_name("gsa-tab-gamescope");
+
     tabs_group.append(&tab_details_btn);
     tabs_group.append(&tab_tweaks_btn);
+    tabs_group.append(&tab_gamescope_btn);
     right_tab_bar.append(&tabs_group);
 
     let tab_hint_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -228,6 +248,7 @@ pub(super) fn build(
     compact.add_setter(&right_pane, "visible", Some(&false.to_value()));
     compact.add_setter(&right_scroll, "visible", Some(&false.to_value()));
     compact.add_setter(&tweaks_scroll, "visible", Some(&false.to_value()));
+    compact.add_setter(&gamescope_scroll, "visible", Some(&false.to_value()));
     compact.add_setter(&divider, "visible", Some(&false.to_value()));
     compact.add_setter(&left_scroll, "hexpand", Some(&true.to_value()));
     compact.add_setter(&left_scroll, "width-request", Some(&(-1i32).to_value()));
@@ -368,10 +389,13 @@ pub(super) fn build(
         let bin_w = bin.downgrade();
         let stack_bp = right_stack.clone();
         let tab_tw_bp = tab_tweaks_btn.downgrade();
+        let tab_gs_bp = tab_gamescope_btn.downgrade();
         bin.connect_current_breakpoint_notify(move |b| {
             let is_wide = b.current_breakpoint().as_ref() == Some(&wide_ref);
             if stack_bp.is_visible() {
-                let target = if tab_tw_bp.upgrade().is_some_and(|t| t.is_active()) {
+                let target = if tab_gs_bp.upgrade().is_some_and(|t| t.is_active()) {
+                    "gamescope"
+                } else if tab_tw_bp.upgrade().is_some_and(|t| t.is_active()) {
                     "tweaks"
                 } else {
                     "details"
@@ -411,7 +435,7 @@ pub(super) fn build(
             "Read-only snapshot of detected allowlisted tweaks"
         };
         let tweaks_tip = if editable_native {
-            "Switches and selectors here edit this game's gsa-run launch profile on top of your Global Profile. Nothing is written to disk until you click Review & Apply in the bottom bar."
+            "Switches and selectors here edit this game's gsa-run launch profile on top of your Global Tweaks Profile. Nothing is written to disk until you click Review & Apply in the bottom bar."
         } else {
             "Historical snapshots, manual game folders, and Flatpak launchers cannot edit host gsa-run profiles directly."
         };
@@ -424,6 +448,34 @@ pub(super) fn build(
                 stack_t.set_visible_child_name("tweaks");
                 hint_t.set_label(tweaks_hint);
                 help_t.set_tooltip_text(Some(tweaks_tip));
+            }
+        });
+
+        let stack_g = right_stack.clone();
+        let hint_g = tab_hint_lbl.clone();
+        let help_g = tab_help_icon.clone();
+        let tw_g = tweaks.clone();
+        let bin_g = bin.downgrade();
+        let wide_g = wide_right.clone();
+        let gs_hint = if editable_native {
+            "Inherits Global Gamescope Config · override or clear any field for this game"
+        } else {
+            "Read-only Gamescope configuration preview"
+        };
+        let gs_tip = if editable_native {
+            "Turn Gamescope ON here to wrap this game inside Gamescope through gsa-run (keeping Steam Launch Options as `gsa-run %command%`). Individual options inherit from Global Gamescope Config unless overridden or cleared."
+        } else {
+            "Historical snapshots, manual game folders, and Flatpak launchers cannot edit host gsa-run Gamescope profiles directly."
+        };
+        tab_gamescope_btn.connect_toggled(move |btn| {
+            if btn.is_active() {
+                let is_wide = bin_g
+                    .upgrade()
+                    .is_some_and(|b| b.current_breakpoint().as_ref() == Some(&wide_g));
+                tw_g.set_two_columns(is_wide);
+                stack_g.set_visible_child_name("gamescope");
+                hint_g.set_label(gs_hint);
+                help_g.set_tooltip_text(Some(gs_tip));
             }
         });
     }
@@ -588,13 +640,14 @@ pub(super) fn build(
         (title.to_owned(), detail.to_owned())
     };
 
-    // Mount the Categorized Tweaks Catalog on Tab 2 ("Tweaks Catalog") so both
-    // Recommendation Details and Tweaks Catalog each get the full right canvas cleanly.
+    // Mount Tweaks Catalog on Tab 2 ("Tweaks") and Gamescope on Tab 3 ("Gamescope")
+    // so all three views each get the full right canvas cleanly.
     if editable_native {
         tweaks_content.append(&tweaks.root);
+        gamescope_content.append(&tweaks.gamescope_root);
 
-        // Narrow-viewport fallback button (hidden on wide screens; opens Tweaks Catalog sheet at <= 820sp)
-        let compact_tweaks_btn = gtk::Button::with_label("Browse Tweaks Catalog…");
+        // Narrow-viewport fallback button (hidden on wide screens; opens Tweaks & Gamescope sheet at <= 820sp)
+        let compact_tweaks_btn = gtk::Button::with_label("Browse Tweaks & Gamescope…");
         compact_tweaks_btn.set_widget_name("gsa-narrow-open-tweaks");
         compact_tweaks_btn.set_visible(false);
         compact.add_setter(&compact_tweaks_btn, "visible", Some(&true.to_value()));
@@ -603,8 +656,8 @@ pub(super) fn build(
         let game_title_narrow = view.installation.title.clone();
         compact_tweaks_btn.connect_clicked(move |btn| {
             let dlg = adw::Dialog::builder()
-                .title(format!("Tweaks Catalog · {game_title_narrow}"))
-                .content_width(520)
+                .title(format!("Tweaks & Gamescope · {game_title_narrow}"))
+                .content_width(540)
                 .content_height(680)
                 .build();
             let tb = adw::ToolbarView::new();
@@ -623,12 +676,49 @@ pub(super) fn build(
                     }
                 },
             );
+            let modal_tabs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            modal_tabs.add_css_class("linked");
+            modal_tabs.add_css_class("gsa-right-tabs");
+            modal_tabs.set_halign(gtk::Align::Start);
+            let mt_tw = gtk::ToggleButton::with_label("Tweaks");
+            mt_tw.add_css_class("gsa-tab-tweaks");
+            mt_tw.set_active(true);
+            let mt_gs = gtk::ToggleButton::with_label("Gamescope");
+            mt_gs.add_css_class("gsa-tab-gamescope");
+            mt_gs.set_group(Some(&mt_tw));
+            modal_tabs.append(&mt_tw);
+            modal_tabs.append(&mt_gs);
+
+            let modal_stack = gtk::Stack::builder()
+                .transition_type(gtk::StackTransitionType::None)
+                .hhomogeneous(false)
+                .vhomogeneous(false)
+                .build();
+            modal_stack.add_named(&modal_tweaks.root, Some("tweaks"));
+            modal_stack.add_named(&modal_tweaks.gamescope_root, Some("gamescope"));
+            modal_stack.set_visible_child_name("tweaks");
+            {
+                let st = modal_stack.clone();
+                mt_tw.connect_toggled(move |b| {
+                    if b.is_active() {
+                        st.set_visible_child_name("tweaks");
+                    }
+                });
+                let st = modal_stack.clone();
+                mt_gs.connect_toggled(move |b| {
+                    if b.is_active() {
+                        st.set_visible_child_name("gamescope");
+                    }
+                });
+            }
+
             let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
             body.set_margin_top(12);
             body.set_margin_bottom(16);
             body.set_margin_start(14);
             body.set_margin_end(14);
-            body.append(&modal_tweaks.root);
+            body.append(&modal_tabs);
+            body.append(&modal_stack);
             let sc = gtk::ScrolledWindow::builder()
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .vexpand(true)
@@ -649,6 +739,7 @@ pub(super) fn build(
         wrap.append(&tweaks.root);
         cat_exp.set_child(Some(&wrap));
         tweaks_content.append(&cat_exp);
+        gamescope_content.append(&tweaks.gamescope_root);
     }
 
     // Non-profile collected settings (game configs, redacted private paths, DXVK_CONFIG, Gamescope/MangoHud wrappers, GPU inventory)

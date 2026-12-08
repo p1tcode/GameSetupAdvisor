@@ -93,14 +93,17 @@ impl Default for TweaksContext {
 #[derive(Clone)]
 pub(super) struct TweaksView {
     pub root: gtk::Box,
+    pub gamescope_root: gtk::Box,
     pub pending_bar: gtk::Box,
     sections_box: gtk::Box,
+    gamescope_host: gtk::Box,
+    gamescope_search_entry: gtk::SearchEntry,
+    gamescope_error_label: gtk::Label,
     toolbar_row: gtk::Box,
     search_entry: gtk::SearchEntry,
     filter_compat_btn: gtk::ToggleButton,
     filter: Rc<Cell<CatalogFilter>>,
     two_columns: Rc<Cell<bool>>,
-    gamescope_expanded: Rc<Cell<bool>>,
     gamescope_adv_expanded: Rc<Cell<bool>>,
     entries_pill: gtk::Label,
     active_switch: gtk::Switch,
@@ -222,6 +225,28 @@ impl TweaksView {
         sections_box.set_hexpand(true);
         root.append(&sections_box);
 
+        // Dedicated Gamescope Compositor panel (mounted on its own tab alongside Tweaks)
+        let gamescope_root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        gamescope_root.set_widget_name("gsa-gamescope-panel");
+        gamescope_root.set_hexpand(true);
+
+        let gamescope_search_entry = gtk::SearchEntry::builder()
+            .placeholder_text("Search Gamescope options (e.g. cursor, hdr, fsr, vrr)…")
+            .hexpand(true)
+            .build();
+        gamescope_search_entry.set_widget_name("gsa-gamescope-search");
+        gamescope_search_entry
+            .update_property(&[Property::Label("Search Gamescope compositor options")]);
+        gamescope_root.append(&gamescope_search_entry);
+
+        let gamescope_error_label = label("", "error");
+        gamescope_error_label.set_visible(false);
+        gamescope_root.append(&gamescope_error_label);
+
+        let gamescope_host = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        gamescope_host.set_hexpand(true);
+        gamescope_root.append(&gamescope_host);
+
         // Pinned Pending Changes Bar (hidden when draft is empty)
         let pending_bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         pending_bar.add_css_class("gsa-pending-bar");
@@ -242,14 +267,17 @@ impl TweaksView {
 
         let view = Self {
             root,
+            gamescope_root,
             pending_bar,
             sections_box,
+            gamescope_host,
+            gamescope_search_entry,
+            gamescope_error_label,
             toolbar_row,
             search_entry,
             filter_compat_btn: f_compat.clone(),
             filter: Rc::new(Cell::new(initial_filter)),
             two_columns: Rc::new(Cell::new(false)),
-            gamescope_expanded: Rc::new(Cell::new(false)),
             gamescope_adv_expanded: Rc::new(Cell::new(false)),
             entries_pill,
             active_switch,
@@ -272,6 +300,13 @@ impl TweaksView {
             view.search_entry.connect_search_changed(move |_| {
                 v.rebuild();
             });
+        }
+        {
+            let v = view.clone();
+            view.gamescope_search_entry
+                .connect_search_changed(move |_| {
+                    v.rebuild_gamescope();
+                });
         }
         for (btn, mode) in [
             (f_rec, CatalogFilter::RecommendedAndActive),
@@ -315,6 +350,7 @@ impl TweaksView {
             discard_btn.connect_clicked(move |_| {
                 v.draft.borrow_mut().clear();
                 v.error_label.set_visible(false);
+                v.gamescope_error_label.set_visible(false);
                 v.rebuild();
             });
         }
@@ -507,9 +543,70 @@ impl TweaksView {
         ));
     }
 
+    fn rebuild_gamescope(&self) {
+        clear(&self.gamescope_host);
+        let ctx = self.ctx.borrow().clone();
+        let query = self
+            .gamescope_search_entry
+            .text()
+            .trim()
+            .to_ascii_lowercase();
+        let two_cols = self.two_columns.get();
+        let saved_g = self.saved_global.borrow().clone();
+        let saved_p = self.saved_game.borrow().clone();
+        let draft = self.draft.borrow().clone();
+        let preview_g = draft.preview_global(saved_g.as_ref());
+        let preview_p = draft.preview_game(saved_p.as_ref());
+        let g_gs = preview_g.gamescope.clone().unwrap_or_default();
+        let p_gs = preview_p.gamescope.clone().unwrap_or_default();
+
+        let v_gs = self.clone();
+        let is_global_gs = ctx.is_global_page;
+        if let Some(gs_widget) = gamescope_section::build(GamescopeSectionArgs {
+            is_global_page: is_global_gs,
+            read_only: ctx.read_only_mode,
+            two_cols,
+            query,
+            global_cfg: g_gs,
+            game_cfg: p_gs,
+            external_steam_cfg: ctx.external_gamescope.clone(),
+            adv_expanded: self.gamescope_adv_expanded.clone(),
+            on_update: Rc::new(move |next_cfg| {
+                let res = if is_global_gs {
+                    v_gs.draft
+                        .borrow_mut()
+                        .stage_global_gamescope(v_gs.saved_global.borrow().as_ref(), next_cfg)
+                } else {
+                    v_gs.draft
+                        .borrow_mut()
+                        .stage_game_gamescope(v_gs.saved_game.borrow().as_ref(), next_cfg)
+                };
+                if let Err(err) = res {
+                    v_gs.gamescope_error_label.set_label(&err);
+                    v_gs.gamescope_error_label.set_visible(true);
+                } else {
+                    v_gs.gamescope_error_label.set_visible(false);
+                }
+                v_gs.rebuild();
+            }),
+        }) {
+            self.gamescope_host.append(&gs_widget);
+        } else {
+            let empty = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            empty.add_css_class("gsa-tweak-section");
+            empty.append(&label("No Gamescope options match your search", "heading"));
+            empty.append(&label(
+                "Clear the search box to browse Essentials and Advanced Gamescope options.",
+                "metadata",
+            ));
+            self.gamescope_host.append(&empty);
+        }
+    }
+
     pub fn rebuild(&self) {
         clear(&self.sections_box);
         self.refresh_chrome();
+        self.rebuild_gamescope();
 
         let ctx = self.ctx.borrow().clone();
         let query = self.search_entry.text().trim().to_ascii_lowercase();
@@ -520,57 +617,6 @@ impl TweaksView {
         let draft = self.draft.borrow().clone();
 
         let mut total_shown = 0usize;
-
-        // First-class Gamescope Compositor section (shown when Compatible/All, active,
-        // global defaults present, external Steam Gamescope detected, or matching search).
-        let preview_g = draft.preview_global(saved_g.as_ref());
-        let preview_p = draft.preview_game(saved_p.as_ref());
-        let g_gs = preview_g.gamescope.clone().unwrap_or_default();
-        let p_gs = preview_p.gamescope.clone().unwrap_or_default();
-        let gs_active_or_present = g_gs.enabled == Some(true)
-            || !g_gs.is_empty()
-            || !p_gs.is_empty()
-            || ctx.external_gamescope.is_some();
-        let show_gamescope_section = match filter {
-            CatalogFilter::RecommendedAndActive => !query.is_empty() || gs_active_or_present,
-            CatalogFilter::Compatible | CatalogFilter::All => true,
-        };
-        if show_gamescope_section {
-            let v_gs = self.clone();
-            let is_global_gs = ctx.is_global_page;
-            if let Some(gs_widget) = gamescope_section::build(GamescopeSectionArgs {
-                is_global_page: is_global_gs,
-                read_only: ctx.read_only_mode,
-                two_cols,
-                query: query.clone(),
-                global_cfg: g_gs,
-                game_cfg: p_gs,
-                external_steam_cfg: ctx.external_gamescope.clone(),
-                expanded: self.gamescope_expanded.clone(),
-                adv_expanded: self.gamescope_adv_expanded.clone(),
-                on_update: Rc::new(move |next_cfg| {
-                    let res = if is_global_gs {
-                        v_gs.draft
-                            .borrow_mut()
-                            .stage_global_gamescope(v_gs.saved_global.borrow().as_ref(), next_cfg)
-                    } else {
-                        v_gs.draft
-                            .borrow_mut()
-                            .stage_game_gamescope(v_gs.saved_game.borrow().as_ref(), next_cfg)
-                    };
-                    if let Err(err) = res {
-                        v_gs.error_label.set_label(&err);
-                        v_gs.error_label.set_visible(true);
-                    } else {
-                        v_gs.error_label.set_visible(false);
-                    }
-                    v_gs.rebuild();
-                }),
-            }) {
-                self.sections_box.append(&gs_widget);
-                total_shown += 1;
-            }
-        }
 
         for &category in TweakCategory::ALL {
             let mut primary_rows: Vec<&'static TweakSpec> = Vec::new();

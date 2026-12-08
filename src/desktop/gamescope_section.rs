@@ -18,7 +18,6 @@ pub(super) struct GamescopeSectionArgs {
     pub global_cfg: GsaGamescopeConfig,
     pub game_cfg: GsaGamescopeConfig,
     pub external_steam_cfg: Option<GsaGamescopeConfig>,
-    pub expanded: Rc<Cell<bool>>,
     pub adv_expanded: Rc<Cell<bool>>,
     pub on_update: Rc<dyn Fn(Option<GsaGamescopeConfig>)>,
 }
@@ -174,9 +173,7 @@ pub(super) fn build(args: GamescopeSectionArgs) -> Option<gtk::Box> {
             "Copy your current Steam Gamescope flags into this game's GSA profile so you can shorten Steam Launch Options to `gsa-run %command%`",
         ));
         let on_upd = args.on_update.clone();
-        let exp_flag = args.expanded.clone();
         import_btn.connect_clicked(move |btn| {
-            exp_flag.set(true);
             on_upd(Some(ext_cfg.clone()));
             show_toast(
                 btn,
@@ -222,7 +219,6 @@ pub(super) fn build(args: GamescopeSectionArgs) -> Option<gtk::Box> {
             args.game_cfg.clone()
         };
         let on_upd = args.on_update.clone();
-        let exp_flag = args.expanded.clone();
         master_sw.connect_state_set(move |_, active| {
             let mut next = cur_layer.clone();
             if is_global {
@@ -232,9 +228,6 @@ pub(super) fn build(args: GamescopeSectionArgs) -> Option<gtk::Box> {
             } else {
                 next.enabled = if g_enabled { Some(false) } else { None };
             }
-            if active {
-                exp_flag.set(true);
-            }
             on_upd(if next.is_empty() { None } else { Some(next) });
             glib::Propagation::Stop
         });
@@ -243,36 +236,8 @@ pub(super) fn build(args: GamescopeSectionArgs) -> Option<gtk::Box> {
 
     section.append(&head);
 
-    // Collapsible body (expanded if user opened it, enabled, has defaults on Global, or searched)
-    let is_open = args.expanded.get()
-        || is_enabled
-        || (!q.is_empty())
-        || (args.is_global_page && has_global_defaults);
-    let body_exp_lbl = gtk::Label::builder()
-        .label(if is_open {
-            "Configure Gamescope options"
-        } else {
-            "Configure Gamescope options (click to expand)"
-        })
-        .xalign(0.0)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .width_chars(0)
-        .build();
-    let body_exp = gtk::Expander::builder()
-        .label_widget(&body_exp_lbl)
-        .expanded(is_open)
-        .build();
-    super::configure_expander(&body_exp);
-    body_exp.set_widget_name("gsa-gamescope-options-expander");
-    {
-        let exp_cell = args.expanded.clone();
-        body_exp.connect_expanded_notify(move |e| {
-            exp_cell.set(e.is_expanded());
-        });
-    }
-
     let body = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    body.set_margin_top(8);
+    body.set_margin_top(4);
 
     // Shared closure helper to mutate current layer (`global_cfg` on Global page, `game_cfg` on game page)
     let layer_base = Rc::new(if args.is_global_page {
@@ -1019,8 +984,7 @@ pub(super) fn build(args: GamescopeSectionArgs) -> Option<gtk::Box> {
     preview_box.append(&preview_lbl);
     body.append(&preview_box);
 
-    body_exp.set_child(Some(&body));
-    section.append(&body_exp);
+    section.append(&body);
 
     Some(section)
 }

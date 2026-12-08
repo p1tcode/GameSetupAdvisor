@@ -365,6 +365,8 @@ pub struct LibraryView {
     pub(super) assess_stop: gtk::Button,
     pub(super) global_profile: gtk::Button,
     global_profile_label: gtk::Label,
+    pub(super) global_gamescope: gtk::Button,
+    global_gamescope_label: gtk::Label,
     pub(super) manage_profiles: gtk::Button,
     pub(super) history: gtk::Button,
     pub root: adw::Clamp,
@@ -435,21 +437,6 @@ impl LibraryView {
         let primary_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         primary_actions.set_halign(gtk::Align::Start);
         primary_actions.append(&assess_all);
-        let global_profile = gtk::Button::new();
-        global_profile.set_widget_name("library-global-profile");
-        global_profile.add_css_class("gsa-library-shortcut");
-        let gp_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        gp_row.append(&gtk::Image::from_icon_name("emblem-system-symbolic"));
-        let global_profile_label = label("Global Profile", "gsa-card-action");
-        global_profile_label.set_wrap(false);
-        global_profile_label.set_hexpand(true);
-        gp_row.append(&global_profile_label);
-        global_profile.set_child(Some(&gp_row));
-        global_profile.update_property(&[Property::Label("Global Profile")]);
-        global_profile.set_tooltip_text(Some(
-            "Configure baseline gsa-run launch tweaks shared across all games",
-        ));
-        primary_actions.append(&global_profile);
         actions_wrap.append(&primary_actions);
         let tools = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         tools.set_halign(gtk::Align::Start);
@@ -474,6 +461,56 @@ impl LibraryView {
         actions_wrap.append(&tools);
         masthead.append(&actions_wrap);
         page.append(&explanation);
+
+        // Prominent Global launch & Gamescope shortcuts bar right on the main game list window
+        let global_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        global_bar.add_css_class("gsa-global-shortcuts-bar");
+        global_bar.set_widget_name("library-global-shortcuts");
+
+        let global_profile = gtk::Button::new();
+        global_profile.set_widget_name("library-global-profile");
+        global_profile.add_css_class("gsa-library-shortcut");
+        global_profile.add_css_class("gsa-global-tweaks-btn");
+        let gp_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        gp_row.append(&gtk::Image::from_icon_name("preferences-system-symbolic"));
+        let global_profile_label = label("Global Tweaks Profile", "gsa-card-action");
+        global_profile_label.set_wrap(false);
+        gp_row.append(&global_profile_label);
+        global_profile.set_child(Some(&gp_row));
+        global_profile.update_property(&[Property::Label("Global Tweaks Profile")]);
+        global_profile.set_tooltip_text(Some(
+            "Configure baseline gsa-run environment tweaks and wrappers shared across all games",
+        ));
+        global_bar.append(&global_profile);
+
+        let global_gamescope = gtk::Button::new();
+        global_gamescope.set_widget_name("library-global-gamescope");
+        global_gamescope.add_css_class("gsa-library-shortcut");
+        global_gamescope.add_css_class("gsa-global-gamescope-btn");
+        let gs_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        gs_row.append(&gtk::Image::from_icon_name("video-display-symbolic"));
+        let global_gamescope_label = label("Global Gamescope Config", "gsa-card-action");
+        global_gamescope_label.set_wrap(false);
+        gs_row.append(&global_gamescope_label);
+        global_gamescope.set_child(Some(&gs_row));
+        global_gamescope.update_property(&[Property::Label("Global Gamescope Config")]);
+        global_gamescope.set_tooltip_text(Some(
+            "Configure global Gamescope display, upscaling, and compositor defaults inherited by games",
+        ));
+        global_bar.append(&global_gamescope);
+
+        let global_bar_hint = gtk::Label::builder()
+            .label("Shared gsa-run baseline inherited by every game")
+            .xalign(1.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .width_chars(0)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build();
+        global_bar_hint.add_css_class("dim-label");
+        global_bar_hint.add_css_class("caption");
+        global_bar.append(&global_bar_hint);
+        page.append(&global_bar);
         let batch_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
         batch_card.set_widget_name("library-batch-status");
         batch_card.add_css_class("card");
@@ -691,6 +728,14 @@ impl LibraryView {
             "orientation",
             Some(&gtk::Orientation::Vertical.to_value()),
         );
+        compact_actions.add_setter(
+            &global_bar,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        compact_actions.add_setter(&global_bar, "spacing", Some(&4i32.to_value()));
+        compact_actions.add_setter(&page, "spacing", Some(&8i32.to_value()));
+        compact_actions.add_setter(&global_bar_hint, "visible", Some(&false.to_value()));
         let compact_tools = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
             378.0,
@@ -716,6 +761,14 @@ impl LibraryView {
             "orientation",
             Some(&gtk::Orientation::Vertical.to_value()),
         );
+        compact_tools.add_setter(
+            &global_bar,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        compact_tools.add_setter(&global_bar, "spacing", Some(&4i32.to_value()));
+        compact_tools.add_setter(&page, "spacing", Some(&6i32.to_value()));
+        compact_tools.add_setter(&global_bar_hint, "visible", Some(&false.to_value()));
         responsive.add_breakpoint(narrow);
         responsive.add_breakpoint(compact_actions);
         responsive.add_breakpoint(compact_tools);
@@ -741,6 +794,8 @@ impl LibraryView {
             assess_stop,
             global_profile,
             global_profile_label,
+            global_gamescope,
+            global_gamescope_label,
             manage_profiles,
             history,
             content: page,
@@ -771,11 +826,21 @@ impl LibraryView {
     }
     pub(super) fn set_global_profile_count(&self, active_count: usize) {
         let text = if active_count > 0 {
-            format!("Global Profile ({active_count})")
+            format!("Global Tweaks Profile ({active_count})")
         } else {
-            "Global Profile".into()
+            "Global Tweaks Profile".into()
         };
         self.global_profile_label.set_label(&text);
+    }
+    pub(super) fn set_global_gamescope_status(&self, enabled: bool, has_defaults: bool) {
+        let text = if enabled {
+            "Global Gamescope Config · On"
+        } else if has_defaults {
+            "Global Gamescope Config · Defaults"
+        } else {
+            "Global Gamescope Config"
+        };
+        self.global_gamescope_label.set_label(text);
     }
     pub(super) fn render_batch(&self, progress: Option<&BatchProgress>, stage: Option<&str>) {
         let Some(progress) = progress else {

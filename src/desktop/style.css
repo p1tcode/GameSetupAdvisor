@@ -642,7 +642,7 @@
   padding: 3px;
 }
 .gsa-workspace .gsa-right-tabs > button {
-  padding: 6px 14px;
+  padding: 6px 12px;
   border-radius: 8px;
   border: none;
   background: transparent;
@@ -660,6 +660,27 @@
 .gsa-workspace .gsa-right-tabs > button.gsa-tab-tweaks:checked {
   background: @success_bg_color;
   color: @success_fg_color;
+}
+.gsa-workspace .gsa-right-tabs > button.gsa-tab-gamescope:checked {
+  background: #6d28d9;
+  color: #ffffff;
+}
+.gsa-workspace .gsa-global-tabbar {
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid alpha(@window_fg_color, 0.10);
+}
+.gsa-workspace .gsa-global-shortcuts-bar {
+  padding: 5px 8px;
+  border-radius: 10px;
+  background: alpha(@window_fg_color, 0.035);
+  border: 1px solid alpha(@window_fg_color, 0.09);
+}
+.gsa-workspace .gsa-global-tweaks-btn {
+  border-color: alpha(@success_color, 0.35);
+}
+.gsa-workspace .gsa-global-gamescope-btn {
+  border-color: alpha(#7c3aed, 0.40);
 }
 .gsa-workspace .gsa-section-accent {
   color: @gsa_action_ink;
