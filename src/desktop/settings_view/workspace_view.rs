@@ -296,7 +296,14 @@ pub(super) fn build(
         left_content.append(&gamescope_quick_slot);
     }
 
-    if let Some(launch) = &view.suggested_launch {
+    let has_actionable = view.finalizable()
+        && view.settings.iter().any(|s| {
+            s.state == FindingState::Overlap
+                || (s.state != FindingState::Keep && s.reviewed_change().is_some())
+        });
+    if let Some(launch) = &view.suggested_launch
+        && (has_actionable || !wrapper_active)
+    {
         left_content.append(&quick_apply_card(
             launch,
             view.installation.launcher,
