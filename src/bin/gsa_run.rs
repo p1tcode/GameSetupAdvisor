@@ -19,10 +19,10 @@ use gamesetupadvisor::launch_profile::{
     validate_profile_id,
 };
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io::ErrorKind,
     os::unix::{fs::PermissionsExt, process::CommandExt},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -32,8 +32,17 @@ Usage: gsa-run [--dry-run] [--game <profile-id> | --global-only] [--] <command> 
        gsa-run --version
        gsa-run --help
 
-Apply GameSetupAdvisor global and per-game launch profiles and exec <command>.
-Without --game or --global-only, gsa-run automatically matches the launched game.";
+Apply GameSetupAdvisor launch profiles from $XDG_CONFIG_HOME/gamesetupadvisor/launch/
+(default ~/.config/gamesetupadvisor/launch/) and exec <command>.
+Without --game or --global-only, gsa-run automatically matches the launched game.
+Use --dry-run to preview the resolved environment, wrappers, and command without launching.";
+
+const HOST_BIN_FALLBACK_DIRS: &[&str] = &[
+    "/usr/bin",
+    "/usr/local/bin",
+    "/run/current-system/sw/bin",
+    "/home/linuxbrew/.linuxbrew/bin",
+];
 
 #[derive(Debug, PartialEq, Eq)]
 enum ProfileMode {
@@ -157,7 +166,10 @@ fn run() -> Result<ExitCode, (u8, String)> {
             }
 
             let Some((program, rest)) = exec_argv.split_first() else {
-                return Err((2, "missing target command".into()));
+                return Err((
+                    2,
+                    "missing target command (pass --help for usage or --dry-run to preview)".into(),
+                ));
             };
 
             let receipt_key = game_id.as_deref().unwrap_or("global");
@@ -204,7 +216,12 @@ fn run() -> Result<ExitCode, (u8, String)> {
 
 fn parse_args(args: &[OsString]) -> Result<Action, (u8, String)> {
     if args.is_empty() {
-        return Err((2, format!("missing arguments.\n{USAGE}")));
+        return Err((
+            2,
+            format!(
+                "missing target command (pass --help for usage or --dry-run to preview).\n{USAGE}"
+            ),
+        ));
     }
 
     let mut game_id: Option<String> = None;
@@ -259,7 +276,12 @@ fn parse_args(args: &[OsString]) -> Result<Action, (u8, String)> {
 
     let command = args[index..].to_vec();
     if command.is_empty() {
-        return Err((2, format!("missing target command after options.\n{USAGE}")));
+        return Err((
+            2,
+            format!(
+                "missing target command after options (pass --help for usage or --dry-run <command> to preview).\n{USAGE}"
+            ),
+        ));
     }
 
     let mode = match (game_id, global_only) {
@@ -277,19 +299,40 @@ fn parse_args(args: &[OsString]) -> Result<Action, (u8, String)> {
 }
 
 fn resolve_system_wrapper(wrapper: GsaWrapper) -> Option<PathBuf> {
-    let candidates = [
-        Path::new(wrapper.host_path()).to_path_buf(),
-        PathBuf::from("/usr/local/bin").join(wrapper.binary_name()),
-    ];
-    candidates.into_iter().find(|path| is_executable(path))
+    resolve_host_binary(wrapper.binary_name())
 }
 
 fn resolve_gamescope_binary() -> Option<PathBuf> {
-    let candidates = [
-        PathBuf::from("/usr/bin/gamescope"),
-        PathBuf::from("/usr/local/bin/gamescope"),
-    ];
-    candidates.into_iter().find(|path| is_executable(path))
+    resolve_host_binary("gamescope")
+}
+
+fn resolve_host_binary(name: &str) -> Option<PathBuf> {
+    let path_env = std::env::var_os("PATH");
+    resolve_host_binary_with(name, path_env.as_deref())
+}
+
+fn resolve_host_binary_with(name: &str, path_env: Option<&OsStr>) -> Option<PathBuf> {
+    if name.is_empty() || name.contains('/') || name.contains('\0') {
+        return None;
+    }
+    if let Some(path_env) = path_env {
+        for dir in std::env::split_paths(path_env) {
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
+            let candidate = dir.join(name);
+            if is_safe_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    for dir in HOST_BIN_FALLBACK_DIRS {
+        let candidate = Path::new(dir).join(name);
+        if is_safe_executable(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 fn already_inside_gamescope() -> bool {
@@ -299,10 +342,60 @@ fn already_inside_gamescope() -> bool {
             .is_some_and(|v| v.starts_with("gamescope-"))
 }
 
-fn is_executable(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .map(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
-        .unwrap_or(false)
+fn is_safe_path_syntax(path: &Path) -> bool {
+    if !path.is_absolute()
+        || !path
+            .components()
+            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+    {
+        return false;
+    }
+    let Some(s) = path.to_str() else {
+        return false;
+    };
+    !s.is_empty()
+        && s.len() <= 4096
+        && !s.chars().any(|ch| {
+            ch.is_control()
+                || matches!(
+                    ch,
+                    '\'' | '"'
+                        | '\\'
+                        | '$'
+                        | '`'
+                        | ';'
+                        | '|'
+                        | '&'
+                        | '<'
+                        | '>'
+                        | '('
+                        | ')'
+                        | '*'
+                        | '?'
+                        | '['
+                        | ']'
+                        | '{'
+                        | '}'
+                        | '~'
+                        | '#'
+                )
+        })
+}
+
+fn is_safe_executable(path: &Path) -> bool {
+    if !is_safe_path_syntax(path) {
+        return false;
+    }
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || (meta.permissions().mode() & 0o111 == 0) {
+        return false;
+    }
+    let Ok(resolved) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    is_safe_path_syntax(&resolved)
 }
 
 fn now_unix_ms() -> u64 {
@@ -420,4 +513,94 @@ fn print_dry_run(mode_label: &str, eff: &EffectiveGsaProfile, exec_argv: &[OsStr
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
     println!("exec: {}", rendered_cmd.join(" "));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn resolve_host_binary_with_follows_path_symlinks_and_rejects_invalid_targets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path_bin = tmp.path().join("bin");
+        let nix_store = tmp.path().join("nix/store/pkg/bin");
+        let unsafe_dir = tmp.path().join("bad$dir");
+        std::fs::create_dir_all(&path_bin).unwrap();
+        std::fs::create_dir_all(&nix_store).unwrap();
+        std::fs::create_dir_all(&unsafe_dir).unwrap();
+
+        // Symlink to regular executable file in $PATH succeeds (NixOS / Linuxbrew / Guix).
+        let target = nix_store.join("fake-wrapper");
+        std::fs::write(&target, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link = path_bin.join("fake-wrapper");
+        symlink(&target, &link).unwrap();
+        assert_eq!(
+            resolve_host_binary_with("fake-wrapper", Some(path_bin.as_os_str())),
+            Some(link)
+        );
+
+        // Non-executable file, directory, and unsafe metacharacter path are rejected.
+        let non_exec = path_bin.join("non-exec");
+        std::fs::write(&non_exec, b"data").unwrap();
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            resolve_host_binary_with("non-exec", Some(path_bin.as_os_str())),
+            None
+        );
+
+        std::fs::create_dir_all(path_bin.join("subdir-tool")).unwrap();
+        assert_eq!(
+            resolve_host_binary_with("subdir-tool", Some(path_bin.as_os_str())),
+            None
+        );
+
+        let unsafe_exec = unsafe_dir.join("evil-tool");
+        std::fs::write(&unsafe_exec, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&unsafe_exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            resolve_host_binary_with("evil-tool", Some(unsafe_dir.as_os_str())),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_args_handles_help_version_and_passthrough_flags() {
+        assert!(matches!(
+            parse_args(&[OsString::from("--help")]),
+            Ok(Action::Help)
+        ));
+        assert!(matches!(
+            parse_args(&[OsString::from("-h")]),
+            Ok(Action::Help)
+        ));
+        assert!(matches!(
+            parse_args(&[OsString::from("--version")]),
+            Ok(Action::Version)
+        ));
+        assert!(matches!(
+            parse_args(&[OsString::from("-V")]),
+            Ok(Action::Version)
+        ));
+
+        let pass = parse_args(&[
+            OsString::from("--"),
+            OsString::from("/bin/echo"),
+            OsString::from("--help"),
+            OsString::from("--version"),
+        ])
+        .unwrap();
+        assert!(matches!(
+            pass,
+            Action::Run { command, .. }
+                if command == vec![OsString::from("/bin/echo"), OsString::from("--help"), OsString::from("--version")]
+        ));
+
+        let err = parse_args(&[]).unwrap_err();
+        assert_eq!(err.0, 2);
+        assert!(err.1.contains("--help"));
+        assert!(err.1.contains("--dry-run"));
+        assert!(err.1.contains("$XDG_CONFIG_HOME/gamesetupadvisor/launch/"));
+    }
 }

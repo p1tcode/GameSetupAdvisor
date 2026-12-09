@@ -324,6 +324,9 @@ pub struct LibraryView {
     list: gtk::GridView,
     scroller: gtk::ScrolledWindow,
     empty_library: gtk::Box,
+    onboarding_card: gtk::Box,
+    onboarding_available: Cell<bool>,
+    onboarding_dismissed: Rc<Cell<bool>>,
     generation: Cell<Option<AttemptToken>>,
     saved_results: RefCell<LibraryResults>,
     model: gtk::gio::ListStore,
@@ -451,6 +454,33 @@ impl LibraryView {
         global_bar_hint.add_css_class("caption");
         global_bar.append(&global_bar_hint);
         page.append(&global_bar);
+
+        let onboarding_card = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        onboarding_card.set_widget_name("library-onboarding-banner");
+        onboarding_card.add_css_class("gsa-status-strip");
+        onboarding_card.set_visible(false);
+        let onb_text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        onb_text.set_hexpand(true);
+        onb_text.append(&label(
+            "Getting started with gsa-run launch profiles",
+            "heading",
+        ));
+        onb_text.append(&label(
+            "Set shared defaults in Global Tweaks Profile or Global Gamescope Config above, open any game to Assess and customize per-game Tweaks, then enable gsa-run once per game (automatic for Lutris, Heroic, and Faugus; one-time Steam Launch Options setup).",
+            "metadata",
+        ));
+        onboarding_card.append(&onb_text);
+        let dismiss_onb = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .tooltip_text("Dismiss guide")
+            .valign(gtk::Align::Start)
+            .build();
+        dismiss_onb.add_css_class("flat");
+        dismiss_onb.set_widget_name("library-onboarding-dismiss");
+        dismiss_onb.update_property(&[Property::Label("Dismiss getting started guide")]);
+        onboarding_card.append(&dismiss_onb);
+        page.append(&onboarding_card);
+
         let batch_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
         batch_card.set_widget_name("library-batch-status");
         batch_card.add_css_class("card");
@@ -488,11 +518,21 @@ impl LibraryView {
         let buttons: RowButtons = Rc::default();
         let search = LibrarySearch::new(&model);
         page.append(&search.root);
+        let empty_global_btn = gtk::Button::with_label("Open Global Tweaks Profile");
+        empty_global_btn.set_widget_name("empty-open-global-profile");
+        empty_global_btn.add_css_class("pill");
+        empty_global_btn.set_halign(gtk::Align::Center);
+        let gp_btn_w = global_profile.downgrade();
+        empty_global_btn.connect_clicked(move |_| {
+            if let Some(btn) = gp_btn_w.upgrade() {
+                btn.emit_clicked();
+            }
+        });
         let empty_library = super::empty_state(
             "input-gaming-symbolic",
             "No games found",
-            "Installations discovered from Steam, Lutris, Heroic, or Faugus appear here.",
-            gtk::Widget::NONE,
+            "Installations discovered from Steam, Lutris, Heroic, or Faugus appear here.\nYou can still configure Global Tweaks Profile or Global Gamescope Config above — gsa-run will apply them automatically once games are installed.",
+            Some(&empty_global_btn),
         );
         empty_library.set_visible(false);
         page.append(&empty_library);
@@ -710,7 +750,9 @@ impl LibraryView {
                 handler(SessionIntent::Activate(key));
             }
         });
-        Self {
+        let onboarding_available = Cell::new(false);
+        let onboarding_dismissed = Rc::new(Cell::new(false));
+        let view = Self {
             root,
             assess_all,
             assess_stop,
@@ -728,6 +770,9 @@ impl LibraryView {
             list,
             scroller,
             empty_library,
+            onboarding_card,
+            onboarding_available,
+            onboarding_dismissed: onboarding_dismissed.clone(),
             generation: Cell::new(None),
             saved_results: RefCell::new(LibraryResults::new()),
             model,
@@ -737,7 +782,21 @@ impl LibraryView {
             search,
             handler,
             buttons,
-        }
+        };
+        let card_w = view.onboarding_card.downgrade();
+        dismiss_onb.connect_clicked(move |_| {
+            onboarding_dismissed.set(true);
+            if let Some(card) = card_w.upgrade() {
+                card.set_visible(false);
+            }
+        });
+        view
+    }
+    pub(super) fn set_onboarding_available(&self, available: bool) {
+        self.onboarding_available.set(available);
+        self.onboarding_card.set_visible(
+            available && !self.onboarding_dismissed.get() && !self.empty_library.is_visible(),
+        );
     }
     pub(super) fn prepend_status(&self, status: &gtk::Box) {
         self.content.prepend(status);
@@ -871,6 +930,9 @@ impl LibraryView {
         let no_games =
             session.discovery_state() == DiscoveryState::Ready && self.model.n_items() == 0;
         self.empty_library.set_visible(no_games);
+        self.onboarding_card.set_visible(
+            self.onboarding_available.get() && !self.onboarding_dismissed.get() && !no_games,
+        );
         self.heading.set_label(&session.heading());
         self.explanation.set_label(session.explanation());
         self.explanation.set_visible(

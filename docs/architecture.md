@@ -6,21 +6,25 @@ this map replaces the generated codebase inventory.
 
 | Area | Code | Responsibility |
 | --- | --- | --- |
-| Entry points | `src/main.rs`, `src/bin/`, `src/lib.rs` | CLI aliases and desktop feature boundary |
-| CLI | `src/cli/` | Command parsing, orchestration and exit status |
-| Collection | `src/collection/` | Launcher discovery, guarded configuration, system facts and binary selection |
+| Entry points | `src/main.rs`, `src/bin/`, `src/lib.rs` | CLI aliases (`gamesetupadvisor`/`gsadvisor`), `gsadvisor-desktop`, `gsa-run` wrapper, and desktop feature boundary |
+| CLI | `src/cli/` (`mod.rs`, `snapshots.rs`, `profile.rs`) | Command parsing, orchestration, `gsadvisor profile` management, and exit status |
+| Collection | `src/collection/` | Launcher discovery (Steam, Lutris, Faugus, Heroic multi-store), guarded configuration, system facts and binary selection |
 | Guard / inspection | `src/guard/`, `src/inspection/` | Process admission, bounded static PE worker and evidence validation |
 | Core settings | `src/model.rs`, `src/catalog.rs`, `src/rules.rs`, `src/rules/` | Typed facts, version-scoped settings and same-setting resolution |
+| Launch profiles | `src/launch_profile.rs`, `src/gamescope_profile.rs`, `src/tweak_catalog.rs`, `src/launcher_setup.rs` | Allowlisted cascading `gsa-run` profiles, typed Gamescope config, 76-var/2-wrapper catalog, and reversible launcher setup |
 | Advice | `src/advice/` | Separate source-scoped decision/case evaluation |
-| Workspace | `src/workspace/` | Background service, installation/session state and redacted report projections |
-| Desktop | `src/desktop/` | Native library, workspace (advice / inspect), dialogs and themes |
+| Workspace | `src/workspace/` | Background service, installation/session state, launch plans (`launch_builder.rs`) and redacted report projections |
+| Desktop | `src/desktop/` | Native library, workspace (`Details`, `Tweaks`, `Gamescope` / Inspect), Global Profile, Review & Apply / Manage dialogs, launch splash, and themes |
 | History / storage | `src/snapshots/`, `src/storage.rs` | Immutable captures, comparison, marks and private manual registrations |
 | Knowledge / contracts | `data/`, `schemas/`, `tests/` | Embedded catalogs, versioned schemas and synthetic/golden contracts |
 
 ## Assessment flow
 
-1. Discovery reads supported identity/index metadata and retains private `Game`
-   handles. Public summaries identify separately selectable installations.
+1. Discovery reads supported identity/index metadata—including Heroic multi-store
+   indexes (`legendaryConfig/legendary/installed.json`, `gog_store/installed.json`,
+   `nile_config/installed.json`, and `sideload_apps/library.json`) across native and
+   Flatpak installations—and retains private `Game` handles. Public summaries identify
+   separately selectable installations.
 2. Explicit assessment revalidates the selected installation and starts its guard.
    `Host`/`Collector` restrict reads and record provenance, issues and budgets.
    If a process's command line becomes empty during a scan, the guard rechecks
@@ -59,14 +63,32 @@ remain part of the projection boundary.
 Explicit draft preview recreates proposals through the shared evaluator only when
 the captured catalog matches. It leaves captured bytes and published actions intact.
 
-`workspace/launch_builder.rs` turns actionable advice into copyable Steam launch
-options and GOverlay items (global vs per-game scope, built-in toggle vs custom
-variable). `workspace/goverlay_export.rs` is the only code that writes outside the
-app's own data: it finds GOverlay installs, builds an import plan from the items
-the user selected, and patches `bgmod.conf` only after the confirmation dialog in
-`desktop/goverlay_dialog.rs`, with symlink rejection, a `.bak` backup and atomic
-replacement. `desktop/session_log_dialog.rs` guides the optional Proton log import;
-`desktop/theme.rs` holds the color palettes.
+`workspace/launch_builder.rs` turns actionable advice into copyable Steam/launcher
+commands and GSA profile items (`GlobalDefault` vs `PerGameOnly`, allowlisted env vars
+and wrappers). `launch_profile.rs` manages the cascading `$XDG_CONFIG_HOME/gamesetupadvisor/launch/`
+store (`global.json` -> `games/<key>.json`, `index.json`, and launch receipts) under a
+strict 76-variable allowlist and 2 system wrappers (`game-performance`, `gamemoderun`);
+`gamescope_profile.rs` provides typed Gamescope options; and `tweak_catalog.rs` supplies
+grammar validation, relevance folding, and in-memory staging (`StagedProfileDraft`).
+
+In the desktop UI, `desktop/global_profile_view.rs` hosts Page 2 (**Global Tweaks Profile**
+and **Global Gamescope Config**), `desktop/tweaks_view.rs` and `desktop/gamescope_section.rs`
+render the categorized **Tweaks** and **Gamescope** tabs (plus the workspace **Gamescope**
+quick toggle), `desktop/apply_profile_dialog.rs` presents **Apply to GSA Launch Profile**,
+**Review & Apply…**, and **Manage…** (`Saved GSA Launch Profiles`, including Gamescope
+summary/clear and automatic empty-profile cleanup), and `desktop/launch_splash.rs` renders
+the opt-in launch summary popup (`gsadvisor-desktop --launch-splash`).
+
+`launcher_setup.rs` is the only code that writes launcher files outside GSA's own config:
+on explicit user confirmation via the Apply/Status dialogs or `cli/profile.rs`
+(`gsadvisor profile {enable-launcher,disable-launcher,restore-launcher}`), it adds,
+removes, or `.bak`-restores `gsa-run` in Lutris, Heroic, or Faugus configs using
+`O_NOFOLLOW` symlink rejection, `flock` directory locking, `.bak` backups, and atomic
+replacement (Steam remains manual `gsa-run %command%`). At game launch, `bin/gsa_run.rs`
+matches the game via `index.json` (or `--game` / `--global-only`), merges Global and
+Per-Game overrides, resolves host wrappers and `gamescope` via `$PATH` and standard
+system directories, and `exec`s the game command. `desktop/session_log_dialog.rs` guides
+the optional Proton log import; `desktop/theme.rs` holds the color palettes.
 
 Advice currently consumes the full automatic report. New evaluator work should
 prefer focused typed inputs; avoid building another collection path or frontend

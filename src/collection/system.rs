@@ -6,7 +6,10 @@ use super::{
     model::*,
 };
 use crate::model::{FactKind, GpuVendor};
-use std::path::Path;
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
 
 fn read<H: Host>(c: &mut Collector<'_, H>, path: &Path, source: &str) -> Option<String> {
     match c.host.read(path, 4096) {
@@ -324,15 +327,63 @@ pub(crate) fn parse_os_release_distro(text: &str) -> Option<DistroFamily> {
     id.map(|_| DistroFamily::Other)
 }
 
+const HOST_TOOL_BIN_DIRS: &[&str] = &[
+    "/usr/bin",
+    "/usr/local/bin",
+    "/run/current-system/sw/bin",
+    "/home/linuxbrew/.linuxbrew/bin",
+];
+
 fn host_tool_executable<H: Host>(c: &Collector<'_, H>, bin_dir: &Path, name: &str) -> bool {
     let candidate = bin_dir.join(name);
-    let resolved = c.host.resolve_root(&candidate).unwrap_or(candidate);
+    let Ok(resolved) = c.host.resolve_root(&candidate) else {
+        return false;
+    };
     c.host
         .file_info(&resolved)
         .is_ok_and(|info| info.executable_bits)
 }
 
+fn candidate_tool_dirs(paths: &Paths, path_env: Option<&OsStr>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push_unique = |dir: PathBuf| {
+        if crate::guard::physical_syntax(&dir)
+            && dir.as_os_str().len() <= 4096
+            && !dirs.contains(&dir)
+        {
+            dirs.push(dir);
+        }
+    };
+    if let Some(usr) = paths.share.parent() {
+        push_unique(usr.join("bin"));
+    }
+    for dir in HOST_TOOL_BIN_DIRS {
+        push_unique(PathBuf::from(dir));
+    }
+    if let Some(path_env) = path_env {
+        for dir in std::env::split_paths(path_env).take(32) {
+            if !dir.as_os_str().is_empty() {
+                push_unique(dir);
+            }
+        }
+    }
+    dirs
+}
+
+fn any_host_tool_executable<H: Host>(c: &Collector<'_, H>, dirs: &[PathBuf], name: &str) -> bool {
+    dirs.iter().any(|dir| host_tool_executable(c, dir, name))
+}
+
 fn collect_host_capabilities<H: Host>(c: &mut Collector<'_, H>, paths: &Paths) -> HostCapabilities {
+    let path_env = std::env::var_os("PATH");
+    collect_host_capabilities_with(c, paths, path_env.as_deref())
+}
+
+fn collect_host_capabilities_with<H: Host>(
+    c: &mut Collector<'_, H>,
+    paths: &Paths,
+    path_env: Option<&OsStr>,
+) -> HostCapabilities {
     let mut caps = HostCapabilities::default();
 
     // 1. Distro family from /etc/os-release (only allowlisted enum retained).
@@ -358,15 +409,13 @@ fn collect_host_capabilities<H: Host>(c: &mut Collector<'_, H>, paths: &Paths) -
         caps.sched_ext_active = true;
     }
 
-    // 4. Standard executable host tools under /usr/bin (derived from paths.share parent).
-    if let Some(usr) = paths.share.parent() {
-        let bin = usr.join("bin");
-        caps.pipewire_present = host_tool_executable(c, &bin, "pipewire");
-        caps.game_performance_installed = host_tool_executable(c, &bin, "game-performance");
-        caps.gamemoderun_installed = host_tool_executable(c, &bin, "gamemoderun");
-        caps.mangohud_installed = host_tool_executable(c, &bin, "mangohud");
-        caps.gamescope_installed = host_tool_executable(c, &bin, "gamescope");
-    }
+    // 4. Executable host tools across FHS, NixOS, Linuxbrew, and safe $PATH directories.
+    let tool_dirs = candidate_tool_dirs(paths, path_env);
+    caps.pipewire_present = any_host_tool_executable(c, &tool_dirs, "pipewire");
+    caps.game_performance_installed = any_host_tool_executable(c, &tool_dirs, "game-performance");
+    caps.gamemoderun_installed = any_host_tool_executable(c, &tool_dirs, "gamemoderun");
+    caps.mangohud_installed = any_host_tool_executable(c, &tool_dirs, "mangohud");
+    caps.gamescope_installed = any_host_tool_executable(c, &tool_dirs, "gamescope");
 
     caps
 }
@@ -397,5 +446,93 @@ mod host_caps_tests {
             parse_os_release_distro("ID=customdistro\n"),
             Some(DistroFamily::Other)
         );
+    }
+
+    #[test]
+    fn probes_non_fhs_and_path_tool_directories_with_symlink_resolution() {
+        use std::collections::BTreeMap;
+        use std::path::PathBuf;
+
+        struct MockHost {
+            files: BTreeMap<PathBuf, bool>,
+            aliases: BTreeMap<PathBuf, PathBuf>,
+        }
+        impl Host for MockHost {
+            fn file_info(
+                &self,
+                path: &Path,
+            ) -> Result<super::super::io::FileInfo, CollectionIssue> {
+                let exec = *self.files.get(path).ok_or(CollectionIssue::Missing)?;
+                Ok(super::super::io::FileInfo {
+                    bytes: 128,
+                    executable_bits: exec,
+                })
+            }
+            fn read(
+                &self,
+                _path: &Path,
+                _limit: u64,
+            ) -> Result<super::super::io::Data, CollectionIssue> {
+                Err(CollectionIssue::Missing)
+            }
+            fn list(&self, _path: &Path) -> Result<Vec<super::super::io::Entry>, CollectionIssue> {
+                Err(CollectionIssue::Missing)
+            }
+            fn resolve_root(&self, path: &Path) -> Result<PathBuf, CollectionIssue> {
+                if let Some(target) = self.aliases.get(path) {
+                    return Ok(target.clone());
+                }
+                self.files
+                    .contains_key(path)
+                    .then(|| path.to_path_buf())
+                    .ok_or(CollectionIssue::Missing)
+            }
+        }
+
+        let mut files = BTreeMap::new();
+        let mut aliases = BTreeMap::new();
+        // NixOS symlink in /run/current-system/sw/bin/gamescope -> /nix/store/.../gamescope
+        let nix_target = PathBuf::from("/nix/store/abc-gamescope/bin/gamescope");
+        files.insert(nix_target.clone(), true);
+        aliases.insert(
+            PathBuf::from("/run/current-system/sw/bin/gamescope"),
+            nix_target,
+        );
+        // Linuxbrew binary
+        files.insert(
+            PathBuf::from("/home/linuxbrew/.linuxbrew/bin/mangohud"),
+            true,
+        );
+        // /usr/local/bin binary
+        files.insert(PathBuf::from("/usr/local/bin/gamemoderun"), true);
+        // Custom $PATH directory (e.g. Guix profile)
+        files.insert(
+            PathBuf::from("/fixture/guix-profile/bin/game-performance"),
+            true,
+        );
+        // Non-executable file must not count as installed
+        files.insert(PathBuf::from("/usr/bin/pipewire"), false);
+
+        let host = MockHost { files, aliases };
+        let paths = Paths {
+            home: "/fixture/home".into(),
+            config: "/fixture/config".into(),
+            data: "/fixture/data".into(),
+            sys: "/fixture/sys".into(),
+            proc: "/fixture/proc".into(),
+            share: "/fixture/share".into(),
+            etc: "/fixture/etc".into(),
+        };
+        let mut collector = Collector::new(&host);
+        let caps = collect_host_capabilities_with(
+            &mut collector,
+            &paths,
+            Some(OsStr::new("relative/ignored:/fixture/guix-profile/bin")),
+        );
+        assert!(caps.gamescope_installed);
+        assert!(caps.mangohud_installed);
+        assert!(caps.gamemoderun_installed);
+        assert!(caps.game_performance_installed);
+        assert!(!caps.pipewire_present);
     }
 }

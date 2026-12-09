@@ -18,6 +18,7 @@ use rustix::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsStr,
     fs::File,
     io::Read,
     os::unix::fs::PermissionsExt,
@@ -492,27 +493,90 @@ pub fn resolve(
     eff
 }
 
-/// Resolve the cleanest command token for `gsa-run`: bare `"gsa-run"` when found as an
-/// executable on `$PATH`, falling back to `$HOME/.local/bin/gsa-run` otherwise.
+/// Resolve the cleanest command token for `gsa-run`:
+/// 1. Bare `"gsa-run"` when found as a regular executable on `$PATH` (following `$PATH` symlinks).
+/// 2. Full `$HOME/.local/bin/gsa-run` path when that file exists as a regular executable.
+/// 3. Full `exe_dir/gsa-run` sibling path (e.g. `<repo>/target/debug/gsa-run`) when executable.
+/// 4. Fallback `"gsa-run"`.
 pub fn resolve_gsa_run_command() -> String {
-    if let Some(path_env) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_env) {
+    let path_env = std::env::var_os("PATH");
+    let home = std::env::var_os("HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    resolve_gsa_run_command_with(path_env.as_deref(), home.as_deref(), exe_dir.as_deref())
+}
+
+/// Deterministic, testable implementation of [`resolve_gsa_run_command`].
+pub fn resolve_gsa_run_command_with(
+    path_env: Option<&OsStr>,
+    home: Option<&Path>,
+    exe_dir: Option<&Path>,
+) -> String {
+    if let Some(path_env) = path_env {
+        for dir in std::env::split_paths(path_env) {
             if dir.as_os_str().is_empty() {
                 continue;
             }
             let candidate = dir.join("gsa-run");
-            if is_executable_file(&candidate) {
+            if is_safe_command_path(&candidate) && is_executable_file(&candidate) {
                 return "gsa-run".into();
             }
         }
     }
-    if let Some(home) = std::env::var_os("HOME").filter(|s| !s.is_empty()) {
-        let local_bin = PathBuf::from(home).join(".local/bin/gsa-run");
-        if physical_syntax(&local_bin) {
+    if let Some(home) = home.filter(|p| !p.as_os_str().is_empty()) {
+        let local_bin = home.join(".local/bin/gsa-run");
+        if is_safe_command_path(&local_bin) && is_executable_file(&local_bin) {
             return local_bin.to_string_lossy().into_owned();
         }
     }
+    if let Some(dir) = exe_dir.filter(|p| !p.as_os_str().is_empty()) {
+        let sibling = dir.join("gsa-run");
+        if is_safe_command_path(&sibling) && is_executable_file(&sibling) {
+            return sibling.to_string_lossy().into_owned();
+        }
+    }
     "gsa-run".into()
+}
+
+fn is_safe_command_path(path: &Path) -> bool {
+    if !physical_syntax(path) {
+        return false;
+    }
+    let Some(s) = path.to_str() else {
+        return false;
+    };
+    !s.is_empty()
+        && s.len() <= 4096
+        && !s.chars().any(|ch| {
+            ch.is_control()
+                || ch.is_whitespace()
+                || matches!(
+                    ch,
+                    '\'' | '"'
+                        | '\\'
+                        | '$'
+                        | '`'
+                        | ';'
+                        | '|'
+                        | '&'
+                        | '<'
+                        | '>'
+                        | '('
+                        | ')'
+                        | '*'
+                        | '?'
+                        | '['
+                        | ']'
+                        | '{'
+                        | '}'
+                        | '~'
+                        | '#'
+                        | '!'
+                )
+        })
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -2020,5 +2084,77 @@ mod tests {
         assert_eq!(format_relative_age(0, 180_000), "3m ago");
         assert_eq!(format_relative_age(0, 7_200_000), "2h ago");
         assert_eq!(format_relative_age(0, 172_800_000), "2d ago");
+    }
+
+    #[test]
+    fn resolve_gsa_run_command_prefers_path_then_local_bin_then_sibling_then_bare_fallback() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path_bin = tmp.path().join("path-bin");
+        let home = tmp.path().join("home");
+        let local_bin = home.join(".local/bin");
+        let exe_dir = tmp.path().join("target/debug");
+        let nix_store = tmp.path().join("nix/store/gsa-run");
+        std::fs::create_dir_all(&path_bin).unwrap();
+        std::fs::create_dir_all(&local_bin).unwrap();
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::create_dir_all(nix_store.parent().unwrap()).unwrap();
+
+        let make_exec = |p: &Path| {
+            std::fs::write(p, b"#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+
+        // 0. When nothing exists, returns bare "gsa-run" (never unverified ~/.local/bin/gsa-run).
+        assert_eq!(
+            resolve_gsa_run_command_with(Some(OsStr::new("")), Some(&home), Some(&exe_dir)),
+            "gsa-run"
+        );
+
+        // 1. Sibling binary in exe_dir (repo-first target/debug/gsa-run) is returned directly.
+        let sibling = exe_dir.join("gsa-run");
+        std::fs::write(&sibling, b"not executable").unwrap();
+        std::fs::set_permissions(&sibling, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            resolve_gsa_run_command_with(None, Some(&home), Some(&exe_dir)),
+            "gsa-run"
+        );
+        make_exec(&sibling);
+        assert_eq!(
+            resolve_gsa_run_command_with(None, Some(&home), Some(&exe_dir)),
+            sibling.to_string_lossy()
+        );
+
+        // 2. Executable ~/.local/bin/gsa-run takes precedence over sibling exe_dir.
+        let local_gsa = local_bin.join("gsa-run");
+        make_exec(&local_gsa);
+        assert_eq!(
+            resolve_gsa_run_command_with(None, Some(&home), Some(&exe_dir)),
+            local_gsa.to_string_lossy()
+        );
+
+        // 3. Executable symlink on $PATH (e.g. NixOS / Linuxbrew) returns bare "gsa-run".
+        make_exec(&nix_store);
+        symlink(&nix_store, path_bin.join("gsa-run")).unwrap();
+        assert_eq!(
+            resolve_gsa_run_command_with(Some(path_bin.as_os_str()), Some(&home), Some(&exe_dir)),
+            "gsa-run"
+        );
+
+        // 4. Reject directories and unsafe metacharacters in $PATH / exe_dir.
+        let dir_path = tmp.path().join("dir-bin");
+        std::fs::create_dir_all(dir_path.join("gsa-run")).unwrap();
+        assert_eq!(
+            resolve_gsa_run_command_with(Some(dir_path.as_os_str()), None, None),
+            "gsa-run"
+        );
+        let unsafe_dir = tmp.path().join("bad'quote");
+        std::fs::create_dir_all(&unsafe_dir).unwrap();
+        make_exec(&unsafe_dir.join("gsa-run"));
+        assert_eq!(
+            resolve_gsa_run_command_with(None, None, Some(&unsafe_dir)),
+            "gsa-run"
+        );
     }
 }

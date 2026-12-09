@@ -985,22 +985,16 @@ fn heroic<H: Host>(
     ));
     config.identity_changed = true;
     let installed = c.doc(&game.index, Area::Launcher, "heroic.installed", "json")?;
-    if path(formats::string(
-        &installed,
-        &[&game.local_id, "install_path"],
-    )) != Some(game.installation.clone())
-    {
-        return Err(CollectionIssue::Changed);
-    }
-    if formats::string(&installed, &[&game.local_id, "executable"])
-        .filter(|exe| !exe.is_empty())
-        .map(|exe| game.installation.join(exe))
-        != game.executable
+    let installed_entry = heroic_installed_entry(&game.index, &installed, game)?;
+    if installed_entry.install_path != Some(game.installation.clone())
+        || installed_entry.executable != game.executable
     {
         return Err(CollectionIssue::Changed);
     }
     config.identity_changed = false;
-    let id = identifier(&game.local_id).ok_or(CollectionIssue::UnsafePath)?;
+    let id = identifier(&game.local_id)
+        .filter(|s| s != "." && s != "..")
+        .ok_or(CollectionIssue::UnsafePath)?;
     let global = c.doc(
         &game.config_root.join("config.json"),
         Area::Launcher,
@@ -1206,7 +1200,7 @@ fn heroic<H: Host>(
             installation_found: false,
         });
     }
-    let installed_platform = formats::string(&installed, &[&game.local_id, "platform"]);
+    let installed_platform = installed_entry.platform;
     let game_wine_override = game_values
         .get("wineVersion")
         .and_then(Value::as_object)
@@ -1372,10 +1366,148 @@ fn heroic<H: Host>(
     gap(
         &mut c.gaps,
         Area::Launcher,
-        "heroic.non_epic_stores_and_defaults",
+        "heroic.runner_defaults",
         CollectionIssue::NotCollected,
     );
     Ok(())
+}
+
+struct HeroicInstalledEntry<'a> {
+    install_path: Option<PathBuf>,
+    executable: Option<PathBuf>,
+    platform: Option<&'a str>,
+}
+
+fn heroic_installed_entry<'a>(
+    index: &Path,
+    installed: &'a Value,
+    game: &Game,
+) -> Result<HeroicInstalledEntry<'a>, CollectionIssue> {
+    if index.ends_with("gog_store/installed.json") {
+        let entries = installed
+            .get("installed")
+            .and_then(Value::as_array)
+            .or_else(|| installed.as_array())
+            .ok_or(CollectionIssue::UnsupportedFormat)?;
+        let matches: Vec<_> = entries
+            .iter()
+            .filter(|entry| {
+                entry.get("is_dlc").and_then(Value::as_bool) != Some(true)
+                    && formats::string(entry, &["appName"])
+                        .or_else(|| formats::string(entry, &["app_name"]))
+                        == Some(game.local_id.as_str())
+            })
+            .collect();
+        let entry = match matches.as_slice() {
+            [] => return Err(CollectionIssue::Changed),
+            [single] => *single,
+            _ => return Err(CollectionIssue::Ambiguous),
+        };
+        return Ok(HeroicInstalledEntry {
+            install_path: path(formats::string(entry, &["install_path"])),
+            executable: formats::string(entry, &["executable"])
+                .filter(|exe| !exe.is_empty())
+                .map(|exe| game.installation.join(exe)),
+            platform: formats::string(entry, &["platform"]),
+        });
+    }
+
+    if index.ends_with("nile_config/installed.json")
+        || index.ends_with("nile_config/nile/installed.json")
+    {
+        let entries = installed
+            .as_array()
+            .or_else(|| installed.get("installed").and_then(Value::as_array))
+            .ok_or(CollectionIssue::UnsupportedFormat)?;
+        let matches: Vec<_> = entries
+            .iter()
+            .filter(|entry| {
+                entry.get("is_dlc").and_then(Value::as_bool) != Some(true)
+                    && formats::string(entry, &["id"])
+                        .or_else(|| formats::string(entry, &["appName"]))
+                        .or_else(|| formats::string(entry, &["app_name"]))
+                        == Some(game.local_id.as_str())
+            })
+            .collect();
+        let entry = match matches.as_slice() {
+            [] => return Err(CollectionIssue::Changed),
+            [single] => *single,
+            _ => return Err(CollectionIssue::Ambiguous),
+        };
+        return Ok(HeroicInstalledEntry {
+            install_path: path(
+                formats::string(entry, &["path"])
+                    .or_else(|| formats::string(entry, &["install_path"])),
+            ),
+            executable: formats::string(entry, &["executable"])
+                .filter(|exe| !exe.is_empty())
+                .map(|exe| game.installation.join(exe)),
+            platform: formats::string(entry, &["platform"]).or(Some("windows")),
+        });
+    }
+
+    if index.ends_with("sideload_apps/library.json") {
+        let entries = installed
+            .get("games")
+            .and_then(Value::as_array)
+            .or_else(|| installed.as_array())
+            .ok_or(CollectionIssue::UnsupportedFormat)?;
+        let matches: Vec<_> = entries
+            .iter()
+            .filter(|entry| {
+                entry.get("is_installed").and_then(Value::as_bool) != Some(false)
+                    && formats::string(entry, &["app_name"])
+                        .or_else(|| formats::string(entry, &["appName"]))
+                        == Some(game.local_id.as_str())
+            })
+            .collect();
+        let entry = match matches.as_slice() {
+            [] => return Err(CollectionIssue::Changed),
+            [single] => *single,
+            _ => return Err(CollectionIssue::Ambiguous),
+        };
+        let install = entry.get("install").unwrap_or(entry);
+        if install.get("is_dlc").and_then(Value::as_bool) == Some(true)
+            || entry.get("is_dlc").and_then(Value::as_bool) == Some(true)
+        {
+            return Err(CollectionIssue::Changed);
+        }
+        let platform = formats::string(install, &["platform"])
+            .or_else(|| formats::string(entry, &["platform"]));
+        if platform.is_some_and(|p| p.eq_ignore_ascii_case("browser")) {
+            return Err(CollectionIssue::Changed);
+        }
+        let exe_raw = formats::string(install, &["executable"])
+            .or_else(|| formats::string(entry, &["executable"]))
+            .filter(|exe| !exe.is_empty());
+        let folder_raw = formats::string(entry, &["folder_name"])
+            .or_else(|| formats::string(install, &["install_path"]))
+            .or_else(|| formats::string(entry, &["install_path"]))
+            .filter(|f| !f.is_empty());
+        let install_path = if let Some(folder) = folder_raw {
+            path(Some(folder))
+        } else {
+            path(exe_raw).and_then(|p| p.parent().map(Path::to_owned))
+        };
+        return Ok(HeroicInstalledEntry {
+            install_path,
+            executable: exe_raw.map(|exe| game.installation.join(exe)),
+            platform,
+        });
+    }
+
+    // Epic Games (Legendary)
+    let entry = installed
+        .get(&game.local_id)
+        .filter(|e| e.get("is_dlc").and_then(Value::as_bool) != Some(true))
+        .ok_or(CollectionIssue::Changed)?;
+    Ok(HeroicInstalledEntry {
+        install_path: path(formats::string(entry, &["install_path"])),
+        executable: formats::string(entry, &["executable"])
+            .filter(|exe| !exe.is_empty())
+            .map(|exe| game.installation.join(exe)),
+        platform: formats::string(entry, &["platform"]),
+    })
 }
 
 fn runner_metadata<H: Host>(c: &mut Collector<'_, H>, root: &Path, config: &mut Configuration) {
@@ -1401,4 +1533,160 @@ fn runner_metadata<H: Host>(c: &mut Collector<'_, H>, root: &Path, config: &mut 
         "runner.whole_build_and_effective_prefix_copies",
         CollectionIssue::ComponentIdentityUnknown,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collection::{discovery, io::ReadOnly};
+    use std::fs;
+
+    fn write_test_file(root: &Path, rel: &str, content: &str) {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    fn test_paths(home: &Path) -> Paths {
+        Paths {
+            home: home.to_path_buf(),
+            config: home.join(".config"),
+            data: home.join(".local/share"),
+            sys: "/sys".into(),
+            proc: "/proc".into(),
+            share: "/usr/share".into(),
+            etc: "/etc".into(),
+        }
+    }
+
+    #[test]
+    fn heroic_adapters_collect_gog_nile_and_sideload_configs_and_detect_identity_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let heroic_dir = home.join(".config/heroic");
+        let paths = test_paths(home);
+        let host = ReadOnly::new(None);
+
+        write_test_file(
+            &heroic_dir,
+            "config.json",
+            r#"{"version":"v0","defaultSettings":{"useGameMode":false,"enviromentOptions":[]}}"#,
+        );
+
+        // 1. GOG Windows game with GamesConfig override
+        write_test_file(
+            &heroic_dir,
+            "gog_store/installed.json",
+            &format!(
+                r#"{{"installed":[{{"appName":"1441974651","title":"Cyber GOG","install_path":"{}/games/gog","executable":"bin/Gog.exe","platform":"windows","is_dlc":false}}]}}"#,
+                home.display()
+            ),
+        );
+        write_test_file(
+            &heroic_dir,
+            "GamesConfig/1441974651.json",
+            &format!(
+                r#"{{"version":"v0","1441974651":{{"useGameMode":true,"winePrefix":"{}/pfx/gog","enviromentOptions":[{{"key":"PROTON_USE_NTSYNC","value":"1"}}]}}}}"#,
+                home.display()
+            ),
+        );
+
+        // 2. Nile Amazon game (no platform field -> defaults to Windows)
+        write_test_file(
+            &heroic_dir,
+            "nile_config/installed.json",
+            &format!(
+                r#"[{{"id":"amzn1.adg.product.nile-1","title":"Amazon Game","path":"{}/games/nile"}}]"#,
+                home.display()
+            ),
+        );
+        write_test_file(
+            &heroic_dir,
+            "GamesConfig/amzn1.adg.product.nile-1.json",
+            r#"{"version":"v0","amzn1.adg.product.nile-1":{"showMangohud":true,"enviromentOptions":[{"key":"PROTON_ENABLE_WAYLAND","value":"1"}]}}"#,
+        );
+
+        // 3. Sideload Linux native game
+        write_test_file(
+            &heroic_dir,
+            "sideload_apps/library.json",
+            &format!(
+                r#"{{"games":[{{"app_name":"sideload-linux","title":"Sideload Linux","install":{{"executable":"{}/games/sl-lin/run.sh","platform":"linux"}},"is_installed":true}}]}}"#,
+                home.display()
+            ),
+        );
+
+        let policies: discovery::Policies = [("heroic-native".into(), IntegrationPolicy::Enabled)]
+            .into_iter()
+            .collect();
+        let (games, _disc) = discovery::discover(&host, &paths, &policies);
+        assert_eq!(games.len(), 3);
+
+        let by_id = |id: &str| games.iter().find(|g| g.local_id == id).unwrap().clone();
+
+        let gog_cfg = collect(
+            &mut Collector::with_paths(&host, &paths, &by_id("1441974651").key),
+            &paths,
+            &by_id("1441974651"),
+        );
+        assert!(!gog_cfg.identity_changed);
+        assert_eq!(gog_cfg.execution.platform, LaunchPlatform::Windows);
+        assert_eq!(
+            gog_cfg.tools.get("gamemode.launcher_requested"),
+            Some(&SettingValue::Boolean(true))
+        );
+        assert!(
+            gog_cfg
+                .proton_configuration
+                .iter()
+                .any(|d| d.key == super::super::proton_config::Key::UseNtsync
+                    && d.value.as_deref() == Some("1"))
+        );
+
+        let nile_game = by_id("amzn1.adg.product.nile-1");
+        let nile_cfg = collect(
+            &mut Collector::with_paths(&host, &paths, &nile_game.key),
+            &paths,
+            &nile_game,
+        );
+        assert!(!nile_cfg.identity_changed);
+        assert_eq!(nile_cfg.execution.platform, LaunchPlatform::Windows);
+        assert_eq!(
+            nile_cfg.tools.get("mangohud.launcher_requested"),
+            Some(&SettingValue::Boolean(true))
+        );
+        assert!(
+            nile_cfg
+                .proton_configuration
+                .iter()
+                .any(|d| d.key == super::super::proton_config::Key::EnableWayland
+                    && d.value.as_deref() == Some("1"))
+        );
+
+        let sl_game = by_id("sideload-linux");
+        let sl_cfg = collect(
+            &mut Collector::with_paths(&host, &paths, &sl_game.key),
+            &paths,
+            &sl_game,
+        );
+        assert!(!sl_cfg.identity_changed);
+        assert_eq!(sl_cfg.execution.platform, LaunchPlatform::NativeLinux);
+        assert!(sl_cfg.prefix.is_none());
+
+        // Mutating GOG install_path on disk must flag identity_changed cleanly
+        write_test_file(
+            &heroic_dir,
+            "gog_store/installed.json",
+            &format!(
+                r#"{{"installed":[{{"appName":"1441974651","title":"Cyber GOG","install_path":"{}/games/gog-moved","executable":"bin/Gog.exe","platform":"windows","is_dlc":false}}]}}"#,
+                home.display()
+            ),
+        );
+        let changed_cfg = collect(
+            &mut Collector::with_paths(&host, &paths, &by_id("1441974651").key),
+            &paths,
+            &by_id("1441974651"),
+        );
+        assert!(changed_cfg.identity_changed);
+    }
 }

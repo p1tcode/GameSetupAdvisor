@@ -2,7 +2,7 @@
 //! tri-state Global -> Per-Game inheritance, smart relevance folding, closed typed
 //! value controls, and zero-side-effect staging into a pinned Pending Changes bar.
 use super::{
-    apply_profile_dialog::ApplyDialogOutcome,
+    apply_profile_dialog::{self, ApplyDialogOutcome, StagedReviewContext},
     clear,
     detail_view::{CatalogTweakDetail, DetailContent},
     expander,
@@ -12,16 +12,18 @@ use super::{
 use crate::{
     gamescope_profile::GsaGamescopeConfig,
     launch_profile::{
-        GsaLaunchProfile, GsaLookupEntry, GsaProfileStore, MAX_ENV_ENTRIES, apply_plan_with_lookup,
-        build_apply_plan, build_global_apply_plan,
+        GsaLaunchProfile, GsaLookupEntry, GsaProfileStore, GsaWrapper, MAX_ENV_ENTRIES,
+        apply_plan_with_lookup, build_apply_plan, build_global_apply_plan, resolve_gsa_run_command,
     },
+    launcher_setup::LauncherTarget,
     tweak_catalog::{
         self, DXVK_HUD_FLAGS, EffectiveRowState, RelevanceContext, StagedEnvAction,
         StagedProfileDraft, StagedWrapperAction, TweakCategory, TweakControl, TweakSpec,
         TweakTarget, validate_control_value,
     },
     workspace::{
-        FindingPriority, FindingState, ProfileAction, ProfileItem, ProfileScopeAdvice, SettingView,
+        FindingPriority, FindingState, HostWrappersDiagnostic, ProfileAction, ProfileItem,
+        ProfileScopeAdvice, SettingView,
     },
 };
 use adw::prelude::*;
@@ -52,9 +54,15 @@ pub(super) struct TweaksContext {
     pub is_global_page: bool,
     pub initial_filter: CatalogFilter,
     pub launcher: String,
+    pub game_title: Option<String>,
     pub game_key: Option<String>,
     pub lookup: Option<GsaLookupEntry>,
+    pub launcher_target: Option<LauncherTarget>,
     pub gsa_wrapper_active: bool,
+    pub setup_label: Option<String>,
+    pub setup_command: Option<String>,
+    pub setup_note: Option<String>,
+    pub host_wrappers: Option<HostWrappersDiagnostic>,
     pub relevance: RelevanceContext,
     pub advice_by_id: BTreeMap<String, AdviceOverlay>,
     pub external_by_id: BTreeMap<String, String>,
@@ -68,9 +76,15 @@ impl Default for TweaksContext {
             is_global_page: true,
             initial_filter: CatalogFilter::Compatible,
             launcher: "All launchers".into(),
+            game_title: None,
             game_key: None,
             lookup: None,
+            launcher_target: None,
             gsa_wrapper_active: false,
+            setup_label: None,
+            setup_command: None,
+            setup_note: None,
+            host_wrappers: None,
             relevance: RelevanceContext::default(),
             advice_by_id: BTreeMap::new(),
             external_by_id: BTreeMap::new(),
@@ -101,6 +115,7 @@ pub(super) struct TweaksView {
     active_switch: gtk::Switch,
     paused_banner: gtk::Box,
     pending_label: gtk::Label,
+    apply_btn: gtk::Button,
     error_label: gtk::Label,
     store: Rc<Option<GsaProfileStore>>,
     ctx: Rc<RefCell<TweaksContext>>,
@@ -275,6 +290,7 @@ impl TweaksView {
             active_switch,
             paused_banner,
             pending_label,
+            apply_btn: review_btn.clone(),
             error_label,
             store,
             ctx: Rc::new(RefCell::new(initial_ctx)),
@@ -349,7 +365,7 @@ impl TweaksView {
         {
             let v = view.clone();
             review_btn.connect_clicked(move |btn| {
-                v.apply_staged_directly(btn);
+                v.on_apply_clicked(btn);
             });
         }
 
@@ -448,6 +464,96 @@ impl TweaksView {
         staged
     }
 
+    fn on_apply_clicked(&self, parent: &impl IsA<gtk::Widget>) {
+        let ctx = self.ctx.borrow().clone();
+        if ctx.is_global_page || ctx.gsa_wrapper_active {
+            self.apply_staged_directly(parent);
+            return;
+        }
+        let draft = self.draft.borrow().clone();
+        if draft.is_empty() {
+            return;
+        }
+        let store = match (*self.store)
+            .clone()
+            .map(Ok)
+            .unwrap_or_else(GsaProfileStore::from_environment)
+        {
+            Ok(s) => s,
+            Err(err) => {
+                self.show_apply_error(parent, &err);
+                return;
+            }
+        };
+        let fallback_cmd = || {
+            let base = resolve_gsa_run_command();
+            if ctx.launcher == "Steam" {
+                format!("{base} %command%")
+            } else {
+                base
+            }
+        };
+        let setup_command = ctx.setup_command.clone().or_else(|| Some(fallback_cmd()));
+        let setup_label = ctx.setup_label.clone().or_else(|| {
+            (ctx.launcher == "Steam")
+                .then(|| "Steam → Properties → General → Launch Options".to_owned())
+        });
+        let setup_note = ctx.setup_note.clone().or_else(|| {
+            (ctx.launcher == "Steam").then(|| {
+                "Paste this once into Steam Launch Options so GSA profiles apply automatically."
+                    .to_owned()
+            })
+        });
+        let review_ctx = StagedReviewContext {
+            launcher: ctx.launcher,
+            game_title: ctx.game_title,
+            game_key: ctx.game_key,
+            lookup: ctx.lookup,
+            launcher_target: ctx.launcher_target,
+            gsa_wrapper_active: ctx.gsa_wrapper_active,
+            setup_label,
+            setup_command,
+            setup_note,
+        };
+        let v = self.clone();
+        let host = parent.clone();
+        let dialog = apply_profile_dialog::open_staged_with_store(
+            store,
+            review_ctx,
+            draft,
+            move |outcome| {
+                v.draft.borrow_mut().clear();
+                v.error_label.set_visible(false);
+                v.gamescope_error_label.set_visible(false);
+                if outcome.launcher.is_some() {
+                    v.ctx.borrow_mut().gsa_wrapper_active = true;
+                }
+                v.reload_from_store();
+                let mut parts = Vec::new();
+                if let Some(prof) = &outcome.profile {
+                    let count = prof.written_files.len();
+                    let bak = if prof.backup_files.is_empty() {
+                        ""
+                    } else {
+                        " · backup saved"
+                    };
+                    parts.push(format!(
+                        "Applied to GSA profile ({count} file{}{bak})",
+                        if count == 1 { "" } else { "s" }
+                    ));
+                }
+                if let Some(l_out) = &outcome.launcher {
+                    parts.push(l_out.summary.clone());
+                }
+                if !parts.is_empty() {
+                    show_toast(&host, &parts.join(" · "));
+                }
+                (v.on_saved)(outcome);
+            },
+        );
+        dialog.present(Some(parent));
+    }
+
     fn apply_staged_directly(&self, parent: &impl IsA<gtk::Widget>) {
         let ctx = self.ctx.borrow().clone();
         let draft = self.draft.borrow().clone();
@@ -533,8 +639,11 @@ impl TweaksView {
     }
 
     fn refresh_chrome(&self) {
-        let is_global = self.ctx.borrow().is_global_page;
-        let read_only = self.ctx.borrow().read_only_mode;
+        let ctx = self.ctx.borrow();
+        let is_global = ctx.is_global_page;
+        let read_only = ctx.read_only_mode;
+        let gsa_active = ctx.gsa_wrapper_active;
+        drop(ctx);
         let draft = self.draft.borrow();
         let saved_g = self.saved_global.borrow();
         let saved_p = self.saved_game.borrow();
@@ -561,6 +670,11 @@ impl TweaksView {
             "{changes} pending change{}",
             if changes == 1 { "" } else { "s" }
         ));
+        self.apply_btn.set_label(if is_global || gsa_active {
+            "Apply"
+        } else {
+            "Review & Apply…"
+        });
     }
 
     fn rebuild_gamescope(&self) {
@@ -590,6 +704,7 @@ impl TweaksView {
             global_cfg: g_gs,
             game_cfg: p_gs,
             external_steam_cfg: ctx.external_gamescope.clone(),
+            host_gamescope_installed: ctx.host_wrappers.as_ref().map(|w| w.gamescope),
             adv_expanded: self.gamescope_adv_expanded.clone(),
             on_update: Rc::new(move |next_cfg| {
                 let res = if is_global_gs {
@@ -889,6 +1004,14 @@ impl TweaksView {
         let read_only = ctx.read_only_mode;
         let launcher_name = ctx.launcher.clone();
         let has_ac = ctx.relevance.has_anti_cheat;
+        let host_binary_missing = ctx
+            .host_wrappers
+            .as_ref()
+            .is_some_and(|hw| match spec.target {
+                TweakTarget::Wrapper(GsaWrapper::Gamemode) => !hw.gamemoderun,
+                TweakTarget::Wrapper(GsaWrapper::GamePerformance) => !hw.game_performance,
+                TweakTarget::Env(_) => false,
+            });
         drop(draft);
         drop(saved_p);
         drop(saved_g);
@@ -951,6 +1074,12 @@ impl TweaksView {
         }
         if spec.anti_cheat_caution {
             tip_lines.push("Caution: anti-cheat games may reject this flag.".into());
+        }
+        if host_binary_missing {
+            tip_lines.push(format!(
+                "Warning: `{}` was not found on this system's PATH; gsa-run will skip it unless installed.",
+                spec.id
+            ));
         }
         tip_lines.push(format!("Allowed: {}", grammar_description(spec.control)));
         tip_lines.push("Click ? for full details & inheritance rules.".into());
@@ -1052,6 +1181,22 @@ impl TweaksView {
             rec_chip.add_css_class("gsa-tweak-micro-chip");
             rec_chip.add_css_class("gsa-accent");
             sub_row.append(&rec_chip);
+        }
+        if host_binary_missing {
+            let warn_chip = gtk::Label::builder()
+                .label("Not installed")
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .width_chars(0)
+                .build();
+            warn_chip.add_css_class("gsa-tweak-micro-chip");
+            warn_chip.add_css_class("gsa-medium");
+            warn_chip.set_widget_name(&format!("gsa-tweak-missing-{}", spec.id));
+            warn_chip.set_tooltip_text(Some(&format!(
+                "`{}` was not detected on this system's PATH.",
+                spec.id
+            )));
+            sub_row.append(&warn_chip);
         }
         info.append(&sub_row);
         row.append(&info);
@@ -1580,8 +1725,12 @@ impl TweaksView {
 
         {
             let v = self.clone();
+            let global_lbl = match spec.target {
+                TweakTarget::Env(_) => format!("Set globally ({}={})", spec.id, spec.default_on),
+                TweakTarget::Wrapper(_) => format!("Set globally ({})", spec.id),
+            };
             add_item(
-                &format!("Set globally ({}={})", spec.id, spec.default_on),
+                &global_lbl,
                 Box::new(move || {
                     let _ = v.apply_set_value(spec, spec.default_on, true);
                     v.rebuild();
@@ -1793,4 +1942,159 @@ pub(super) fn aggregate_host_relevance<'a>(
         }
     }
     rel
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::tests::{all_labels, descendants, on_gtk_thread, settle, until};
+
+    #[test]
+    fn tweaks_context_default_keeps_optional_fields_none() {
+        let ctx = TweaksContext::default();
+        assert!(ctx.is_global_page);
+        assert!(ctx.game_title.is_none());
+        assert!(ctx.launcher_target.is_none());
+        assert!(ctx.setup_label.is_none());
+        assert!(ctx.setup_command.is_none());
+        assert!(ctx.setup_note.is_none());
+        assert!(ctx.host_wrappers.is_none());
+    }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn tweaks_view_shows_missing_binary_warnings_fixes_cascade_label_and_routes_inactive_apply() {
+        on_gtk_thread(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+            let game_yaml = tmp.path().join("lutris/games/sample.yml");
+            let system_yaml = tmp.path().join("lutris/system.yml");
+            std::fs::create_dir_all(game_yaml.parent().unwrap()).unwrap();
+            std::fs::write(&game_yaml, "game:\n  exe: /games/S/s.exe\n").unwrap();
+
+            let window = adw::Window::builder()
+                .default_width(960)
+                .default_height(780)
+                .build();
+            window.add_css_class("gsa-workspace");
+            let overlay = adw::ToastOverlay::new();
+            let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            overlay.set_child(Some(&container));
+            window.set_content(Some(&overlay));
+
+            let saved = Rc::new(RefCell::new(None::<ApplyDialogOutcome>));
+            let saved_slot = saved.clone();
+            let ctx = TweaksContext {
+                is_global_page: false,
+                initial_filter: CatalogFilter::All,
+                launcher: "Lutris".into(),
+                game_title: Some("Sample Game".into()),
+                game_key: Some("lutris-native-0123456789ab".into()),
+                launcher_target: Some(LauncherTarget::Lutris {
+                    game_yaml: game_yaml.clone(),
+                    system_yaml,
+                }),
+                gsa_wrapper_active: false,
+                host_wrappers: Some(HostWrappersDiagnostic {
+                    game_performance: false,
+                    gamemoderun: false,
+                    mangohud: true,
+                    gamescope: false,
+                }),
+                ..Default::default()
+            };
+            let view = TweaksView::new(
+                Some(store.clone()),
+                ctx,
+                |_| {},
+                move |out| {
+                    saved_slot.replace(Some(out));
+                },
+            );
+            container.append(&crate::desktop::scroll(&view.root));
+            container.append(&crate::desktop::scroll(&view.gamescope_root));
+            container.append(&view.pending_bar);
+            window.present();
+            until(|| window.is_mapped());
+            settle();
+
+            // Missing binary badges on gamemoderun, game-performance, and gamescope
+            assert!(
+                descendants(&view.root)
+                    .into_iter()
+                    .any(|w| w.widget_name() == "gsa-tweak-missing-gamemoderun")
+            );
+            assert!(
+                descendants(&view.root)
+                    .into_iter()
+                    .any(|w| w.widget_name() == "gsa-tweak-missing-game-performance")
+            );
+            assert!(
+                descendants(&view.gamescope_root)
+                    .into_iter()
+                    .any(|w| w.widget_name() == "gsa-gamescope-missing-badge")
+            );
+
+            // Cascade menu on wrapper must say "Set globally (gamemoderun)" without "=1"
+            let cascade_btn = descendants(&view.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-cascade-gamemoderun")
+                .and_then(|w| w.downcast::<gtk::MenuButton>().ok())
+                .expect("gamemoderun cascade menu");
+            let pop = cascade_btn.popover().expect("cascade popover");
+            let pop_labels = all_labels(&pop);
+            assert!(
+                pop_labels.iter().any(|l| l == "Set globally (gamemoderun)"),
+                "Unexpected cascade labels: {pop_labels:?}"
+            );
+            assert!(!pop_labels.iter().any(|l| l.contains("gamemoderun=1")));
+
+            // Stage an env tweak -> per-game inactive gsa-run shows "Review & Apply…" and opens staged dialog
+            let ntsync_sw = descendants(&view.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-ctrl-PROTON_USE_NTSYNC")
+                .and_then(|w| w.downcast::<gtk::Switch>().ok())
+                .expect("PROTON_USE_NTSYNC switch");
+            ntsync_sw.activate();
+            settle();
+            let apply_btn = descendants(&view.pending_bar)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-pending-review-apply")
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .expect("Apply button");
+            assert_eq!(apply_btn.label().as_deref(), Some("Review & Apply…"));
+            apply_btn.emit_clicked();
+            settle();
+
+            // Confirm staged Review & Apply dialog -> enables Lutris gsa-run + writes profile
+            let staged_confirm = descendants(&window)
+                .into_iter()
+                .chain(
+                    gtk::Window::list_toplevels()
+                        .into_iter()
+                        .filter_map(|o| o.downcast::<gtk::Widget>().ok())
+                        .flat_map(|w| descendants(&w)),
+                )
+                .find(|w| w.widget_name() == "gsa-staged-confirm")
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .expect("staged dialog confirm button");
+            staged_confirm.emit_clicked();
+            until(|| saved.borrow().is_some());
+            settle();
+
+            let out = saved.borrow().clone().unwrap();
+            assert!(out.profile.is_some());
+            assert!(out.launcher.is_some());
+            assert!(
+                std::fs::read_to_string(&game_yaml)
+                    .unwrap()
+                    .contains("gsa-run")
+            );
+            // After launcher enablement, gsa_wrapper_active flipped to true -> button reverts to "Apply"
+            assert_eq!(apply_btn.label().as_deref(), Some("Apply"));
+
+            window.close();
+            settle();
+        });
+    }
 }

@@ -33,33 +33,52 @@ for unfamiliar games with the same setup.
 
 ## What works today
 
-- **Game library** — each cover card has a color-coded launcher tag. The filters
+- **Game library:** each cover card has a color-coded launcher tag. The filters
   beneath the search box show how many titles match on each launcher as you type.
   Select a launcher to browse its matches. **All launchers** keeps your search.
   **Has suggested changes** shows games with reviewed edits in their latest result.
   **Assess all** assesses every available game in turn, with live progress and **Stop**.
   Cards show the capture date and distinguish this session from saved history.
-  **Manual profiles** shows saved profiles when available. GSA reads artwork from
-  local Steam, Lutris, Faugus and Heroic/Epic caches. Games without a cover get an initials tile.
-  Each card opens its own installation. **Manage profiles** adds, edits and removes saved inputs.
+  GSA discovers games from Steam, Lutris, Faugus, and Heroic across all four Heroic
+  stores (Epic/Legendary, GOG, Amazon/Nile, and Sideloaded apps) for both native and
+  Flatpak installs, and reads artwork from local Steam, Lutris, Faugus, and Heroic
+  caches. Games without a cover get an initials tile. Prominent **Global Tweaks Profile**
+  and **Global Gamescope Config** shortcuts sit right on the library masthead, alongside
+  a dismissible getting-started guide.
 - **Game workspace:** a two-pane view on wide windows and a single list on narrow
-  ones. Exact assignments such as `PROTON_VKD3D_LOWLATENCY=1` show current and
-  recommended values side by side. Priority, scope (**All games** or **This game**),
-  conditions, undo steps and sources stay one click away, with full-text selection
-  and **Copy all**.
-- **Quick apply & `gsa-run` launch profiles:** **GSA Profile** is first and default
-  on native launchers (with **Manual** copy one click away). **Apply to GSA Profile…** saves
-  your chosen recommendations to GSA's own cascading profile store
-  (`~/.config/gamesetupadvisor/launch/global.json` -> `games/<game_key>.json`), where
-  per-game profiles automatically inherit Global defaults and can override or `unset`
-  individual settings without duplicating Global. For **Lutris, Heroic, and Faugus**, the
-  Apply dialog includes an opt-in switch to enable `gsa-run` directly in the launcher
-  (per-game by default, with a global all-games toggle for Lutris & Heroic, saving `.bak`
-  backups). For **Steam**, add `gsa-run %command%` once manually (composable right after
-  GOverlay's `bgmod` so GOverlay keeps overlays while GSA manages inherited tuning). `gsa-run`
-  automatically detects which game is launched via its local index; future **Apply** clicks
-  take effect immediately and auto-reassess. **Manage…** lets you inspect, toggle, or delete
-  saved profiles at any time.
+  ones (with responsive detail sheets). The left pane shows the **gsa-run status strip**
+  (with one-click **Disable gsa-run…** and **Restore .bak** rollback on Lutris, Heroic,
+  and Faugus), a 1-click **Gamescope** quick toggle card, **Quick apply**, and
+  **Recommended changes**. The right pane switches between **Details** (current vs.
+  recommended values, priority, scope, conditions, undo steps, and sources with **Copy all**),
+  **Tweaks**, and **Gamescope**.
+- **Tweaks, Gamescope & `gsa-run` launch profiles:**
+  - **Global Profile** (**Global Tweaks Profile** / **Global Gamescope Config**) lets you
+    configure shared baseline defaults in `$XDG_CONFIG_HOME/gamesetupadvisor/launch/global.json`
+    (default `~/.config/gamesetupadvisor/launch/global.json`) and preview the optional
+    launch summary popup (`gsadvisor-desktop --launch-splash`).
+  - **Tweaks** provides a categorized catalog of **76 allowlisted environment variables**
+    and **2 system wrappers** (`game-performance`, `gamemoderun`) with **Active**,
+    **Compatible** (hardware/API relevance folding), and **All** filters. Unsafe keys
+    such as `LD_PRELOAD`, `PATH`, `WINEDLLOVERRIDES`, and `WINEPREFIX` are never permitted.
+    Per-game profiles (`games/<game_key>.json`) inherit Global defaults automatically and
+    can override or `unset` individual settings without duplicating Global.
+  - **Gamescope** offers a dedicated **Gamescope** tab (both globally and per-game) for
+    typed resolution, upscaling/filter, window mode, HDR, VRR, and cursor options, plus
+    the **Gamescope** quick toggle card on each native game workspace.
+  - **Apply, Review & Apply…, & Manage…:** on **Global Profile** or when `gsa-run` is
+    already active for a game, **Apply** saves staged tweaks directly. On a per-game
+    workspace where `gsa-run` is not yet active, **Review & Apply…** (and **Apply to GSA Profile…**
+    under **Quick apply → GSA Profile**) shows a pre-save summary and, for **Lutris, Heroic,
+    and Faugus**, offers an opt-in switch to enable `gsa-run` automatically (per-game by
+    default, or global all-games for Lutris & Heroic, saving a `.bak` backup). For **Steam**,
+    add `gsa-run %command%` once manually (composable right after GOverlay's `bgmod`).
+    `gsa-run` resolves the launched game via `index.json` using launcher environment variables
+    or executable/install paths. **Manage…** lets you inspect, toggle (`Profile enabled`),
+    remove individual env/unset/wrapper/Gamescope entries, or delete saved profiles.
+    **Disable gsa-run…** removes `gsa-run` from Lutris, Heroic, or Faugus (saving a `.bak`
+    backup while keeping your GSA profiles intact), and **Restore .bak** atomically restores
+    the saved launcher backup.
 - **Graphics checks:** selected GOverlay profiles and Steam overrides; low-latency
   request recognition; installed DXVK/VKD3D/NVAPI file identity; GPU inventory and
   selectors; renderer, shader-cache and Vulkan driver-filter configuration.
@@ -94,9 +113,10 @@ FPS goal selector and dedicated frame-limit overview are temporarily hidden;
 use tools such as MangoHud for FPS monitoring. GSA does not request benchmarks,
 measure gains or use personal impressions to rank advice.
 
-## Run the desktop preview
+## Run directly from the repository
 
-Build from source in a Linux graphical session. You need:
+Build and run directly from source in a Linux graphical session—no prior install
+required. You need:
 
 - Git, plus Rust managed by rustup. The repository pins Rust **1.99.1**.
 - A C toolchain and `pkg-config`.
@@ -108,10 +128,24 @@ cd GameSetupAdvisor
 pkg-config --modversion gtk4 libadwaita-1
 ```
 
-Launch the app from the checkout:
+Launch the desktop app directly from the checkout:
 
 ```sh
 ./scripts/dev.sh
+```
+
+`./scripts/dev.sh` builds both `gsadvisor-desktop` and `gsa-run`, prepends
+`target/debug` to `PATH` for the session so `gsa-run` is immediately available,
+and starts `gsadvisor-desktop`. When `gsa-run` is not on `PATH` or in
+`~/.local/bin`, GSA also resolves the sibling `gsa-run` binary next to
+`gsadvisor-desktop` automatically when generating Steam/Lutris/Heroic/Faugus
+commands. You can also run the CLI or `gsa-run` wrapper directly from the repo:
+
+```sh
+./scripts/dev.sh cli discover
+./scripts/dev.sh cli analyze "GAME_KEY"
+./scripts/dev.sh gsa-run --help
+./scripts/dev.sh gsa-run --dry-run -- /bin/echo test
 ```
 
 Run as a normal user. Stop the game, select a discovered installation, and choose
@@ -137,10 +171,13 @@ otherwise a compact bar shows the outcome, and its **Details** button opens the
 guard status, attempt timing and full assessment summary.
 
 Steam accepts `NAME=value %command%` or `NAME=value wrapper %command%`; `env` is
-not required. When GOverlay stores the setting, use **Quick apply → GOverlay**.
-Supported overlaps show each assignment and established precedence. Per-game and
-unselected global profiles remain separate; global values are not merged into
-per-game values. Disabled Tweaks do not silently become active settings.
+not required. With `gsa-run %command%` in Steam Launch Options (or after enabling
+`gsa-run` on Lutris, Heroic, or Faugus), you can apply recommendations directly
+from the **Tweaks** tab or **Quick apply → GSA Profile**, or copy launcher-specific
+values from **Quick apply**. Supported overlaps show each assignment and
+established precedence. Per-game and unselected global profiles remain separate;
+global values are not merged into per-game values unless `gsa-run` cascades an
+enabled Global profile. Disabled Tweaks do not silently become active settings.
 
 If a game's entire Steam launch option is `mangohud`, Steam passes it to the game
 as an argument. When you meant to start MangoHud, the workspace shows the exact edit
@@ -173,25 +210,29 @@ See [development setup](docs/development.md) for tooling and validation details.
 
 ## Install in your application menu
 
-From the checkout, build and install a release binary for your user:
+From the checkout, build and install release binaries (`gsadvisor-desktop` and `gsa-run`)
+for your user:
 
 ```sh
 python3 scripts/install_desktop.py
 ```
 
-Open **GameSetupAdvisor** from your application menu. The installer copies the
-binary to `~/.local/bin` and adds a desktop entry under `$XDG_DATA_HOME/applications`
-(normally `~/.local/share/applications`), plus the app icon and metadata. It needs no root privileges. Rerun it
-after updating the source to replace the installed build.
+Open **GameSetupAdvisor** from your application menu. The installer copies
+`gsadvisor-desktop` and `gsa-run` to `~/.local/bin`, adds a desktop entry under
+`$XDG_DATA_HOME/applications` (normally `~/.local/share/applications`) plus the app
+icon and metadata, and writes session `PATH` drop-ins (`environment.d` and
+`plasma-workspace/env`, unless `--no-path` is passed) so launchers find `gsa-run`
+automatically. It needs no root privileges. Rerun it after updating the source to
+replace the installed build.
 
-To remove the installed app while keeping saved registrations and snapshots:
+To remove the installed app while keeping saved registrations, launch profiles, and snapshots:
 
 ```sh
 python3 scripts/install_desktop.py --uninstall
 ```
 
-For a local Linux release archive containing the desktop app, CLI, checksums and
-dependency notices, run `python3 scripts/package_release.py`. Output goes to
+For a local Linux release archive containing `gsadvisor-desktop`, `gsadvisor`, `gsa-run`,
+checksums, and dependency notices, run `python3 scripts/package_release.py`. Output goes to
 `target/dist/`. The archive includes installation instructions and the binaries'
 runtime library requirements. GTK/libadwaita and system libraries are not bundled;
 a build from a newer distribution may not run on an older one. No release is
@@ -199,10 +240,10 @@ published or installed by this command.
 
 ## Use the CLI
 
-The CLI shares the assessment core and can be built without GTK or libadwaita:
+The CLI (`gsadvisor`) and launch wrapper (`gsa-run`) share the core without GTK or libadwaita:
 
 ```sh
-cargo build --locked --bin gsadvisor
+cargo build --locked --bin gsadvisor --bin gsa-run
 ./target/debug/gsadvisor discover
 ./target/debug/gsadvisor analyze "GAME_KEY"
 ```
@@ -214,21 +255,46 @@ Add `--json` to `analyze` for structured output or `--preview-advice` to inspect
 unapproved proposals for review. Previewing a proposal does not approve it.
 Exit status `3` means partial coverage, `4` blocked, and `5` aborted.
 
+Manage cascading `gsa-run` profiles and opt-in launcher wrappers from the CLI with
+`gsadvisor profile`:
+
 ```sh
+./target/debug/gsadvisor profile path
+./target/debug/gsadvisor profile show "GAME_KEY" --resolved
+./target/debug/gsadvisor profile set "GAME_KEY" --env PROTON_VKD3D_LOWLATENCY=1 --wrapper gamemoderun
+./target/debug/gsadvisor profile clear "GAME_KEY" --env PROTON_VKD3D_LOWLATENCY
+./target/debug/gsadvisor profile enable-launcher "GAME_KEY"
+./target/debug/gsadvisor profile disable-launcher "GAME_KEY"
+./target/debug/gsadvisor profile restore-launcher "GAME_KEY"
+```
+
+Preview or run `gsa-run` directly:
+
+```sh
+./target/debug/gsa-run --dry-run --game "GAME_KEY" -- /path/to/game
+./target/debug/gsa-run --global-only -- /path/to/game
 ./target/debug/gsadvisor --help
 ./target/debug/gsadvisor analyze --help
+./target/debug/gsadvisor profile --help
 ./target/debug/gsadvisor snapshot --help
 ```
 
 ## Data and settings
 
-GameSetupAdvisor does not modify game or launcher settings on its own. You make
-changes manually, with one opt-in exception: **Import to GOverlay…** writes the
-settings you selected to GOverlay's `bgmod.conf` after showing a preview and asking
-for confirmation, keeps unrelated entries and comments, saves a `.bak` backup
-first and refuses to follow symlinks. Collection runs without elevated privileges
-and uses bounded reads; inspected game files are never executed. The app can save
-its own registrations, collection preferences and assessment snapshots locally.
+Assessment and settings inspection in GameSetupAdvisor are strictly read-only.
+Collection runs without elevated privileges, uses bounded reads, and never executes
+inspected game files.
+
+Profile and launcher writes happen **only** when you explicitly choose **Apply**,
+**Review & Apply…**, **Manage…**, **Disable gsa-run…**, or **Restore .bak** (or
+the equivalent `gsadvisor profile` commands). Launch profiles are stored in
+`$XDG_CONFIG_HOME/gamesetupadvisor/launch/` (`global.json` and `games/<key>.json`)
+under a strict 76-variable allowlist, 2 system wrappers, and typed Gamescope options.
+Opt-in launcher wiring for **Lutris**, **Heroic**, and **Faugus** uses `O_NOFOLLOW`
+symlink rejection, `flock` directory locking, atomic replacement, and `.bak` backups
+(which can be reverted with **Disable gsa-run…** or **Restore .bak**); Steam remains
+manual (`gsa-run %command%`). The app can also save its own registrations, collection
+preferences, and immutable assessment snapshots locally.
 
 The current application makes no network requests, sends no telemetry and needs
 no LLM or API key. Static evidence does not prove runtime behavior or performance.

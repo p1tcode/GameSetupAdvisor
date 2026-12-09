@@ -709,7 +709,7 @@ impl WorkspaceSession {
             DiscoveryState::Ready
                 if self.installations().iter().all(InstallationView::is_manual) =>
             {
-                "Open Saved manual profiles to select a registered path. Assessment starts only when you choose Assess."
+                "Only manual CLI profiles are registered. Run `gsadvisor list` / `gsadvisor analyze <key>` in a terminal, or refresh after installing games in Steam, Lutris, Heroic, or Faugus."
             }
             DiscoveryState::Ready => {
                 "Choose an installation to prepare its workspace. Assessment starts only when you choose Assess."
@@ -1013,5 +1013,45 @@ mod tests {
             summary.message(),
             "Assessed 3 games · No suggested changes · 1 skipped"
         );
+    }
+
+    #[test]
+    fn manual_only_discovery_explanation_guides_cli_or_launcher_refresh() {
+        let mut session = WorkspaceSession::default();
+        session.intent(SessionIntent::Refresh);
+        let manual = InstallationView::from_summary(
+            &crate::collection::GameSummary {
+                key: "manual-0123456789ab".into(),
+                title: "synthetic-game (default)".into(),
+                instance: "manual".into(),
+                build: None,
+            },
+            &crate::collection::Instance {
+                id: "manual".into(),
+                launcher: crate::collection::Launcher::Manual,
+                installation: crate::collection::InstallationKind::Manual,
+                policy: crate::collection::IntegrationPolicy::Enabled,
+                detected: true,
+                format: "registration-v1".into(),
+            },
+        )
+        .unwrap();
+        assert!(session.apply(JobEvent::Discovered {
+            token: AttemptToken(1),
+            result: Ok(DiscoveryView {
+                installations: vec![manual],
+                integrations: Vec::new(),
+                gaps: Vec::new(),
+                excluded_support_tools: 0,
+                withheld_installations: 0,
+            }),
+        }));
+        assert_eq!(session.heading(), "Only saved manual profiles found");
+        assert_eq!(
+            session.explanation(),
+            "Only manual CLI profiles are registered. Run `gsadvisor list` / `gsadvisor analyze <key>` in a terminal, or refresh after installing games in Steam, Lutris, Heroic, or Faugus."
+        );
+        assert!(!session.explanation().contains("Open Saved manual profiles"));
+        assert!(!session.explanation().contains("Saved manual profiles"));
     }
 }

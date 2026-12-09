@@ -107,37 +107,136 @@ impl CoverSource {
     }
 
     fn heroic_candidates(&self, host: &impl Host) -> Vec<PathBuf> {
-        let metadata = self
-            .root
-            .join("legendaryConfig/legendary/metadata")
-            .join(format!("{}.json", self.id));
-        let Ok(game) = discovery::document(host, &metadata, "json") else {
-            return vec![];
-        };
-        let Some(images) = game
-            .pointer("/metadata/keyImages")
-            .and_then(|v| v.as_array())
-        else {
-            return vec![];
-        };
-        // Heroic stores images by URL digest. A metadata URL only selects a local cache file.
-        images
-            .iter()
-            .filter(|image| {
-                matches!(
-                    image["type"].as_str(),
-                    Some("DieselGameBoxTall" | "OfferImageTall")
-                )
-            })
-            .filter_map(|image| image["url"].as_str())
-            .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
-            .take(8)
-            .map(|url| {
+        let cache_for_url = |url: &str| -> Option<PathBuf> {
+            (url.starts_with("https://") || url.starts_with("http://")).then(|| {
                 self.root
                     .join("images-cache")
                     .join(format!("{:x}", Sha256::digest(url.as_bytes())))
             })
-            .collect()
+        };
+
+        // 1. Epic Games (Legendary) metadata
+        let metadata = self
+            .root
+            .join("legendaryConfig/legendary/metadata")
+            .join(format!("{}.json", self.id));
+        if let Ok(game) = discovery::document(host, &metadata, "json")
+            && let Some(images) = game
+                .pointer("/metadata/keyImages")
+                .and_then(|v| v.as_array())
+        {
+            // Heroic stores images by URL digest. A metadata URL only selects a local cache file.
+            let candidates: Vec<_> = images
+                .iter()
+                .filter(|image| {
+                    matches!(
+                        image["type"].as_str(),
+                        Some("DieselGameBoxTall" | "OfferImageTall")
+                    )
+                })
+                .filter_map(|image| image["url"].as_str())
+                .filter_map(cache_for_url)
+                .take(8)
+                .collect();
+            if !candidates.is_empty() {
+                return candidates;
+            }
+        }
+
+        let mut candidates = Vec::new();
+        fn push_unique(candidates: &mut Vec<PathBuf>, path: PathBuf) {
+            if !candidates.contains(&path) && candidates.len() < 8 {
+                candidates.push(path);
+            }
+        }
+
+        // 2. GOG (`gog_store/library.json`)
+        if let Ok(gog_lib) =
+            discovery::document(host, &self.root.join("gog_store/library.json"), "json")
+            && let Some(entries) = gog_lib
+                .get("games")
+                .and_then(|v| v.as_array())
+                .or_else(|| gog_lib.as_array())
+            && let Some(entry) = entries.iter().find(|item| {
+                super::formats::string(item, &["app_name"])
+                    .or_else(|| super::formats::string(item, &["appName"]))
+                    == Some(self.id.as_str())
+            })
+        {
+            for field in ["art_cover", "art_square"] {
+                if let Some(url) = super::formats::string(entry, &[field])
+                    && let Some(cached) = cache_for_url(url)
+                {
+                    push_unique(&mut candidates, cached);
+                }
+            }
+        }
+        if !candidates.is_empty() {
+            return candidates;
+        }
+
+        // 3. Amazon Games / Nile (`nile_config/library.json` or `nile_config/nile/library.json`)
+        for rel in ["nile_config/library.json", "nile_config/nile/library.json"] {
+            let Ok(nile_lib) = discovery::document(host, &self.root.join(rel), "json") else {
+                continue;
+            };
+            let Some(entries) = nile_lib
+                .as_array()
+                .or_else(|| nile_lib.get("games").and_then(|v| v.as_array()))
+            else {
+                continue;
+            };
+            let Some(entry) = entries.iter().find(|item| {
+                super::formats::string(item, &["id"])
+                    .or_else(|| super::formats::string(item, &["app_name"]))
+                    .or_else(|| super::formats::string(item, &["appName"]))
+                    .or_else(|| super::formats::string(item, &["product", "id"]))
+                    == Some(self.id.as_str())
+            }) else {
+                continue;
+            };
+            for path in [
+                &["art_cover"][..],
+                &["art_square"][..],
+                &["product", "productDetail", "details", "logoUrl"][..],
+                &["product", "productDetail", "details", "backgroundUrl1"][..],
+            ] {
+                if let Some(url) = super::formats::string(entry, path)
+                    && let Some(cached) = cache_for_url(url)
+                {
+                    push_unique(&mut candidates, cached);
+                }
+            }
+            if !candidates.is_empty() {
+                return candidates;
+            }
+        }
+
+        // 4. Sideloaded apps (`sideload_apps/library.json`)
+        if let Ok(sideload_lib) =
+            discovery::document(host, &self.root.join("sideload_apps/library.json"), "json")
+            && let Some(entries) = sideload_lib
+                .get("games")
+                .and_then(|v| v.as_array())
+                .or_else(|| sideload_lib.as_array())
+            && let Some(entry) = entries.iter().find(|item| {
+                super::formats::string(item, &["app_name"])
+                    .or_else(|| super::formats::string(item, &["appName"]))
+                    == Some(self.id.as_str())
+            })
+        {
+            for field in ["art_cover", "art_square"] {
+                if let Some(art) = super::formats::string(entry, &[field]) {
+                    if let Some(cached) = cache_for_url(art) {
+                        push_unique(&mut candidates, cached);
+                    } else if crate::guard::physical_syntax(std::path::Path::new(art)) {
+                        push_unique(&mut candidates, PathBuf::from(art));
+                    }
+                }
+            }
+        }
+
+        candidates
     }
 }
 
@@ -218,5 +317,77 @@ mod tests {
             b"heroic",
         );
         assert_eq!(get(Launcher::Heroic).unwrap(), b"heroic");
+    }
+
+    #[test]
+    fn heroic_multi_store_artwork_supports_gog_nile_and_sideload() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+
+        // GOG: art_cover cached by SHA-256 digest of URL
+        let gog_url = "https://images.gog-statics.com/cover.jpg";
+        store(
+            root,
+            "gog_store/library.json",
+            format!(r#"{{"games":[{{"app_name":"1234567890","art_cover":"{gog_url}"}}]}}"#)
+                .as_bytes(),
+        );
+        store(
+            root,
+            &format!("images-cache/{:x}", Sha256::digest(gog_url)),
+            b"gog-cover",
+        );
+        assert_eq!(
+            source(root, Launcher::Heroic, "1234567890")
+                .load(|b| Some(b.to_vec()))
+                .unwrap(),
+            b"gog-cover"
+        );
+
+        // Nile: productDetail logoUrl cached by SHA-256 digest of URL
+        let nile_url = "https://m.media-amazon.com/images/nile-cover.png";
+        store(
+            root,
+            "nile_config/library.json",
+            format!(
+                r#"[{{"product":{{"id":"amzn1.adg.product.demo","productDetail":{{"details":{{"logoUrl":"{nile_url}"}}}}}}}}]"#
+            )
+            .as_bytes(),
+        );
+        store(
+            root,
+            &format!("images-cache/{:x}", Sha256::digest(nile_url)),
+            b"nile-cover",
+        );
+        assert_eq!(
+            source(root, Launcher::Heroic, "amzn1.adg.product.demo")
+                .load(|b| Some(b.to_vec()))
+                .unwrap(),
+            b"nile-cover"
+        );
+
+        // Sideload: supports both local physical art_cover and rejects relative traversal
+        let local_cover = root.join("local/sideload-cover.jpg");
+        store(root, "local/sideload-cover.jpg", b"sideload-local");
+        store(
+            root,
+            "sideload_apps/library.json",
+            format!(
+                r#"{{"games":[{{"app_name":"sl-local","art_cover":"{}"}},{{"app_name":"sl-bad","art_cover":"../escape.jpg"}}]}}"#,
+                local_cover.display()
+            )
+            .as_bytes(),
+        );
+        assert_eq!(
+            source(root, Launcher::Heroic, "sl-local")
+                .load(|b| Some(b.to_vec()))
+                .unwrap(),
+            b"sideload-local"
+        );
+        assert!(
+            source(root, Launcher::Heroic, "sl-bad")
+                .load(|b| Some(b.to_vec()))
+                .is_none()
+        );
     }
 }

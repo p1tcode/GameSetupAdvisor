@@ -784,13 +784,13 @@ fn rebuild_manager_body(body: &gtk::Box, ctx: &ManagerCtx) {
                 let (title, key_hint) = ctx.resolve_game_label(&id);
                 match ctx.store.load_game(&id) {
                     Ok(Some(profile)) => {
-                        let summary = match key_hint {
+                        let summary = match &key_hint {
                             Some(k) => format!("{} · {k}", format_profile_summary(&profile)),
                             None => format_profile_summary(&profile),
                         };
                         let exp = super::expander_row(&title, Some(&summary));
                         exp.set_widget_name(&format!("gsa-manage-game-{id}"));
-                        populate_profile_expander(&exp, &id, profile, body, ctx);
+                        populate_profile_expander(&exp, &id, key_hint, profile, body, ctx);
                         games_group.add(&exp);
                     }
                     Ok(None) => {}
@@ -847,6 +847,13 @@ fn format_profile_summary(profile: &GsaLaunchProfile) -> String {
             profile.disable_wrappers.len()
         ));
     }
+    if let Some(gs) = profile.gamescope.as_ref().filter(|g| !g.is_empty()) {
+        parts.push(if gs.enabled == Some(false) {
+            "Gamescope Off".to_owned()
+        } else {
+            "Gamescope".to_owned()
+        });
+    }
     if parts.is_empty() {
         format!("{state} · empty")
     } else {
@@ -878,7 +885,13 @@ fn mutate_profile(
     };
     mutate(&mut profile);
     match game_id {
-        Some(id) => store.save_game(id, &profile).is_ok(),
+        Some(id) => {
+            if profile.is_empty() && profile.enabled {
+                store.delete_game(id).is_ok()
+            } else {
+                store.save_game(id, &profile).is_ok()
+            }
+        }
         None => store.save_global(&profile).is_ok(),
     }
 }
@@ -969,6 +982,36 @@ fn populate_profile_group(
         group.add(&row);
     }
 
+    if let Some(gs) = profile.gamescope.as_ref().filter(|g| !g.is_empty()) {
+        let title = if gs.enabled == Some(false) {
+            "Gamescope disabled (override)".to_owned()
+        } else {
+            gs.display_command()
+        };
+        let sub = if gs.enabled == Some(true) {
+            "Gamescope compositor (enabled globally)"
+        } else {
+            "Gamescope defaults (off until enabled per game)"
+        };
+        let row = super::action_row(&title, Some(sub));
+        let rm = delete_button("Clear Gamescope configuration");
+        let ctx_c = ctx.clone();
+        let id_c = game_id.map(str::to_owned);
+        let body_w = body.downgrade();
+        rm.connect_clicked(move |_| {
+            if mutate_profile(&ctx_c.store, id_c.as_deref(), |p| {
+                p.gamescope = None;
+            }) {
+                (ctx_c.on_changed)();
+                if let Some(b) = body_w.upgrade() {
+                    rebuild_manager_body(&b, &ctx_c);
+                }
+            }
+        });
+        row.add_suffix(&rm);
+        group.add(&row);
+    }
+
     let del_row = super::action_row(
         "Delete global profile",
         Some("Removes global.json cleanly."),
@@ -994,6 +1037,7 @@ fn populate_profile_group(
 fn populate_profile_expander(
     exp: &adw::ExpanderRow,
     game_id: &str,
+    key_hint: Option<String>,
     profile: GsaLaunchProfile,
     body: &gtk::Box,
     ctx: &ManagerCtx,
@@ -1006,10 +1050,29 @@ fn populate_profile_expander(
     {
         let ctx_c = ctx.clone();
         let id_c = game_id.to_owned();
+        let exp_w = exp.downgrade();
+        let body_w = body.downgrade();
         enabled_row.connect_active_notify(move |row| {
             let active = row.is_active();
             if mutate_profile(&ctx_c.store, Some(&id_c), |p| p.enabled = active) {
                 (ctx_c.on_changed)();
+                match ctx_c.store.load_game(&id_c) {
+                    Ok(Some(updated)) => {
+                        if let Some(exp_u) = exp_w.upgrade() {
+                            let summary = match &key_hint {
+                                Some(k) => format!("{} · {k}", format_profile_summary(&updated)),
+                                None => format_profile_summary(&updated),
+                            };
+                            exp_u.set_subtitle(&summary);
+                        }
+                    }
+                    Ok(None) => {
+                        if let Some(b) = body_w.upgrade() {
+                            rebuild_manager_body(&b, &ctx_c);
+                        }
+                    }
+                    Err(_) => {}
+                }
             }
         });
     }
@@ -1089,6 +1152,36 @@ fn populate_profile_expander(
         rm.connect_clicked(move |_| {
             if mutate_profile(&ctx_c.store, Some(&id_c), |p| {
                 p.disable_wrappers.remove(&w);
+            }) {
+                (ctx_c.on_changed)();
+                if let Some(b) = body_w.upgrade() {
+                    rebuild_manager_body(&b, &ctx_c);
+                }
+            }
+        });
+        row.add_suffix(&rm);
+        exp.add_row(&row);
+    }
+
+    if let Some(gs) = profile.gamescope.as_ref().filter(|g| !g.is_empty()) {
+        let title = if gs.enabled == Some(false) {
+            "Gamescope disabled (override)".to_owned()
+        } else {
+            gs.display_command()
+        };
+        let sub = if gs.enabled == Some(false) {
+            "Disables inherited Global Gamescope"
+        } else {
+            "Gamescope compositor override"
+        };
+        let row = super::action_row(&title, Some(sub));
+        let rm = delete_button("Remove Gamescope override");
+        let ctx_c = ctx.clone();
+        let id_c = game_id.to_owned();
+        let body_w = body.downgrade();
+        rm.connect_clicked(move |_| {
+            if mutate_profile(&ctx_c.store, Some(&id_c), |p| {
+                p.gamescope = None;
             }) {
                 (ctx_c.on_changed)();
                 if let Some(b) = body_w.upgrade() {
@@ -1642,4 +1735,142 @@ pub(super) fn open_staged_with_store(
 
     recompute();
     dialog
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gamescope_profile::GsaGamescopeConfig;
+
+    #[test]
+    fn format_profile_summary_includes_gamescope_and_mutate_deletes_empty_enabled_game() {
+        let mut profile = GsaLaunchProfile::new_empty();
+        profile.gamescope = Some(GsaGamescopeConfig {
+            enabled: Some(true),
+            output_width: Some(3840),
+            output_height: Some(2160),
+            ..Default::default()
+        });
+        assert_eq!(format_profile_summary(&profile), "Enabled · Gamescope");
+
+        let mut off = GsaLaunchProfile::new_empty();
+        off.gamescope = Some(GsaGamescopeConfig {
+            enabled: Some(false),
+            ..Default::default()
+        });
+        assert_eq!(format_profile_summary(&off), "Enabled · Gamescope Off");
+
+        // Clearing the last item on an enabled per-game profile deletes its JSON file.
+        let tmp = tempfile::tempdir().unwrap();
+        let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+        let game_id = "steam-native-100-0123456789ab";
+        store.save_game(game_id, &profile).unwrap();
+        assert!(store.load_game(game_id).unwrap().is_some());
+        assert!(mutate_profile(&store, Some(game_id), |p| {
+            p.gamescope = None;
+        }));
+        assert!(store.load_game(game_id).unwrap().is_none());
+
+        // Disabled empty profile is kept so the paused state isn't silently lost.
+        let mut paused = GsaLaunchProfile::new_empty();
+        paused.enabled = false;
+        paused.env.insert("PROTON_USE_NTSYNC".into(), "1".into());
+        store.save_game(game_id, &paused).unwrap();
+        assert!(mutate_profile(&store, Some(game_id), |p| {
+            p.env.remove("PROTON_USE_NTSYNC");
+        }));
+        let remaining = store.load_game(game_id).unwrap().unwrap();
+        assert!(!remaining.enabled);
+        assert!(remaining.is_empty());
+
+        // Toggling enabled=true on an empty profile deletes it cleanly.
+        assert!(mutate_profile(&store, Some(game_id), |p| {
+            p.enabled = true;
+        }));
+        assert!(store.load_game(game_id).unwrap().is_none());
+    }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn manager_dialog_shows_gamescope_syncs_expander_subtitle_and_deletes_emptied_profile() {
+        use crate::desktop::tests::{all_labels, descendants, on_gtk_thread, settle, until};
+
+        on_gtk_thread(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+            let game_id = "steam-native-2183900-0123456789ab";
+
+            let mut profile = GsaLaunchProfile::new_empty();
+            profile.gamescope = Some(GsaGamescopeConfig {
+                enabled: Some(true),
+                output_width: Some(2560),
+                output_height: Some(1440),
+                ..Default::default()
+            });
+            store.save_game(game_id, &profile).unwrap();
+
+            let window = adw::Window::builder()
+                .default_width(800)
+                .default_height(700)
+                .build();
+            window.add_css_class("gsa-workspace");
+            window.present();
+            until(|| window.is_mapped());
+            settle();
+
+            let mgr = open_manager_with_store(store.clone(), Some(game_id), Some("SM2"), || {});
+            mgr.present(Some(&window));
+            until(|| mgr.is_mapped());
+            settle();
+
+            let exp = descendants(&mgr)
+                .into_iter()
+                .find(|w| w.widget_name() == format!("gsa-manage-game-{game_id}"))
+                .and_then(|w| w.downcast::<adw::ExpanderRow>().ok())
+                .expect("per-game expander");
+            let sub1 = exp.subtitle().to_string();
+            assert!(
+                sub1.contains("Enabled") && sub1.contains("Gamescope"),
+                "subtitle={sub1:?}"
+            );
+            assert!(
+                all_labels(&exp)
+                    .iter()
+                    .any(|l| l.contains("2560") && l.contains("1440")),
+                "Expected Gamescope command row in {:?}",
+                all_labels(&exp)
+            );
+
+            // Toggle "Profile enabled" switch -> subtitle immediately refreshes to "Disabled · Gamescope"
+            let enabled_sw = descendants(&exp)
+                .into_iter()
+                .filter_map(|w| w.downcast::<adw::SwitchRow>().ok())
+                .find(|r| r.title() == "Profile enabled")
+                .expect("Profile enabled SwitchRow");
+            enabled_sw.set_active(false);
+            settle();
+            let sub2 = exp.subtitle().to_string();
+            assert!(
+                sub2.contains("Disabled") && sub2.contains("Gamescope"),
+                "subtitle after toggle={sub2:?}"
+            );
+
+            // Toggle back ON, then click trash button on Gamescope row -> profile file deleted cleanly
+            enabled_sw.set_active(true);
+            settle();
+            let gs_rm = descendants(&exp)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                .find(|b| b.tooltip_text().as_deref() == Some("Remove Gamescope override"))
+                .expect("Gamescope trash button");
+            gs_rm.emit_clicked();
+            settle();
+            assert!(store.load_game(game_id).unwrap().is_none());
+
+            mgr.close();
+            until(|| !mgr.is_mapped());
+            window.close();
+            settle();
+        });
+    }
 }

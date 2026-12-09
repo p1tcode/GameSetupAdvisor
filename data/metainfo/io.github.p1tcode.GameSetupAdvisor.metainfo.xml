@@ -4,10 +4,11 @@
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
   <name>GameSetupAdvisor</name>
-  <summary>Review Linux game settings and documented recommendations</summary>
+  <summary>Review Linux game settings and apply opt-in launch profiles</summary>
   <description>
-    <p>Understand a game's saved settings, launcher profiles and installed graphics components. Review exact variables, configuration overlaps and conditional recommendations with their sources.</p>
-    <p>Assessments are read-only. Changes are made manually, and local history is saved only when requested. The application does not launch games, run benchmarks or upload private configuration.</p>
+    <p>Understand a game's saved settings, launcher profiles (Steam, Lutris, Heroic, and Faugus), and installed graphics components. Review exact variables, configuration overlaps, and conditional recommendations with their sources.</p>
+    <p>Assessments and inspection are read-only. When you choose to apply changes, GameSetupAdvisor saves allowlisted cascading launch profiles for the optional gsa-run wrapper—including Gamescope and system wrapper options—with reversible, backup-protected setup for Lutris, Heroic, and Faugus or manual launch options for Steam.</p>
+    <p>Local assessment history is saved only when requested. The application does not run benchmarks or upload private configuration.</p>
   </description>
   <developer id="io.github.p1tcode">
     <name>GameSetupAdvisor contributors</name>
@@ -15,7 +16,11 @@
   <launchable type="desktop-id">io.github.p1tcode.GameSetupAdvisor.desktop</launchable>
   <url type="homepage">https://github.com/p1tcode/GameSetupAdvisor</url>
   <url type="bugtracker">https://github.com/p1tcode/GameSetupAdvisor/issues</url>
-  <provides><binary>gsadvisor-desktop</binary></provides>
+  <provides>
+    <binary>gsadvisor-desktop</binary>
+    <binary>gsadvisor</binary>
+    <binary>gsa-run</binary>
+  </provides>
   <categories><category>Game</category></categories>
   <supports><control>keyboard</control><control>pointing</control></supports>
   <content_rating type="oars-1.1"/>

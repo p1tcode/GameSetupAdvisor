@@ -35,20 +35,29 @@ pub(super) fn vulkan_driver_filter(
         return None;
     }
     finding.basis.push(format!("Saved VK_LOADER_DRIVERS_DISABLE=* from {} requests excluding every discovered driver. No select-filter exception was collected. This is a documented configuration request; the application's loader and actual Vulkan availability are not established.", setting.origin.unwrap().label()));
+    let (instruction, rollback) = if setting.origin == Some(Origin::GsaGame) {
+        (
+            "Remove only VK_LOADER_DRIVERS_DISABLE='*' from this game's GSA launch profile if disabling every Vulkan driver was unintended. Preserve other launch options, driver lists and filters; do not delete driver files.",
+            "Unset or remove VK_LOADER_DRIVERS_DISABLE from this game's GSA launch profile, or restore VK_LOADER_DRIVERS_DISABLE='*' to undo this change.",
+        )
+    } else {
+        (
+            "Remove only VK_LOADER_DRIVERS_DISABLE='*' from this game's selected configuration source if disabling every Vulkan driver was unintended. Preserve other launch options, driver lists and filters; do not delete driver files. In GOverlay, remove the assignment from the selected per-game profile.",
+            "Save the original per-game setting. To undo in Steam, restore VK_LOADER_DRIVERS_DISABLE='*' with the * quoted. In GOverlay, restore VK_LOADER_DRIVERS_DISABLE with the value * in the same per-game profile. Leave all other controls unchanged.",
+        )
+    };
     Some(action(
         Operation::RemoveDeclaration,
         "VK_LOADER_DRIVERS_DISABLE",
         None,
-        "Remove only VK_LOADER_DRIVERS_DISABLE='*' from this game's selected configuration source if disabling every Vulkan driver was unintended. Preserve other launch options, driver lists and filters; do not delete driver files. In GOverlay, remove the assignment from the selected per-game profile.",
+        instruction,
         &[
             "The game is intended to use Vulkan through a loader built with Vulkan headers 1.3.234 or later. This includes relevant translation paths but is not established by an installed GPU alone.",
             "The application uses normal driver discovery, not exclusive direct-driver loading or loader settings that bypass these environment controls. The active loader implementation is unverified.",
             "Keep deliberate debugging, isolation and compatibility filters. An inherited or later VK_LOADER_DRIVERS_SELECT can provide exceptions; check those before changing this per-game request.",
             "This removes the explicit all-driver exclusion, without selecting a replacement GPU or proving that Vulkan will work. No game launch, diagnostic run or benchmark is required by GSA.",
         ],
-        Some(
-            "Save the original per-game setting. To undo in Steam, restore VK_LOADER_DRIVERS_DISABLE='*' with the * quoted. In GOverlay, restore VK_LOADER_DRIVERS_DISABLE with the value * in the same per-game profile. Leave all other controls unchanged.",
-        ),
+        Some(rollback),
     ))
 }
 
@@ -59,26 +68,28 @@ pub(super) fn per_game(report: &AutomaticReport, setting: &Setting) -> bool {
             environment::resolved(report)
                 && matches!(
                     setting.origin,
-                    Some(Origin::SteamLaunchOptions | Origin::GoverlayConfig)
+                    Some(Origin::SteamLaunchOptions | Origin::GoverlayConfig | Origin::GsaGame)
                 )
                 && (setting.origin != Some(Origin::GoverlayConfig)
                     || matches!(report.goverlay_profiles.as_slice(), [profile] if profile.scope == environment::GoverlayScope::PerGame && profile.selected.tweaks_enabled))
         }
         Launcher::Lutris => {
-            setting.origin == Some(Origin::LutrisGame)
+            matches!(setting.origin, Some(Origin::LutrisGame | Origin::GsaGame))
                 && launcher_config::indexed_lutris_profile(report)
         }
         Launcher::Heroic => {
-            setting.origin == Some(Origin::HeroicGame) && launcher_config::saved_order_known(report)
+            matches!(setting.origin, Some(Origin::HeroicGame | Origin::GsaGame))
+                && launcher_config::saved_order_known(report)
         }
         Launcher::Faugus => {
-            setting.origin == Some(Origin::FaugusArguments)
-                && launcher_config::saved_order_known(report)
-                // Faugus global envar.json overrides per-game launch arguments;
-                // never suggest editing per-game args if the same key is set globally.
-                && !report.graphics_configuration.iter().any(|d| {
-                    d.key == setting.key && d.origin == Some(Origin::FaugusEnvironment)
-                })
+            launcher_config::saved_order_known(report)
+                && (setting.origin == Some(Origin::GsaGame)
+                    || (setting.origin == Some(Origin::FaugusArguments)
+                        // Faugus global envar.json overrides per-game launch arguments;
+                        // never suggest editing per-game args if the same key is set globally.
+                        && !report.graphics_configuration.iter().any(|d| {
+                            d.key == setting.key && d.origin == Some(Origin::FaugusEnvironment)
+                        })))
         }
         Launcher::Manual => false,
     }
@@ -120,7 +131,9 @@ pub(super) fn stale_selector(
         return None;
     }
     finding.basis.push(format!("Saved {}={value} has no matching vendor/device ID in the completed PCI inventory. Edit location: {}. This is a hardware/configuration mismatch, not proof of application failure.", setting.key.name(), setting.origin.unwrap().label()));
-    let edit_location = if report.integration.launcher == crate::collection::Launcher::Lutris {
+    let edit_location = if report.integration.launcher == crate::collection::Launcher::Lutris
+        && setting.origin == Some(Origin::LutrisGame)
+    {
         "Lutris → Configure this game → System options → Environment variables"
     } else {
         setting.origin?.label()
@@ -447,6 +460,13 @@ pub(super) fn wined3d_low_latency(
     ))
 }
 
+fn uses_gsa_run(report: &AutomaticReport) -> bool {
+    report
+        .launch_chain
+        .wrappers
+        .contains(&crate::collection::Wrapper::GsaRun)
+}
+
 fn edit_location_label(report: &AutomaticReport, origin: Option<Origin>) -> Option<&'static str> {
     use crate::collection::Launcher;
     if let Some(origin) = origin {
@@ -462,6 +482,9 @@ fn edit_location_label(report: &AutomaticReport, origin: Option<Origin>) -> Opti
             Origin::FaugusArguments => "Faugus → Edit game → Launch arguments",
             _ => return None,
         });
+    }
+    if uses_gsa_run(report) && report.integration.launcher != Launcher::Manual {
+        return Some("GSA launch profile");
     }
     match report.integration.launcher {
         Launcher::Steam => Some("Steam Properties → General → Launch Options"),
@@ -489,6 +512,12 @@ fn can_add_descriptor_heap(
             || !per_game(report, existing)
         {
             return None;
+        }
+        if uses_gsa_run(report) {
+            return Some(match existing.origin {
+                Some(Origin::GsaGame) => "this game's GSA launch profile",
+                _ => "GSA launch profile",
+            });
         }
         return edit_location_label(report, existing.origin);
     }
@@ -967,7 +996,14 @@ pub(super) fn vkd3d_descriptor_heap(
     next_tokens.sort();
     let next_str = next_tokens.join(",");
 
-    let (instruction, rollback) = if other_tokens.is_empty() {
+    let (instruction, rollback) = if uses_gsa_run(report) {
+        (
+            format!(
+                "Set VKD3D_CONFIG={next_str} in {location} (Tweaks tab → Apply). Existing global and per-game gsa-run settings stay intact."
+            ),
+            format!("Unset or remove VKD3D_CONFIG from {location}."),
+        )
+    } else if other_tokens.is_empty() {
         let instr = if report.integration.launcher == Launcher::Steam && active_setting.is_none() {
             format!(
                 "Add VKD3D_CONFIG=descriptor_heap before %command% in {location} (for example, VKD3D_CONFIG=descriptor_heap %command%). Preserve any existing wrappers and options."
@@ -1026,4 +1062,141 @@ pub(super) fn vkd3d_descriptor_heap(
         &conditions,
         Some(&rollback),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collection::{
+        Area, Binary, ChainStatus, Method, Observation, Wrapper,
+        graphics::{Checkout, Component, Metadata, Tag},
+        graphics_config,
+        pacing::Selection,
+        vulkan_probe::{VulkanDevice, VulkanDriverId, VulkanExtension},
+    };
+    use crate::inspection::{
+        Architecture, EvidenceKind, FileReport, Library, PeEvidence, PeFormat, Symbol, Unknown,
+    };
+    use crate::model::{FactKind, GpuVendor};
+    use crate::versions::Revision;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn vkd3d_descriptor_heap_uses_gsa_run_prose_when_gsa_run_is_active() {
+        let mut r = crate::advice::tests::report(999_999, false);
+        r.launch_chain.status = ChainStatus::Supported;
+        r.launch_chain.wrappers = vec![Wrapper::GsaRun];
+        r.observations.push(Observation {
+            source: "steam.launch_options".into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some("0".repeat(64)),
+        });
+        r.binaries = vec![Binary {
+            area: Area::Game,
+            role: "executable".into(),
+            result: FileReport {
+                slot: 1,
+                identity: None,
+                sha256: None,
+                evidence: Some(PeEvidence {
+                    format: PeFormat::Pe32Plus,
+                    architecture: Architecture::X86_64,
+                    kind: EvidenceKind::Included,
+                    import_count: 1,
+                    export_count: 0,
+                    imported_libraries: [Library::D3d12].into_iter().collect::<BTreeSet<_>>(),
+                    imported_symbols: [Symbol::D3d12CreateDevice]
+                        .into_iter()
+                        .collect::<BTreeSet<_>>(),
+                    exported_symbols: BTreeSet::new(),
+                    fixed_version: None,
+                    configured_use: Unknown::Unknown,
+                    runtime_use: Unknown::Unknown,
+                    component_identity: Unknown::Unknown,
+                }),
+                issue: None,
+            },
+        }];
+        r.runner_components = vec![Metadata {
+            component: Component::Vkd3dProton,
+            revision: Revision::try_from("a".repeat(40)).unwrap(),
+            tag: Some(Tag {
+                major: 3,
+                minor: 1,
+                patch: None,
+                commits_after_tag: None,
+            }),
+            checkout: Checkout::Recorded,
+        }];
+        r.system.vulkan_devices = vec![VulkanDevice {
+            vendor: GpuVendor::Nvidia,
+            pci_device: "2c02".into(),
+            api_version: "1.4.357".into(),
+            driver_id: VulkanDriverId::NvidiaProprietary,
+            driver_version: Some("620.73.4.0".into()),
+            extensions: vec![VulkanExtension::ExtDescriptorHeap],
+        }];
+
+        // 1. Unset VKD3D_CONFIG with gsa-run active
+        let assessed = crate::advice::assess(&r, false).unwrap();
+        let f = assessed
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "graphics.vkd3d_descriptor_heap")
+            .unwrap();
+        let act = f.action.as_ref().unwrap();
+        assert_eq!(act.operation, Operation::Set);
+        assert_eq!(
+            act.instruction,
+            "Set VKD3D_CONFIG=descriptor_heap in GSA launch profile (Tweaks tab → Apply). Existing global and per-game gsa-run settings stay intact."
+        );
+        assert_eq!(
+            act.rollback.as_deref(),
+            Some("Unset or remove VKD3D_CONFIG from GSA launch profile.")
+        );
+        assert!(!act.instruction.contains("before %command%"));
+
+        // 2. Existing sibling token in gsa.game with gsa-run active
+        graphics_config::record(
+            &mut r.graphics_configuration,
+            "VKD3D_CONFIG",
+            "dxr",
+            "gsa.game",
+            Selection::Configured,
+        );
+        let assessed_dxr = crate::advice::assess(&r, false).unwrap();
+        let f_dxr = assessed_dxr
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "graphics.vkd3d_descriptor_heap")
+            .unwrap();
+        let act_dxr = f_dxr.action.as_ref().unwrap();
+        assert_eq!(
+            act_dxr.instruction,
+            "Set VKD3D_CONFIG=descriptor_heap,dxr in this game's GSA launch profile (Tweaks tab → Apply). Existing global and per-game gsa-run settings stay intact."
+        );
+        assert_eq!(
+            act_dxr.rollback.as_deref(),
+            Some("Unset or remove VKD3D_CONFIG from this game's GSA launch profile.")
+        );
+
+        // 3. Without gsa-run, Steam still recommends adding before %command%
+        r.graphics_configuration.clear();
+        r.launch_chain.wrappers.clear();
+        let assessed_steam = crate::advice::assess(&r, false).unwrap();
+        let f_steam = assessed_steam
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "graphics.vkd3d_descriptor_heap")
+            .unwrap();
+        assert!(
+            f_steam
+                .action
+                .as_ref()
+                .unwrap()
+                .instruction
+                .contains("before %command%")
+        );
+    }
 }

@@ -142,13 +142,18 @@ Install/update for your user (Python 3.11+; no root required):
 The installer updates the app-menu entry, icon, metadata, and `gsa-run` wrapper. It opens no window.
 Then launch GameSetupAdvisor from your application menu when convenient.
 
-Run the CLI without installing:
+Run the CLI or launch wrapper without installing:
   ./bin/gsadvisor --help
+  ./bin/gsadvisor profile --help
+  ./bin/gsa-run --help
 
-Remove this install, keeping saved registrations and captures:
+Remove this install, keeping saved launch profiles, registrations and captures:
   python3 scripts/install_desktop.py --uninstall
 
-Settings are read-only. Stop the selected game before assessment. Saving history
+Assessment and settings inspection are read-only. Stop the selected game before assessment.
+Launch profiles ($XDG_CONFIG_HOME/gamesetupadvisor/launch/) and opt-in Lutris/Heroic/Faugus
+`gsa-run` launcher setup (with .bak backups and reversible Disable/Restore actions) write
+only when explicitly requested; Steam remains manual (`gsa-run %command%`). Saving history
 is explicit; nothing is uploaded. Verify the SHA-256 checksum before installing.
 
 manifest.json records binary hashes and resolved normal/build dependency notices.

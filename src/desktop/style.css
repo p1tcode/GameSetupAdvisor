@@ -7,7 +7,14 @@
 .gsa-workspace .display { font-size: 22pt; font-weight: 800; letter-spacing: -0.4px; }
 .gsa-workspace .heading { font-size: 14pt; font-weight: 700; }
 .gsa-workspace .metadata { font-size: 9.5pt; opacity: 0.72; }
-.gsa-workspace flowboxchild { padding: 0; }
+.gsa-workspace flowboxchild,
+.gsa-workspace flowboxchild:hover,
+.gsa-workspace flowboxchild:active,
+.gsa-workspace flowboxchild:selected {
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
 
 .gsa-workspace .gsa-workspace-header {
   padding: 16px 20px;

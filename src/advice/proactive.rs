@@ -549,8 +549,15 @@ fn set_env_action(
     location: &str,
     conditions: &[&str],
 ) -> Action {
-    let instruction = if report.integration.launcher == Launcher::Steam {
-        if uses_goverlay_per_game(report) {
+    let (instruction, rollback) = if uses_gsa_run(report) {
+        (
+            format!(
+                "Set {var}={val} in {location} (Tweaks tab → Apply). Existing global and per-game gsa-run settings stay intact."
+            ),
+            format!("Unset or remove {var} from {location}."),
+        )
+    } else if report.integration.launcher == Launcher::Steam {
+        let instr = if uses_goverlay_per_game(report) {
             format!(
                 "Add {var}={val} under [Env] in {location}. Preserve existing settings and options."
             )
@@ -558,11 +565,17 @@ fn set_env_action(
             format!(
                 "Add {var}={val} before %command% in {location} (or add {var}={val} under [Env] in your per-game GOverlay profile). Preserve existing wrappers and options."
             )
-        }
+        };
+        (
+            instr,
+            format!("Remove {var}={val} from {location} to undo this change."),
+        )
     } else {
-        format!("Add {var}={val} in {location}. Preserve all other options.")
+        (
+            format!("Add {var}={val} in {location}. Preserve all other options."),
+            format!("Remove {var}={val} from {location} to undo this change."),
+        )
     };
-    let rollback = format!("Remove {var}={val} from {location} to undo this change.");
     action(
         Operation::Set,
         var,
@@ -721,4 +734,133 @@ pub(super) fn evaluate(
         }
     }
     Some(act)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collection::{
+        ChainStatus, HostCapabilities, Method, Observation, RunnerCapabilities,
+        environment::{GoverlayProfile, GoverlaySaved, GoverlayScope},
+        pacing::Selection,
+        vulkan_probe::{VulkanDevice, VulkanDriverId},
+    };
+    use crate::model::FactKind;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn uses_gsa_run_prose_uses_tweaks_tab_and_never_mentions_before_command_or_goverlay() {
+        let mut r = crate::advice::tests::report(999_999, false);
+        r.launch_chain.status = ChainStatus::Supported;
+        r.launch_chain.wrappers = vec![Wrapper::GsaRun, Wrapper::Goverlay];
+        r.goverlay_profiles = vec![GoverlayProfile {
+            scope: GoverlayScope::PerGame,
+            selected: GoverlaySaved {
+                tweaks_enabled: true,
+                values: BTreeMap::new(),
+                game_performance: None,
+                gamemode: None,
+            },
+            unselected_global: None,
+        }];
+        r.observations.push(Observation {
+            source: "steam.launch_options".into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some("0".repeat(64)),
+        });
+        r.observations.push(Observation {
+            source: "goverlay.selected_config".into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some("0".repeat(64)),
+        });
+        r.system.session = Some("wayland".into());
+        r.system.host_capabilities = Some(HostCapabilities {
+            ntsync_device: true,
+            pipewire_present: true,
+            ..Default::default()
+        });
+        r.system.gpus = vec![crate::collection::Gpu {
+            vendor: GpuVendor::Amd,
+            pci_device: "744c".into(),
+            name: None,
+            driver: Some("amdgpu".into()),
+            driver_version: None,
+        }];
+        r.system.vulkan_devices = vec![VulkanDevice {
+            vendor: GpuVendor::Amd,
+            pci_device: "744c".into(),
+            api_version: "1.4.357".into(),
+            driver_id: VulkanDriverId::MesaRadv,
+            driver_version: Some("25.0.0".into()),
+            extensions: Vec::new(),
+        }];
+        r.runner_capabilities = Some(RunnerCapabilities {
+            script_scanned: true,
+            supported_vars: vec![
+                "PROTON_USE_NTSYNC".into(),
+                "PROTON_ENABLE_WAYLAND".into(),
+                "PROTON_LOCAL_SHADER_CACHE".into(),
+                "PROTON_USE_PIPEWIRE".into(),
+            ],
+        });
+        graphics_config::record(
+            &mut r.graphics_configuration,
+            "AMD_VULKAN_ICD",
+            "AMDVLK",
+            "gsa.game",
+            Selection::Configured,
+        );
+
+        let assessed = crate::advice::assess(&r, false).unwrap();
+        for rule_id in [
+            "proton.ntsync",
+            "graphics.shader_cache_size",
+            "graphics.amd_vulkan_icd",
+        ] {
+            let f = assessed
+                .findings
+                .iter()
+                .find(|f| f.rule_id == rule_id)
+                .unwrap_or_else(|| panic!("expected finding {rule_id}"));
+            let act = f.action.as_ref().unwrap();
+            assert_eq!(act.operation, Operation::Set);
+            assert!(
+                act.instruction
+                    .contains("in GSA launch profile (Tweaks tab → Apply). Existing global and per-game gsa-run settings stay intact."),
+                "unexpected instruction for {rule_id}: {}",
+                act.instruction
+            );
+            assert!(
+                !act.instruction.contains("before %command%")
+                    && !act.instruction.contains("per-game GOverlay profile"),
+                "stale launcher prose leaked in {rule_id}: {}",
+                act.instruction
+            );
+            let rb = act.rollback.as_deref().unwrap();
+            assert_eq!(
+                rb,
+                format!("Unset or remove {} from GSA launch profile.", act.target)
+            );
+        }
+
+        // Without gsa-run (and without GOverlay per-game), Steam still uses before %command%
+        r.launch_chain.wrappers.clear();
+        r.goverlay_profiles.clear();
+        let assessed_steam = crate::advice::assess(&r, false).unwrap();
+        let f_ntsync = assessed_steam
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "proton.ntsync")
+            .unwrap();
+        assert!(
+            f_ntsync
+                .action
+                .as_ref()
+                .unwrap()
+                .instruction
+                .contains("before %command%")
+        );
+    }
 }

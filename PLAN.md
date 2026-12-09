@@ -1,6 +1,6 @@
 # Product scope and next work
 
-Updated 2026-11-22. This is the single current plan. Historical planning is
+Updated 2026-12-09. This is the single current plan. Historical planning is
 recoverable through [Git history](docs/archive.md).
 
 ## Product goal
@@ -35,21 +35,26 @@ configuration for supported misconfiguration checks, not default cap recommendat
 - Open the newest attempt by default. Preserve per-installation identity, explicit
   result selections and saved filters when navigating. Support keyboard use, smaller
   windows and System/Light/Dark appearance; color never carries status alone.
-- Settings remain read-only. Explicitly saved history is historical, keeps capture
-  times and never masquerades as a new assessment. Comparison shows differences,
-  not performance scores or proof that missing evidence means a setting was removed.
+- Assessment and collection remain read-only. Explicit opt-in `gsa-run` launch
+  profiles (`launch_profile.rs`, `gamescope_profile.rs`, `tweak_catalog.rs`) and
+  reversible Lutris/Heroic/Faugus launcher setup (`launcher_setup.rs`) write only
+  when requested by the user, using `O_NOFOLLOW`, `flock`, atomic writes, and `.bak`
+  backups. Explicitly saved history is historical, keeps capture times and never
+  masquerades as a new assessment. Comparison shows differences, not performance
+  scores or proof that missing evidence means a setting was removed.
 
 ## Delivery phases
 
 | Phase | State | Delivered behavior / remaining work |
 | --- | --- | --- |
 | Project cleanup | Implemented | Generated planning and project-agent configuration removed; concise current docs replace parallel ledgers. |
-| Visual assessment | Implemented | Recommendations-first results, searchable settings and evidence views, manual profile management, themes and responsive layouts. |
+| Visual assessment | Implemented | Recommendations-first results, searchable settings and evidence views, categorized **Tweaks** and **Gamescope** tabs (`tweaks_view.rs`, `gamescope_section.rs`), **Global Profile** (`global_profile_view.rs`), **Review & Apply…** / **Manage…** dialogs (`apply_profile_dialog.rs`), opt-in launch summary splash (`launch_splash.rs`), themes, and responsive layouts. |
 | Collection and recovery | Implemented | Guarded read-only assessment, preserved interrupted evidence, retry context, bounded large-log import and honest coverage gaps. |
 | Reviewed guidance | Implemented | Nineteen published checks cover Steam wrapper placement and Gamescope overlays, Proton defaults and debug logging, CPU and power policies, GPU selectors, renderer and cache settings, Vulkan driver filters, and frame generation in Space Marine 2 and Cyberpunk 2077. A change can be rechecked against a fresh assessment. |
 | Desktop history | Implemented | Explicit save, reopen after restart, visual comparison and confirmed removal of local captures, including interrupted attempts. |
-| Launch configuration coverage | Implemented | Exact Proton switches and aliases; misplaced assignment help; Faugus/Lutris/Heroic saved-source precedence and tool checkboxes; native route boundaries; wrapper host-file checks. |
-| Distribution packaging | Implemented and validated | Local release bundle with checksums/notices, app icon and metadata, About dialog and installer ownership/rollback checks. |
+| Launch configuration coverage | Implemented | Exact Proton switches and aliases; misplaced assignment help; Faugus/Lutris/Heroic saved-source precedence and tool checkboxes; Heroic multi-store discovery (Epic/Legendary, GOG, Amazon/Nile, Sideload); native route boundaries; portable host-tool and wrapper checks. |
+| Cascading `gsa-run` profiles & CLI | Implemented | `launch_profile.rs` (76 allowlisted env keys + 2 wrappers), `gamescope_profile.rs`, `tweak_catalog.rs`, `launcher_setup.rs` (`enable_gsa_run` / `disable_gsa_run` / `restore_launcher_backup` with `.bak` rollback), `bin/gsa_run.rs` (auto-matching via `index.json`, `--dry-run`, `--game`, `--global-only`), and `cli/profile.rs` (`gsadvisor profile {path, show, set, clear, enable-launcher, disable-launcher, restore-launcher}`). |
+| Distribution packaging | Implemented and validated | Local release bundle (`gsadvisor`, `gsadvisor-desktop`, `gsa-run`) with checksums/notices, app icon and metadata, About dialog and installer ownership/rollback checks. |
 | Native acceptance | Automated checks passed; owner testing pending | Seven private Wayland recovery, five lifecycle and three X11 keyboard/history cases passed on the installed build. Real-desktop and screen-reader acceptance remains open. |
 
 All independent implementation and automated verification for this milestone is

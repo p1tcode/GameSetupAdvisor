@@ -18,6 +18,7 @@ pub(super) struct GamescopeSectionArgs {
     pub global_cfg: GsaGamescopeConfig,
     pub game_cfg: GsaGamescopeConfig,
     pub external_steam_cfg: Option<GsaGamescopeConfig>,
+    pub host_gamescope_installed: Option<bool>,
     pub adv_expanded: Rc<Cell<Option<bool>>>,
     pub on_update: Rc<dyn Fn(Option<GsaGamescopeConfig>)>,
 }
@@ -154,6 +155,22 @@ pub(super) fn build(args: GamescopeSectionArgs) -> Option<gtk::Box> {
     status_pill.add_css_class("gsa-tweak-micro-chip");
     status_pill.add_css_class(status_cls);
     head.append(&status_pill);
+
+    if args.host_gamescope_installed == Some(false) {
+        let missing_pill = gtk::Label::builder()
+            .label("gamescope not installed")
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .width_chars(0)
+            .valign(gtk::Align::Center)
+            .build();
+        missing_pill.add_css_class("gsa-tweak-micro-chip");
+        missing_pill.add_css_class("gsa-medium");
+        missing_pill.set_widget_name("gsa-gamescope-missing-badge");
+        missing_pill.set_tooltip_text(Some(
+            "The `gamescope` binary was not found on this system's PATH. Install gamescope for Gamescope launch options to run.",
+        ));
+        head.append(&missing_pill);
+    }
 
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);

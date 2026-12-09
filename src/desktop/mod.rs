@@ -1793,9 +1793,12 @@ impl DesktopController {
             .collect()
     }
     fn refresh_global_profile_badge(&self) {
-        let global = crate::launch_profile::GsaProfileStore::from_environment()
-            .ok()
-            .and_then(|s| s.load_global().ok().flatten());
+        let store = crate::launch_profile::GsaProfileStore::from_environment().ok();
+        let global = store.as_ref().and_then(|s| s.load_global().ok().flatten());
+        let has_any_game_profile = store
+            .as_ref()
+            .and_then(|s| s.list_games().ok())
+            .is_some_and(|games| !games.is_empty());
         let count = global
             .as_ref()
             .map_or(0, |p| p.env.len() + p.wrappers.len());
@@ -1810,6 +1813,8 @@ impl DesktopController {
         self.library.set_global_profile_count(count);
         self.library
             .set_global_gamescope_status(gs_enabled, gs_defaults);
+        self.library
+            .set_onboarding_available(global.is_none() && !has_any_game_profile);
     }
     fn open_global_profile(self: &Rc<Self>, tab: global_profile_view::GlobalProfileTab) {
         let (host_rel, host_summary) = {

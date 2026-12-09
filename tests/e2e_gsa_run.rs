@@ -1,11 +1,12 @@
 //! End-to-end tests for the `gsa-run` launch wrapper binary.
 
 use gamesetupadvisor::launch_profile::{
-    GsaLaunchProfile, GsaLookupEntry, GsaProfileStore, GsaWrapper,
+    GsaLaunchProfile, GsaLookupEntry, GsaProfileStore, GsaWrapper, resolve_gsa_run_command_with,
 };
 use std::{
+    ffi::OsStr,
     fs,
-    os::unix::fs::symlink,
+    os::unix::fs::{PermissionsExt, symlink},
     path::Path,
     process::{Command, Output},
 };
@@ -329,4 +330,140 @@ fn auto_detect_resolves_steam_heroic_and_global_fallback_without_game_flag() {
         String::from_utf8_lossy(&out_global.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&out_global.stdout), "1|1|UNSET");
+}
+
+#[test]
+fn help_version_missing_command_and_passthrough_flags() {
+    let tmp = TempDir::new().unwrap();
+
+    for flag in ["--help", "-h"] {
+        let out = run_gsa(tmp.path(), &[flag], &[]);
+        assert!(out.status.success(), "{flag} failed");
+        assert!(out.stderr.is_empty(), "{flag} wrote stderr");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("Usage: gsa-run"), "stdout:\n{stdout}");
+        assert!(
+            stdout.contains("$XDG_CONFIG_HOME/gamesetupadvisor/launch/"),
+            "stdout:\n{stdout}"
+        );
+        assert!(stdout.contains("--dry-run"), "stdout:\n{stdout}");
+    }
+
+    for flag in ["--version", "-V"] {
+        let out = run_gsa(tmp.path(), &[flag], &[]);
+        assert!(out.status.success(), "{flag} failed");
+        assert!(out.stderr.is_empty(), "{flag} wrote stderr");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.starts_with("gsa-run "),
+            "unexpected version stdout: {stdout}"
+        );
+    }
+
+    for bad_args in [&[][..], &["--global-only"][..]] {
+        let out = run_gsa(tmp.path(), bad_args, &[]);
+        assert_eq!(out.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("--help"), "stderr:\n{stderr}");
+        assert!(stderr.contains("--dry-run"), "stderr:\n{stderr}");
+    }
+
+    // Flags after `--` or after the command token must pass through untouched to the game.
+    for args in [
+        &[
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s|%s' \"$1\" \"$2\"",
+            "sh",
+            "--help",
+            "--version",
+        ][..],
+        &[
+            "/bin/sh",
+            "-c",
+            "printf '%s|%s' \"$1\" \"$2\"",
+            "sh",
+            "--help",
+            "--version",
+        ][..],
+    ] {
+        let out = run_gsa(tmp.path(), args, &[]);
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "--help|--version");
+    }
+}
+
+#[test]
+fn resolves_symlinked_wrappers_on_path_and_gsa_run_command_portability() {
+    let tmp = TempDir::new().unwrap();
+    let store = GsaProfileStore::with_root(tmp.path().join("gamesetupadvisor/launch"));
+
+    let mut global = GsaLaunchProfile::new_empty();
+    global.wrappers.push(GsaWrapper::GamePerformance);
+    global.wrappers.push(GsaWrapper::Gamemode);
+    store.save_global(&global).unwrap();
+
+    let path_bin = tmp.path().join("path-bin");
+    let nix_store = tmp.path().join("nix/store/gp/bin");
+    fs::create_dir_all(&path_bin).unwrap();
+    fs::create_dir_all(&nix_store).unwrap();
+
+    // Symlinked wrapper on $PATH works (NixOS / Linuxbrew / Guix style).
+    let gp_real = nix_store.join("game-performance");
+    fs::write(&gp_real, b"#!/bin/sh\nprintf 'gp:'\nexec \"$@\"\n").unwrap();
+    fs::set_permissions(&gp_real, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(&gp_real, path_bin.join("game-performance")).unwrap();
+
+    // Non-executable file on $PATH is rejected safely and skipped.
+    let gm_bad = path_bin.join("gamemoderun");
+    fs::write(&gm_bad, b"not executable").unwrap();
+    fs::set_permissions(&gm_bad, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let path_env = format!("{}:/bin:/usr/bin", path_bin.display());
+    let out = run_gsa(
+        tmp.path(),
+        &["--global-only", "--", "/bin/sh", "-c", "printf 'game'"],
+        &[("PATH", &path_env)],
+    );
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "gp:game");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("gamemoderun"), "stderr:\n{stderr}");
+
+    // Verify `resolve_gsa_run_command_with` across sibling target/debug, ~/.local/bin, and $PATH.
+    let gsa_exe_dir = Path::new(GSA_RUN).parent().unwrap();
+    let fake_home = tmp.path().join("home");
+    fs::create_dir_all(&fake_home).unwrap();
+    assert_eq!(
+        resolve_gsa_run_command_with(Some(OsStr::new("")), Some(&fake_home), Some(gsa_exe_dir)),
+        GSA_RUN
+    );
+
+    let local_bin = fake_home.join(".local/bin");
+    fs::create_dir_all(&local_bin).unwrap();
+    let local_gsa = local_bin.join("gsa-run");
+    symlink(GSA_RUN, &local_gsa).unwrap();
+    assert_eq!(
+        resolve_gsa_run_command_with(Some(OsStr::new("")), Some(&fake_home), Some(gsa_exe_dir)),
+        local_gsa.to_string_lossy()
+    );
+
+    symlink(GSA_RUN, path_bin.join("gsa-run")).unwrap();
+    assert_eq!(
+        resolve_gsa_run_command_with(
+            Some(path_bin.as_os_str()),
+            Some(&fake_home),
+            Some(gsa_exe_dir)
+        ),
+        "gsa-run"
+    );
 }

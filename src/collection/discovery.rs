@@ -107,7 +107,7 @@ pub(crate) fn discover(
                     Launcher::Steam => "steam-keyvalues1-subset",
                     Launcher::Faugus => "faugus-2.5.4-2.5.5-subset",
                     Launcher::Lutris => "lutris-0.5.22-library-and-yaml-subset",
-                    _ => "heroic-2.22.4-legendary-subset",
+                    _ => "heroic-2.22.4-multi-store-subset",
                 }
                 .into(),
             };
@@ -597,42 +597,589 @@ fn heroic(
     games: &mut Vec<Game>,
     gaps: &mut Vec<Gap>,
 ) -> Result<(), CollectionIssue> {
-    let index = root.join("legendaryConfig/legendary/installed.json");
-    let value = document(host, &index, "json")?;
-    for (id, game) in value
-        .as_object()
-        .ok_or(CollectionIssue::UnsupportedFormat)?
-    {
-        if game.get("is_dlc").and_then(Value::as_bool) == Some(true) {
-            continue;
+    let mut any_store_present = false;
+
+    // 1. Epic Games (Legendary)
+    let legendary_index = root.join("legendaryConfig/legendary/installed.json");
+    match document(host, &legendary_index, "json") {
+        Ok(value) => {
+            any_store_present = true;
+            if let Some(entries) = value.as_object() {
+                for (id, game) in entries {
+                    if game.get("is_dlc").and_then(Value::as_bool) == Some(true) {
+                        continue;
+                    }
+                    let result = (|| {
+                        validate_heroic_id(id)?;
+                        let directory = PathBuf::from(
+                            formats::string(game, &["install_path"])
+                                .filter(|p| !p.is_empty())
+                                .ok_or(CollectionIssue::UnsupportedFormat)?,
+                        );
+                        let executable = formats::string(game, &["executable"])
+                            .filter(|exe| !exe.is_empty())
+                            .map(|exe| directory.join(exe));
+                        add(
+                            games,
+                            instance,
+                            root,
+                            root,
+                            &legendary_index,
+                            Candidate {
+                                id,
+                                name: formats::string(game, &["title"]).unwrap_or("Heroic game"),
+                                installation: directory,
+                                executable,
+                                build: None,
+                            },
+                        )
+                    })();
+                    if let Err(issue) = result {
+                        gap(gaps, Area::Discovery, "heroic.game", issue);
+                    }
+                }
+            } else {
+                gap(
+                    gaps,
+                    Area::Discovery,
+                    "heroic.legendary",
+                    CollectionIssue::UnsupportedFormat,
+                );
+            }
         }
-        let result = (|| {
-            let directory = PathBuf::from(
-                formats::string(game, &["install_path"])
-                    .filter(|p| !p.is_empty())
-                    .ok_or(CollectionIssue::UnsupportedFormat)?,
-            );
-            let executable = formats::string(game, &["executable"])
-                .filter(|exe| !exe.is_empty())
-                .map(|exe| directory.join(exe));
-            add(
-                games,
-                instance,
-                root,
-                root,
-                &index,
-                Candidate {
-                    id,
-                    name: formats::string(game, &["title"]).unwrap_or("Heroic game"),
-                    installation: directory,
-                    executable,
-                    build: None,
-                },
-            )
-        })();
-        if let Err(issue) = result {
-            gap(gaps, Area::Discovery, "heroic.game", issue);
+        Err(CollectionIssue::Missing) => {}
+        Err(issue) => {
+            any_store_present = true;
+            gap(gaps, Area::Discovery, "heroic.legendary", issue);
         }
     }
+
+    // 2. GOG (`gog_store/installed.json`, optional `gog_store/library.json` for titles)
+    let gog_index = root.join("gog_store/installed.json");
+    match document(host, &gog_index, "json") {
+        Ok(value) => {
+            any_store_present = true;
+            match heroic_gog_entries(&value) {
+                Ok(entries) => {
+                    let mut titles: Option<BTreeMap<String, String>> = None;
+                    for entry in entries {
+                        if entry.get("is_dlc").and_then(Value::as_bool) == Some(true) {
+                            continue;
+                        }
+                        let result = (|| {
+                            let id = formats::string(entry, &["appName"])
+                                .or_else(|| formats::string(entry, &["app_name"]))
+                                .ok_or(CollectionIssue::UnsupportedFormat)?;
+                            validate_heroic_id(id)?;
+                            let directory = PathBuf::from(
+                                formats::string(entry, &["install_path"])
+                                    .filter(|p| !p.is_empty())
+                                    .ok_or(CollectionIssue::UnsupportedFormat)?,
+                            );
+                            let executable = formats::string(entry, &["executable"])
+                                .filter(|exe| !exe.is_empty())
+                                .map(|exe| directory.join(exe));
+                            let inline_title =
+                                formats::string(entry, &["title"]).filter(|t| !t.is_empty());
+                            let name = match inline_title {
+                                Some(t) => t,
+                                None => {
+                                    let map = titles
+                                        .get_or_insert_with(|| heroic_gog_titles(host, root, gaps));
+                                    map.get(id).map(String::as_str).unwrap_or("Heroic GOG game")
+                                }
+                            };
+                            add(
+                                games,
+                                instance,
+                                root,
+                                root,
+                                &gog_index,
+                                Candidate {
+                                    id,
+                                    name,
+                                    installation: directory,
+                                    executable,
+                                    build: None,
+                                },
+                            )
+                        })();
+                        if let Err(issue) = result {
+                            gap(gaps, Area::Discovery, "heroic.game", issue);
+                        }
+                    }
+                }
+                Err(issue) => gap(gaps, Area::Discovery, "heroic.gog", issue),
+            }
+        }
+        Err(CollectionIssue::Missing) => {}
+        Err(issue) => {
+            any_store_present = true;
+            gap(gaps, Area::Discovery, "heroic.gog", issue);
+        }
+    }
+
+    // 3. Amazon Games via Nile (`nile_config/installed.json`, fallback `nile_config/nile/installed.json`)
+    let nile_primary = root.join("nile_config/installed.json");
+    let nile_fallback = root.join("nile_config/nile/installed.json");
+    let (nile_index, nile_doc) = match document(host, &nile_primary, "json") {
+        Err(CollectionIssue::Missing) => (
+            nile_fallback.clone(),
+            document(host, &nile_fallback, "json"),
+        ),
+        other => (nile_primary, other),
+    };
+    match nile_doc {
+        Ok(value) => {
+            any_store_present = true;
+            match heroic_nile_entries(&value) {
+                Ok(entries) => {
+                    let mut titles: Option<BTreeMap<String, String>> = None;
+                    for entry in entries {
+                        if entry.get("is_dlc").and_then(Value::as_bool) == Some(true) {
+                            continue;
+                        }
+                        let result = (|| {
+                            let id = formats::string(entry, &["id"])
+                                .or_else(|| formats::string(entry, &["appName"]))
+                                .or_else(|| formats::string(entry, &["app_name"]))
+                                .ok_or(CollectionIssue::UnsupportedFormat)?;
+                            validate_heroic_id(id)?;
+                            let directory = PathBuf::from(
+                                formats::string(entry, &["path"])
+                                    .or_else(|| formats::string(entry, &["install_path"]))
+                                    .filter(|p| !p.is_empty())
+                                    .ok_or(CollectionIssue::UnsupportedFormat)?,
+                            );
+                            let executable = formats::string(entry, &["executable"])
+                                .filter(|exe| !exe.is_empty())
+                                .map(|exe| directory.join(exe));
+                            let inline_title =
+                                formats::string(entry, &["title"]).filter(|t| !t.is_empty());
+                            let name = match inline_title {
+                                Some(t) => t,
+                                None => {
+                                    let map = titles.get_or_insert_with(|| {
+                                        heroic_nile_titles(host, root, gaps)
+                                    });
+                                    map.get(id)
+                                        .map(String::as_str)
+                                        .unwrap_or("Heroic Amazon game")
+                                }
+                            };
+                            add(
+                                games,
+                                instance,
+                                root,
+                                root,
+                                &nile_index,
+                                Candidate {
+                                    id,
+                                    name,
+                                    installation: directory,
+                                    executable,
+                                    build: None,
+                                },
+                            )
+                        })();
+                        if let Err(issue) = result {
+                            gap(gaps, Area::Discovery, "heroic.game", issue);
+                        }
+                    }
+                }
+                Err(issue) => gap(gaps, Area::Discovery, "heroic.nile", issue),
+            }
+        }
+        Err(CollectionIssue::Missing) => {}
+        Err(issue) => {
+            any_store_present = true;
+            gap(gaps, Area::Discovery, "heroic.nile", issue);
+        }
+    }
+
+    // 4. Sideloaded apps (`sideload_apps/library.json`)
+    let sideload_index = root.join("sideload_apps/library.json");
+    match document(host, &sideload_index, "json") {
+        Ok(value) => {
+            any_store_present = true;
+            match heroic_sideload_entries(&value) {
+                Ok(entries) => {
+                    for entry in entries {
+                        if entry.get("is_installed").and_then(Value::as_bool) == Some(false) {
+                            continue;
+                        }
+                        let install = entry.get("install").unwrap_or(entry);
+                        if install.get("is_dlc").and_then(Value::as_bool) == Some(true)
+                            || entry.get("is_dlc").and_then(Value::as_bool) == Some(true)
+                        {
+                            continue;
+                        }
+                        if formats::string(install, &["platform"])
+                            .or_else(|| formats::string(entry, &["platform"]))
+                            .is_some_and(|p| p.eq_ignore_ascii_case("browser"))
+                        {
+                            continue;
+                        }
+                        let result = (|| {
+                            let id = formats::string(entry, &["app_name"])
+                                .or_else(|| formats::string(entry, &["appName"]))
+                                .ok_or(CollectionIssue::UnsupportedFormat)?;
+                            validate_heroic_id(id)?;
+                            let exe_raw = formats::string(install, &["executable"])
+                                .or_else(|| formats::string(entry, &["executable"]))
+                                .filter(|s| !s.is_empty());
+                            let folder_raw = formats::string(entry, &["folder_name"])
+                                .or_else(|| formats::string(install, &["install_path"]))
+                                .or_else(|| formats::string(entry, &["install_path"]))
+                                .filter(|s| !s.is_empty());
+                            let (directory, executable) = if let Some(folder) = folder_raw {
+                                let dir = PathBuf::from(folder);
+                                let exe = exe_raw.map(|e| dir.join(e));
+                                (dir, exe)
+                            } else {
+                                let exe = PathBuf::from(
+                                    exe_raw.ok_or(CollectionIssue::UnsupportedFormat)?,
+                                );
+                                if !crate::guard::physical_syntax(&exe) {
+                                    return Err(CollectionIssue::UnsafePath);
+                                }
+                                let dir =
+                                    exe.parent().ok_or(CollectionIssue::UnsafePath)?.to_owned();
+                                (dir, Some(exe))
+                            };
+                            add(
+                                games,
+                                instance,
+                                root,
+                                root,
+                                &sideload_index,
+                                Candidate {
+                                    id,
+                                    name: formats::string(entry, &["title"])
+                                        .filter(|t| !t.is_empty())
+                                        .unwrap_or("Heroic sideloaded app"),
+                                    installation: directory,
+                                    executable,
+                                    build: None,
+                                },
+                            )
+                        })();
+                        if let Err(issue) = result {
+                            gap(gaps, Area::Discovery, "heroic.game", issue);
+                        }
+                    }
+                }
+                Err(issue) => gap(gaps, Area::Discovery, "heroic.sideload", issue),
+            }
+        }
+        Err(CollectionIssue::Missing) => {}
+        Err(issue) => {
+            any_store_present = true;
+            gap(gaps, Area::Discovery, "heroic.sideload", issue);
+        }
+    }
+
+    if !any_store_present {
+        return Err(CollectionIssue::Missing);
+    }
     Ok(())
+}
+
+fn validate_heroic_id(id: &str) -> Result<(), CollectionIssue> {
+    if id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\']) {
+        return Err(CollectionIssue::UnsafePath);
+    }
+    Ok(())
+}
+
+fn heroic_gog_entries(value: &Value) -> Result<&[Value], CollectionIssue> {
+    if let Some(arr) = value.as_array() {
+        return Ok(arr);
+    }
+    let obj = value
+        .as_object()
+        .ok_or(CollectionIssue::UnsupportedFormat)?;
+    if let Some(installed) = obj.get("installed") {
+        installed
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or(CollectionIssue::UnsupportedFormat)
+    } else if obj.is_empty() {
+        Ok(&[])
+    } else {
+        Err(CollectionIssue::UnsupportedFormat)
+    }
+}
+
+fn heroic_nile_entries(value: &Value) -> Result<&[Value], CollectionIssue> {
+    if let Some(arr) = value.as_array() {
+        return Ok(arr);
+    }
+    let obj = value
+        .as_object()
+        .ok_or(CollectionIssue::UnsupportedFormat)?;
+    if let Some(installed) = obj.get("installed") {
+        installed
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or(CollectionIssue::UnsupportedFormat)
+    } else if obj.is_empty() {
+        Ok(&[])
+    } else {
+        Err(CollectionIssue::UnsupportedFormat)
+    }
+}
+
+fn heroic_sideload_entries(value: &Value) -> Result<&[Value], CollectionIssue> {
+    if let Some(arr) = value.as_array() {
+        return Ok(arr);
+    }
+    let obj = value
+        .as_object()
+        .ok_or(CollectionIssue::UnsupportedFormat)?;
+    if let Some(games) = obj.get("games") {
+        games
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or(CollectionIssue::UnsupportedFormat)
+    } else if obj.is_empty() {
+        Ok(&[])
+    } else {
+        Err(CollectionIssue::UnsupportedFormat)
+    }
+}
+
+fn heroic_gog_titles(
+    host: &impl Host,
+    root: &Path,
+    gaps: &mut Vec<Gap>,
+) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let doc = match document(host, &root.join("gog_store/library.json"), "json") {
+        Ok(doc) => doc,
+        Err(CollectionIssue::Missing) => return map,
+        Err(issue) => {
+            gap(gaps, Area::Discovery, "heroic.gog_library", issue);
+            return map;
+        }
+    };
+    let entries = doc
+        .get("games")
+        .and_then(Value::as_array)
+        .or_else(|| doc.as_array());
+    let Some(entries) = entries else {
+        return map;
+    };
+    for item in entries {
+        if let Some(id) =
+            formats::string(item, &["app_name"]).or_else(|| formats::string(item, &["appName"]))
+            && let Some(title) = formats::string(item, &["title"]).filter(|t| !t.is_empty())
+        {
+            map.insert(id.to_owned(), title.to_owned());
+        }
+    }
+    map
+}
+
+fn heroic_nile_titles(
+    host: &impl Host,
+    root: &Path,
+    gaps: &mut Vec<Gap>,
+) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let doc = match document(host, &root.join("nile_config/library.json"), "json") {
+        Ok(doc) => doc,
+        Err(CollectionIssue::Missing) => {
+            match document(host, &root.join("nile_config/nile/library.json"), "json") {
+                Ok(doc) => doc,
+                Err(CollectionIssue::Missing) => return map,
+                Err(issue) => {
+                    gap(gaps, Area::Discovery, "heroic.nile_library", issue);
+                    return map;
+                }
+            }
+        }
+        Err(issue) => {
+            gap(gaps, Area::Discovery, "heroic.nile_library", issue);
+            return map;
+        }
+    };
+    let entries = doc
+        .as_array()
+        .or_else(|| doc.get("games").and_then(Value::as_array));
+    let Some(entries) = entries else {
+        return map;
+    };
+    for item in entries {
+        let id = formats::string(item, &["id"])
+            .or_else(|| formats::string(item, &["app_name"]))
+            .or_else(|| formats::string(item, &["appName"]))
+            .or_else(|| formats::string(item, &["product", "id"]));
+        let title = formats::string(item, &["title"])
+            .or_else(|| formats::string(item, &["product", "title"]))
+            .filter(|t| !t.is_empty());
+        if let (Some(id), Some(title)) = (id, title) {
+            map.insert(id.to_owned(), title.to_owned());
+        }
+    }
+    map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collection::io::ReadOnly;
+    use std::fs;
+
+    fn write_test_file(root: &Path, rel: &str, content: &str) {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    fn test_paths(home: &Path) -> Paths {
+        Paths {
+            home: home.to_path_buf(),
+            config: home.join(".config"),
+            data: home.join(".local/share"),
+            sys: "/sys".into(),
+            proc: "/proc".into(),
+            share: "/usr/share".into(),
+            etc: "/etc".into(),
+        }
+    }
+
+    #[test]
+    fn heroic_discovers_all_four_stores_across_native_and_flatpak() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let native_heroic = home.join(".config/heroic");
+        let flatpak_heroic = home.join(".var/app/com.heroicgameslauncher.hgl/config/heroic");
+
+        // Native: Legendary + GOG (title from library.json) + Nile (title from library.json) + Sideload
+        write_test_file(
+            &native_heroic,
+            "legendaryConfig/legendary/installed.json",
+            &format!(
+                r#"{{"EpicOne":{{"title":"Epic One","install_path":"{}/games/epic","executable":"Game.exe","is_dlc":false}},"EpicDlc":{{"title":"Epic DLC","install_path":"{}/games/epic","is_dlc":true}}}}"#,
+                home.display(),
+                home.display()
+            ),
+        );
+        write_test_file(
+            &native_heroic,
+            "gog_store/installed.json",
+            &format!(
+                r#"{{"installed":[{{"appName":"1234567890","install_path":"{}/games/gog","executable":"GogGame.exe","platform":"windows","is_dlc":false}},{{"appName":"1234567891","install_path":"{}/games/gog","is_dlc":true}}]}}"#,
+                home.display(),
+                home.display()
+            ),
+        );
+        write_test_file(
+            &native_heroic,
+            "gog_store/library.json",
+            r#"{"games":[{"app_name":"1234567890","title":"GOG Library Title"}]}"#,
+        );
+        write_test_file(
+            &native_heroic,
+            "nile_config/installed.json",
+            &format!(
+                r#"[{{"id":"amzn1.adg.product.demo-1","path":"{}/games/nile"}}]"#,
+                home.display()
+            ),
+        );
+        write_test_file(
+            &native_heroic,
+            "nile_config/library.json",
+            r#"[{"product":{"id":"amzn1.adg.product.demo-1","title":"Amazon Nile Title"}}]"#,
+        );
+        let h = home.display();
+        write_test_file(
+            &native_heroic,
+            "sideload_apps/library.json",
+            &format!(
+                r#"{{"games":[
+                    {{"app_name":"sl-win","title":"Sideload Win","install":{{"executable":"{h}/games/sl/Win.exe","platform":"windows"}},"is_installed":true}},
+                    {{"app_name":"sl-uninstalled","title":"Uninstalled","install":{{"executable":"{h}/games/sl2/Game.exe","platform":"windows"}},"is_installed":false}},
+                    {{"app_name":"sl-browser","title":"Browser App","install":{{"platform":"Browser"}},"is_installed":true}},
+                    {{"app_name":"../bad","title":"Traversal","install":{{"executable":"{h}/games/sl/Win.exe","platform":"windows"}},"is_installed":true}}
+                ]}}"#,
+            ),
+        );
+
+        // Flatpak: GOG + Sideload with folder_name
+        write_test_file(
+            &flatpak_heroic,
+            "gog_store/installed.json",
+            &format!(
+                r#"{{"installed":[{{"appName":"99887766","title":"Flatpak GOG","install_path":"{}/games/fp-gog","platform":"linux"}}]}}"#,
+                home.display()
+            ),
+        );
+        write_test_file(
+            &flatpak_heroic,
+            "sideload_apps/library.json",
+            &format!(
+                r#"{{"games":[{{"app_name":"fp-sl","title":"Flatpak Sideload","folder_name":"{}/games/fp-sl","install":{{"executable":"bin/app","platform":"linux"}},"is_installed":true}}]}}"#,
+                home.display()
+            ),
+        );
+
+        let policies: Policies = [
+            ("heroic-native".into(), IntegrationPolicy::Enabled),
+            ("heroic-flatpak".into(), IntegrationPolicy::Enabled),
+        ]
+        .into_iter()
+        .collect();
+        let (games, report) = discover(&ReadOnly::new(None), &test_paths(home), &policies);
+
+        let titles: Vec<&str> = games.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(games.len(), 6, "titles={titles:?}");
+        assert!(titles.contains(&"Epic One"));
+        assert!(titles.contains(&"GOG Library Title"));
+        assert!(titles.contains(&"Amazon Nile Title"));
+        assert!(titles.contains(&"Sideload Win"));
+        assert!(titles.contains(&"Flatpak GOG"));
+        assert!(titles.contains(&"Flatpak Sideload"));
+        assert!(
+            report
+                .coverage
+                .iter()
+                .any(|g| g.source == "heroic.game" && g.issue == CollectionIssue::UnsafePath)
+        );
+        assert!(
+            !report
+                .coverage
+                .iter()
+                .any(|g| g.issue == CollectionIssue::Missing)
+        );
+    }
+
+    #[test]
+    fn heroic_corrupt_store_does_not_block_valid_sibling_stores() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let heroic_dir = home.join(".config/heroic");
+        write_test_file(&heroic_dir, "gog_store/installed.json", "{not valid json");
+        write_test_file(
+            &heroic_dir,
+            "nile_config/nile/installed.json",
+            &format!(
+                r#"[{{"id":"nile-fallback-1","title":"Nile Fallback","path":"{}/games/nile-fb"}}]"#,
+                home.display()
+            ),
+        );
+        let policies: Policies = [("heroic-native".into(), IntegrationPolicy::Enabled)]
+            .into_iter()
+            .collect();
+        let (games, report) = discover(&ReadOnly::new(None), &test_paths(home), &policies);
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].title, "Nile Fallback");
+        assert!(
+            report
+                .coverage
+                .iter()
+                .any(|g| g.source == "heroic.gog" && g.issue == CollectionIssue::UnsupportedFormat)
+        );
+    }
 }

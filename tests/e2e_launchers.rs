@@ -858,3 +858,366 @@ fn tier2_f3_discovery_redacts_private_paths_and_control_char_titles() {
         ],
     );
 }
+
+#[test]
+fn tier1_f3_discover_heroic_multi_store_native_and_flatpak() {
+    let sb = Sandbox::new();
+    let native_cfg = sb.config_home().join("heroic");
+    let flatpak_cfg = sb
+        .home()
+        .join(".var/app/com.heroicgameslauncher.hgl/config/heroic");
+
+    // Native Heroic: Epic + GOG + Nile + Sideload
+    create_heroic_game(
+        &native_cfg,
+        "EpicMain",
+        "Heroic Epic Title",
+        &sb.games_dir().join("HeroicEpic"),
+        "Epic.exe",
+    );
+
+    let gog_dir = sb.games_dir().join("HeroicGog");
+    fs::create_dir_all(&gog_dir).unwrap();
+    write_file(
+        &native_cfg.join("gog_store/installed.json"),
+        serde_json::to_string_pretty(&json!({
+            "installed": [
+                {
+                    "appName": "1207658924",
+                    "install_path": gog_dir,
+                    "executable": "GogGame.exe",
+                    "platform": "windows",
+                    "is_dlc": false
+                },
+                {
+                    "appName": "1207658925",
+                    "install_path": gog_dir,
+                    "is_dlc": true
+                }
+            ]
+        }))
+        .unwrap(),
+    );
+    write_file(
+        &native_cfg.join("gog_store/library.json"),
+        serde_json::to_string_pretty(&json!({
+            "games": [
+                {
+                    "app_name": "1207658924",
+                    "title": "Heroic GOG Title"
+                }
+            ]
+        }))
+        .unwrap(),
+    );
+
+    let nile_dir = sb.games_dir().join("HeroicNile");
+    fs::create_dir_all(&nile_dir).unwrap();
+    write_file(
+        &native_cfg.join("nile_config/installed.json"),
+        serde_json::to_string_pretty(&json!([
+            {
+                "id": "amzn1.adg.product.demo-native",
+                "path": nile_dir
+            }
+        ]))
+        .unwrap(),
+    );
+    write_file(
+        &native_cfg.join("nile_config/library.json"),
+        serde_json::to_string_pretty(&json!([
+            {
+                "product": {
+                    "id": "amzn1.adg.product.demo-native",
+                    "title": "Heroic Nile Title"
+                }
+            }
+        ]))
+        .unwrap(),
+    );
+
+    let sideload_exe = sb.games_dir().join("HeroicSideload/Sideload.exe");
+    fs::create_dir_all(sideload_exe.parent().unwrap()).unwrap();
+    write_file(
+        &native_cfg.join("sideload_apps/library.json"),
+        serde_json::to_string_pretty(&json!({
+            "games": [
+                {
+                    "app_name": "sl-native-01",
+                    "title": "Heroic Sideload Title",
+                    "install": {
+                        "executable": sideload_exe,
+                        "platform": "windows"
+                    },
+                    "is_installed": true
+                },
+                {
+                    "app_name": "sl-uninstalled",
+                    "title": "Hidden Uninstalled",
+                    "install": {
+                        "executable": sb.games_dir().join("Unused/Unused.exe"),
+                        "platform": "windows"
+                    },
+                    "is_installed": false
+                },
+                {
+                    "app_name": "sl-browser",
+                    "title": "Hidden Browser",
+                    "install": {
+                        "platform": "Browser"
+                    },
+                    "is_installed": true
+                }
+            ]
+        }))
+        .unwrap(),
+    );
+
+    // Flatpak Heroic: GOG + Nile + Sideload
+    let fp_gog_dir = sb.games_dir().join("FPHeroicGog");
+    fs::create_dir_all(&fp_gog_dir).unwrap();
+    write_file(
+        &flatpak_cfg.join("gog_store/installed.json"),
+        serde_json::to_string_pretty(&json!({
+            "installed": [{
+                "appName": "99001122",
+                "title": "FP Heroic GOG",
+                "install_path": fp_gog_dir,
+                "platform": "windows"
+            }]
+        }))
+        .unwrap(),
+    );
+    let fp_nile_dir = sb.games_dir().join("FPHeroicNile");
+    fs::create_dir_all(&fp_nile_dir).unwrap();
+    write_file(
+        &flatpak_cfg.join("nile_config/installed.json"),
+        serde_json::to_string_pretty(&json!([{
+            "id": "amzn1.adg.product.demo-fp",
+            "title": "FP Heroic Nile",
+            "path": fp_nile_dir
+        }]))
+        .unwrap(),
+    );
+    let fp_sl_dir = sb.games_dir().join("FPHeroicSideload");
+    fs::create_dir_all(&fp_sl_dir).unwrap();
+    write_file(
+        &flatpak_cfg.join("sideload_apps/library.json"),
+        serde_json::to_string_pretty(&json!({
+            "games": [{
+                "app_name": "fp-sl-01",
+                "title": "FP Heroic Sideload",
+                "folder_name": fp_sl_dir,
+                "install": {
+                    "executable": "app.exe",
+                    "platform": "windows"
+                },
+                "is_installed": true
+            }]
+        }))
+        .unwrap(),
+    );
+
+    let out = sb.run(BIN_MAIN, &["discover", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    let report = parse_json(&out);
+    assert_matches_schema("discovery-v1", &report);
+
+    let games = report["games"].as_array().unwrap();
+    let titles: Vec<&str> = games.iter().map(|g| g["title"].as_str().unwrap()).collect();
+    assert_eq!(games.len(), 7, "titles={titles:?}");
+    for expected in [
+        "Heroic Epic Title",
+        "Heroic GOG Title",
+        "Heroic Nile Title",
+        "Heroic Sideload Title",
+        "FP Heroic GOG",
+        "FP Heroic Nile",
+        "FP Heroic Sideload",
+    ] {
+        assert!(
+            titles.contains(&expected),
+            "missing {expected} in {titles:?}"
+        );
+    }
+    assert_no_leaks(&stdout_str(&out), &[sb.root().to_str().unwrap()]);
+}
+
+#[test]
+fn tier2_f3_analyze_heroic_gog_nile_and_sideload() {
+    let sb = Sandbox::new();
+    let heroic_cfg = sb.config_home().join("heroic");
+    write_file(
+        &heroic_cfg.join("config.json"),
+        serde_json::to_string_pretty(&json!({
+            "version": "v0",
+            "defaultSettings": {
+                "enviromentOptions": [],
+                "useGameMode": false,
+                "showMangohud": false
+            }
+        }))
+        .unwrap(),
+    );
+
+    // 1. GOG entry
+    let gog_dir = sb.games_dir().join("AnalyzeGog");
+    write_file(
+        &gog_dir.join("bin/GogApp.exe"),
+        build_pe_fixture(
+            64,
+            "d3d12.dll",
+            "D3D12CreateDevice",
+            "vkGetInstanceProcAddr",
+        ),
+    );
+    write_file(
+        &heroic_cfg.join("gog_store/installed.json"),
+        serde_json::to_string_pretty(&json!({
+            "installed": [{
+                "appName": "1441974651",
+                "title": "Analyze GOG",
+                "install_path": gog_dir,
+                "executable": "bin/GogApp.exe",
+                "platform": "windows"
+            }]
+        }))
+        .unwrap(),
+    );
+    write_file(
+        &heroic_cfg.join("GamesConfig/1441974651.json"),
+        serde_json::to_string_pretty(&json!({
+            "version": "v0",
+            "1441974651": {
+                "useGameMode": true,
+                "enviromentOptions": [
+                    { "key": "PROTON_USE_NTSYNC", "value": "1" }
+                ]
+            }
+        }))
+        .unwrap(),
+    );
+
+    // 2. Nile entry
+    let nile_dir = sb.games_dir().join("AnalyzeNile");
+    write_file(
+        &nile_dir.join("AmazonApp.exe"),
+        build_pe_fixture(
+            64,
+            "d3d11.dll",
+            "D3D11CreateDevice",
+            "vkGetInstanceProcAddr",
+        ),
+    );
+    write_file(
+        &heroic_cfg.join("nile_config/installed.json"),
+        serde_json::to_string_pretty(&json!([{
+            "id": "amzn1.adg.product.analyze-1",
+            "title": "Analyze Nile",
+            "path": nile_dir
+        }]))
+        .unwrap(),
+    );
+    write_file(
+        &heroic_cfg.join("GamesConfig/amzn1.adg.product.analyze-1.json"),
+        serde_json::to_string_pretty(&json!({
+            "version": "v0",
+            "amzn1.adg.product.analyze-1": {
+                "enviromentOptions": [
+                    { "key": "PROTON_ENABLE_WAYLAND", "value": "1" }
+                ]
+            }
+        }))
+        .unwrap(),
+    );
+
+    // 3. Sideload entry
+    let sl_exe = sb.games_dir().join("AnalyzeSideload/SideloadApp.exe");
+    write_file(
+        &sl_exe,
+        build_pe_fixture(
+            64,
+            "d3d12.dll",
+            "D3D12CreateDevice",
+            "vkGetInstanceProcAddr",
+        ),
+    );
+    write_file(
+        &heroic_cfg.join("sideload_apps/library.json"),
+        serde_json::to_string_pretty(&json!({
+            "games": [{
+                "app_name": "sideload-analyze-1",
+                "title": "Analyze Sideload",
+                "install": {
+                    "executable": sl_exe,
+                    "platform": "windows"
+                },
+                "is_installed": true
+            }]
+        }))
+        .unwrap(),
+    );
+    write_file(
+        &heroic_cfg.join("GamesConfig/sideload-analyze-1.json"),
+        serde_json::to_string_pretty(&json!({
+            "version": "v0",
+            "sideload-analyze-1": {
+                "showMangohud": true,
+                "enviromentOptions": [
+                    { "key": "PROTON_USE_NTSYNC", "value": "1" }
+                ]
+            }
+        }))
+        .unwrap(),
+    );
+
+    let before_heroic = fingerprint_tree(&heroic_cfg);
+    let before_games = fingerprint_tree(&sb.games_dir());
+
+    let disc = parse_json(&sb.run(BIN_ALIAS, &["discover", "--json"]));
+    let games = disc["games"].as_array().unwrap();
+    assert_eq!(games.len(), 3);
+
+    for (title, expected_env, expected_tool) in [
+        ("Analyze GOG", "PROTON_USE_NTSYNC", Some("gamemode")),
+        ("Analyze Nile", "PROTON_ENABLE_WAYLAND", None),
+        ("Analyze Sideload", "PROTON_USE_NTSYNC", Some("mangohud")),
+    ] {
+        let key = games
+            .iter()
+            .find(|g| g["title"] == title)
+            .unwrap_or_else(|| panic!("missing {title}"))["key"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let out = sb.run(BIN_MAIN, &["analyze", &key, "--json"]);
+        let val = parse_json(&out);
+        assert_matches_schema("automatic-v2", &val);
+        assert_no_leaks(&stdout_str(&out), &[sb.root().to_str().unwrap()]);
+        if !is_host_visibility_blocked(&out, Some(&val)) {
+            assert_eq!(out.status.code(), Some(3), "title={title}");
+            assert_eq!(val["guard"]["state"], "completed");
+            assert_eq!(val["execution"]["platform"], "windows");
+            assert!(
+                val["facts"]["environment"].get(expected_env).is_some(),
+                "expected {expected_env} for {title}: {}",
+                val["facts"]["environment"]
+            );
+            if let Some(tool) = expected_tool {
+                assert_eq!(
+                    val["configured_tools"][tool],
+                    json!({"kind": "boolean", "value": true}),
+                    "expected configured tool {tool} for {title}"
+                );
+            }
+            assert!(
+                !val["binaries"].as_array().unwrap().is_empty(),
+                "expected PE binaries for {title}"
+            );
+        }
+    }
+
+    assert_eq!(fingerprint_tree(&heroic_cfg), before_heroic);
+    assert_eq!(fingerprint_tree(&sb.games_dir()), before_games);
+}

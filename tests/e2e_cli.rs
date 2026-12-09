@@ -37,9 +37,19 @@ fn tier1_f12_cli_binary_parity_help_and_version() {
         "inspect",
         "schema",
         "snapshot",
+        "profile",
     ] {
         assert!(help_text.contains(subcmd), "missing subcommand {subcmd}");
     }
+
+    let prof_help_main = sb.run(BIN_MAIN, &["profile", "--help"]);
+    let prof_help_alias = sb.run(BIN_ALIAS, &["profile", "--help"]);
+    assert_eq!(prof_help_main.status.code(), Some(0));
+    assert_eq!(prof_help_alias.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&prof_help_main).replace("Usage: gamesetupadvisor", "Usage: <BIN>"),
+        stdout_str(&prof_help_alias).replace("Usage: gsadvisor", "Usage: <BIN>")
+    );
 
     let ver_main = sb.run(BIN_MAIN, &["--version"]);
     let ver_alias = sb.run(BIN_ALIAS, &["--version"]);
@@ -1032,4 +1042,537 @@ fn tier2_f6_unreadable_chmod_000_game_dir_check_and_discover_safe() {
     // Restore permissions so TempDir cleanup succeeds cleanly
     fs::set_permissions(&game_dir, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(fs::read(game_dir.join("sentinel.txt")).unwrap(), b"locked");
+}
+
+// ============================================================================
+// Milestone M4: CLI `profile` Subcommands & `analyze` Quick-Apply Parity
+// ============================================================================
+
+#[test]
+fn tier1_m4_profile_path_set_show_clear_roundtrip_both_binaries() {
+    for bin in BINARIES {
+        let sb = Sandbox::new();
+        let expected_root = sb.config_home().join("gamesetupadvisor/launch");
+
+        // `profile path` must be strictly read-only and print the launch root.
+        let p_text = sb.run(bin, &["profile", "path"]);
+        assert_eq!(p_text.status.code(), Some(0));
+        assert!(p_text.stderr.is_empty());
+        assert_eq!(
+            stdout_str(&p_text).trim(),
+            expected_root.to_string_lossy().as_ref()
+        );
+        assert!(
+            !expected_root.exists(),
+            "profile path must not create files"
+        );
+
+        let p_json = sb.run(bin, &["profile", "path", "--json"]);
+        assert_eq!(p_json.status.code(), Some(0));
+        let pj = parse_json(&p_json);
+        assert_eq!(pj["root"], expected_root.to_string_lossy().as_ref());
+        assert_eq!(
+            pj["global"],
+            expected_root.join("global.json").to_string_lossy().as_ref()
+        );
+
+        // Set global profile
+        let g_set = sb.run(
+            bin,
+            &[
+                "profile",
+                "set",
+                "--global",
+                "--env",
+                "PROTON_USE_NTSYNC=1",
+                "--env",
+                "MESA_SHADER_CACHE_MAX_SIZE=12g",
+                "--wrapper",
+                "gamemoderun",
+                "--json",
+            ],
+        );
+        assert_eq!(g_set.status.code(), Some(0), "{}", stderr_str(&g_set));
+        let gs = parse_json(&g_set);
+        assert_eq!(gs["scope"], "global");
+        assert_eq!(gs["index_updated"], false);
+
+        // Set per-game profile overriding/unsetting global
+        let game_set = sb.run(
+            bin,
+            &[
+                "profile",
+                "set",
+                "demo-game",
+                "--env",
+                "VKD3D_CONFIG=descriptor_heap",
+                "--unset",
+                "PROTON_USE_NTSYNC",
+                "--disable-wrapper",
+                "gamemoderun",
+                "--wrapper",
+                "game-performance",
+                "--json",
+            ],
+        );
+        assert_eq!(game_set.status.code(), Some(0), "{}", stderr_str(&game_set));
+        assert_eq!(parse_json(&game_set)["scope"], "game");
+
+        // `profile show --resolved --json` inspects cascade
+        let show = sb.run(
+            bin,
+            &["profile", "show", "demo-game", "--resolved", "--json"],
+        );
+        assert_eq!(show.status.code(), Some(0), "{}", stderr_str(&show));
+        let sj = parse_json(&show);
+        assert_eq!(sj["exists"], true);
+        assert_eq!(
+            sj["resolved"]["env"]["VKD3D_CONFIG"]["value"],
+            "descriptor_heap"
+        );
+        assert_eq!(sj["resolved"]["env"]["VKD3D_CONFIG"]["scope"], "per-game");
+        assert_eq!(
+            sj["resolved"]["env"]["MESA_SHADER_CACHE_MAX_SIZE"]["value"],
+            "12G"
+        );
+        assert_eq!(
+            sj["resolved"]["env"]["MESA_SHADER_CACHE_MAX_SIZE"]["scope"],
+            "global"
+        );
+        assert!(sj["resolved"]["env"].get("PROTON_USE_NTSYNC").is_none());
+        assert_eq!(sj["resolved"]["unset"], json!(["PROTON_USE_NTSYNC"]));
+        assert_eq!(
+            sj["resolved"]["wrappers"],
+            json!([{"wrapper": "game-performance", "scope": "per-game"}])
+        );
+        assert_eq!(sj["resolved"]["disable_wrappers"], json!(["gamemode"]));
+
+        // Text `profile show --resolved`
+        let show_txt = sb.run(bin, &["profile", "show", "demo-game", "--resolved"]);
+        assert_eq!(show_txt.status.code(), Some(0));
+        let stxt = stdout_str(&show_txt);
+        assert!(stxt.contains("Resolved cascade:"));
+        assert!(stxt.contains("VKD3D_CONFIG=descriptor_heap [This game]"));
+
+        // Clear individual keys until per-game file is emptied & automatically deleted
+        let c1 = sb.run(
+            bin,
+            &[
+                "profile",
+                "clear",
+                "demo-game",
+                "--env",
+                "VKD3D_CONFIG",
+                "--unset",
+                "PROTON_USE_NTSYNC",
+                "--json",
+            ],
+        );
+        assert_eq!(c1.status.code(), Some(0));
+        assert_eq!(parse_json(&c1)["deleted"], false);
+        assert!(expected_root.join("games/demo-game.json").exists());
+
+        let c2 = sb.run(
+            bin,
+            &[
+                "profile",
+                "clear",
+                "demo-game",
+                "--wrapper",
+                "gamemoderun",
+                "--wrapper",
+                "game-performance",
+                "--json",
+            ],
+        );
+        assert_eq!(c2.status.code(), Some(0));
+        assert_eq!(parse_json(&c2)["deleted"], true);
+        assert!(!expected_root.join("games/demo-game.json").exists());
+
+        // `profile clear --global --all` deletes global.json
+        assert!(expected_root.join("global.json").exists());
+        let c_global = sb.run(bin, &["profile", "clear", "--global", "--all", "--json"]);
+        assert_eq!(c_global.status.code(), Some(0));
+        assert_eq!(parse_json(&c_global)["deleted"], true);
+        assert!(!expected_root.join("global.json").exists());
+    }
+}
+
+#[test]
+fn tier1_m4_profile_set_discovered_game_updates_index_json() {
+    let sb = Sandbox::new();
+    let steam = sb.data_home().join("Steam");
+    create_steam_game(&steam, 900_000_001, "Indexed Game", "IndexedGame", "", None);
+
+    let disc = parse_json(&sb.run(BIN_ALIAS, &["discover", "--json"]));
+    let key = disc["games"][0]["key"].as_str().unwrap().to_owned();
+
+    let set = sb.run(
+        BIN_ALIAS,
+        &[
+            "profile",
+            "set",
+            &key,
+            "--env",
+            "PROTON_USE_NTSYNC=1",
+            "--json",
+        ],
+    );
+    assert_eq!(set.status.code(), Some(0), "{}", stderr_str(&set));
+    let sj = parse_json(&set);
+    assert_eq!(sj["index_updated"], true);
+
+    let index_path = sb.config_home().join("gamesetupadvisor/launch/index.json");
+    let idx: serde_json::Value = serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+    assert_eq!(idx["entries"][&key]["launcher"], "steam");
+    assert_eq!(idx["entries"][&key]["local_id"], "900000001");
+
+    // `clear --all` removes both the profile file and index.json entry
+    let clr = sb.run(BIN_ALIAS, &["profile", "clear", &key, "--all", "--json"]);
+    assert_eq!(clr.status.code(), Some(0));
+    let idx_after: serde_json::Value =
+        serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+    assert!(idx_after["entries"].get(&key).is_none());
+}
+
+#[test]
+fn tier1_m4_profile_enable_disable_restore_launcher_lutris_heroic_faugus() {
+    let sb = Sandbox::new();
+
+    // 1. Lutris (per-game + global)
+    let lutris_cfg = sb.config_home().join("lutris");
+    let lutris_data = sb.data_home().join("lutris");
+    let lutris_exe = sb.games_dir().join("lutris-demo/game.exe");
+    create_lutris_game(
+        &lutris_cfg,
+        &lutris_data,
+        "lutris-demo",
+        "Lutris Demo",
+        &lutris_exe,
+        "wine",
+        false,
+    );
+    write_file(
+        &lutris_cfg.join("system.yml"),
+        "system:\n  gamemode: false\n",
+    );
+
+    // 2. Heroic (per-game + global)
+    let heroic_cfg = sb.config_home().join("heroic");
+    let heroic_dir = sb.games_dir().join("heroic-demo");
+    create_heroic_game(
+        &heroic_cfg,
+        "heroic-app",
+        "Heroic Demo",
+        &heroic_dir,
+        "game.exe",
+    );
+
+    // 3. Faugus (per-game only)
+    let faugus_data = sb.data_home().join("faugus-launcher");
+    let faugus_cfg = sb.config_home().join("faugus-launcher");
+    let faugus_exe = sb.games_dir().join("faugus-demo/game.exe");
+    create_faugus_game(
+        &faugus_data,
+        &faugus_cfg,
+        "faugus-1",
+        "Faugus Demo",
+        &faugus_exe,
+        "PROTON_USE_WINED3D=0 %command%",
+        "GE-Proton",
+    );
+
+    // 4. Steam (manual setup only)
+    let steam = sb.data_home().join("Steam");
+    create_steam_game(&steam, 900_000_002, "Steam Demo", "SteamDemo", "", None);
+
+    let disc = parse_json(&sb.run(BIN_ALIAS, &["discover", "--json"]));
+    let games = disc["games"].as_array().unwrap();
+    let find_key = |prefix: &str| -> String {
+        games
+            .iter()
+            .find(|g| g["key"].as_str().unwrap().starts_with(prefix))
+            .unwrap()["key"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let lutris_key = find_key("lutris-native-");
+    let heroic_key = find_key("heroic-native-");
+    let faugus_key = find_key("faugus-native-");
+    let steam_key = find_key("steam-native-");
+
+    // Lutris per-game enable -> disable -> restore
+    let lutris_yaml = lutris_cfg.join("games/lutris-demo.yml");
+    let orig_lutris = fs::read(&lutris_yaml).unwrap();
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["profile", "enable-launcher", &lutris_key])
+            .status
+            .code(),
+        Some(0)
+    );
+    let after_enable = fs::read_to_string(&lutris_yaml).unwrap();
+    assert!(after_enable.contains("prefix_command:"));
+    assert!(after_enable.contains("gsa-run"));
+    assert!(lutris_cfg.join("games/lutris-demo.yml.bak").exists());
+
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["profile", "disable-launcher", &lutris_key])
+            .status
+            .code(),
+        Some(0)
+    );
+    let after_disable = fs::read_to_string(&lutris_yaml).unwrap();
+    assert!(!after_disable.contains("gsa-run"));
+
+    // Rewrite original .bak and test restore-launcher
+    fs::write(lutris_cfg.join("games/lutris-demo.yml.bak"), &orig_lutris).unwrap();
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["profile", "restore-launcher", &lutris_key])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(fs::read(&lutris_yaml).unwrap(), orig_lutris);
+
+    // Lutris global enable -> disable
+    assert_eq!(
+        sb.run(
+            BIN_MAIN,
+            &["profile", "enable-launcher", &lutris_key, "--global"]
+        )
+        .status
+        .code(),
+        Some(0)
+    );
+    assert!(
+        fs::read_to_string(lutris_cfg.join("system.yml"))
+            .unwrap()
+            .contains("gsa-run")
+    );
+    assert_eq!(
+        sb.run(
+            BIN_MAIN,
+            &["profile", "disable-launcher", &lutris_key, "--global"]
+        )
+        .status
+        .code(),
+        Some(0)
+    );
+    assert!(
+        !fs::read_to_string(lutris_cfg.join("system.yml"))
+            .unwrap()
+            .contains("gsa-run")
+    );
+
+    // Heroic per-game & global enable -> disable -> restore
+    let heroic_game_json = heroic_cfg.join("GamesConfig/heroic-app.json");
+    let orig_heroic_game = fs::read(&heroic_game_json).unwrap();
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["profile", "enable-launcher", &heroic_key])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert!(
+        fs::read_to_string(&heroic_game_json)
+            .unwrap()
+            .contains("gsa-run")
+    );
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["profile", "disable-launcher", &heroic_key])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert!(
+        !fs::read_to_string(&heroic_game_json)
+            .unwrap()
+            .contains("gsa-run")
+    );
+    fs::write(
+        heroic_cfg.join("GamesConfig/heroic-app.json.bak"),
+        &orig_heroic_game,
+    )
+    .unwrap();
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["profile", "restore-launcher", &heroic_key])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(fs::read(&heroic_game_json).unwrap(), orig_heroic_game);
+
+    assert_eq!(
+        sb.run(
+            BIN_ALIAS,
+            &["profile", "enable-launcher", &heroic_key, "--global"]
+        )
+        .status
+        .code(),
+        Some(0)
+    );
+    assert!(
+        fs::read_to_string(heroic_cfg.join("config.json"))
+            .unwrap()
+            .contains("gsa-run")
+    );
+
+    // Faugus per-game enable -> disable -> restore, and --global rejected
+    let faugus_json = faugus_data.join("games.json");
+    let orig_faugus = fs::read(&faugus_json).unwrap();
+    assert_eq!(
+        sb.run(
+            BIN_ALIAS,
+            &["profile", "enable-launcher", &faugus_key, "--global"]
+        )
+        .status
+        .code(),
+        Some(2)
+    );
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["profile", "enable-launcher", &faugus_key])
+            .status
+            .code(),
+        Some(0)
+    );
+    let faugus_enabled = fs::read_to_string(&faugus_json).unwrap();
+    assert!(faugus_enabled.contains("gsa-run"));
+    assert!(faugus_enabled.contains("PROTON_USE_WINED3D=0"));
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["profile", "disable-launcher", &faugus_key])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert!(
+        !fs::read_to_string(&faugus_json)
+            .unwrap()
+            .contains("gsa-run")
+    );
+    fs::write(faugus_data.join("games.json.bak"), &orig_faugus).unwrap();
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["profile", "restore-launcher", &faugus_key])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(fs::read(&faugus_json).unwrap(), orig_faugus);
+
+    // Steam must exit 2 with manual setup guidance
+    let steam_out = sb.run(BIN_ALIAS, &["profile", "enable-launcher", &steam_key]);
+    assert_eq!(steam_out.status.code(), Some(2));
+    assert!(stderr_str(&steam_out).contains("%command%"));
+}
+
+#[test]
+fn tier2_m4_profile_allowlist_and_symlink_boundaries_exit_2() {
+    let sb = Sandbox::new();
+    for bad_args in [
+        vec![
+            "profile",
+            "set",
+            "--global",
+            "--env",
+            "LD_PRELOAD=/tmp/evil.so",
+        ],
+        vec!["profile", "set", "--global", "--env", "PATH=/tmp"],
+        vec![
+            "profile",
+            "set",
+            "--global",
+            "--env",
+            "WINEDLLOVERRIDES=dxgi=n,b",
+        ],
+        vec!["profile", "set", "--global", "--env", "WINEPREFIX=/tmp/pfx"],
+        vec![
+            "profile",
+            "set",
+            "--global",
+            "--env",
+            "PROTONPATH=/tmp/proton",
+        ],
+        vec![
+            "profile",
+            "set",
+            "--global",
+            "--env",
+            "PROTON_USE_NTSYNC=maybe",
+        ],
+        vec!["profile", "set", "--global", "--wrapper", "bad-wrapper"],
+        vec![
+            "profile",
+            "set",
+            "../bad-id",
+            "--env",
+            "PROTON_USE_NTSYNC=1",
+        ],
+        vec!["profile", "set", "global", "--env", "PROTON_USE_NTSYNC=1"],
+        vec![
+            "profile",
+            "set",
+            "demo",
+            "--global",
+            "--env",
+            "PROTON_USE_NTSYNC=1",
+        ],
+        vec!["profile", "set", "--global"],
+        vec!["profile", "clear", "--global"],
+        vec!["profile", "enable-launcher", "nonexistent-game-key"],
+        vec!["profile", "restore-launcher", "nonexistent-game-key"],
+    ] {
+        let out = sb.run(BIN_ALIAS, &bad_args);
+        assert_eq!(out.status.code(), Some(2), "args={bad_args:?}");
+        assert!(out.stdout.is_empty());
+        assert!(!stderr_str(&out).is_empty());
+    }
+
+    // Symlinked XDG_CONFIG_HOME/gamesetupadvisor rejected on profile set
+    let sym_sb = Sandbox::new();
+    let outside = sym_sb.root().join("outside-cfg");
+    fs::create_dir_all(&outside).unwrap();
+    symlink(&outside, sym_sb.config_home().join("gamesetupadvisor")).unwrap();
+    let sym_out = sym_sb.run(
+        BIN_MAIN,
+        &["profile", "set", "--global", "--env", "PROTON_USE_NTSYNC=1"],
+    );
+    assert_eq!(sym_out.status.code(), Some(2));
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[test]
+fn tier1_m4_analyze_json_schema_unchanged_and_text_parity() {
+    let sb = Sandbox::new();
+    let steam = sb.data_home().join("Steam");
+    create_steam_game(
+        &steam,
+        900_000_003,
+        "Analyze Parity",
+        "AnalyzeParity",
+        "MESA_SHADER_CACHE_DISABLE=true %command%",
+        None,
+    );
+    let disc = parse_json(&sb.run(BIN_MAIN, &["discover", "--json"]));
+    let key = disc["games"][0]["key"].as_str().unwrap().to_owned();
+
+    let json_out = sb.run(BIN_ALIAS, &["analyze", &key, "--json"]);
+    let val = parse_json(&json_out);
+    assert_matches_schema("automatic-v2", &val);
+
+    let txt_main = sb.run(BIN_MAIN, &["analyze", &key]);
+    let txt_alias = sb.run(BIN_ALIAS, &["analyze", &key]);
+    assert_eq!(txt_main.status.code(), txt_alias.status.code());
+    assert_eq!(txt_main.stdout, txt_alias.stdout);
+
+    if is_host_visibility_blocked(&json_out, Some(&val)) {
+        return;
+    }
+
+    let txt = stdout_str(&txt_alias);
+    if txt.contains("Suggested launch options:") {
+        assert!(
+            txt.contains("Suggested Quick-Apply (gsa-run):"),
+            "missing Quick-Apply block in analyze text:\n{txt}"
+        );
+    }
 }

@@ -1,4 +1,5 @@
 use clap::{Arg, ArgAction, ArgMatches, Command, error::ErrorKind};
+mod profile;
 mod snapshots;
 use gamesetupadvisor::{DISPLAY_NAME, TOOL_ID, VERSION};
 use gamesetupadvisor::{
@@ -10,6 +11,7 @@ use gamesetupadvisor::{
     versions::{Revision, VersionLabel},
 };
 use std::{
+    fmt::Write as _,
     io::{self, Write},
     path::PathBuf,
 };
@@ -132,6 +134,7 @@ fn command() -> Command {
         .arg_required_else_help(true)
         .subcommand_required(true)
         .subcommand(snapshots::command())
+        .subcommand(profile::command())
         .subcommand(Command::new("discover").about("Discover games from enabled launcher indexes and manual registrations")
             .after_help("Reads identity/index metadata only, including while games run. Settings and binary contents require analyze and a stopped game. Private paths and account IDs are omitted. Native and Flatpak installations are separate integrations.")
             .arg(json()))
@@ -224,8 +227,11 @@ fn command() -> Command {
             .group(clap::ArgGroup::new("schema-kind").args(["inspection","automatic","discovery","snapshot","comparison","reassessment"]).multiple(false)))
 }
 
-fn execute(matches: &ArgMatches) -> Result<i32, (i32, &'static str)> {
+fn execute(matches: &ArgMatches) -> Result<i32, (i32, String)> {
     let (name, args) = matches.subcommand().expect("subcommand required");
+    if name == "profile" {
+        return profile::execute(args);
+    }
     if name == "schema" {
         let schema = if args.get_flag("inspection") {
             gamesetupadvisor::inspection::schema()
@@ -243,13 +249,17 @@ fn execute(matches: &ArgMatches) -> Result<i32, (i32, &'static str)> {
             reports::schema()
         };
         let text = serde_json::to_string_pretty(&schema)
-            .map_err(|_| (1, "Cannot render report schema."))?;
-        emit(&(text + "\n"))?;
+            .map_err(|_| (1, "Cannot render report schema.".to_owned()))?;
+        emit(&(text + "\n")).map_err(|(c, m)| (c, m.to_owned()))?;
         return Ok(0);
     }
     if name == "snapshot" {
-        return snapshots::execute(args);
+        return snapshots::execute(args).map_err(|(c, m)| (c, m.to_owned()));
     }
+    execute_legacy(name, args).map_err(|(c, m)| (c, m.to_owned()))
+}
+
+fn execute_legacy(name: &str, args: &ArgMatches) -> Result<i32, (i32, &'static str)> {
     let registry = Registry::from_environment().map_err(usage)?;
     match name {
         "discover" => {
@@ -282,7 +292,11 @@ fn execute(matches: &ArgMatches) -> Result<i32, (i32, &'static str)> {
                     .map_err(|_| (1, "Cannot render automatic assessment."))?
                     + "\n"
             } else {
-                collection::text(&report)
+                let mut text = collection::text(&report);
+                if let Some(quick_apply) = quick_apply_text(&report) {
+                    text.push_str(&quick_apply);
+                }
+                text
             })?;
             Ok(match report.status {
                 AnalysisStatus::Completed => 0,
@@ -507,4 +521,335 @@ fn emit(text: &str) -> Result<(), (i32, &'static str)> {
         .lock()
         .write_all(text.as_bytes())
         .map_err(|_| (1, "Cannot write output."))
+}
+
+fn shell_quote_assignment(key: &str, value: &str) -> String {
+    let is_plain = !value.is_empty()
+        && value.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b',' | b'-')
+        });
+    if is_plain {
+        format!("{key}={value}")
+    } else {
+        format!("{key}='{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+fn quick_apply_text(report: &collection::AutomaticReport) -> Option<String> {
+    use gamesetupadvisor::{
+        launch_profile::GsaWrapper,
+        workspace::{ProfileAction, ProfileScopeAdvice, launch_builder},
+    };
+    let launch = launch_builder::build(report)?;
+    if launch.profile_items.is_empty()
+        && launch.gsa_setup_command.is_none()
+        && !launch.gsa_wrapper_active
+    {
+        return None;
+    }
+
+    let mut out = String::from("\nSuggested Quick-Apply (gsa-run):\n");
+    if launch.gsa_wrapper_active {
+        out.push_str("  gsa-run status: active in launch chain\n");
+    } else {
+        out.push_str("  gsa-run status: not detected in launch chain\n");
+        if matches!(
+            report.integration.launcher,
+            collection::Launcher::Lutris
+                | collection::Launcher::Heroic
+                | collection::Launcher::Faugus
+        ) && report.integration.installation == collection::InstallationKind::Native
+        {
+            let _ = writeln!(
+                out,
+                "  Enable launcher wrapper: gsadvisor profile enable-launcher {}",
+                report.game.key
+            );
+        }
+        if let Some(cmd) = &launch.gsa_setup_command {
+            let label = launch
+                .gsa_setup_label
+                .as_deref()
+                .unwrap_or("One-time launcher setup");
+            let _ = writeln!(out, "  Setup ({label}): {cmd}");
+        }
+        if let Some(note) = &launch.gsa_setup_note {
+            let _ = writeln!(out, "  Note: {note}");
+        }
+    }
+
+    let mut global_flags = Vec::new();
+    let mut game_flags = Vec::new();
+    let mut baseline_items = Vec::new();
+    for item in &launch.profile_items {
+        if item.action == ProfileAction::Keep {
+            let label = match &item.value {
+                Some(val) => format!("{}={val}", item.name),
+                None => item.name.clone(),
+            };
+            baseline_items.push(label);
+            continue;
+        }
+        let target = match item.scope {
+            ProfileScopeAdvice::GlobalDefault => &mut global_flags,
+            ProfileScopeAdvice::PerGameOnly => &mut game_flags,
+        };
+        if GsaWrapper::from_name(&item.name).is_some() {
+            match item.action {
+                ProfileAction::Enable => target.push(format!("--wrapper {}", item.name)),
+                ProfileAction::Disable => target.push(format!("--disable-wrapper {}", item.name)),
+                ProfileAction::Keep => {}
+            }
+        } else {
+            match (item.action, &item.value) {
+                (ProfileAction::Enable | ProfileAction::Disable, Some(val)) => {
+                    target.push(format!("--env {}", shell_quote_assignment(&item.name, val)));
+                }
+                (ProfileAction::Disable, None) => {
+                    target.push(format!("--unset {}", item.name));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if !global_flags.is_empty() {
+        let _ = writeln!(
+            out,
+            "  Global defaults: gsadvisor profile set --global {}",
+            global_flags.join(" ")
+        );
+    }
+    if !game_flags.is_empty() {
+        let _ = writeln!(
+            out,
+            "  Per-game overrides: gsadvisor profile set {} {}",
+            report.game.key,
+            game_flags.join(" ")
+        );
+    }
+    if global_flags.is_empty() && game_flags.is_empty() && !baseline_items.is_empty() {
+        let _ = writeln!(
+            out,
+            "  Verified baseline (no changes needed): {}",
+            baseline_items.join(", ")
+        );
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gamesetupadvisor::{
+        advice,
+        collection::{
+            ChainStatus, HostCapabilities, InstallationKind, Instance, IntegrationPolicy, Launcher,
+            Method, Observation, Wrapper, graphics_config, pacing::Selection,
+        },
+        guard::GuardState,
+        model::{AnalysisStatus, FactKind, GpuVendor},
+    };
+
+    fn sample_actionable_report(
+        launcher: Launcher,
+        gsa_active: bool,
+    ) -> collection::AutomaticReport {
+        let key = match launcher {
+            Launcher::Steam => "steam-native-999999-0123456789ab",
+            Launcher::Lutris => "lutris-native-0123456789ab",
+            Launcher::Heroic => "heroic-native-0123456789ab",
+            Launcher::Faugus => "faugus-native-0123456789ab",
+            Launcher::Manual => "manual-0123456789ab",
+        };
+        let instance_id = match launcher {
+            Launcher::Steam => "steam-native",
+            Launcher::Lutris => "lutris-native",
+            Launcher::Heroic => "heroic-native",
+            Launcher::Faugus => "faugus-native",
+            Launcher::Manual => "manual",
+        };
+        let source_name = match launcher {
+            Launcher::Lutris => "lutris.game",
+            _ => "steam.launch_options",
+        };
+        let mut observations = vec![Observation {
+            source: source_name.into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some("0".repeat(64)),
+        }];
+        if launcher == Launcher::Lutris {
+            observations.push(Observation {
+                source: "lutris.library_index".into(),
+                method: Method::Index,
+                kind: FactKind::Configured,
+                sha256: Some("1".repeat(64)),
+            });
+        }
+        let execution_source = match launcher {
+            Launcher::Lutris => "lutris.library.runner",
+            _ => "steam.compatibility",
+        };
+        let launcher_configuration = (launcher == Launcher::Lutris).then(|| {
+            collection::launcher_config::LauncherConfiguration {
+                environment_order: collection::launcher_config::EnvironmentOrder::LutrisCascade,
+                wine: None,
+                complete: true,
+                launch_unresolved: false,
+                controls: vec![],
+            }
+        });
+        let mut r = collection::AutomaticReport {
+            schema_version: collection::AutomaticSchemaVersion::V2,
+            envelope: collection::AutomaticEnvelope::AutomaticAssessment,
+            tool: Tool::Gamesetupadvisor,
+            tool_version: VERSION.into(),
+            status: AnalysisStatus::Partial,
+            game: collection::GameSummary {
+                key: key.into(),
+                title: "Demo".into(),
+                instance: instance_id.into(),
+                build: None,
+            },
+            integration: Instance {
+                id: instance_id.into(),
+                launcher,
+                installation: InstallationKind::Native,
+                policy: IntegrationPolicy::Auto,
+                detected: true,
+                format: "fixture".into(),
+            },
+            level1_while_running: RunningPolicy::Block,
+            guard: gamesetupadvisor::guard::GuardSummary {
+                state: GuardState::Completed,
+                reason: None,
+                transitions: vec![],
+                partial_insight_processes: 0,
+                poll_ms: 100,
+                stale_ms: 250,
+                maximum_scan_ms: 1,
+                insight: None,
+            },
+            facts: LaunchProfile::default(),
+            launch_chain: collection::LaunchChain {
+                status: ChainStatus::Supported,
+                wrappers: if gsa_active {
+                    vec![Wrapper::GsaRun]
+                } else {
+                    vec![]
+                },
+                ..Default::default()
+            },
+            runner_selection: None,
+            execution: Some(collection::Execution {
+                platform: collection::LaunchPlatform::Windows,
+                compatibility: collection::CompatibilityKind::WindowsCompatibility,
+                source: Some(execution_source.into()),
+                steam_runtime: None,
+            }),
+            setting_sources: Default::default(),
+            environment_layers: vec![],
+            goverlay_profiles: vec![],
+            system: collection::System {
+                gpus: vec![collection::Gpu {
+                    vendor: GpuVendor::Amd,
+                    pci_device: "744c".into(),
+                    name: None,
+                    driver: Some("amdgpu".into()),
+                    driver_version: None,
+                }],
+                host_capabilities: Some(HostCapabilities {
+                    ntsync_device: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            pacing: vec![],
+            graphics_configuration: vec![],
+            proton_configuration: vec![],
+            launcher_configuration,
+            wrapper_files: vec![],
+            session_log: None,
+            controllers: None,
+            target_fps: None,
+            maximum_fps: false,
+            configured_tools: Default::default(),
+            cyberpunk: None,
+            game_declarations: Default::default(),
+            observations,
+            binaries: vec![],
+            nvapi: collection::NvapiReport {
+                catalog_version: "0.2.1".into(),
+                catalog_sha256: "0".repeat(64),
+                reference_release: "0.7.1".into(),
+                copies: vec![],
+                declarations: Default::default(),
+                features: vec![],
+                effective_copy: gamesetupadvisor::inspection::Unknown::Unknown,
+                runtime_use: gamesetupadvisor::inspection::Unknown::Unknown,
+                recommendation: Recommendation::InsufficientBasis,
+            },
+            coverage: vec![],
+            settings: vec![],
+            sources: vec![],
+            knowledge_version: "0.4.0".into(),
+            knowledge_sha256: String::new(),
+            advice_context: Some(advice::Context {
+                steam_app_id: Some(999_999),
+                environment: Default::default(),
+                proton_options_checked: true,
+            }),
+            advice: None,
+            runner_components: vec![],
+            runner_app_defaults: None,
+            runner_capabilities: Some(collection::RunnerCapabilities {
+                script_scanned: true,
+                supported_vars: vec!["PROTON_USE_NTSYNC".into()],
+            }),
+            anti_cheat_hints: vec![],
+        };
+        let origin = match launcher {
+            Launcher::Lutris => gamesetupadvisor::collection::pacing::Origin::LutrisGame,
+            _ => gamesetupadvisor::collection::pacing::Origin::SteamLaunchOptions,
+        };
+        r.graphics_configuration.push(graphics_config::Declaration {
+            key: graphics_config::Key::from_name("MESA_SHADER_CACHE_DISABLE").unwrap(),
+            value: Some("true".into()),
+            origin: Some(origin),
+            selection: Selection::Configured,
+            issue: None,
+        });
+        r.advice = Some(advice::assess(&r, false).unwrap());
+        r
+    }
+
+    #[test]
+    fn quick_apply_text_emits_steam_and_lutris_commands() {
+        let steam_inactive = sample_actionable_report(Launcher::Steam, false);
+        let text = quick_apply_text(&steam_inactive).expect("expected quick-apply section");
+        assert!(text.contains("Suggested Quick-Apply (gsa-run):"));
+        assert!(text.contains("not detected in launch chain"));
+        assert!(text.contains("%command%"));
+        assert!(text.contains("gsadvisor profile set --global"));
+        assert!(text.contains("PROTON_USE_NTSYNC=1"));
+        assert!(text.contains("gsadvisor profile set steam-native-999999-0123456789ab"));
+        assert!(text.contains("MESA_SHADER_CACHE_DISABLE=false"));
+
+        let lutris_inactive = sample_actionable_report(Launcher::Lutris, false);
+        let ltext = quick_apply_text(&lutris_inactive).expect("expected quick-apply section");
+        assert!(ltext.contains("gsadvisor profile enable-launcher lutris-native-0123456789ab"));
+
+        let steam_active = sample_actionable_report(Launcher::Steam, true);
+        let atext = quick_apply_text(&steam_active).expect("expected quick-apply section");
+        assert!(atext.contains("active in launch chain"));
+        assert!(!atext.contains("Setup ("));
+    }
+
+    #[test]
+    fn quick_apply_text_returns_none_without_advice() {
+        let mut r = sample_actionable_report(Launcher::Steam, false);
+        r.advice = None;
+        assert!(quick_apply_text(&r).is_none());
+    }
 }

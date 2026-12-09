@@ -19,8 +19,8 @@ enum GsaRunMode {
 
 enum Step {
     Environment(Vec<String>),
-    Wrapper(Wrapper, bool),
-    Gamescope(GamescopeInvocation, bool),
+    Wrapper(Wrapper, Option<PathBuf>),
+    Gamescope(GamescopeInvocation, Option<PathBuf>),
     Goverlay(PathBuf, bool),
     Fgmod(PathBuf, bool, FgmodInvocation),
     GsaRun {
@@ -28,6 +28,32 @@ enum Step {
         explicit: bool,
         mode: GsaRunMode,
     },
+}
+
+const KNOWN_SYSTEM_BIN_PREFIXES: &[&str] = &[
+    "/usr/bin/",
+    "/usr/local/bin/",
+    "/run/current-system/sw/bin/",
+    "/home/linuxbrew/.linuxbrew/bin/",
+];
+
+fn normalize_known_command(word: &str) -> &str {
+    for prefix in KNOWN_SYSTEM_BIN_PREFIXES {
+        if let Some(rest) = word.strip_prefix(prefix)
+            && matches!(
+                rest,
+                "env"
+                    | "gamemoderun"
+                    | "mangohud"
+                    | "gamescope"
+                    | "dlss-swapper"
+                    | "game-performance"
+            )
+        {
+            return rest;
+        }
+    }
+    word
 }
 
 fn is_gsa_run_command(word: &str) -> Option<(Option<PathBuf>, bool)> {
@@ -282,31 +308,26 @@ fn parse_words(words: &[launch::Token], game_root: &Path) -> Option<ParsedChain>
             at += 1;
             continue;
         }
-        let command = match word.as_str() {
-            "/usr/bin/env" => "env",
-            "/usr/bin/gamemoderun" => "gamemoderun",
-            "/usr/bin/mangohud" => "mangohud",
-            "/usr/bin/gamescope" => "gamescope",
-            "/usr/bin/dlss-swapper" => "dlss-swapper",
-            "/usr/bin/game-performance" => "game-performance",
-            other => other,
-        };
+        let command = normalize_known_command(word.as_str());
         assignments_allowed = false;
         let explicit = word.starts_with('/');
+        let explicit_path = explicit.then(|| PathBuf::from(word));
         at += 1;
         match command {
             "env" => {
-                steps.push(Step::Wrapper(Wrapper::Env, explicit));
+                steps.push(Step::Wrapper(Wrapper::Env, explicit_path));
                 assignments_allowed = true;
                 if words.get(at).is_some_and(|t| t.plain && t.text == "--") {
                     at += 1;
                 }
             }
-            "gamemoderun" => steps.push(Step::Wrapper(Wrapper::Gamemode, explicit)),
-            "dlss-swapper" => steps.push(Step::Wrapper(Wrapper::DlssSwapper, explicit)),
-            "game-performance" => steps.push(Step::Wrapper(Wrapper::GamePerformance, explicit)),
+            "gamemoderun" => steps.push(Step::Wrapper(Wrapper::Gamemode, explicit_path)),
+            "dlss-swapper" => steps.push(Step::Wrapper(Wrapper::DlssSwapper, explicit_path)),
+            "game-performance" => {
+                steps.push(Step::Wrapper(Wrapper::GamePerformance, explicit_path))
+            }
             "mangohud" => {
-                steps.push(Step::Wrapper(Wrapper::Mangohud, explicit));
+                steps.push(Step::Wrapper(Wrapper::Mangohud, explicit_path));
                 if words
                     .get(at)
                     .is_some_and(|t| t.plain && t.text == "--dlsym")
@@ -317,7 +338,7 @@ fn parse_words(words: &[launch::Token], game_root: &Path) -> Option<ParsedChain>
             "gamescope" => {
                 steps.push(Step::Gamescope(
                     super::gamescope::parse(words, &mut at)?,
-                    explicit,
+                    explicit_path,
                 ));
             }
             _ if is_gsa_run_command(word).is_some() => {
@@ -596,15 +617,7 @@ pub(super) fn collect_faugus_arguments<H: Host>(
             at = words.len();
             break;
         }
-        let command = match word {
-            "/usr/bin/env" => "env",
-            "/usr/bin/gamemoderun" => "gamemoderun",
-            "/usr/bin/mangohud" => "mangohud",
-            "/usr/bin/gamescope" => "gamescope",
-            "/usr/bin/dlss-swapper" => "dlss-swapper",
-            "/usr/bin/game-performance" => "game-performance",
-            other => other,
-        };
+        let command = normalize_known_command(word);
         match command {
             "env" => {
                 assignments_allowed = true;
@@ -717,15 +730,7 @@ pub(super) fn collect_prefix_wrappers<H: Host>(
             }
             return false;
         }
-        let command = match word {
-            "/usr/bin/env" => "env",
-            "/usr/bin/gamemoderun" => "gamemoderun",
-            "/usr/bin/mangohud" => "mangohud",
-            "/usr/bin/gamescope" => "gamescope",
-            "/usr/bin/dlss-swapper" => "dlss-swapper",
-            "/usr/bin/game-performance" => "game-performance",
-            other => other,
-        };
+        let command = normalize_known_command(word);
         match command {
             "env" => {
                 assignments_allowed = true;
@@ -935,14 +940,10 @@ fn apply_parsed<H: Host>(
     for step in parsed.steps {
         match step {
             Step::Environment(values) => adapters::env(config, &values, source),
-            Step::Gamescope(mut invocation, explicit) => {
-                wrapper_file(
-                    c,
-                    config,
-                    Wrapper::Gamescope,
-                    explicit,
-                    Path::new("/usr/bin/gamescope"),
-                );
+            Step::Gamescope(mut invocation, explicit_path) => {
+                let explicit = explicit_path.is_some();
+                let path = explicit_path.unwrap_or_else(|| PathBuf::from("/usr/bin/gamescope"));
+                wrapper_file(c, config, Wrapper::Gamescope, explicit, &path);
                 invocation.wrapper_index = config.chain.wrappers.len();
                 invocation.source = source.into();
                 config.chain.wrappers.push(Wrapper::Gamescope);
@@ -954,14 +955,12 @@ fn apply_parsed<H: Host>(
                     CollectionIssue::NotCollected,
                 );
             }
-            Step::Wrapper(wrapper, explicit) => {
-                wrapper_file(
-                    c,
-                    config,
-                    wrapper,
-                    explicit,
-                    &PathBuf::from(format!("/usr/bin/{}", super::wrappers::name(wrapper))),
-                );
+            Step::Wrapper(wrapper, explicit_path) => {
+                let explicit = explicit_path.is_some();
+                let path = explicit_path.unwrap_or_else(|| {
+                    PathBuf::from(format!("/usr/bin/{}", super::wrappers::name(wrapper)))
+                });
+                wrapper_file(c, config, wrapper, explicit, &path);
                 config.chain.wrappers.push(wrapper);
                 if matches!(wrapper, Wrapper::DlssSwapper | Wrapper::GamePerformance) {
                     config
@@ -1460,4 +1459,115 @@ fn unset_env_key(config: &mut Configuration, key: &str) {
     config.tuning_declarations.remove(key);
     config.nvapi_declarations.remove(key);
     config.tool_environment.remove(key);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collection::io::{Data, Entry, FileInfo};
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct StubHost {
+        inspected: RefCell<Vec<PathBuf>>,
+    }
+
+    impl Host for StubHost {
+        fn file_info(&self, path: &Path) -> Result<FileInfo, CollectionIssue> {
+            self.inspected.borrow_mut().push(path.to_path_buf());
+            Ok(FileInfo {
+                bytes: 64,
+                executable_bits: true,
+            })
+        }
+        fn read(&self, _path: &Path, _limit: u64) -> Result<Data, CollectionIssue> {
+            Err(CollectionIssue::Missing)
+        }
+        fn list(&self, _path: &Path) -> Result<Vec<Entry>, CollectionIssue> {
+            Err(CollectionIssue::Missing)
+        }
+        fn resolve_root(&self, _path: &Path) -> Result<PathBuf, CollectionIssue> {
+            Err(CollectionIssue::Missing)
+        }
+    }
+
+    #[test]
+    fn strips_fhs_nixos_and_linuxbrew_prefixes_deterministically() {
+        for prefix in [
+            "/usr/bin/",
+            "/usr/local/bin/",
+            "/run/current-system/sw/bin/",
+            "/home/linuxbrew/.linuxbrew/bin/",
+        ] {
+            let host = StubHost::default();
+            let mut c = Collector::new(&host);
+            let mut config = Configuration::default();
+            collect(
+                &mut c,
+                &mut config,
+                &format!(
+                    "{prefix}env PROTON_USE_NTSYNC=1 {prefix}game-performance {prefix}gamemoderun {prefix}mangohud {prefix}gamescope -W 1920 -H 1080 -- %command%"
+                ),
+                Path::new("/fixture/game"),
+                "steam.launch_options",
+            );
+            assert_eq!(config.chain.status, ChainStatus::Supported, "{prefix}");
+            assert_eq!(
+                config.chain.wrappers,
+                vec![
+                    Wrapper::Env,
+                    Wrapper::GamePerformance,
+                    Wrapper::Gamemode,
+                    Wrapper::Mangohud,
+                    Wrapper::Gamescope,
+                ]
+            );
+            assert_eq!(
+                *host.inspected.borrow(),
+                vec![
+                    PathBuf::from(format!("{prefix}env")),
+                    PathBuf::from(format!("{prefix}game-performance")),
+                    PathBuf::from(format!("{prefix}gamemoderun")),
+                    PathBuf::from(format!("{prefix}mangohud")),
+                    PathBuf::from(format!("{prefix}gamescope")),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn resolves_gsa_run_across_bare_and_non_fhs_explicit_paths() {
+        for (cmd, expected_inspected) in [
+            ("gsa-run %command%", "/usr/bin/gsa-run"),
+            (
+                "/run/current-system/sw/bin/gsa-run --global-only %command%",
+                "/run/current-system/sw/bin/gsa-run",
+            ),
+            (
+                "/home/linuxbrew/.linuxbrew/bin/gsa-run --game steam-native-123-abcd %command%",
+                "/home/linuxbrew/.linuxbrew/bin/gsa-run",
+            ),
+            (
+                "/fixture/repo/target/debug/gsa-run %command%",
+                "/fixture/repo/target/debug/gsa-run",
+            ),
+        ] {
+            let host = StubHost::default();
+            let mut c = Collector::new(&host);
+            let mut config = Configuration::default();
+            collect(
+                &mut c,
+                &mut config,
+                cmd,
+                Path::new("/fixture/game"),
+                "steam.launch_options",
+            );
+            assert_eq!(config.chain.status, ChainStatus::Supported, "{cmd}");
+            assert_eq!(config.chain.wrappers, vec![Wrapper::GsaRun]);
+            assert_eq!(
+                *host.inspected.borrow(),
+                vec![PathBuf::from(expected_inspected)]
+            );
+        }
+    }
 }

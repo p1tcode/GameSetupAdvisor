@@ -234,6 +234,14 @@ fn push_profile_item(
     action: ProfileAction,
     report: &AutomaticReport,
 ) {
+    let Some(spec) = crate::tweak_catalog::find_spec(name) else {
+        return;
+    };
+    if let Some(val) = &value
+        && crate::tweak_catalog::validate_control_value(spec, val).is_err()
+    {
+        return;
+    }
     if items
         .iter()
         .any(|it| it.name == name && it.action == action)
@@ -797,7 +805,7 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
                         val
                     };
                     env.insert(target.to_owned(), formatted.clone());
-                    let item_action = if formatted == "0" {
+                    let item_action = if formatted == "0" || formatted == "false" {
                         ProfileAction::Disable
                     } else {
                         ProfileAction::Enable
@@ -1034,3 +1042,89 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod m2_tests {
+    use super::*;
+    use crate::{
+        advice,
+        collection::{ChainStatus, HostCapabilities, Method, Observation, pacing::Selection},
+        model::FactKind,
+    };
+
+    #[test]
+    fn profile_items_align_strictly_with_tweak_catalog_and_gsa_run() {
+        let mut r = crate::advice::tests::report(999_999, false);
+        r.launch_chain.status = ChainStatus::Supported;
+        r.launch_chain.wrappers = vec![Wrapper::GsaRun];
+        r.observations.push(Observation {
+            source: "steam.launch_options".into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some("0".repeat(64)),
+        });
+        r.system.host_capabilities = Some(HostCapabilities {
+            ntsync_device: true,
+            ..Default::default()
+        });
+        r.runner_capabilities = Some(crate::collection::RunnerCapabilities {
+            script_scanned: true,
+            supported_vars: vec!["PROTON_USE_NTSYNC".into()],
+        });
+        // Non-catalog private-path key VKD3D_SHADER_CACHE_PATH=0 triggers RemoveDeclaration
+        // in graphics.vkd3d_shader_cache, and MESA_SHADER_CACHE_DISABLE=true triggers Set(false).
+        r.system.gpus = vec![crate::collection::Gpu {
+            vendor: crate::model::GpuVendor::Amd,
+            pci_device: "744c".into(),
+            name: None,
+            driver: Some("amdgpu".into()),
+            driver_version: None,
+        }];
+        graphics_config::record(
+            &mut r.graphics_configuration,
+            "MESA_SHADER_CACHE_DISABLE",
+            "true",
+            "steam.launch_options",
+            Selection::Configured,
+        );
+        r.advice = Some(advice::assess(&r, false).unwrap());
+
+        let built = build(&r).expect("should synthesize launch");
+        assert!(built.gsa_wrapper_active);
+        assert!(
+            built
+                .profile_items
+                .iter()
+                .all(|it| crate::tweak_catalog::find_spec(&it.name).is_some()
+                    && it.to_apply_operation().is_some())
+        );
+
+        let mesa_item = built
+            .profile_items
+            .iter()
+            .find(|it| it.name == "MESA_SHADER_CACHE_DISABLE")
+            .expect("MESA_SHADER_CACHE_DISABLE profile item");
+        assert_eq!(mesa_item.action, ProfileAction::Disable);
+        assert_eq!(mesa_item.value.as_deref(), Some("false"));
+        assert_eq!(
+            mesa_item.to_apply_operation(),
+            Some(ApplyOperation::SetEnv {
+                key: "MESA_SHADER_CACHE_DISABLE".into(),
+                value: "false".into(),
+            })
+        );
+
+        // Calling push_profile_item with a non-catalog key (e.g. VKD3D_SHADER_CACHE_PATH or mangohud)
+        // must be ignored cleanly rather than producing an un-applicable ProfileItem.
+        let mut items = Vec::new();
+        push_profile_item(
+            &mut items,
+            "VKD3D_SHADER_CACHE_PATH",
+            None,
+            ProfileAction::Disable,
+            &r,
+        );
+        push_profile_item(&mut items, "mangohud", None, ProfileAction::Enable, &r);
+        assert!(items.is_empty());
+    }
+}

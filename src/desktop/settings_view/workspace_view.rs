@@ -7,7 +7,12 @@ use crate::desktop::{
     expander, heading, label, show_toast,
     tweaks_view::{AdviceOverlay, TweaksContext, TweaksView, relevance_from_report},
 };
-use crate::launch_profile::{display_compact_command, resolve_gsa_run_command};
+use crate::launch_profile::{
+    display_compact_command, display_compact_path, resolve_gsa_run_command,
+};
+use crate::launcher_setup::{
+    LauncherWriteScope, disable_gsa_run, has_launcher_backup, restore_launcher_backup,
+};
 use crate::tweak_catalog::{self, StagedProfileDraft};
 use crate::workspace::*;
 use adw::prelude::*;
@@ -345,13 +350,49 @@ pub(super) fn build(
             );
         }
     }
+    let setup_cmd_fallback = view
+        .suggested_launch
+        .as_ref()
+        .and_then(|l| l.gsa_setup_command.clone())
+        .unwrap_or_else(|| {
+            let base = resolve_gsa_run_command();
+            if view.installation.launcher == "Steam" {
+                format!("{base} %command%")
+            } else {
+                base
+            }
+        });
+    let setup_label = view
+        .suggested_launch
+        .as_ref()
+        .and_then(|l| l.gsa_setup_label.clone())
+        .or_else(|| {
+            (view.installation.launcher == "Steam")
+                .then(|| "Steam → Properties → General → Launch Options".to_owned())
+        });
+    let setup_note = view
+        .suggested_launch
+        .as_ref()
+        .and_then(|l| l.gsa_setup_note.clone())
+        .or_else(|| {
+            (view.installation.launcher == "Steam").then(|| {
+                "Paste this once into Steam Launch Options so GSA profiles apply automatically."
+                    .to_owned()
+            })
+        });
     let tweaks_ctx = TweaksContext {
         is_global_page: false,
         initial_filter: crate::desktop::tweaks_view::CatalogFilter::RecommendedAndActive,
         launcher: view.installation.launcher.to_owned(),
+        game_title: Some(view.installation.title.clone()),
         game_key: Some(view.installation.key.clone()),
         lookup: lookup.clone(),
+        launcher_target: launcher_target.clone(),
         gsa_wrapper_active: wrapper_active,
+        setup_label,
+        setup_command: Some(setup_cmd_fallback),
+        setup_note,
+        host_wrappers: view.diagnostics.system.wrappers.clone(),
         relevance: relevance_from_report(view),
         advice_by_id,
         external_by_id,
@@ -651,94 +692,114 @@ pub(super) fn build(
 
     // Mount Tweaks Catalog on Tab 2 ("Tweaks") and Gamescope on Tab 3 ("Gamescope")
     // so all three views each get the full right canvas cleanly.
-    if editable_native {
+    type NarrowModalOpener = Rc<dyn Fn(&gtk::Button, &'static str)>;
+    let open_narrow_modal: Option<NarrowModalOpener> = if editable_native {
         tweaks_content.append(&tweaks.root);
         gamescope_content.append(&tweaks.gamescope_root);
+
+        let open_narrow = open.clone();
+        let reassess_narrow = on_reassess.clone();
+        let game_title_narrow = view.installation.title.clone();
+        let main_tweaks_narrow = tweaks.clone();
+        let refresh_quick_narrow = refresh_quick_slot.clone();
+        let launcher_narrow: NarrowModalOpener =
+            Rc::new(move |btn: &gtk::Button, initial_tab: &'static str| {
+                let dlg = adw::Dialog::builder()
+                    .title(format!("Tweaks & Gamescope · {game_title_narrow}"))
+                    .content_width(540)
+                    .content_height(680)
+                    .build();
+                let tb = adw::ToolbarView::new();
+                tb.add_top_bar(&adw::HeaderBar::builder().show_title(true).build());
+                let open_cb = open_narrow.clone();
+                let reassess_cb = reassess_narrow.clone();
+                let main_tw = main_tweaks_narrow.clone();
+                let refresh_q = refresh_quick_narrow.clone();
+                let modal_tweaks = TweaksView::new(
+                    None,
+                    tweaks_ctx_narrow.clone(),
+                    move |c| open_cb(c),
+                    move |outcome| {
+                        main_tw.reload_from_store();
+                        if let Some(cb) = refresh_q.borrow().as_ref() {
+                            cb();
+                        }
+                        if (wrapper_active || outcome.launcher.is_some())
+                            && let Some(cb) = &reassess_cb
+                        {
+                            cb();
+                        }
+                    },
+                );
+                let modal_tabs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                modal_tabs.add_css_class("linked");
+                modal_tabs.add_css_class("gsa-right-tabs");
+                modal_tabs.set_halign(gtk::Align::Start);
+                let mt_tw = gtk::ToggleButton::with_label("Tweaks");
+                mt_tw.add_css_class("gsa-tab-tweaks");
+                let mt_gs = gtk::ToggleButton::with_label("Gamescope");
+                mt_gs.add_css_class("gsa-tab-gamescope");
+                mt_gs.set_group(Some(&mt_tw));
+                if initial_tab == "gamescope" {
+                    mt_gs.set_active(true);
+                } else {
+                    mt_tw.set_active(true);
+                }
+                modal_tabs.append(&mt_tw);
+                modal_tabs.append(&mt_gs);
+
+                let modal_stack = gtk::Stack::builder()
+                    .transition_type(gtk::StackTransitionType::None)
+                    .hhomogeneous(false)
+                    .vhomogeneous(false)
+                    .build();
+                modal_stack.add_named(&modal_tweaks.root, Some("tweaks"));
+                modal_stack.add_named(&modal_tweaks.gamescope_root, Some("gamescope"));
+                modal_stack.set_visible_child_name(initial_tab);
+                {
+                    let st = modal_stack.clone();
+                    mt_tw.connect_toggled(move |b| {
+                        if b.is_active() {
+                            st.set_visible_child_name("tweaks");
+                        }
+                    });
+                    let st = modal_stack.clone();
+                    mt_gs.connect_toggled(move |b| {
+                        if b.is_active() {
+                            st.set_visible_child_name("gamescope");
+                        }
+                    });
+                }
+
+                let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+                body.set_margin_top(12);
+                body.set_margin_bottom(16);
+                body.set_margin_start(14);
+                body.set_margin_end(14);
+                body.append(&modal_tabs);
+                body.append(&modal_stack);
+                let sc = gtk::ScrolledWindow::builder()
+                    .hscrollbar_policy(gtk::PolicyType::Never)
+                    .vexpand(true)
+                    .child(&body)
+                    .build();
+                tb.set_content(Some(&sc));
+                tb.add_bottom_bar(&modal_tweaks.pending_bar);
+                dlg.set_child(Some(&tb));
+                dlg.present(Some(btn));
+            });
 
         // Narrow-viewport fallback button (hidden on wide screens; opens Tweaks & Gamescope sheet at <= 820sp)
         let compact_tweaks_btn = gtk::Button::with_label("Browse Tweaks & Gamescope…");
         compact_tweaks_btn.set_widget_name("gsa-narrow-open-tweaks");
         compact_tweaks_btn.set_visible(false);
         compact.add_setter(&compact_tweaks_btn, "visible", Some(&true.to_value()));
-        let open_narrow = open.clone();
-        let reassess_narrow = on_reassess.clone();
-        let game_title_narrow = view.installation.title.clone();
+        let modal_opener = launcher_narrow.clone();
         compact_tweaks_btn.connect_clicked(move |btn| {
-            let dlg = adw::Dialog::builder()
-                .title(format!("Tweaks & Gamescope · {game_title_narrow}"))
-                .content_width(540)
-                .content_height(680)
-                .build();
-            let tb = adw::ToolbarView::new();
-            tb.add_top_bar(&adw::HeaderBar::builder().show_title(true).build());
-            let open_cb = open_narrow.clone();
-            let reassess_cb = reassess_narrow.clone();
-            let modal_tweaks = TweaksView::new(
-                None,
-                tweaks_ctx_narrow.clone(),
-                move |c| open_cb(c),
-                move |outcome| {
-                    if (wrapper_active || outcome.launcher.is_some())
-                        && let Some(cb) = &reassess_cb
-                    {
-                        cb();
-                    }
-                },
-            );
-            let modal_tabs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            modal_tabs.add_css_class("linked");
-            modal_tabs.add_css_class("gsa-right-tabs");
-            modal_tabs.set_halign(gtk::Align::Start);
-            let mt_tw = gtk::ToggleButton::with_label("Tweaks");
-            mt_tw.add_css_class("gsa-tab-tweaks");
-            mt_tw.set_active(true);
-            let mt_gs = gtk::ToggleButton::with_label("Gamescope");
-            mt_gs.add_css_class("gsa-tab-gamescope");
-            mt_gs.set_group(Some(&mt_tw));
-            modal_tabs.append(&mt_tw);
-            modal_tabs.append(&mt_gs);
-
-            let modal_stack = gtk::Stack::builder()
-                .transition_type(gtk::StackTransitionType::None)
-                .hhomogeneous(false)
-                .vhomogeneous(false)
-                .build();
-            modal_stack.add_named(&modal_tweaks.root, Some("tweaks"));
-            modal_stack.add_named(&modal_tweaks.gamescope_root, Some("gamescope"));
-            modal_stack.set_visible_child_name("tweaks");
-            {
-                let st = modal_stack.clone();
-                mt_tw.connect_toggled(move |b| {
-                    if b.is_active() {
-                        st.set_visible_child_name("tweaks");
-                    }
-                });
-                let st = modal_stack.clone();
-                mt_gs.connect_toggled(move |b| {
-                    if b.is_active() {
-                        st.set_visible_child_name("gamescope");
-                    }
-                });
-            }
-
-            let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
-            body.set_margin_top(12);
-            body.set_margin_bottom(16);
-            body.set_margin_start(14);
-            body.set_margin_end(14);
-            body.append(&modal_tabs);
-            body.append(&modal_stack);
-            let sc = gtk::ScrolledWindow::builder()
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .vexpand(true)
-                .child(&body)
-                .build();
-            tb.set_content(Some(&sc));
-            tb.add_bottom_bar(&modal_tweaks.pending_bar);
-            dlg.set_child(Some(&tb));
-            dlg.present(Some(btn));
+            modal_opener(btn, "tweaks");
         });
         left_content.append(&compact_tweaks_btn);
+        Some(launcher_narrow)
     } else {
         let cat_exp = expander("Allowlisted tweaks (read-only)");
         cat_exp.set_widget_name("gsa-readonly-tweaks-expander");
@@ -749,7 +810,8 @@ pub(super) fn build(
         cat_exp.set_child(Some(&wrap));
         tweaks_content.append(&cat_exp);
         gamescope_content.append(&tweaks.gamescope_root);
-    }
+        None
+    };
 
     // Non-profile collected settings (game configs, redacted private paths, DXVK_CONFIG, Gamescope/MangoHud wrappers, GPU inventory)
     let external_only: Vec<&SettingView> = view
@@ -819,8 +881,20 @@ pub(super) fn build(
     }
 
     if recommended.is_empty() && overlaps.is_empty() {
-        let compact_empty =
-            build_empty_card(&empty_summary.0, &empty_summary.1, on_open_inspect.clone());
+        let compact_actions = open_narrow_modal.clone().map(|opener| {
+            let o1 = opener.clone();
+            let o2 = opener;
+            (
+                Rc::new(move |btn: &gtk::Button| o1(btn, "tweaks")) as Rc<dyn Fn(&gtk::Button)>,
+                Rc::new(move |btn: &gtk::Button| o2(btn, "gamescope")) as Rc<dyn Fn(&gtk::Button)>,
+            )
+        });
+        let compact_empty = build_empty_card(
+            &empty_summary.0,
+            &empty_summary.1,
+            on_open_inspect.clone(),
+            compact_actions,
+        );
         compact_empty.set_visible(false);
         compact.add_setter(&compact_empty, "visible", Some(&true.to_value()));
         left_content.append(&compact_empty);
@@ -917,11 +991,30 @@ pub(super) fn build(
             first_list.select_row(Some(&row));
         }
     } else {
+        let wide_actions = if editable_native {
+            let tab_tw_w = tab_tweaks_btn.downgrade();
+            let tab_gs_w = tab_gamescope_btn.downgrade();
+            Some((
+                Rc::new(move || {
+                    if let Some(tab) = tab_tw_w.upgrade() {
+                        tab.set_active(true);
+                    }
+                }) as Rc<dyn Fn()>,
+                Rc::new(move || {
+                    if let Some(tab) = tab_gs_w.upgrade() {
+                        tab.set_active(true);
+                    }
+                }) as Rc<dyn Fn()>,
+            ))
+        } else {
+            None
+        };
         render_empty_right(
             &selected_advice_card,
             &empty_summary.0,
             &empty_summary.1,
             on_open_inspect,
+            wide_actions,
         );
     }
 
@@ -1335,6 +1428,158 @@ fn build_gsa_status_strip(
             exp.set_child(Some(&body));
             strip.append(&exp);
         }
+
+        if let Some(target) = launcher_target {
+            let ctrl_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let launcher_name = target.launcher_name();
+
+            let disable_btn = gtk::Button::with_label("Disable gsa-run…");
+            disable_btn.add_css_class("flat");
+            disable_btn.add_css_class("gsa-goverlay-copy");
+            disable_btn.set_widget_name("gsa-status-disable-launcher");
+            disable_btn.set_tooltip_text(Some(&format!(
+                "Remove gsa-run from {launcher_name} (saves a .bak backup; keeps your GSA profiles)"
+            )));
+            {
+                let target_d = target.clone();
+                let reassess_d = on_reassess.clone();
+                disable_btn.connect_clicked(move |btn| {
+                    let host = btn.clone();
+                    let target_path =
+                        display_compact_path(target_d.target_path(LauncherWriteScope::PerGame));
+                    let prompt = adw::AlertDialog::builder()
+                        .heading(format!("Disable gsa-run in {launcher_name}?"))
+                        .body(format!(
+                            "Remove `gsa-run` from {target_path} (a .bak backup is saved automatically). Your GSA launch profile files stay intact so you can re-enable later."
+                        ))
+                        .build();
+                    prompt.add_responses(&[("cancel", "Cancel"), ("disable", "Disable gsa-run")]);
+                    prompt.set_default_response(Some("cancel"));
+                    prompt.set_close_response("cancel");
+                    prompt.set_response_appearance("disable", adw::ResponseAppearance::Destructive);
+                    let t_exec = target_d.clone();
+                    let r_exec = reassess_d.clone();
+                    prompt.connect_response(Some("disable"), move |_, _| {
+                        match disable_gsa_run(&t_exec, LauncherWriteScope::PerGame) {
+                            Ok(out) if out.backup_file.is_some() => {
+                                show_toast(&host, &out.summary);
+                                if let Some(cb) = &r_exec {
+                                    cb();
+                                }
+                            }
+                            Ok(_) if t_exec.supports_global() => {
+                                let g_path = display_compact_path(
+                                    t_exec.target_path(LauncherWriteScope::Global),
+                                );
+                                let global_prompt = adw::AlertDialog::builder()
+                                    .heading(format!(
+                                        "Disable global gsa-run in {launcher_name}?"
+                                    ))
+                                    .body(format!(
+                                        "`gsa-run` was not in the per-game config; it is enabled globally in {g_path}. Remove `gsa-run` from {launcher_name}'s global defaults?"
+                                    ))
+                                    .build();
+                                global_prompt.add_responses(&[
+                                    ("cancel", "Cancel"),
+                                    ("disable-global", "Disable globally"),
+                                ]);
+                                global_prompt.set_default_response(Some("cancel"));
+                                global_prompt.set_close_response("cancel");
+                                global_prompt.set_response_appearance(
+                                    "disable-global",
+                                    adw::ResponseAppearance::Destructive,
+                                );
+                                let t_g = t_exec.clone();
+                                let r_g = r_exec.clone();
+                                let h_g = host.clone();
+                                global_prompt.connect_response(
+                                    Some("disable-global"),
+                                    move |_, _| {
+                                        match disable_gsa_run(&t_g, LauncherWriteScope::Global) {
+                                            Ok(out_g) => {
+                                                show_toast(&h_g, &out_g.summary);
+                                                if out_g.backup_file.is_some()
+                                                    && let Some(cb) = &r_g
+                                                {
+                                                    cb();
+                                                }
+                                            }
+                                            Err(err) => {
+                                                show_toast(
+                                                    &h_g,
+                                                    &format!("Could not disable gsa-run: {err}"),
+                                                );
+                                            }
+                                        }
+                                    },
+                                );
+                                global_prompt.present(Some(&host));
+                            }
+                            Ok(out) => {
+                                show_toast(&host, &out.summary);
+                            }
+                            Err(err) => {
+                                show_toast(&host, &format!("Could not disable gsa-run: {err}"));
+                            }
+                        }
+                    });
+                    prompt.present(Some(btn));
+                });
+            }
+            ctrl_row.append(&disable_btn);
+
+            if let Some(bak_path) = has_launcher_backup(&target, LauncherWriteScope::PerGame) {
+                let restore_btn = gtk::Button::with_label("Restore .bak");
+                restore_btn.add_css_class("flat");
+                restore_btn.add_css_class("gsa-goverlay-copy");
+                restore_btn.set_widget_name("gsa-status-restore-backup");
+                restore_btn.set_tooltip_text(Some(&format!(
+                    "Restore {} from {}",
+                    display_compact_path(target.target_path(LauncherWriteScope::PerGame)),
+                    display_compact_path(&bak_path)
+                )));
+                let target_r = target.clone();
+                let reassess_r = on_reassess;
+                restore_btn.connect_clicked(move |btn| {
+                    let host = btn.clone();
+                    let target_path =
+                        display_compact_path(target_r.target_path(LauncherWriteScope::PerGame));
+                    let bak_display = display_compact_path(&bak_path);
+                    let prompt = adw::AlertDialog::builder()
+                        .heading(format!("Restore {launcher_name} backup?"))
+                        .body(format!(
+                            "Atomically restore {target_path} from {bak_display}?"
+                        ))
+                        .build();
+                    prompt.add_responses(&[("cancel", "Cancel"), ("restore", "Restore .bak")]);
+                    prompt.set_default_response(Some("cancel"));
+                    prompt.set_close_response("cancel");
+                    prompt.set_response_appearance("restore", adw::ResponseAppearance::Suggested);
+                    let t_exec = target_r.clone();
+                    let r_exec = reassess_r.clone();
+                    prompt.connect_response(Some("restore"), move |_, _| {
+                        match restore_launcher_backup(&t_exec, LauncherWriteScope::PerGame) {
+                            Ok(restored) => {
+                                show_toast(
+                                    &host,
+                                    &format!("Restored {}", display_compact_path(&restored)),
+                                );
+                                if let Some(cb) = &r_exec {
+                                    cb();
+                                }
+                            }
+                            Err(err) => {
+                                show_toast(&host, &format!("Could not restore backup: {err}"));
+                            }
+                        }
+                    });
+                    prompt.present(Some(btn));
+                });
+                ctrl_row.append(&restore_btn);
+            }
+
+            strip.append(&ctrl_row);
+        }
         return strip;
     }
 
@@ -1712,7 +1957,14 @@ fn render_inspector(
     right.append(&details_box);
 }
 
-fn build_empty_card(title: &str, description: &str, on_open_inspect: Rc<dyn Fn()>) -> gtk::Box {
+type CompactEmptyActions = Option<(Rc<dyn Fn(&gtk::Button)>, Rc<dyn Fn(&gtk::Button)>)>;
+
+fn build_empty_card(
+    title: &str,
+    description: &str,
+    on_open_inspect: Rc<dyn Fn()>,
+    actions: CompactEmptyActions,
+) -> gtk::Box {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
     card.add_css_class("card");
     card.add_css_class("gsa-notice-card");
@@ -1723,29 +1975,88 @@ fn build_empty_card(title: &str, description: &str, on_open_inspect: Rc<dyn Fn()
     inner.set_margin_end(16);
     inner.append(&heading(title, "title-2", 2));
     inner.append(&label(description, "dim-label"));
+
+    let btn_flow = gtk::FlowBox::builder()
+        .halign(gtk::Align::Start)
+        .focusable(false)
+        .selection_mode(gtk::SelectionMode::None)
+        .column_spacing(8)
+        .row_spacing(6)
+        .min_children_per_line(1)
+        .max_children_per_line(3)
+        .build();
+
     let inspect_btn = gtk::Button::with_label("Open Inspect");
     inspect_btn.set_widget_name("open-inspect-button");
     inspect_btn.set_halign(gtk::Align::Start);
     inspect_btn.connect_clicked(move |_| on_open_inspect());
-    inner.append(&inspect_btn);
+    super::flow_item(&btn_flow, &inspect_btn);
+
+    if let Some((on_tweaks, on_gamescope)) = actions {
+        let tweaks_btn = gtk::Button::with_label("Browse Tweaks");
+        tweaks_btn.set_widget_name("compact-empty-browse-tweaks");
+        tweaks_btn.add_css_class("suggested-action");
+        tweaks_btn.set_halign(gtk::Align::Start);
+        tweaks_btn.connect_clicked(move |b| on_tweaks(b));
+        super::flow_item(&btn_flow, &tweaks_btn);
+
+        let gs_btn = gtk::Button::with_label("Configure Gamescope");
+        gs_btn.set_widget_name("compact-empty-configure-gamescope");
+        gs_btn.set_halign(gtk::Align::Start);
+        gs_btn.connect_clicked(move |b| on_gamescope(b));
+        super::flow_item(&btn_flow, &gs_btn);
+    }
+
+    inner.append(&btn_flow);
     card.append(&inner);
     card
 }
+
+type WideEmptyActions = Option<(Rc<dyn Fn()>, Rc<dyn Fn()>)>;
 
 fn render_empty_right(
     card: &gtk::Box,
     title: &str,
     description: &str,
     on_open_inspect: Rc<dyn Fn()>,
+    actions: WideEmptyActions,
 ) {
     clear(card);
     card.append(&heading(title, "title-3", 2));
     card.append(&label(description, "dim-label"));
+
+    let btn_flow = gtk::FlowBox::builder()
+        .halign(gtk::Align::Start)
+        .focusable(false)
+        .selection_mode(gtk::SelectionMode::None)
+        .column_spacing(8)
+        .row_spacing(6)
+        .min_children_per_line(1)
+        .max_children_per_line(3)
+        .build();
+
     let inspect_btn = gtk::Button::with_label("Open Inspect");
     inspect_btn.set_widget_name("open-inspect-button");
     inspect_btn.set_halign(gtk::Align::Start);
     inspect_btn.connect_clicked(move |_| on_open_inspect());
-    card.append(&inspect_btn);
+    super::flow_item(&btn_flow, &inspect_btn);
+
+    if let Some((on_tweaks, on_gamescope)) = actions {
+        let tweaks_btn = gtk::Button::with_label("Browse Tweaks");
+        tweaks_btn.set_widget_name("empty-browse-tweaks");
+        tweaks_btn.add_css_class("suggested-action");
+        tweaks_btn.set_halign(gtk::Align::Start);
+        tweaks_btn.connect_clicked(move |_| on_tweaks());
+        super::flow_item(&btn_flow, &tweaks_btn);
+
+        let gs_btn = gtk::Button::with_label("Configure Gamescope");
+        gs_btn.set_widget_name("empty-configure-gamescope");
+        gs_btn.set_halign(gtk::Align::Start);
+        gs_btn.connect_clicked(move |_| on_gamescope());
+        super::flow_item(&btn_flow, &gs_btn);
+    }
+
+    card.append(&btn_flow);
 }
 
 #[cfg(test)]

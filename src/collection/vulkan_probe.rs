@@ -9,9 +9,10 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
+    ffi::OsStr,
     io::{BufRead, BufReader, Read},
     os::unix::{fs::PermissionsExt, process::CommandExt},
-    path::Path,
+    path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
@@ -21,7 +22,12 @@ use std::{
 const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DEVICES: usize = 16;
 const WALL_LIMIT: Duration = Duration::from_secs(5);
-const CANDIDATE_BINARIES: &[&str] = &["/usr/bin/vulkaninfo", "/usr/local/bin/vulkaninfo"];
+const FALLBACK_BIN_DIRS: &[&str] = &[
+    "/usr/bin",
+    "/usr/local/bin",
+    "/run/current-system/sw/bin",
+    "/home/linuxbrew/.linuxbrew/bin",
+];
 
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -275,12 +281,86 @@ pub fn parse_vulkaninfo_text<R: BufRead>(
     Ok(devices)
 }
 
-fn find_vulkaninfo() -> Option<&'static Path> {
-    CANDIDATE_BINARIES.iter().map(Path::new).find(|path| {
-        std::fs::metadata(path)
-            .ok()
-            .is_some_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
-    })
+fn is_safe_path_syntax(path: &Path) -> bool {
+    if !path.is_absolute()
+        || !path
+            .components()
+            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+    {
+        return false;
+    }
+    let Some(s) = path.to_str() else {
+        return false;
+    };
+    !s.is_empty()
+        && s.len() <= 4096
+        && !s.chars().any(|ch| {
+            ch.is_control()
+                || matches!(
+                    ch,
+                    '\'' | '"'
+                        | '\\'
+                        | '$'
+                        | '`'
+                        | ';'
+                        | '|'
+                        | '&'
+                        | '<'
+                        | '>'
+                        | '('
+                        | ')'
+                        | '*'
+                        | '?'
+                        | '['
+                        | ']'
+                        | '{'
+                        | '}'
+                        | '~'
+                        | '#'
+                )
+        })
+}
+
+fn is_safe_executable(path: &Path) -> bool {
+    if !is_safe_path_syntax(path) {
+        return false;
+    }
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || (meta.permissions().mode() & 0o111 == 0) {
+        return false;
+    }
+    let Ok(resolved) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    is_safe_path_syntax(&resolved)
+}
+
+fn find_vulkaninfo() -> Option<PathBuf> {
+    let path_env = std::env::var_os("PATH");
+    find_vulkaninfo_with(path_env.as_deref())
+}
+
+fn find_vulkaninfo_with(path_env: Option<&OsStr>) -> Option<PathBuf> {
+    if let Some(path_env) = path_env {
+        for dir in std::env::split_paths(path_env) {
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
+            let candidate = dir.join("vulkaninfo");
+            if is_safe_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    for dir in FALLBACK_BIN_DIRS {
+        let candidate = Path::new(dir).join("vulkaninfo");
+        if is_safe_executable(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 struct ChildGuard {
@@ -297,7 +377,7 @@ impl Drop for ChildGuard {
     }
 }
 
-/// Run `/usr/bin/vulkaninfo --text` with stripped environment, layers disabled,
+/// Run `vulkaninfo --text` with stripped environment, layers disabled,
 /// wall-clock timeout, and bounded streaming output. Never requires elevation.
 pub(crate) fn probe_host(guard: Option<&Guard>) -> Result<Vec<VulkanDevice>, CollectionIssue> {
     if guard.is_some_and(|g| g.reason().is_some()) {
@@ -504,5 +584,34 @@ GPU0:
         let devices = parse_vulkaninfo_text(Cursor::new(input)).unwrap();
         assert_eq!(devices.len(), 1);
         assert!(!devices[0].is_hardware());
+    }
+
+    #[test]
+    fn find_vulkaninfo_with_resolves_path_symlinks_and_rejects_invalid_entries() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path_bin = tmp.path().join("bin");
+        let nix_store = tmp.path().join("nix/store/vulkan-tools/bin");
+        let bad_dir = tmp.path().join("bad;dir");
+        std::fs::create_dir_all(&path_bin).unwrap();
+        std::fs::create_dir_all(&nix_store).unwrap();
+        std::fs::create_dir_all(&bad_dir).unwrap();
+
+        let bad_bin = bad_dir.join("vulkaninfo");
+        std::fs::write(&bad_bin, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&bad_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Unsafe $PATH entry is ignored (never selected).
+        assert_ne!(
+            find_vulkaninfo_with(Some(bad_dir.as_os_str())),
+            Some(bad_bin)
+        );
+
+        let target = nix_store.join("vulkaninfo");
+        std::fs::write(&target, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link = path_bin.join("vulkaninfo");
+        symlink(&target, &link).unwrap();
+        assert_eq!(find_vulkaninfo_with(Some(path_bin.as_os_str())), Some(link));
     }
 }

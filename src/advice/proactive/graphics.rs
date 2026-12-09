@@ -263,8 +263,15 @@ pub(super) fn eval_shader_cache_size(
         finding.basis.push(
             "An AMD or Intel Mesa GPU was detected and MESA_SHADER_CACHE_MAX_SIZE is unset.".into(),
         );
-        let instruction = if report.integration.launcher == Launcher::Steam {
-            if uses_goverlay_per_game(report) {
+        let (instruction, rollback) = if uses_gsa_run(report) {
+            (
+                format!(
+                    "Set MESA_SHADER_CACHE_MAX_SIZE=12G in {location} (Tweaks tab → Apply). Existing global and per-game gsa-run settings stay intact."
+                ),
+                format!("Unset or remove MESA_SHADER_CACHE_MAX_SIZE from {location}."),
+            )
+        } else if report.integration.launcher == Launcher::Steam {
+            let instr = if uses_goverlay_per_game(report) {
                 format!(
                     "Add MESA_SHADER_CACHE_MAX_SIZE=12G under [Env] in {location}. Preserve existing settings and options."
                 )
@@ -272,12 +279,23 @@ pub(super) fn eval_shader_cache_size(
                 format!(
                     "Add MESA_SHADER_CACHE_MAX_SIZE=12G before %command% in {location} (or add MESA_SHADER_CACHE_MAX_SIZE=12G under [Env] in your per-game GOverlay profile). Preserve existing wrappers and options."
                 )
-            }
+            };
+            (
+                instr,
+                format!(
+                    "Remove MESA_SHADER_CACHE_MAX_SIZE=12G from {location} to undo this change."
+                ),
+            )
         } else {
-            format!("Add MESA_SHADER_CACHE_MAX_SIZE=12G in {location}. Preserve all other options.")
+            (
+                format!(
+                    "Add MESA_SHADER_CACHE_MAX_SIZE=12G in {location}. Preserve all other options."
+                ),
+                format!(
+                    "Remove MESA_SHADER_CACHE_MAX_SIZE=12G from {location} to undo this change."
+                ),
+            )
         };
-        let rollback =
-            format!("Remove MESA_SHADER_CACHE_MAX_SIZE=12G from {location} to undo this change.");
         return Some(action(
             Operation::Set,
             "MESA_SHADER_CACHE_MAX_SIZE",
@@ -393,8 +411,15 @@ pub(super) fn eval_amd_vulkan_icd(
     finding.basis.push(
         "AMD_VULKAN_ICD=AMDVLK is configured while Mesa RADV is available for this AMD GPU.".into(),
     );
-    let instruction = if report.integration.launcher == Launcher::Steam {
-        if uses_goverlay_per_game(report) {
+    let (instruction, rollback) = if uses_gsa_run(report) {
+        (
+            format!(
+                "Set AMD_VULKAN_ICD=RADV in {location} (Tweaks tab → Apply). Existing global and per-game gsa-run settings stay intact."
+            ),
+            format!("Unset or remove AMD_VULKAN_ICD from {location}."),
+        )
+    } else if report.integration.launcher == Launcher::Steam {
+        let instr = if uses_goverlay_per_game(report) {
             format!(
                 "Switch AMD_VULKAN_ICD=RADV (or remove AMD_VULKAN_ICD=AMDVLK) under [Env] in {location} so games use Mesa RADV for DXVK and VKD3D-Proton compatibility."
             )
@@ -402,13 +427,19 @@ pub(super) fn eval_amd_vulkan_icd(
             format!(
                 "Switch AMD_VULKAN_ICD=RADV (or remove AMD_VULKAN_ICD=AMDVLK) before %command% in {location} so games use Mesa RADV for DXVK and VKD3D-Proton compatibility."
             )
-        }
+        };
+        (
+            instr,
+            format!("Restore AMD_VULKAN_ICD=AMDVLK in {location} to undo this change."),
+        )
     } else {
-        format!(
-            "Switch AMD_VULKAN_ICD=RADV (or remove AMD_VULKAN_ICD=AMDVLK) in {location} so games use Mesa RADV."
+        (
+            format!(
+                "Switch AMD_VULKAN_ICD=RADV (or remove AMD_VULKAN_ICD=AMDVLK) in {location} so games use Mesa RADV."
+            ),
+            format!("Restore AMD_VULKAN_ICD=AMDVLK in {location} to undo this change."),
         )
     };
-    let rollback = format!("Restore AMD_VULKAN_ICD=AMDVLK in {location} to undo this change.");
     Some(action(
         Operation::Set,
         "AMD_VULKAN_ICD",
