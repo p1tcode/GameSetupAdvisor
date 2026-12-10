@@ -455,7 +455,7 @@ pub struct DesktopController {
     refresh: gtk::Button,
     attempt: AttemptView,
     library_attempt: AttemptView,
-    rendered: RefCell<Option<(String, AttemptToken)>>,
+    rendered: RefCell<Option<(String, Option<AttemptToken>)>>,
     summary: RefCell<String>,
     selected_item: RefCell<Option<String>>,
     service: RefCell<Option<WorkspaceService>>,
@@ -1659,7 +1659,7 @@ impl DesktopController {
             return;
         }
         let rendered = self.rendered.borrow().clone();
-        if let Some((_, token)) = rendered {
+        if let Some((_, Some(token))) = rendered {
             let item = self
                 .settings
                 .selected_advice_item()
@@ -1716,7 +1716,10 @@ impl DesktopController {
             installation.clone(),
             viewed.map(|view| view.attempt().clone()),
         );
-        let next = viewed.map(|view| (installation.key.clone(), view.attempt().token));
+        let next = Some((
+            installation.key.clone(),
+            viewed.map(|view| view.attempt().token),
+        ));
         if *self.rendered.borrow() == next {
             return;
         }
@@ -1877,7 +1880,7 @@ impl DesktopController {
         }
         self.detail.show(&content, &self.window);
         if let Some(id) = evidence_id
-            && let Some((key, token)) = self.rendered.borrow().as_ref()
+            && let Some((key, Some(token))) = self.rendered.borrow().as_ref()
             && self
                 .session
                 .borrow()

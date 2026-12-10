@@ -395,9 +395,14 @@ impl SettingsView {
     pub fn clear_report_for(&self, installation: &InstallationView) {
         self.clear_report();
         clear(&self.advice_page);
-        let box_ = super::column();
         let links = installation.links();
-        box_.append(&super::online_panel::build_panel(
+
+        let left_content = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        left_content.set_margin_top(16);
+        left_content.set_margin_bottom(20);
+        left_content.set_margin_start(16);
+        left_content.set_margin_end(16);
+        left_content.append(&super::online_panel::build_panel(
             &self.online,
             &installation.key,
             installation.steam_app_id(),
@@ -405,15 +410,61 @@ impl SettingsView {
             &[],
             true,
         ));
-        box_.append(&super::empty_state(
+
+        let left_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .hexpand(false)
+            .width_request(380)
+            .child(&left_content)
+            .build();
+        left_scroll.add_css_class("gsa-master-pane");
+
+        let divider = gtk::Separator::new(gtk::Orientation::Vertical);
+        divider.add_css_class("gsa-pane-divider");
+        divider.set_focusable(false);
+        divider.set_can_focus(false);
+
+        let right_pane = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        right_pane.set_hexpand(true);
+        right_pane.set_vexpand(true);
+        right_pane.append(&super::empty_state(
             "emblem-default-symbolic",
             "Ready to assess",
             "Run an assessment to review setup advice and copy-ready launch options.",
             gtk::Widget::NONE,
         ));
-        let clamp = super::clamp(&box_);
-        clamp.set_vexpand(true);
-        self.advice_page.append(&super::scroll(&clamp));
+
+        let split = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        split.set_hexpand(true);
+        split.set_vexpand(true);
+        split.append(&left_scroll);
+        split.append(&divider);
+        split.append(&right_pane);
+
+        let bin = adw::BreakpointBin::builder()
+            .width_request(280)
+            .height_request(240)
+            .hexpand(true)
+            .vexpand(true)
+            .child(&split)
+            .build();
+        let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            820.0,
+            adw::LengthUnit::Sp,
+        ));
+        compact.add_setter(
+            &split,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        compact.add_setter(&divider, "visible", Some(&false.to_value()));
+        compact.add_setter(&left_scroll, "hexpand", Some(&true.to_value()));
+        compact.add_setter(&left_scroll, "width-request", Some(&(-1i32).to_value()));
+        bin.add_breakpoint(compact);
+
+        self.advice_page.append(&bin);
     }
 
     pub fn render(&self, view: &ReportView, open: impl Fn(DetailContent) + 'static) {

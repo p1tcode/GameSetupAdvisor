@@ -2663,7 +2663,15 @@ fn build_mod_hygiene_card(
     }
 
     if is_live && let Some(remediate_cb) = on_remediate {
-        let actions_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let actions_row = gtk::FlowBox::builder()
+            .halign(gtk::Align::Start)
+            .focusable(false)
+            .selection_mode(gtk::SelectionMode::None)
+            .min_children_per_line(1)
+            .max_children_per_line(2)
+            .column_spacing(8)
+            .row_spacing(6)
+            .build();
         actions_row.set_margin_top(2);
 
         let quarantine_btn = gtk::Button::with_label("Quarantine detected files…");
@@ -2738,8 +2746,8 @@ fn build_mod_hygiene_card(
             });
         }
 
-        actions_row.append(&quarantine_btn);
-        actions_row.append(&disable_btn);
+        super::flow_item(&actions_row, &quarantine_btn);
+        super::flow_item(&actions_row, &disable_btn);
         card.append(&actions_row);
     }
 

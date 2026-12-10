@@ -385,9 +385,17 @@ fn render_online_result(container: &gtk::Box, result: &OnlineResult) {
 }
 
 fn link_button(caption: &str, url: &str, widget_name: &str) -> gtk::Button {
-    let btn = gtk::Button::with_label(caption);
+    let lbl = gtk::Label::builder()
+        .label(caption)
+        .single_line_mode(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .halign(gtk::Align::Center)
+        .build();
+    let btn = gtk::Button::builder().child(&lbl).build();
     btn.set_widget_name(widget_name);
-    btn.set_halign(gtk::Align::Start);
+    btn.add_css_class("gsa-link-btn");
+    btn.set_hexpand(true);
+    btn.set_halign(gtk::Align::Fill);
     btn.set_tooltip_text(Some(url));
     btn.update_property(&[
         Property::Label(&format!("Open {caption}")),
@@ -433,16 +441,9 @@ pub(super) fn build_panel(
     card.append(&head);
 
     // 1-click links (available immediately, even before Assess)
-    let links_row = gtk::FlowBox::builder()
-        .halign(gtk::Align::Start)
-        .focusable(false)
-        .selection_mode(gtk::SelectionMode::None)
-        .homogeneous(false)
-        .min_children_per_line(1)
-        .max_children_per_line(3)
-        .column_spacing(8)
-        .row_spacing(6)
-        .build();
+    let links_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    links_row.set_hexpand(true);
+    links_row.set_halign(gtk::Align::Fill);
     links_row.set_widget_name("gsa-workspace-links-row");
     for btn in [
         Some(link_button(
@@ -463,11 +464,7 @@ pub(super) fn build_panel(
     .into_iter()
     .flatten()
     {
-        let child = gtk::FlowBoxChild::builder()
-            .focusable(false)
-            .child(&btn)
-            .build();
-        links_row.insert(&child, -1);
+        links_row.append(&btn);
     }
     card.append(&links_row);
 
