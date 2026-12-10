@@ -6,31 +6,36 @@ A Linux® desktop app and CLI that inspects your installed games, flags setup co
 
 ## Quick Start
 
+### Option 1: Download the AppImage (easiest — no Rust or install required)
+
+Grab the latest `GameSetupAdvisor-*-linux-x86_64.AppImage` from [GitHub Releases](https://github.com/p1tcode/GameSetupAdvisor/releases):
+
+```sh
+chmod +x GameSetupAdvisor-*-linux-x86_64.AppImage
+./GameSetupAdvisor-*-linux-x86_64.AppImage
+```
+
+*(When you save a profile or enable `gsa-run` inside the AppImage, GSA automatically installs a persistent `gsa-run` binary to `~/.local/bin/gsa-run` so launchers keep working after you close the AppImage.)*
+
+### Option 2: Build & install from source
+
 **Requirements:** Linux desktop session, Rust **1.99.1** (`rustup`), C toolchain, `pkg-config`, **GTK 4.14+**, **libadwaita 1.5+**.
 
 ```sh
 git clone https://github.com/p1tcode/GameSetupAdvisor.git
 cd GameSetupAdvisor
-```
 
-### Option 1: Install in your app menu (recommended)
-
-Builds release binaries (`gsadvisor-desktop` and `gsa-run`), installs them to `~/.local/bin`, adds the desktop entry, and sets up session `PATH` (no `sudo` required):
-
-```sh
+# Install release binaries + app menu entry + session PATH (no sudo required)
 python3 scripts/install_desktop.py
+
+# Or run directly from the repo without installing
+./scripts/dev.sh
 ```
 
 Uninstall (keeps your saved profiles and snapshots):
 
 ```sh
 python3 scripts/install_desktop.py --uninstall
-```
-
-### Option 2: Run directly from the repo
-
-```sh
-./scripts/dev.sh
 ```
 
 ---

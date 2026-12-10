@@ -498,6 +498,9 @@ pub fn resolve(
 /// 2. Full `$HOME/.local/bin/gsa-run` path when that file exists as a regular executable.
 /// 3. Full `exe_dir/gsa-run` sibling path (e.g. `<repo>/target/debug/gsa-run`) when executable.
 /// 4. Fallback `"gsa-run"`.
+///
+/// Inside an AppImage (`APPIMAGE` set), never returns an ephemeral `/tmp/.mount_*` path;
+/// instead resolves to `gsa-run` (if on a persistent `$PATH` entry) or `~/.local/bin/gsa-run`.
 pub fn resolve_gsa_run_command() -> String {
     let path_env = std::env::var_os("PATH");
     let home = std::env::var_os("HOME")
@@ -506,7 +509,31 @@ pub fn resolve_gsa_run_command() -> String {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf));
-    resolve_gsa_run_command_with(path_env.as_deref(), home.as_deref(), exe_dir.as_deref())
+    let appdir = running_in_appimage()
+        .then(|| std::env::var_os("APPDIR"))
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    resolve_gsa_run_command_for_env(
+        path_env.as_deref(),
+        home.as_deref(),
+        exe_dir.as_deref(),
+        appdir.as_deref(),
+    )
+}
+
+fn running_in_appimage() -> bool {
+    std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty())
+}
+
+fn is_ephemeral_appimage_path(path: &Path, appdir: Option<&Path>) -> bool {
+    if let Some(appdir) = appdir
+        && path.starts_with(appdir)
+    {
+        return true;
+    }
+    path.to_str()
+        .is_some_and(|s| s.starts_with("/tmp/.mount_") || s.contains("/.mount_"))
 }
 
 /// Deterministic, testable implementation of [`resolve_gsa_run_command`].
@@ -515,9 +542,18 @@ pub fn resolve_gsa_run_command_with(
     home: Option<&Path>,
     exe_dir: Option<&Path>,
 ) -> String {
+    resolve_gsa_run_command_for_env(path_env, home, exe_dir, None)
+}
+
+fn resolve_gsa_run_command_for_env(
+    path_env: Option<&OsStr>,
+    home: Option<&Path>,
+    exe_dir: Option<&Path>,
+    appdir: Option<&Path>,
+) -> String {
     if let Some(path_env) = path_env {
         for dir in std::env::split_paths(path_env) {
-            if dir.as_os_str().is_empty() {
+            if dir.as_os_str().is_empty() || is_ephemeral_appimage_path(&dir, appdir) {
                 continue;
             }
             let candidate = dir.join("gsa-run");
@@ -528,17 +564,133 @@ pub fn resolve_gsa_run_command_with(
     }
     if let Some(home) = home.filter(|p| !p.as_os_str().is_empty()) {
         let local_bin = home.join(".local/bin/gsa-run");
-        if is_safe_command_path(&local_bin) && is_executable_file(&local_bin) {
+        if is_safe_command_path(&local_bin) && (is_executable_file(&local_bin) || appdir.is_some())
+        {
             return local_bin.to_string_lossy().into_owned();
         }
     }
-    if let Some(dir) = exe_dir.filter(|p| !p.as_os_str().is_empty()) {
+    if let Some(dir) = exe_dir.filter(|p| !p.as_os_str().is_empty())
+        && !is_ephemeral_appimage_path(dir, appdir)
+    {
         let sibling = dir.join("gsa-run");
         if is_safe_command_path(&sibling) && is_executable_file(&sibling) {
             return sibling.to_string_lossy().into_owned();
         }
     }
     "gsa-run".into()
+}
+
+/// When running from an AppImage (`APPIMAGE` + `APPDIR` set), atomically sync the bundled
+/// standalone `gsa-run` executable into `~/.local/bin/gsa-run` so launcher configs remain
+/// valid after the temporary AppImage mount exits. Returns `Ok(None)` outside an AppImage.
+pub fn ensure_persistent_gsa_run() -> Result<Option<PathBuf>, String> {
+    if !running_in_appimage() {
+        return Ok(None);
+    }
+    let Some(appdir) = std::env::var_os("APPDIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+    else {
+        return Ok(None);
+    };
+    let home = std::env::var_os("HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME is not set; cannot install persistent gsa-run binary".to_owned())?;
+    ensure_persistent_gsa_run_with(&appdir, &home)
+}
+
+fn ensure_persistent_gsa_run_with(appdir: &Path, home: &Path) -> Result<Option<PathBuf>, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const MAX_GSA_RUN_BYTES: u64 = 64 * 1024 * 1024;
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let candidates = [
+        appdir.join("share/gamesetupadvisor/gsa-run"),
+        appdir.join("usr/bin/gsa-run"),
+    ];
+    let Some(source) = candidates.into_iter().find(|p| {
+        std::fs::symlink_metadata(p).is_ok_and(|m| {
+            m.file_type().is_file()
+                && m.len() <= MAX_GSA_RUN_BYTES
+                && (m.permissions().mode() & 0o111 != 0)
+        })
+    }) else {
+        return Ok(None);
+    };
+
+    if !physical_syntax(home) {
+        return Err("Refusing unsafe HOME path for persistent gsa-run install".into());
+    }
+    let local_dir = home.join(".local");
+    let bin_dir = local_dir.join("bin");
+    for ancestor in [&local_dir, &bin_dir] {
+        if let Ok(meta) = std::fs::symlink_metadata(ancestor)
+            && !meta.file_type().is_dir()
+        {
+            return Err(format!(
+                "Refusing non-directory path while installing gsa-run: {}",
+                display_compact_path(ancestor)
+            ));
+        }
+    }
+    let dest = bin_dir.join("gsa-run");
+    if let Ok(meta) = std::fs::symlink_metadata(&dest)
+        && !meta.file_type().is_file()
+    {
+        return Err(format!(
+            "Refusing to replace non-regular file: {}",
+            display_compact_path(&dest)
+        ));
+    }
+
+    let source_bytes = std::fs::read(&source)
+        .map_err(|e| format!("Could not read bundled gsa-run binary: {e}"))?;
+    if source_bytes.len() as u64 > MAX_GSA_RUN_BYTES {
+        return Err("Bundled gsa-run binary exceeds maximum size".into());
+    }
+    let source_hash = Sha256::digest(&source_bytes);
+
+    if let Ok(meta) = std::fs::symlink_metadata(&dest)
+        && meta.file_type().is_file()
+        && (meta.permissions().mode() & 0o111 != 0)
+        && meta.len() == source_bytes.len() as u64
+        && let Ok(existing) = std::fs::read(&dest)
+        && Sha256::digest(&existing) == source_hash
+    {
+        return Ok(Some(dest));
+    }
+
+    std::fs::create_dir_all(&bin_dir)
+        .map_err(|e| format!("Could not create ~/.local/bin for gsa-run: {e}"))?;
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = bin_dir.join(format!(".gsa-run.tmp.{}.{seq}", std::process::id()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o755)
+        .open(&tmp)
+        .map_err(|e| format!("Could not stage persistent gsa-run binary: {e}"))?;
+    let write_res = file
+        .write_all(&source_bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| file.set_permissions(std::fs::Permissions::from_mode(0o755)));
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Could not write persistent gsa-run binary: {err}"));
+    }
+    if let Err(err) = std::fs::rename(&tmp, &dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!(
+            "Could not install persistent gsa-run binary: {err}"
+        ));
+    }
+    Ok(Some(dest))
 }
 
 fn is_safe_command_path(path: &Path) -> bool {
@@ -1023,6 +1175,9 @@ pub fn apply_plan_with_lookup(
             }
             written_files.push(path.clone());
         }
+    }
+    if !written_files.is_empty() {
+        let _ = ensure_persistent_gsa_run();
     }
     Ok(GsaApplyOutcome {
         written_files,
@@ -2156,5 +2311,61 @@ mod tests {
             resolve_gsa_run_command_with(None, None, Some(&unsafe_dir)),
             "gsa-run"
         );
+    }
+
+    #[test]
+    fn appimage_mode_syncs_persistent_gsa_run_and_never_emits_mount_paths() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let appdir = tmp.path().join(".mount_GameSeXXXXXX");
+        let bundled_dir = appdir.join("share/gamesetupadvisor");
+        let app_bin = appdir.join("usr/bin");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&bundled_dir).unwrap();
+        std::fs::create_dir_all(&app_bin).unwrap();
+
+        let bundled = bundled_dir.join("gsa-run");
+        std::fs::write(&bundled, b"#!/bin/sh\necho v1\n").unwrap();
+        std::fs::set_permissions(&bundled, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app_bin_gsa = app_bin.join("gsa-run");
+        std::fs::write(&app_bin_gsa, b"#!/bin/sh\necho wrapper\n").unwrap();
+        std::fs::set_permissions(&app_bin_gsa, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // 1. Inside AppImage, never emit /tmp/.mount_* even if it's on PATH or exe_dir.
+        let resolved = resolve_gsa_run_command_for_env(
+            Some(app_bin.as_os_str()),
+            Some(&home),
+            Some(&app_bin),
+            Some(&appdir),
+        );
+        assert_eq!(resolved, home.join(".local/bin/gsa-run").to_string_lossy());
+        assert!(!resolved.contains(".mount_"));
+
+        // 2. Syncs bundled standalone gsa-run to ~/.local/bin/gsa-run atomically with 0o755.
+        let installed = ensure_persistent_gsa_run_with(&appdir, &home)
+            .unwrap()
+            .expect("should install persistent gsa-run");
+        assert_eq!(installed, home.join(".local/bin/gsa-run"));
+        assert_eq!(std::fs::read(&installed).unwrap(), b"#!/bin/sh\necho v1\n");
+        let mode = std::fs::symlink_metadata(&installed)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_ne!(mode & 0o111, 0);
+
+        // 3. Updating bundled binary updates ~/.local/bin/gsa-run.
+        std::fs::write(&bundled, b"#!/bin/sh\necho v2\n").unwrap();
+        ensure_persistent_gsa_run_with(&appdir, &home).unwrap();
+        assert_eq!(std::fs::read(&installed).unwrap(), b"#!/bin/sh\necho v2\n");
+
+        // 4. Refuses symlink destination at ~/.local/bin/gsa-run.
+        let decoy = tmp.path().join("decoy");
+        std::fs::write(&decoy, b"original").unwrap();
+        std::fs::remove_file(&installed).unwrap();
+        symlink(&decoy, &installed).unwrap();
+        assert!(ensure_persistent_gsa_run_with(&appdir, &home).is_err());
+        assert_eq!(std::fs::read(&decoy).unwrap(), b"original");
     }
 }

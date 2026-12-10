@@ -9,7 +9,7 @@ use crate::{
     collection::formats,
     guard::physical_syntax,
     launch,
-    launch_profile::{display_compact_path, resolve_gsa_run_command},
+    launch_profile::{display_compact_path, ensure_persistent_gsa_run, resolve_gsa_run_command},
     storage::atomic,
 };
 use rustix::{
@@ -123,6 +123,7 @@ pub fn enable_gsa_run(
     target: &LauncherTarget,
     scope: LauncherWriteScope,
 ) -> Result<LauncherSetupOutcome, String> {
+    let _ = ensure_persistent_gsa_run()?;
     let gsa_cmd = resolve_gsa_run_command();
     enable_gsa_run_with_command(target, scope, &gsa_cmd)
 }
