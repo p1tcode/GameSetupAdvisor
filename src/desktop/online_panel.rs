@@ -387,8 +387,7 @@ fn render_online_result(container: &gtk::Box, result: &OnlineResult) {
 fn link_button(caption: &str, url: &str, widget_name: &str) -> gtk::Button {
     let btn = gtk::Button::with_label(caption);
     btn.set_widget_name(widget_name);
-    btn.add_css_class("flat");
-    btn.add_css_class("gsa-goverlay-copy");
+    btn.set_halign(gtk::Align::Start);
     btn.set_tooltip_text(Some(url));
     btn.update_property(&[
         Property::Label(&format!("Open {caption}")),
@@ -435,12 +434,13 @@ pub(super) fn build_panel(
 
     // 1-click links (available immediately, even before Assess)
     let links_row = gtk::FlowBox::builder()
+        .halign(gtk::Align::Start)
         .focusable(false)
         .selection_mode(gtk::SelectionMode::None)
         .homogeneous(false)
         .min_children_per_line(1)
         .max_children_per_line(3)
-        .column_spacing(6)
+        .column_spacing(8)
         .row_spacing(6)
         .build();
     links_row.set_widget_name("gsa-workspace-links-row");
@@ -511,8 +511,8 @@ pub(super) fn build_panel(
         let action_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let check_btn = gtk::Button::with_label("Check Online Sources");
         check_btn.set_widget_name("gsa-check-online-btn");
-        check_btn.add_css_class("flat");
-        check_btn.add_css_class("gsa-goverlay-copy");
+        check_btn.add_css_class("suggested-action");
+        check_btn.set_halign(gtk::Align::Start);
         check_btn.set_sensitive(controller.opted_in.get());
         action_row.append(&check_btn);
         card.append(&action_row);

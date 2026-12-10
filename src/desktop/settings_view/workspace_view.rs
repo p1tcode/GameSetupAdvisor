@@ -2668,11 +2668,11 @@ fn build_mod_hygiene_card(
 
         let quarantine_btn = gtk::Button::with_label("Quarantine detected files…");
         quarantine_btn.add_css_class("destructive-action");
+        quarantine_btn.set_halign(gtk::Align::Start);
         quarantine_btn.set_widget_name("gsa-mod-quarantine-btn");
 
         let disable_btn = gtk::Button::with_label("Disable detected files…");
-        disable_btn.add_css_class("flat");
-        disable_btn.add_css_class("gsa-goverlay-copy");
+        disable_btn.set_halign(gtk::Align::Start);
         disable_btn.set_widget_name("gsa-mod-disable-btn");
         disable_btn.set_sensitive(!regular_files.is_empty());
 
