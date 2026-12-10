@@ -257,6 +257,7 @@ pub const VKD3D_CONFIG_TOKENS: &[&str] = &[
     "dxr11",
     "force_host_cached",
     "force_static_cbv",
+    "no_descriptor_heap",
     "no_invariant_position",
     "no_staggered_submit",
     "no_upload_hvv",
@@ -290,7 +291,10 @@ pub(crate) fn config_tokens(raw: &str) -> Option<Vec<&str>> {
 pub fn config_description(value: Option<&str>) -> &'static str {
     match value {
         Some("descriptor_heap") => {
-            "Requests an alternative way to track DirectX 12 graphics resources via VK_EXT_descriptor_heap. Driver and VKD3D-Proton support are required; this is separate from upload-memory tuning."
+            "Requests an alternative way to track DirectX 12 graphics resources via VK_EXT_descriptor_heap. Driver and VKD3D-Proton support are required; opt-in only as this path can cause crashes in some DirectX 12 titles."
+        }
+        Some("no_descriptor_heap") => {
+            "Disables VKD3D-Proton's VK_EXT_descriptor_heap path and falls back to the standard descriptor model. Use this to avoid descriptor-heap crashes on VKD3D-Proton builds where it is enabled by default."
         }
         Some("no_upload_hvv") => {
             "Keeps upload data out of CPU-accessible GPU memory. This workaround can reduce GPU performance."
@@ -301,8 +305,11 @@ pub fn config_description(value: Option<&str>) -> &'static str {
         Some("") => {
             "No VKD3D flags are requested by this assignment. Built-in game workarounds and defaults may still apply."
         }
+        Some(raw) if raw.split(',').any(|t| t == "no_descriptor_heap") => {
+            "Disables VKD3D-Proton's descriptor-heap path alongside additional DirectX 12 configuration flags."
+        }
         Some(raw) if raw.split(',').any(|t| t == "descriptor_heap") => {
-            "Requests VKD3D-Proton's descriptor-heap path alongside additional DirectX 12 configuration flags."
+            "Requests VKD3D-Proton's opt-in descriptor-heap path alongside additional DirectX 12 configuration flags."
         }
         _ => Key::Vkd3dConfig.description(),
     }

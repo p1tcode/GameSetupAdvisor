@@ -236,7 +236,7 @@ pub(super) fn bundled_reference<'a>(
     }
 }
 
-const MAX_PROTONFIX_BYTES: u64 = 64 * 1024;
+const MAX_PROTONFIX_BYTES: u64 = super::protonfixes::MAX_PROTONFIX_BYTES;
 
 /// Bounded, read-only scan of per-AppID `VKD3D_CONFIG` defaults in protonfixes or the
 /// runner's `proton` entry script. Never executes Python or retains arbitrary script text.
@@ -256,12 +256,17 @@ pub(super) fn collect_app_defaults<H: Host>(
         let path = root.join(relative);
         match c.host.read(&path, MAX_PROTONFIX_BYTES) {
             Ok(data) => {
-                c.observations.push(Observation {
-                    source: "runner.protonfixes".into(),
-                    method: Method::Configuration,
-                    kind: FactKind::Included,
-                    sha256: Some(data.hash),
-                });
+                if !c.observations.iter().any(|o| {
+                    o.source == "runner.protonfixes"
+                        && o.sha256.as_deref() == Some(data.hash.as_str())
+                }) {
+                    c.observations.push(Observation {
+                        source: "runner.protonfixes".into(),
+                        method: Method::Configuration,
+                        kind: FactKind::Included,
+                        sha256: Some(data.hash),
+                    });
+                }
                 if let Ok(text) = std::str::from_utf8(&data.bytes) {
                     let tokens = parse_protonfix_vkd3d_tokens(text);
                     if !tokens.is_empty() {
@@ -318,27 +323,7 @@ fn extract_quoted_vkd3d_tokens(line: &str) -> Vec<String> {
 
 /// Extract allowlisted `VKD3D_CONFIG` tokens from a single per-AppID protonfix script.
 pub(crate) fn parse_protonfix_vkd3d_tokens(script: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    for line in script.lines().take(2048) {
-        let trimmed = line.trim();
-        if trimmed.starts_with('#') || !trimmed.contains("VKD3D_CONFIG") {
-            continue;
-        }
-        // Only match explicit setter patterns, ignoring reads/deletions.
-        if trimmed.contains("set_environment")
-            || trimmed.contains("append_argument")
-            || trimmed.contains("os.environ")
-            || trimmed.contains("env[")
-        {
-            if trimmed.contains("del ") || trimmed.contains(".pop(") {
-                continue;
-            }
-            tokens.extend(extract_quoted_vkd3d_tokens(trimmed));
-        }
-    }
-    tokens.sort();
-    tokens.dedup();
-    tokens
+    super::protonfixes::parse_protonfix_script(script).vkd3d_config_tokens
 }
 
 /// Extract allowlisted `VKD3D_CONFIG` tokens statically mapped to `steam_app_id` in a `proton` script.

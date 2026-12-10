@@ -11,6 +11,7 @@ pub(crate) use chain::{
     unresolved_launch_setting,
 };
 pub mod controllers;
+pub mod crash_logs;
 mod cs2;
 pub mod cyberpunk;
 mod discovery;
@@ -27,6 +28,7 @@ mod io;
 pub mod low_latency;
 mod lutris_library;
 pub mod lutris_wine;
+pub mod mod_hygiene;
 mod model;
 pub(crate) mod nvapi;
 pub mod pacing;
@@ -38,11 +40,12 @@ pub mod policy;
 mod presentation;
 mod progress;
 pub mod proton_config;
+pub mod protonfixes;
 pub use progress::{AnalysisObserver, AnalysisStage};
 pub mod renderer;
 mod runner;
 pub(crate) use runner::proton_defaults_source;
-mod selection;
+pub(crate) mod selection;
 pub mod session_log;
 mod space_marine_2;
 mod steam;
@@ -167,6 +170,18 @@ pub fn analyze(game: &Game) -> Result<AutomaticReport, &'static str> {
     analyze_with_observer(game, &mut |_| {})
 }
 
+/// Read-only check for launcher-level OptiScaler/fgmod indicators used when
+/// user-triggered remediation resolves targets without `--file`.
+pub(crate) fn launcher_mod_indicator_for_game(game: &Game) -> bool {
+    let Ok(paths) = Paths::environment() else {
+        return false;
+    };
+    let host = ReadOnly::new(None);
+    let mut c = Collector::with_paths(&host, &paths, &game.key);
+    let config = adapters::collect(&mut c, &paths, game);
+    mod_hygiene::has_optiscaler_or_fgmod_indicator(&config)
+}
+
 /// Observe actual work without changing collection ownership or report semantics.
 pub fn analyze_with_observer(
     game: &Game,
@@ -284,10 +299,12 @@ fn analyze_guarded_with_log(
                 && !config.identity_changed
                 && !config.native_scope()
                 && game.instance.launcher == Launcher::Steam
-                && let Some(app_id) = game.local_id.parse::<u32>().ok()
-                && let Some(runner_root) = config.runner.clone()
+                && let Some(app_id) = game.local_id.parse::<u32>().ok().filter(|&id| id > 0)
             {
-                runner::collect_app_defaults(&mut c, &runner_root, app_id, &mut config);
+                if let Some(runner_root) = config.runner.clone() {
+                    runner::collect_app_defaults(&mut c, &runner_root, app_id, &mut config);
+                }
+                protonfixes::collect(&mut c, paths, game, &mut config, app_id);
             }
             if guard.reason().is_none() && !config.identity_changed {
                 system = system::collect(
@@ -312,6 +329,8 @@ fn analyze_guarded_with_log(
                 cyberpunk::collect(&mut c, &selected, &mut config);
                 cs2::collect(&mut c, &selected, &mut config);
                 binaries = selection::collect(&mut c, &selected, &mut config, guard);
+                mod_hygiene::collect(&mut c, &selected, &mut config, guard);
+                crash_logs::collect(&mut c, &mut config, guard);
                 runner::identify_bundled(&mut config, &binaries);
                 if guard.reason().is_none()
                     && let Some(path) = log
@@ -405,8 +424,11 @@ fn analyze_guarded_with_log(
         runner_selection: config.runner_selection,
         runner_components: config.runner_components,
         runner_app_defaults: config.runner_app_defaults,
+        local_protonfixes: config.local_protonfixes,
         runner_capabilities: config.runner_capabilities,
         anti_cheat_hints: config.anti_cheat_hints,
+        mod_hygiene: config.mod_hygiene,
+        d3d12_crash_evidence: config.d3d12_crash_evidence,
         execution: Some(config.execution),
         setting_sources: config.sources,
         environment_layers: config.environment_layers,

@@ -7,6 +7,7 @@ mod global_profile_view;
 mod history_view;
 mod launch_splash;
 mod library_view;
+mod online_panel;
 #[cfg(test)]
 mod profiles;
 mod session_log_dialog;
@@ -1108,6 +1109,7 @@ impl DesktopController {
                     return;
                 }
                 c.remember_reading();
+                c.settings.clear_online_active();
                 c.session.borrow_mut().intent(SessionIntent::Library);
                 c.render_attempts();
                 let anchor = c.session.borrow().library_anchor();
@@ -1521,6 +1523,7 @@ impl DesktopController {
     }
     fn drain(self: &Rc<Self>) {
         self.history.poll();
+        self.settings.poll_online();
         let active = self.session.borrow().active().cloned();
         // Terminal delivery is checked first, never queued behind stage/timer work.
         let result = self
@@ -1737,7 +1740,7 @@ impl DesktopController {
                 }
             }
         } else {
-            self.settings.clear_report();
+            self.settings.clear_report_for(installation);
             self.settings.root.set_widget_name("setup-groups");
         }
     }
@@ -1755,6 +1758,20 @@ impl DesktopController {
             .borrow()
             .as_ref()
             .and_then(|svc| svc.launcher_target(&view.installation.key));
+        let remediate_ctrl = Rc::downgrade(self);
+        let remediate_key = view.installation.key.clone();
+        let on_remediate: Option<settings_view::RemediateAction> =
+            Some(Rc::new(move |action, files| {
+                let Some(c) = remediate_ctrl.upgrade() else {
+                    return Err("Window closed.".to_owned());
+                };
+                let svc_guard = c.service.borrow();
+                let Some(svc) = svc_guard.as_ref() else {
+                    return Err("Workspace service unavailable.".to_owned());
+                };
+                let files_opt = (!files.is_empty()).then_some(files);
+                svc.remediate_mods(&remediate_key, action, files_opt)
+            }));
         self.settings.render_with_recheck(
             view,
             move |evidence| {
@@ -1782,6 +1799,7 @@ impl DesktopController {
             })),
             lookup,
             launcher_target,
+            on_remediate,
         );
     }
     fn discovered_titles_map(&self) -> std::collections::BTreeMap<String, String> {

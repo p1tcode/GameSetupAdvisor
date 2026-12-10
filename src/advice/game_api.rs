@@ -28,12 +28,6 @@ pub(crate) enum D3d12Evidence {
     Unknown,
 }
 
-impl D3d12Evidence {
-    pub(crate) fn is_d3d12(&self) -> bool {
-        matches!(self, Self::Documented { .. } | Self::StaticPeD3d12 { .. })
-    }
-}
-
 /// Classify whether the assessed game uses Direct3D 12 from its own collected facts and PE imports.
 pub(crate) fn classify_d3d12(report: &AutomaticReport, context: &Context) -> D3d12Evidence {
     if report.native_scope() {

@@ -1,0 +1,630 @@
+//! Game workspace card for 1-click ProtonDB/PCGamingWiki links, local `umu-protonfixes`
+//! workarounds, and strictly opt-in online lookups with per-session caching.
+use super::{clear, label, show_toast};
+use crate::{
+    collection::{LocalProtonfix, ProtonfixSummary},
+    network::{
+        CurlTransport, NetworkPreferences, ProtonDbResult, ProtonDbSummary, TITLE_ONLY_NOTE,
+        UpstreamProtonfixResult, load_preferences, lookup_online, save_preferences,
+    },
+    workspace::links::WorkspaceLinks,
+};
+use adw::prelude::*;
+use gtk::{accessible::Property, glib};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+    sync::mpsc,
+    time::Duration,
+};
+
+pub(super) type OnlineResult = Result<crate::network::OnlineLookupResult, String>;
+
+struct LookupMsg {
+    game_key: String,
+    app_id: Option<u32>,
+    result: OnlineResult,
+}
+
+#[derive(Clone)]
+struct ActiveWidgets {
+    game_key: String,
+    app_id: Option<u32>,
+    opt_switch: glib::WeakRef<gtk::Switch>,
+    check_btn: glib::WeakRef<gtk::Button>,
+    results_box: glib::WeakRef<gtk::Box>,
+}
+
+pub(super) struct OnlineController {
+    opted_in: Cell<bool>,
+    active_game_key: RefCell<Option<String>>,
+    in_flight: RefCell<Option<(String, Option<u32>)>>,
+    cache: RefCell<BTreeMap<(String, Option<u32>), OnlineResult>>,
+    sender: mpsc::Sender<LookupMsg>,
+    receiver: RefCell<mpsc::Receiver<LookupMsg>>,
+    active_widgets: RefCell<Option<ActiveWidgets>>,
+    poller_active: Cell<bool>,
+}
+
+impl OnlineController {
+    pub fn new() -> Rc<Self> {
+        let enabled = load_preferences().is_ok_and(|p| p.enabled);
+        Self::with_opted_in(enabled)
+    }
+
+    pub fn with_opted_in(enabled: bool) -> Rc<Self> {
+        let (sender, receiver) = mpsc::channel();
+        Rc::new(Self {
+            opted_in: Cell::new(enabled),
+            active_game_key: RefCell::new(None),
+            in_flight: RefCell::new(None),
+            cache: RefCell::new(BTreeMap::new()),
+            sender,
+            receiver: RefCell::new(receiver),
+            active_widgets: RefCell::new(None),
+            poller_active: Cell::new(false),
+        })
+    }
+
+    pub fn set_active_game(&self, key: Option<&str>) {
+        *self.active_game_key.borrow_mut() = key.map(str::to_owned);
+        if key.is_none() {
+            *self.active_widgets.borrow_mut() = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn active_game(&self) -> Option<String> {
+        self.active_game_key.borrow().clone()
+    }
+
+    #[cfg(test)]
+    pub fn cache_entry(&self, key: &str, app_id: Option<u32>) -> Option<OnlineResult> {
+        self.cache.borrow().get(&(key.to_owned(), app_id)).cloned()
+    }
+
+    pub fn set_opted_in(&self, enabled: bool, host: Option<&gtk::Widget>) {
+        self.opted_in.set(enabled);
+        let prefs = NetworkPreferences {
+            schema_version: 1,
+            enabled,
+        };
+        if let Err(err) = save_preferences(&prefs)
+            && let Some(widget) = host
+        {
+            show_toast(widget, &format!("Could not save network preference: {err}"));
+        }
+        self.refresh_active_widgets();
+    }
+
+    pub fn poll(&self) {
+        let mut updated = false;
+        while let Ok(msg) = self.receiver.borrow().try_recv() {
+            if self
+                .in_flight
+                .borrow()
+                .as_ref()
+                .is_some_and(|(k, id)| k == &msg.game_key && *id == msg.app_id)
+            {
+                *self.in_flight.borrow_mut() = None;
+            }
+            self.cache
+                .borrow_mut()
+                .insert((msg.game_key.clone(), msg.app_id), msg.result.clone());
+            // Stale-key guard: only mutate GTK widgets when active_game_key still matches.
+            if self.active_game_key.borrow().as_deref() == Some(msg.game_key.as_str()) {
+                updated = true;
+            }
+        }
+        if updated {
+            self.refresh_active_widgets();
+        }
+    }
+
+    pub fn start_lookup(self: &Rc<Self>, game_key: String, app_id: Option<u32>) {
+        if !self.opted_in.get() {
+            self.refresh_active_widgets();
+            return;
+        }
+        if self.active_game_key.borrow().as_deref() != Some(game_key.as_str()) {
+            return;
+        }
+        if self
+            .cache
+            .borrow()
+            .contains_key(&(game_key.clone(), app_id))
+        {
+            self.refresh_active_widgets();
+            return;
+        }
+        if self
+            .in_flight
+            .borrow()
+            .as_ref()
+            .is_some_and(|(k, id)| k == &game_key && *id == app_id)
+        {
+            return;
+        }
+
+        // Title-only fallback needs no network thread or curl subprocess.
+        if app_id.filter(|&id| id > 0).is_none() {
+            let res = Ok(crate::network::OnlineLookupResult {
+                app_id: None,
+                note: Some(TITLE_ONLY_NOTE.to_owned()),
+                protondb: None,
+                upstream_protonfix: None,
+            });
+            self.cache.borrow_mut().insert((game_key, app_id), res);
+            self.refresh_active_widgets();
+            return;
+        }
+
+        *self.in_flight.borrow_mut() = Some((game_key.clone(), app_id));
+        self.refresh_active_widgets();
+
+        let tx = self.sender.clone();
+        let req_key = game_key;
+        std::thread::spawn(move || {
+            let result =
+                lookup_online(&CurlTransport::new(), true, app_id).map_err(|e| e.to_string());
+            let _ = tx.send(LookupMsg {
+                game_key: req_key,
+                app_id,
+                result,
+            });
+        });
+
+        if !self.poller_active.get() {
+            self.poller_active.set(true);
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local(Duration::from_millis(50), move || {
+                let Some(ctrl) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                ctrl.poll();
+                if ctrl.in_flight.borrow().is_none() {
+                    ctrl.poller_active.set(false);
+                    glib::ControlFlow::Break
+                } else {
+                    glib::ControlFlow::Continue
+                }
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub fn deliver_test_message(&self, game_key: &str, app_id: Option<u32>, result: OnlineResult) {
+        let _ = self.sender.send(LookupMsg {
+            game_key: game_key.to_owned(),
+            app_id,
+            result,
+        });
+        self.poll();
+    }
+
+    fn refresh_active_widgets(&self) {
+        let Some(widgets) = self.active_widgets.borrow().clone() else {
+            return;
+        };
+        if self.active_game_key.borrow().as_deref() != Some(widgets.game_key.as_str()) {
+            return;
+        }
+        let opted_in = self.opted_in.get();
+        let is_loading = self
+            .in_flight
+            .borrow()
+            .as_ref()
+            .is_some_and(|(k, id)| k == &widgets.game_key && *id == widgets.app_id);
+
+        if let Some(sw) = widgets.opt_switch.upgrade()
+            && sw.is_active() != opted_in
+        {
+            sw.set_active(opted_in);
+        }
+        if let Some(btn) = widgets.check_btn.upgrade() {
+            btn.set_sensitive(opted_in && !is_loading);
+            btn.set_label(if is_loading {
+                "Checking…"
+            } else {
+                "Check Online Sources"
+            });
+        }
+        if let Some(results_box) = widgets.results_box.upgrade() {
+            clear(&results_box);
+            if is_loading {
+                results_box.append(&label(
+                    "Checking ProtonDB and upstream umu-protonfixes…",
+                    "metadata",
+                ));
+            } else if let Some(cached) = self
+                .cache
+                .borrow()
+                .get(&(widgets.game_key.clone(), widgets.app_id))
+            {
+                render_online_result(&results_box, cached);
+            } else if !opted_in {
+                results_box.append(&label(
+                    "Offline by default. Enable online lookups above to fetch ProtonDB ratings and upstream umu-protonfixes.",
+                    "metadata",
+                ));
+            } else {
+                results_box.append(&label(
+                    "Click Check Online Sources to fetch ProtonDB ratings and upstream umu-protonfixes for this game.",
+                    "metadata",
+                ));
+            }
+        }
+    }
+}
+
+pub(super) fn format_protonfix_summary(summary: &ProtonfixSummary) -> String {
+    let mut parts = Vec::new();
+    if !summary.vkd3d_config_tokens.is_empty() {
+        parts.push(format!(
+            "VKD3D_CONFIG=[{}]",
+            summary.vkd3d_config_tokens.join(", ")
+        ));
+    }
+    if !summary.env_vars.is_empty() {
+        let vars = summary
+            .env_vars
+            .iter()
+            .map(|e| format!("{}={}", e.key, e.value))
+            .collect::<Vec<_>>()
+            .join(", ");
+        parts.push(format!("env: {vars}"));
+    }
+    if !summary.protontricks.is_empty() {
+        parts.push(format!("protontricks: {}", summary.protontricks.join(", ")));
+    }
+    if !summary.winedll_overrides.is_empty() {
+        parts.push(format!("winedll: {}", summary.winedll_overrides.join(", ")));
+    }
+    if !summary.flags.is_empty() {
+        parts.push(format!("flags: {}", summary.flags.join(", ")));
+    }
+    if parts.is_empty() {
+        if summary.has_fix {
+            "Gamefix script present (no recognized static tokens)".into()
+        } else {
+            "No recognized workarounds".into()
+        }
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn protondb_badge_tone(tier: &str) -> &'static str {
+    match tier.to_ascii_lowercase().as_str() {
+        "platinum" | "native" => "gsa-good",
+        "gold" | "silver" => "gsa-accent",
+        "bronze" => "gsa-medium",
+        "borked" => "gsa-high",
+        _ => "gsa-neutral",
+    }
+}
+
+fn render_protondb_summary(container: &gtk::Box, summary: &ProtonDbSummary) {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let tier_label = summary.tier.to_ascii_uppercase();
+    let badge = label(&format!("ProtonDB: {tier_label}"), "gsa-diag-chip");
+    badge.add_css_class(protondb_badge_tone(&summary.tier));
+    badge.set_wrap(false);
+    badge.set_valign(gtk::Align::Center);
+    row.append(&badge);
+
+    let mut details = Vec::new();
+    if let Some(score) = summary.score {
+        details.push(format!("score {:.0}%", score * 100.0));
+    }
+    if let Some(total) = summary.total {
+        details.push(format!("{total} reports"));
+    }
+    if let Some(conf) = &summary.confidence {
+        details.push(format!("confidence: {conf}"));
+    }
+    if let Some(trend) = &summary.trending_tier {
+        details.push(format!("trending: {trend}"));
+    }
+    if !details.is_empty() {
+        let info = label(&details.join(" · "), "metadata");
+        info.set_hexpand(true);
+        info.set_valign(gtk::Align::Center);
+        row.append(&info);
+    }
+    container.append(&row);
+}
+
+fn render_online_result(container: &gtk::Box, result: &OnlineResult) {
+    match result {
+        Ok(res) => {
+            if let Some(note) = &res.note {
+                container.append(&label(note, "metadata"));
+            }
+            if let Some(pdb) = &res.protondb {
+                match pdb {
+                    ProtonDbResult::Found(summary) => render_protondb_summary(container, summary),
+                    ProtonDbResult::NotFound => {
+                        container.append(&label("ProtonDB: no summary found.", "metadata"));
+                    }
+                    ProtonDbResult::Error(err) => {
+                        container
+                            .append(&label(&format!("ProtonDB lookup error: {err}"), "metadata"));
+                    }
+                }
+            }
+            if let Some(fix) = &res.upstream_protonfix {
+                match fix {
+                    UpstreamProtonfixResult::Found(summary) => {
+                        let box_ = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                        box_.add_css_class("gsa-goverlay-row");
+                        box_.append(&label("Upstream umu-protonfixes", "gsa-setting-title"));
+                        box_.append(&label(&format_protonfix_summary(summary), "metadata"));
+                        container.append(&box_);
+                    }
+                    UpstreamProtonfixResult::NotFound => {
+                        container.append(&label(
+                            "Upstream umu-protonfixes: no gamefix script found.",
+                            "metadata",
+                        ));
+                    }
+                    UpstreamProtonfixResult::Error(err) => {
+                        container.append(&label(
+                            &format!("Upstream umu-protonfixes error: {err}"),
+                            "metadata",
+                        ));
+                    }
+                }
+            }
+        }
+        Err(err) => {
+            container.append(&label(&format!("Online lookup error: {err}"), "metadata"));
+        }
+    }
+}
+
+fn link_button(caption: &str, url: &str, widget_name: &str) -> gtk::Button {
+    let btn = gtk::Button::with_label(caption);
+    btn.set_widget_name(widget_name);
+    btn.add_css_class("flat");
+    btn.add_css_class("gsa-goverlay-copy");
+    btn.set_tooltip_text(Some(url));
+    btn.update_property(&[
+        Property::Label(&format!("Open {caption}")),
+        Property::Description(url),
+    ]);
+    let target_url = url.to_owned();
+    btn.connect_clicked(move |button| {
+        let parent = button.root().and_then(|r| r.downcast::<gtk::Window>().ok());
+        gtk::UriLauncher::new(&target_url).launch(
+            parent.as_ref(),
+            gtk::gio::Cancellable::NONE,
+            |_| {},
+        );
+    });
+    btn
+}
+
+/// Build the game workspace card containing 1-click links, local `umu-protonfixes`
+/// workarounds, and opt-in online lookup controls.
+pub(super) fn build_panel(
+    controller: &Rc<OnlineController>,
+    game_key: &str,
+    app_id: Option<u32>,
+    links: &WorkspaceLinks,
+    local_protonfixes: &[LocalProtonfix],
+    is_live: bool,
+) -> gtk::Box {
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    card.add_css_class("card");
+    card.add_css_class("gsa-overview");
+    card.set_widget_name("gsa-online-links-card");
+
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let title = label("Community & Protonfixes", "heading");
+    title.set_hexpand(true);
+    head.append(&title);
+    if let Some(id) = app_id.filter(|&i| i > 0) {
+        let id_chip = label(&format!("AppID {id}"), "gsa-diag-chip");
+        id_chip.set_wrap(false);
+        id_chip.set_valign(gtk::Align::Center);
+        head.append(&id_chip);
+    }
+    card.append(&head);
+
+    // 1-click links (available immediately, even before Assess)
+    let links_row = gtk::FlowBox::builder()
+        .focusable(false)
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(false)
+        .min_children_per_line(1)
+        .max_children_per_line(3)
+        .column_spacing(6)
+        .row_spacing(6)
+        .build();
+    links_row.set_widget_name("gsa-workspace-links-row");
+    for btn in [
+        Some(link_button(
+            links.protondb_label,
+            &links.protondb_url,
+            "gsa-link-protondb",
+        )),
+        Some(link_button(
+            links.pcgamingwiki_label,
+            &links.pcgamingwiki_url,
+            "gsa-link-pcgamingwiki",
+        )),
+        links
+            .upstream_protonfixes_url
+            .as_ref()
+            .map(|url| link_button("umu-protonfixes", url, "gsa-link-protonfixes")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let child = gtk::FlowBoxChild::builder()
+            .focusable(false)
+            .child(&btn)
+            .build();
+        links_row.insert(&child, -1);
+    }
+    card.append(&links_row);
+
+    // Local umu-protonfixes workarounds (after Assess)
+    if !local_protonfixes.is_empty() {
+        let local_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        local_box.set_widget_name("gsa-local-protonfixes-box");
+        local_box.append(&label("Local umu-protonfixes workarounds", "metadata"));
+        for fix in local_protonfixes {
+            let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            row.add_css_class("gsa-goverlay-row");
+            row.append(&label(&fix.source_kind, "gsa-setting-title"));
+            row.append(&label(
+                &format_protonfix_summary(&fix.workarounds),
+                "metadata",
+            ));
+            local_box.append(&row);
+        }
+        card.append(&local_box);
+    }
+
+    if is_live {
+        card.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+
+        let toggle_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let switch_lbl = label("Enable online ProtonDB & umu-protonfixes lookups", "body");
+        switch_lbl.set_hexpand(true);
+        switch_lbl.set_valign(gtk::Align::Center);
+
+        let opt_switch = gtk::Switch::new();
+        opt_switch.set_widget_name("gsa-online-opt-in-switch");
+        opt_switch.set_valign(gtk::Align::Center);
+        opt_switch.set_active(controller.opted_in.get());
+        opt_switch.update_property(&[Property::Label(
+            "Enable online ProtonDB and umu-protonfixes lookups",
+        )]);
+        toggle_row.append(&switch_lbl);
+        toggle_row.append(&opt_switch);
+        card.append(&toggle_row);
+
+        let action_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let check_btn = gtk::Button::with_label("Check Online Sources");
+        check_btn.set_widget_name("gsa-check-online-btn");
+        check_btn.add_css_class("flat");
+        check_btn.add_css_class("gsa-goverlay-copy");
+        check_btn.set_sensitive(controller.opted_in.get());
+        action_row.append(&check_btn);
+        card.append(&action_row);
+
+        let results_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        results_box.set_widget_name("gsa-online-results");
+        card.append(&results_box);
+
+        controller.set_active_game(Some(game_key));
+        *controller.active_widgets.borrow_mut() = Some(ActiveWidgets {
+            game_key: game_key.to_owned(),
+            app_id,
+            opt_switch: opt_switch.downgrade(),
+            check_btn: check_btn.downgrade(),
+            results_box: results_box.downgrade(),
+        });
+        controller.refresh_active_widgets();
+
+        let ctrl_sw = Rc::downgrade(controller);
+        opt_switch.connect_state_set(move |sw, state| {
+            if let Some(ctrl) = ctrl_sw.upgrade() {
+                ctrl.set_opted_in(state, Some(sw.upcast_ref()));
+            }
+            glib::Propagation::Proceed
+        });
+
+        let ctrl_btn = Rc::downgrade(controller);
+        let req_key = game_key.to_owned();
+        check_btn.connect_clicked(move |_| {
+            if let Some(ctrl) = ctrl_btn.upgrade() {
+                ctrl.start_lookup(req_key.clone(), app_id);
+            }
+        });
+    }
+
+    card
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        network::{OnlineLookupResult, ProtonDbResult, ProtonDbSummary, UpstreamProtonfixResult},
+        workspace::links::build_links,
+    };
+
+    #[test]
+    fn stale_game_key_result_caches_but_does_not_mutate_wrong_active_widgets() {
+        if gtk::init().is_err() {
+            return;
+        }
+        let ctrl = OnlineController::with_opted_in(true);
+        let links_a = build_links(Some(1091500), "Game A");
+        let links_b = build_links(Some(2183900), "Game B");
+
+        let _card_a = build_panel(
+            &ctrl,
+            "steam-native-1091500-000000000001",
+            Some(1091500),
+            &links_a,
+            &[],
+            true,
+        );
+        // Switch active game to Game B before Game A's response arrives.
+        let card_b = build_panel(
+            &ctrl,
+            "steam-native-2183900-000000000002",
+            Some(2183900),
+            &links_b,
+            &[],
+            true,
+        );
+        assert_eq!(
+            ctrl.active_game().as_deref(),
+            Some("steam-native-2183900-000000000002")
+        );
+
+        ctrl.deliver_test_message(
+            "steam-native-1091500-000000000001",
+            Some(1091500),
+            Ok(OnlineLookupResult {
+                app_id: Some(1091500),
+                note: None,
+                protondb: Some(ProtonDbResult::Found(ProtonDbSummary {
+                    tier: "gold".into(),
+                    score: Some(0.8),
+                    confidence: Some("good".into()),
+                    trending_tier: None,
+                    best_reported_tier: None,
+                    total: Some(10),
+                })),
+                upstream_protonfix: Some(UpstreamProtonfixResult::NotFound),
+            }),
+        );
+
+        // Cached under Game A, while Game B's widget still shows the prompt (not Game A's Gold rating).
+        assert!(
+            ctrl.cache_entry("steam-native-1091500-000000000001", Some(1091500))
+                .is_some()
+        );
+        fn collect_text(w: &gtk::Widget, out: &mut Vec<String>) {
+            if let Ok(lbl) = w.clone().downcast::<gtk::Label>() {
+                out.push(lbl.text().into());
+            }
+            let mut c = w.first_child();
+            while let Some(child) = c {
+                collect_text(&child, out);
+                c = child.next_sibling();
+            }
+        }
+        let mut texts = Vec::new();
+        collect_text(card_b.upcast_ref(), &mut texts);
+        assert!(!texts.iter().any(|t| t.contains("GOLD")));
+    }
+}

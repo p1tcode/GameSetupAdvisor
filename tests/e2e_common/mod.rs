@@ -198,6 +198,31 @@ pub fn fingerprint_tree(root: &Path) -> BTreeMap<PathBuf, (u64, String)> {
     out
 }
 
+pub fn fingerprint_tree_with_mtimes(root: &Path) -> BTreeMap<PathBuf, (bool, u64, i128, String)> {
+    use std::os::unix::fs::MetadataExt;
+    fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, (bool, u64, i128, String)>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let rel = path.strip_prefix(base).unwrap().to_path_buf();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let mtime_ns = i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec());
+            if meta.is_dir() {
+                out.insert(rel, (true, 0, mtime_ns, String::new()));
+                walk(base, &path, out);
+            } else if meta.is_file() {
+                let bytes = fs::read(&path).unwrap();
+                out.insert(rel, (false, meta.len(), mtime_ns, sha256_hex(&bytes)));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
 fn collect_fingerprint(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, (u64, String)>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -1063,6 +1088,52 @@ impl SnapshotBuilder {
         self
     }
 
+    pub fn with_mod_hygiene(mut self, engines: &[&str], artifacts: &[(&str, &str, bool)]) -> Self {
+        let obj = self.report.as_object_mut().unwrap();
+        obj.insert("anti_cheat_hints".into(), json!(engines));
+        let art_json: Vec<Value> = artifacts
+            .iter()
+            .map(|(kind, rel, is_dir)| {
+                json!({
+                    "kind": kind,
+                    "relative_path": rel,
+                    "is_directory": is_dir
+                })
+            })
+            .collect();
+        obj.insert(
+            "mod_hygiene".into(),
+            json!({
+                "conflict_detected": !artifacts.is_empty(),
+                "anti_cheat_engines": engines,
+                "artifacts": art_json
+            }),
+        );
+        self
+    }
+
+    pub fn with_local_protonfix(
+        mut self,
+        source_kind: &str,
+        app_id: u32,
+        workarounds: Value,
+    ) -> Self {
+        let arr = self
+            .report
+            .as_object_mut()
+            .unwrap()
+            .entry("local_protonfixes")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .unwrap();
+        arr.push(json!({
+            "source_kind": source_kind,
+            "app_id": app_id,
+            "workarounds": workarounds
+        }));
+        self
+    }
+
     pub fn write_to_sandbox(&self, sandbox: &Sandbox) -> String {
         let dir = sandbox.data_home().join("gamesetupadvisor/snapshots");
         fs::create_dir_all(dir.parent().unwrap()).unwrap();
@@ -1164,6 +1235,7 @@ fn strip_skipped_fields(report: &mut Value) {
     for key in [
         "runner_app_defaults",
         "runner_capabilities",
+        "mod_hygiene",
         "execution",
         "launcher_configuration",
         "session_log",
@@ -1177,6 +1249,7 @@ fn strip_skipped_fields(report: &mut Value) {
     }
     for key in [
         "runner_components",
+        "local_protonfixes",
         "anti_cheat_hints",
         "environment_layers",
         "goverlay_profiles",
@@ -1277,6 +1350,39 @@ fn strip_skipped_fields(report: &mut Value) {
         .and_then(Value::as_object_mut)
     {
         remove_if_null(lc, "wine");
+    }
+    if let Some(mh) = obj.get_mut("mod_hygiene").and_then(Value::as_object_mut) {
+        remove_if_empty_arr(mh, "anti_cheat_engines");
+        remove_if_empty_arr(mh, "artifacts");
+        if let Some(arts) = mh.get_mut("artifacts").and_then(Value::as_array_mut) {
+            for art in arts {
+                if let Some(m) = art.as_object_mut() {
+                    remove_if_false(m, "is_directory");
+                }
+            }
+        }
+    }
+    if let Some(pfs) = obj
+        .get_mut("local_protonfixes")
+        .and_then(Value::as_array_mut)
+    {
+        for pf in pfs {
+            if let Some(w) = pf
+                .as_object_mut()
+                .and_then(|m| m.get_mut("workarounds"))
+                .and_then(Value::as_object_mut)
+            {
+                for key in [
+                    "vkd3d_config_tokens",
+                    "env_vars",
+                    "protontricks",
+                    "winedll_overrides",
+                    "flags",
+                ] {
+                    remove_if_empty_arr(w, key);
+                }
+            }
+        }
     }
     if let Some(adv) = obj.get_mut("advice").and_then(Value::as_object_mut)
         && let Some(findings) = adv.get_mut("findings").and_then(Value::as_array_mut)

@@ -482,6 +482,68 @@ pub fn text(report: &AutomaticReport) -> String {
             }
         }
     }
+    if let Some(hygiene) = &report.mod_hygiene
+        && hygiene.conflict_detected
+    {
+        let engines: Vec<_> = hygiene
+            .anti_cheat_engines
+            .iter()
+            .map(|h| match h {
+                AntiCheatHint::EasyAntiCheat => "Easy Anti-Cheat",
+                AntiCheatHint::BattlEye => "BattlEye",
+            })
+            .collect();
+        let _ = writeln!(
+            out,
+            "\nAnti-cheat mod conflict detected ({}):",
+            if engines.is_empty() {
+                "Anti-Cheat".to_owned()
+            } else {
+                engines.join(", ")
+            }
+        );
+        for artifact in &hygiene.artifacts {
+            let label = super::mod_hygiene::safe_relative_label(&artifact.relative_path)
+                .unwrap_or("This detail is unavailable.");
+            let _ = writeln!(
+                out,
+                "  {} ({}{})",
+                label,
+                words(&artifact.kind),
+                if artifact.is_directory {
+                    ", directory"
+                } else {
+                    ""
+                }
+            );
+        }
+        let _ = writeln!(
+            out,
+            "  Foreign proxy DLLs, ASI injectors, ReShade, or OptiScaler/fgmod alongside anti-cheat can trigger integrity errors or kicks. Remediate with: gsadvisor remediate {} --quarantine (or --disable).",
+            report.game.key
+        );
+    }
+    if let Some(crash) = &report.d3d12_crash_evidence
+        && crash.d3d12core_crash_count > 0
+    {
+        let mut details = Vec::new();
+        if let Some(ver) = &crash.engine_version {
+            details.push(format!("Unreal Engine {ver}"));
+        }
+        if let Some(err) = &crash.error_kind {
+            details.push(err.clone());
+        }
+        let suffix = if details.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", details.join(", "))
+        };
+        let _ = writeln!(
+            out,
+            "\nDirectX 12 crash evidence: {} prefix crash dump(s) faulting inside d3d12core{suffix}.",
+            crash.d3d12core_crash_count
+        );
+    }
     if let Some(advice) = &report.advice {
         out.push_str(&crate::advice::text(advice));
     }
@@ -805,6 +867,81 @@ pub fn text(report: &AutomaticReport) -> String {
                 }
             );
         }
+    }
+    if !report.local_protonfixes.is_empty() {
+        out.push_str("\nLocal umu-protonfixes workarounds (read-only):\n");
+        for fix in report
+            .local_protonfixes
+            .iter()
+            .filter(|f| super::protonfixes::is_allowed_source_kind(&f.source_kind) && f.app_id > 0)
+            .take(16)
+        {
+            let summary = super::protonfixes::sanitize_summary(&fix.workarounds);
+            let mut parts = Vec::new();
+            if !summary.vkd3d_config_tokens.is_empty() {
+                parts.push(format!(
+                    "VKD3D_CONFIG=[{}]",
+                    summary.vkd3d_config_tokens.join(",")
+                ));
+            }
+            if !summary.env_vars.is_empty() {
+                let vars = summary
+                    .env_vars
+                    .iter()
+                    .map(|e| format!("{}={}", e.key, e.value))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                parts.push(format!("env: {vars}"));
+            }
+            if !summary.protontricks.is_empty() {
+                parts.push(format!("protontricks: {}", summary.protontricks.join(", ")));
+            }
+            if !summary.winedll_overrides.is_empty() {
+                parts.push(format!("winedll: {}", summary.winedll_overrides.join(", ")));
+            }
+            if !summary.flags.is_empty() {
+                parts.push(format!("flags: {}", summary.flags.join(", ")));
+            }
+            if parts.is_empty() {
+                parts.push("gamefix script present".into());
+            }
+            let _ = writeln!(
+                out,
+                "  {} (AppID {}): {}",
+                fix.source_kind,
+                fix.app_id,
+                parts.join(" | ")
+            );
+        }
+    }
+    let steam_app_id = report
+        .advice_context
+        .as_ref()
+        .and_then(|c| c.steam_app_id)
+        .filter(|&id| id > 0)
+        .or_else(|| {
+            (report.integration.launcher == Launcher::Steam)
+                .then(|| {
+                    report
+                        .game
+                        .key
+                        .strip_prefix("steam-native-")
+                        .or_else(|| report.game.key.strip_prefix("steam-flatpak-"))
+                        .and_then(|tail| tail.split_once('-'))
+                        .and_then(|(id, _)| id.parse::<u32>().ok())
+                        .filter(|&id| id > 0)
+                })
+                .flatten()
+        });
+    let safe_title = super::title(&report.game.title);
+    let links = crate::workspace::links::build_links(steam_app_id, &safe_title);
+    let _ = writeln!(
+        out,
+        "\nWorkspace links:\n  {}: {}\n  {}: {}",
+        links.protondb_label, links.protondb_url, links.pcgamingwiki_label, links.pcgamingwiki_url
+    );
+    if let Some(url) = &links.upstream_protonfixes_url {
+        let _ = writeln!(out, "  Upstream umu-protonfixes: {url}");
     }
     let _ = writeln!(
         out,

@@ -115,6 +115,13 @@ pub struct Game {
 }
 
 impl Game {
+    /// Returns the non-zero Steam AppID when this game belongs to Steam.
+    pub fn steam_app_id(&self) -> Option<u32> {
+        (self.instance.launcher == Launcher::Steam)
+            .then(|| self.local_id.parse::<u32>().ok().filter(|&id| id > 0))
+            .flatten()
+    }
+
     /// Build a strictly local, never-exported lookup record for `gsa-run` auto-detection.
     pub(crate) fn lookup_entry(&self) -> Option<crate::launch_profile::GsaLookupEntry> {
         if self.instance.installation != InstallationKind::Native {
@@ -273,6 +280,42 @@ vocabulary!(AntiCheatHint {
     BattlEye
 });
 
+#[derive(
+    Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ModArtifactKind {
+    ProxyDll,
+    #[serde(rename = "optiscaler")]
+    OptiScaler,
+    AsiInjector,
+    #[serde(rename = "reshade")]
+    ReShade,
+    Fgmod,
+    InjectedUpscaler,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModArtifact {
+    pub kind: ModArtifactKind,
+    #[schemars(length(min = 1, max = 256))]
+    pub relative_path: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_directory: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModHygieneReport {
+    pub conflict_detected: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anti_cheat_engines: Vec<AntiCheatHint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 64))]
+    pub artifacts: Vec<ModArtifact>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HostCapabilities {
@@ -359,6 +402,58 @@ pub struct RunnerAppDefaults {
     pub vkd3d_config_tokens: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProtonfixEnvVar {
+    #[schemars(length(min = 1, max = 64))]
+    pub key: String,
+    #[schemars(length(max = 128))]
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProtonfixSummary {
+    pub has_fix: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vkd3d_config_tokens: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_vars: Vec<ProtonfixEnvVar>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protontricks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub winedll_overrides: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LocalProtonfix {
+    #[schemars(length(min = 1, max = 64))]
+    pub source_kind: String,
+    pub app_id: u32,
+    pub workarounds: ProtonfixSummary,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct D3d12CrashEvidence {
+    /// Number of Unreal Engine crash contexts in this prefix faulting inside `d3d12core`.
+    pub d3d12core_crash_count: u32,
+    /// Sanitized crash error classification (e.g. `EXCEPTION_ACCESS_VIOLATION`); never raw addresses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 64))]
+    pub error_kind: Option<String>,
+    /// Sanitized Unreal Engine version (e.g. `5.5.4`), if observed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 32))]
+    pub engine_version: Option<String>,
+    /// Bounded static source identifier (e.g. `unreal_crash_context`).
+    #[schemars(length(min = 1, max = 64))]
+    pub source: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(extend("$id" = "https://p1tcode.github.io/GameSetupAdvisor/schemas/automatic-v2.json"))]
@@ -370,6 +465,10 @@ pub struct AutomaticReport {
     /// Static per-AppID defaults observed in runner scripts or protonfixes; absent in older captures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_app_defaults: Option<RunnerAppDefaults>,
+    /// Local umu-protonfixes / compatibility-tool gamefix workarounds for the game's Steam AppID.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16))]
+    pub local_protonfixes: Vec<LocalProtonfix>,
     /// Allowlisted `PROTON_*` variables referenced by the selected runner's `proton` script.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_capabilities: Option<RunnerCapabilities>,
@@ -377,6 +476,12 @@ pub struct AutomaticReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 4))]
     pub anti_cheat_hints: Vec<AntiCheatHint>,
+    /// Leftover mod/proxy DLL or injector artifacts alongside anti-cheat markers; absent when clean.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mod_hygiene: Option<ModHygieneReport>,
+    /// Sanitized summary of Unreal Engine `d3d12core` crash contexts observed in the Wine prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub d3d12_crash_evidence: Option<D3d12CrashEvidence>,
     pub schema_version: AutomaticSchemaVersion,
     pub envelope: AutomaticEnvelope,
     pub tool: Tool,

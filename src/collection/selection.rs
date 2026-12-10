@@ -35,10 +35,24 @@ fn role(name: &str) -> Option<&'static str> {
 
 type Candidate = (Area, PathBuf, PathBuf, String);
 
-fn anti_cheat_hint(lower_name: &str) -> Option<AntiCheatHint> {
+pub(crate) fn is_disabled_name(lower_name: &str) -> bool {
+    lower_name.ends_with(".disabled")
+        || lower_name
+            .rsplit_once(".disabled.")
+            .is_some_and(|(_, suffix)| {
+                !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+            })
+}
+
+pub(crate) fn is_gsa_internal_dir(lower_name: &str) -> bool {
+    lower_name == ".gsa-quarantine" || lower_name.starts_with(".gsa-")
+}
+
+pub(crate) fn anti_cheat_hint(lower_name: &str) -> Option<AntiCheatHint> {
     if lower_name == "easyanticheat"
         || lower_name == "easyanticheat_eos"
         || lower_name.starts_with("easyanticheat_")
+        || lower_name.starts_with("easyanticheat.")
         || lower_name == "start_protected_game.exe"
     {
         Some(AntiCheatHint::EasyAntiCheat)
@@ -166,8 +180,17 @@ pub(crate) fn collect<H: Host>(
         for entry in entries {
             entries_seen += 1;
             let path = directory.join(&entry.name);
-            if let Some(lower) = entry.name.to_str().map(str::to_ascii_lowercase)
-                && let Some(hint) = anti_cheat_hint(&lower)
+            let lower_name = entry.name.to_str().map(str::to_ascii_lowercase);
+            if entry.kind == Kind::Directory
+                && lower_name.as_deref().is_some_and(is_gsa_internal_dir)
+            {
+                continue;
+            }
+            if entry.kind == Kind::File && lower_name.as_deref().is_some_and(is_disabled_name) {
+                continue;
+            }
+            if let Some(lower) = lower_name.as_deref()
+                && let Some(hint) = anti_cheat_hint(lower)
                 && !config.anti_cheat_hints.contains(&hint)
             {
                 config.anti_cheat_hints.push(hint);
@@ -185,10 +208,7 @@ pub(crate) fn collect<H: Host>(
                     );
                 }
             } else if entry.kind == Kind::File
-                && let Some(role) = entry
-                    .name
-                    .to_str()
-                    .and_then(|s| role(&s.to_ascii_lowercase()))
+                && let Some(role) = lower_name.as_deref().and_then(role)
                 && seen.insert(path.clone())
             {
                 candidates.push((Area::Game, game.installation.clone(), path, role.into()));

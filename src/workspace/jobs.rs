@@ -13,9 +13,16 @@ use std::{
 };
 
 #[derive(Clone, Debug)]
+pub(super) struct ModRemediationTarget {
+    install_root: std::path::PathBuf,
+    executable: Option<std::path::PathBuf>,
+}
+
+#[derive(Clone, Debug)]
 pub(super) struct PrivateGameTargets {
     lookup: Option<GsaLookupEntry>,
     launcher: Option<LauncherTarget>,
+    mod_remediation: Option<ModRemediationTarget>,
 }
 
 type LookupSlot = Arc<Mutex<BTreeMap<String, PrivateGameTargets>>>;
@@ -120,8 +127,22 @@ impl Backend for ProductionBackend {
             for game in &games {
                 let lookup = game.lookup_entry();
                 let launcher = game.launcher_target();
-                if lookup.is_some() || launcher.is_some() {
-                    map.insert(game.key.clone(), PrivateGameTargets { lookup, launcher });
+                let mod_remediation =
+                    crate::guard::physical_syntax(&game.installation).then(|| {
+                        ModRemediationTarget {
+                            install_root: game.installation.clone(),
+                            executable: game.executable.clone(),
+                        }
+                    });
+                if lookup.is_some() || launcher.is_some() || mod_remediation.is_some() {
+                    map.insert(
+                        game.key.clone(),
+                        PrivateGameTargets {
+                            lookup,
+                            launcher,
+                            mod_remediation,
+                        },
+                    );
                 }
             }
         }
@@ -209,6 +230,35 @@ impl WorkspaceService {
     /// (Lutris, Heroic, or Faugus only; `None` for Steam and Flatpak).
     pub fn launcher_target(&self, key: &str) -> Option<LauncherTarget> {
         self.lookup_slot.lock().ok()?.get(key)?.launcher.clone()
+    }
+
+    /// Perform user-triggered remediation on conflicting mod/proxy files in `key`'s installation.
+    pub fn remediate_mods(
+        &self,
+        key: &str,
+        action: crate::remediation::RemediationAction,
+        files: Option<Vec<String>>,
+    ) -> Result<crate::remediation::RemediationOutcome, String> {
+        let target = {
+            let guard = self
+                .lookup_slot
+                .lock()
+                .map_err(|_| "Workspace service state unavailable.".to_owned())?;
+            guard
+                .get(key)
+                .and_then(|targets| targets.mod_remediation.clone())
+                .ok_or_else(|| {
+                    "Installation unavailable. Refresh the library and try again.".to_owned()
+                })?
+        };
+        crate::remediation::remediate(
+            &target.install_root,
+            target.executable.as_deref(),
+            action,
+            files.as_deref(),
+            false,
+        )
+        .map_err(|e| e.to_string())
     }
 
     pub fn with_backend(mut backend: impl Backend + 'static) -> Result<Self, ServiceError> {

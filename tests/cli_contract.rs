@@ -378,8 +378,11 @@ fn snapshot_show_redacts_crafted_runner_selection_name_and_system_kernel() {
         advice: None,
         runner_components: vec![],
         runner_app_defaults: None,
+        local_protonfixes: vec![],
         runner_capabilities: None,
         anti_cheat_hints: vec![],
+        mod_hygiene: None,
+        d3d12_crash_evidence: None,
     };
 
     let snapshot = Snapshot::new(Capture {

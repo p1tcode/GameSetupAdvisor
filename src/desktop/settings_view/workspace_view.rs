@@ -1,5 +1,7 @@
 //! Responsive split two-pane master-detail Advice & Tweaks workspace.
-use super::{OpenDetail, RecheckAction, priority_badge, priority_style, value_comparison};
+use super::{
+    OpenDetail, RecheckAction, RemediateAction, priority_badge, priority_style, value_comparison,
+};
 use crate::desktop::{
     apply_profile_dialog::{self, StagedReviewContext},
     clear,
@@ -68,6 +70,8 @@ pub(super) fn build(
     lookup: Option<crate::launch_profile::GsaLookupEntry>,
     launcher_target: Option<crate::launcher_setup::LauncherTarget>,
     quick_apply_modes: super::QuickApplyModes,
+    on_remediate: Option<RemediateAction>,
+    online: &Rc<crate::desktop::online_panel::OnlineController>,
 ) -> WorkspaceAdvice {
     let left_content = gtk::Box::new(gtk::Orientation::Vertical, 14);
     left_content.set_margin_top(16);
@@ -293,6 +297,24 @@ pub(super) fn build(
             on_reassess.clone(),
         ));
     }
+
+    if let Some(hygiene) = view.mod_hygiene() {
+        left_content.append(&build_mod_hygiene_card(
+            hygiene,
+            is_live,
+            on_remediate,
+            on_reassess.clone(),
+        ));
+    }
+
+    left_content.append(&crate::desktop::online_panel::build_panel(
+        online,
+        &view.installation.key,
+        view.installation.steam_app_id(),
+        &view.links,
+        &view.local_protonfixes,
+        is_live,
+    ));
 
     // Slot for the 1-click Gamescope Quick Toggle card (populated right after TweaksView is built
     // so both controls stay bidirectionally synced)
@@ -868,6 +890,7 @@ pub(super) fn build(
     }
 
     let left_is_empty = !is_live
+        && view.mod_hygiene().is_none()
         && view.suggested_launch.is_none()
         && recommended.is_empty()
         && overlaps.is_empty()
@@ -2570,4 +2593,155 @@ fn profile_items_preview(items: &[ProfileItem]) -> gtk::Box {
     }
 
     guide
+}
+
+fn build_mod_hygiene_card(
+    hygiene: &crate::collection::ModHygieneReport,
+    is_live: bool,
+    on_remediate: Option<RemediateAction>,
+    on_reassess: Option<Rc<dyn Fn()>>,
+) -> gtk::Box {
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    card.add_css_class("gsa-status-strip");
+    card.set_widget_name("gsa-mod-hygiene-card");
+
+    let head_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let title = label("Anti-Cheat Mod Conflict", "heading");
+    title.set_hexpand(true);
+    head_row.append(&title);
+    let badge = label("High priority", "gsa-scope-pill");
+    badge.add_css_class("gsa-high");
+    badge.set_wrap(false);
+    badge.set_valign(gtk::Align::Center);
+    head_row.append(&badge);
+    card.append(&head_row);
+
+    let engines: Vec<&'static str> = hygiene
+        .anti_cheat_engines
+        .iter()
+        .map(|h| match h {
+            crate::collection::AntiCheatHint::EasyAntiCheat => "Easy Anti-Cheat",
+            crate::collection::AntiCheatHint::BattlEye => "BattlEye",
+        })
+        .collect();
+    let engine_text = if engines.is_empty() {
+        "Anti-Cheat".to_owned()
+    } else {
+        engines.join(" / ")
+    };
+
+    let files: Vec<String> = hygiene
+        .artifacts
+        .iter()
+        .filter_map(|a| crate::collection::mod_hygiene::safe_relative_label(&a.relative_path))
+        .map(str::to_owned)
+        .collect();
+    let regular_files: Vec<String> = hygiene
+        .artifacts
+        .iter()
+        .filter(|a| !a.is_directory)
+        .filter_map(|a| crate::collection::mod_hygiene::safe_relative_label(&a.relative_path))
+        .map(str::to_owned)
+        .collect();
+
+    card.append(&label(
+        &format!(
+            "{engine_text} detected alongside leftover mod, proxy DLL, or injector files next to the game executable. These files can trigger launch failures or integrity kicks."
+        ),
+        "metadata",
+    ));
+
+    let preview_files: Vec<String> = files.iter().take(6).cloned().collect();
+    let mut file_summary = preview_files.join(", ");
+    if files.len() > 6 {
+        file_summary.push_str(&format!(" (+{} more)", files.len() - 6));
+    }
+    if !file_summary.is_empty() {
+        let files_lbl = label(&file_summary, "gsa-tweak-key");
+        files_lbl.set_selectable(true);
+        card.append(&files_lbl);
+    }
+
+    if is_live && let Some(remediate_cb) = on_remediate {
+        let actions_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        actions_row.set_margin_top(2);
+
+        let quarantine_btn = gtk::Button::with_label("Quarantine detected files…");
+        quarantine_btn.add_css_class("destructive-action");
+        quarantine_btn.set_widget_name("gsa-mod-quarantine-btn");
+
+        let disable_btn = gtk::Button::with_label("Disable detected files…");
+        disable_btn.add_css_class("flat");
+        disable_btn.add_css_class("gsa-goverlay-copy");
+        disable_btn.set_widget_name("gsa-mod-disable-btn");
+        disable_btn.set_sensitive(!regular_files.is_empty());
+
+        for (btn, action, files_arg, verb, noun, desc) in [
+            (
+                &quarantine_btn,
+                crate::remediation::RemediationAction::Quarantine,
+                files.clone(),
+                "Quarantine",
+                "Quarantine detected mod/proxy files?",
+                "Moves the detected files into .gsa-quarantine/ inside the game folder with a manifest so they can be restored later.",
+            ),
+            (
+                &disable_btn,
+                crate::remediation::RemediationAction::Disable,
+                regular_files,
+                "Disable",
+                "Disable detected mod/proxy files?",
+                "Renames the detected regular files in place with a .disabled suffix so the game no longer loads them.",
+            ),
+        ] {
+            let cb = remediate_cb.clone();
+            let reassess_cb = on_reassess.clone();
+            btn.connect_clicked(move |button| {
+                let host = button.clone();
+                let list_preview = if files_arg.is_empty() {
+                    "Detected artifacts".to_owned()
+                } else {
+                    files_arg.join("\n")
+                };
+                let prompt = adw::AlertDialog::builder()
+                    .heading(noun)
+                    .body(format!("{desc}\n\n{list_preview}"))
+                    .build();
+                prompt.add_responses(&[("cancel", "Cancel"), ("confirm", verb)]);
+                prompt.set_default_response(Some("cancel"));
+                prompt.set_close_response("cancel");
+                prompt.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
+                let cb_exec = cb.clone();
+                let files_exec = files_arg.clone();
+                let reassess_exec = reassess_cb.clone();
+                prompt.connect_response(Some("confirm"), move |_, _| {
+                    match cb_exec(action, files_exec.clone()) {
+                        Ok(outcome) => {
+                            let count = outcome.processed.len();
+                            let skipped = outcome.skipped.len();
+                            let msg = if skipped > 0 {
+                                format!("{verb}d {count} file(s); {skipped} skipped.")
+                            } else {
+                                format!("{verb}d {count} file(s).")
+                            };
+                            show_toast(&host, &msg);
+                            if let Some(reassess) = &reassess_exec {
+                                reassess();
+                            }
+                        }
+                        Err(err) => {
+                            show_toast(&host, &format!("Remediation failed: {err}"));
+                        }
+                    }
+                });
+                prompt.present(Some(button));
+            });
+        }
+
+        actions_row.append(&quarantine_btn);
+        actions_row.append(&disable_btn);
+        card.append(&actions_row);
+    }
+
+    card
 }

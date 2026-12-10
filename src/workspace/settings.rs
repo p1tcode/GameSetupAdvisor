@@ -1475,6 +1475,109 @@ pub(super) fn project(
     }
     rows.extend(super::launcher::settings(report, installation, token));
     rows.extend(super::launcher::wrapper_files(report, installation, token));
+    if let Some(hygiene) = &report.mod_hygiene
+        && hygiene.conflict_detected
+    {
+        let usable = finalizable(report);
+        let engines: Vec<&'static str> = hygiene
+            .anti_cheat_engines
+            .iter()
+            .map(|h| match h {
+                collection::AntiCheatHint::EasyAntiCheat => "Easy Anti-Cheat",
+                collection::AntiCheatHint::BattlEye => "BattlEye",
+            })
+            .collect();
+        let engine_label = if engines.is_empty() {
+            "Anti-Cheat".to_owned()
+        } else {
+            engines.join(" / ")
+        };
+        let targets: Vec<String> = hygiene
+            .artifacts
+            .iter()
+            .map(|a| safe_relative_label(&a.relative_path))
+            .collect();
+        let current = if targets.is_empty() {
+            "Detected artifacts".to_owned()
+        } else {
+            targets.join(", ")
+        };
+        let mut facts = vec![
+            format!("Detected anti-cheat: {engine_label}"),
+            format!("Conflicting files ({}): {}", targets.len(), current),
+        ];
+        for artifact in &hygiene.artifacts {
+            let label = safe_relative_label(&artifact.relative_path);
+            let kind_label = match artifact.kind {
+                collection::ModArtifactKind::ProxyDll => "Proxy DLL",
+                collection::ModArtifactKind::OptiScaler => "OptiScaler",
+                collection::ModArtifactKind::AsiInjector => "ASI injector",
+                collection::ModArtifactKind::ReShade => "ReShade",
+                collection::ModArtifactKind::Fgmod => "fgmod",
+                collection::ModArtifactKind::InjectedUpscaler => "Injected upscaler DLL",
+            };
+            facts.push(format!(
+                "Artifact: {label} ({kind_label}{})",
+                if artifact.is_directory {
+                    ", directory"
+                } else {
+                    ""
+                }
+            ));
+        }
+        facts.push("Foreign proxy DLLs, ASI injectors, ReShade, fgmod, or OptiScaler next to the game executable alongside anti-cheat can trigger integrity errors or kicks.".into());
+        let title = "Anti-cheat · Mod/proxy DLL conflict".to_owned();
+        rows.push(SettingView {
+            control: None,
+            area: SetupArea::Game,
+            title: title.clone(),
+            current,
+            suggested: if usable {
+                "Quarantine or disable conflicting files"
+            } else {
+                "Withheld"
+            }
+            .into(),
+            state: if usable {
+                FindingState::Change
+            } else {
+                FindingState::Withheld
+            },
+            priority: if usable {
+                FindingPriority::High
+            } else {
+                FindingPriority::None
+            },
+            change: usable.then(|| SuggestedChange {
+                set_value: None,
+                headline: "Remove or quarantine conflicting mod/proxy files".into(),
+                reason: format!(
+                    "{engine_label} was detected alongside leftover mod, proxy DLL, or injector files next to the game executable. These files can cause launch failures or anti-cheat integrity kicks."
+                ),
+                targets: targets.clone(),
+                steps: Some(ManualSteps {
+                    instruction: format!(
+                        "Use Quarantine or Disable in the workspace, or run `gsadvisor remediate {} --quarantine` (or `--disable`).",
+                        installation.key
+                    ),
+                    conditions: vec![
+                        "Close the game before quarantining or disabling files.".into(),
+                        "Keep these files only if you intentionally run this title offline without active anti-cheat enforcement.".into(),
+                    ],
+                    undo: Some(format!(
+                        "Run `gsadvisor remediate {} --restore` to restore quarantined or disabled files.",
+                        installation.key
+                    )),
+                }),
+            }),
+            detail: EvidenceRow {
+                id: format!("{}:{}:mod-hygiene", installation.key, token.0),
+                title,
+                facts,
+            },
+            preview: None,
+        });
+    }
     if !finalizable(report) {
         let (summary, next) = incomplete_context(report);
         let detail = incomplete_detail(report);
@@ -1700,17 +1803,29 @@ fn change_summary(
                 if matches!(
                     &action.value,
                     Some(advice::Value::Tokens(tokens))
+                        if tokens.iter().any(|t| t == "no_descriptor_heap")
+                ) =>
+            {
+                (
+                    "Disable VKD3D descriptor heap after DirectX 12 crashes",
+                    "Sets VKD3D_CONFIG=no_descriptor_heap to fall back to VKD3D-Proton's standard descriptor path after d3d12core crash dumps were observed in this prefix.",
+                )
+            }
+            Operation::Set
+                if matches!(
+                    &action.value,
+                    Some(advice::Value::Tokens(tokens))
                         if tokens.iter().any(|t| t == "descriptor_heap")
                 ) =>
             {
                 (
                     "Enable VKD3D descriptor heap for DirectX 12",
-                    "Uses VK_EXT_descriptor_heap for lower DirectX 12 resource-binding overhead and better CPU efficiency. Your GPU driver, VKD3D-Proton build and game all support it.",
+                    "Uses VK_EXT_descriptor_heap for DirectX 12 resource binding when explicitly documented as required.",
                 )
             }
             _ => (
                 "Remove VKD3D descriptor_heap override",
-                "Removes descriptor_heap because it is unsupported by this driver or runner, unused by a non-D3D12 game, already applied by Proton, or excluded by an exception.",
+                "Removes descriptor_heap because recent d3d12core crashes were observed, it is unsupported by this driver or runner, unused by a non-D3D12 game, already applied by Proton, conflicting, or excluded by an exception.",
             ),
         }
     } else {
@@ -1981,6 +2096,12 @@ pub(super) fn public_text(value: &str) -> String {
     } else {
         value.into()
     }
+}
+
+pub(super) fn safe_relative_label(value: &str) -> String {
+    collection::mod_hygiene::safe_relative_label(value)
+        .unwrap_or("This detail is unavailable.")
+        .to_owned()
 }
 
 fn multi_target_current(

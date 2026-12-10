@@ -536,28 +536,41 @@ impl LibraryView {
         );
         empty_library.set_visible(false);
         page.append(&empty_library);
-        let selection = gtk::SingleSelection::builder()
-            .model(&search.filtered)
-            .autoselect(false)
-            .can_unselect(true)
-            .build();
+        let selection = gtk::NoSelection::new(Some(search.filtered.clone()));
         let handler: IntentHandler = Rc::default();
         let factory = gtk::SignalListItemFactory::new();
         let focus_handler = handler.clone();
+        let click_handler = handler.clone();
         factory.connect_setup(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
             item.set_focusable(false);
+            item.set_selectable(false);
+            item.set_activatable(false);
             let button = gtk::Button::new();
             button.set_has_frame(false);
             button.set_hexpand(true);
             button.set_valign(gtk::Align::Start);
+            // Prevent left-click focus grabs from causing GtkGridView/GtkListBase to snap
+            // back to its stale focus tracker (position 0) and jump scroll to the top.
+            button.set_focus_on_click(false);
             button.add_css_class("gsa-game-card");
-            button.set_action_target_value(Some(&0u32.to_variant()));
-            button.set_action_name(Some("list.activate-item"));
-            let weak_button = button.downgrade();
-            item.connect_position_notify(move |item| {
-                if let Some(button) = weak_button.upgrade() {
-                    button.set_action_target_value(Some(&item.position().to_variant()));
+            let weak_click = item.downgrade();
+            let on_click = click_handler.clone();
+            button.connect_clicked(move |btn| {
+                if let Some(item) = weak_click.upgrade()
+                    && let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>()
+                    && let Some(handler) = on_click.borrow().as_ref()
+                {
+                    let key = object.borrow::<InstallationView>().key.clone();
+                    let scroll_y = btn
+                        .ancestor(gtk::ScrolledWindow::static_type())
+                        .and_downcast::<gtk::ScrolledWindow>()
+                        .map_or(0.0, |scroller| scroller.vadjustment().value());
+                    handler(SessionIntent::RememberLibrary(ViewAnchor {
+                        focused_key: Some(key.clone()),
+                        scroll_y,
+                    }));
+                    handler(SessionIntent::Activate(key));
                 }
             });
             let focus = gtk::EventControllerFocus::new();
@@ -595,7 +608,6 @@ impl LibraryView {
             decorate_result(&tile, &button, result);
             button.set_child(Some(&tile));
             button.update_property(&[Property::Label(&text)]);
-            button.set_action_target_value(Some(&item.position().to_variant()));
             bound_buttons
                 .borrow_mut()
                 .insert(installation.key.clone(), button.downgrade());
@@ -622,7 +634,8 @@ impl LibraryView {
         let list = gtk::GridView::new(Some(selection), Some(factory));
         list.set_min_columns(1);
         list.set_max_columns(5);
-        list.set_single_click_activate(true);
+        list.set_single_click_activate(false);
+        list.set_focus_on_click(false);
         list.add_css_class("installations");
         list.update_property(&[Property::Label("Discovered installations")]);
         // A direct scroll child keeps GTK's tile recycling active for large libraries.

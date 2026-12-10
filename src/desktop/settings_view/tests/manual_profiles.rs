@@ -216,11 +216,13 @@ pub(super) fn library_separates_manual_profiles() {
         .into_iter()
         .find_map(|w| w.downcast::<gtk::Button>().ok())
         .unwrap();
+    result.emit_clicked();
     assert_eq!(
-        result.action_target_value().unwrap().get::<u32>(),
-        Some(0),
-        "Action position follows the filtered model"
+        selected.borrow().as_deref(),
+        Some(second_key),
+        "Clicking the filtered card activates the second installation's full key"
     );
+    selected.replace(None);
     list.emit_by_name::<()>("activate", &[&0u32]);
     assert_eq!(
         selected.borrow().as_deref(),
@@ -571,6 +573,7 @@ pub(super) fn reviewed_defaults_and_edits() {
             }),
             &assess,
         )),
+        None,
         None,
         None,
         None,

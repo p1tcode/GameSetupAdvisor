@@ -120,12 +120,12 @@ fn synthesizes_combined_steam_and_goverlay_launch_options_from_proactive_advice(
     assert!(cmd.contains("PROTON_DLSS_UPGRADE=1"));
     assert!(cmd.contains("PROTON_LOCAL_SHADER_CACHE=1"));
     assert!(cmd.contains("PROTON_USE_PIPEWIRE=1"));
-    assert!(cmd.contains("VKD3D_CONFIG=descriptor_heap"));
+    assert!(!cmd.contains("VKD3D_CONFIG=descriptor_heap"));
     assert!(cmd.contains("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1"));
     assert!(cmd.ends_with("game-performance %command%"));
     let goverlay = built.goverlay_env.as_deref().unwrap();
     assert!(goverlay.contains("PROTON_USE_NTSYNC=1"));
-    assert!(goverlay.contains("VKD3D_CONFIG=descriptor_heap"));
+    assert!(!goverlay.contains("VKD3D_CONFIG=descriptor_heap"));
     assert!(!goverlay.contains("%command%"));
 }
 

@@ -579,6 +579,31 @@ pub(super) fn diagnostics_panel(view: &ReportView) -> gtk::Box {
             Some("document-properties-symbolic"),
         ));
     }
+    if !diag.runner.local_protonfixes.is_empty() {
+        let pfix_exp = super::super::expander_row(
+            "Local umu-protonfixes",
+            Some(&format!(
+                "{} gamefix source{} detected",
+                diag.runner.local_protonfixes.len(),
+                if diag.runner.local_protonfixes.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            )),
+        );
+        pfix_exp.add_prefix(&gtk::Image::from_icon_name("document-properties-symbolic"));
+        pfix_exp.set_expanded(true);
+        for fix in &diag.runner.local_protonfixes {
+            let summary = crate::desktop::online_panel::format_protonfix_summary(&fix.workarounds);
+            pfix_exp.add_row(&info_row(
+                &format!("{} (AppID {})", fix.source_kind, fix.app_id),
+                Some(&summary),
+                None,
+            ));
+        }
+        runner_group.add(&pfix_exp);
+    }
     let vars_sub = if !diag.runner.script_scanned {
         "Runner script not scanned".to_owned()
     } else if diag.runner.supported_proton_vars.is_empty() {

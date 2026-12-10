@@ -17,6 +17,12 @@ use workspace_view::suggested_launch_card;
 type Filters = Rc<RefCell<BTreeMap<String, ViewFilters>>>;
 type OpenDetail = Rc<dyn Fn(DetailContent)>;
 pub(super) type RecheckAction = Rc<dyn Fn(AttemptToken, String)>;
+pub(super) type RemediateAction = Rc<
+    dyn Fn(
+        crate::remediation::RemediationAction,
+        Vec<String>,
+    ) -> Result<crate::remediation::RemediationOutcome, String>,
+>;
 
 // Temporarily paused: the desktop focuses on configuration guidance. Retain
 // the overview implementation and core/CLI support for a later scope decision.
@@ -142,6 +148,7 @@ pub(super) struct SettingsView {
     advice_view: Rc<RefCell<Option<workspace_view::WorkspaceAdvice>>>,
     mode_callbacks: ModeCallbacks,
     narrow_diagnostics: Rc<Cell<bool>>,
+    online: Rc<super::online_panel::OnlineController>,
 }
 impl SettingsView {
     pub fn new() -> Self {
@@ -304,6 +311,7 @@ impl SettingsView {
             advice_view: Rc::default(),
             mode_callbacks,
             narrow_diagnostics,
+            online: super::online_panel::OnlineController::new(),
         };
         view.clear_report();
         view
@@ -341,7 +349,16 @@ impl SettingsView {
             .is_some_and(|view| view.select_id(id))
     }
 
+    pub fn poll_online(&self) {
+        self.online.poll();
+    }
+
+    pub fn clear_online_active(&self) {
+        self.online.set_active_game(None);
+    }
+
     pub fn clear_report(&self) {
+        self.online.set_active_game(None);
         clear(&self.advice_page);
         clear(&self.settings_page);
         clear(&self.evidence_page);
@@ -375,9 +392,34 @@ impl SettingsView {
         self.set_inspect_mode(false);
     }
 
-    pub fn render(&self, view: &ReportView, open: impl Fn(DetailContent) + 'static) {
-        self.render_with_recheck(view, open, None, None, None, None);
+    pub fn clear_report_for(&self, installation: &InstallationView) {
+        self.clear_report();
+        clear(&self.advice_page);
+        let box_ = super::column();
+        let links = installation.links();
+        box_.append(&super::online_panel::build_panel(
+            &self.online,
+            &installation.key,
+            installation.steam_app_id(),
+            &links,
+            &[],
+            true,
+        ));
+        box_.append(&super::empty_state(
+            "emblem-default-symbolic",
+            "Ready to assess",
+            "Run an assessment to review setup advice and copy-ready launch options.",
+            gtk::Widget::NONE,
+        ));
+        let clamp = super::clamp(&box_);
+        clamp.set_vexpand(true);
+        self.advice_page.append(&super::scroll(&clamp));
     }
+
+    pub fn render(&self, view: &ReportView, open: impl Fn(DetailContent) + 'static) {
+        self.render_with_recheck(view, open, None, None, None, None, None);
+    }
+    #[allow(clippy::too_many_arguments)]
     pub fn render_with_recheck(
         &self,
         view: &ReportView,
@@ -386,6 +428,7 @@ impl SettingsView {
         on_reassess: Option<Rc<dyn Fn()>>,
         lookup: Option<crate::launch_profile::GsaLookupEntry>,
         launcher_target: Option<crate::launcher_setup::LauncherTarget>,
+        on_remediate: Option<RemediateAction>,
     ) {
         clear(&self.advice_page);
         clear(&self.settings_page);
@@ -411,6 +454,8 @@ impl SettingsView {
             lookup,
             launcher_target,
             self.quick_apply_goverlay.clone(),
+            on_remediate,
+            &self.online,
         );
         self.advice_page.append(&advice.root);
         *self.advice_view.borrow_mut() = Some(advice);

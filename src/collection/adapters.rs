@@ -22,8 +22,11 @@ pub(crate) struct Configuration {
     pub runner: Option<PathBuf>,
     pub runner_components: Vec<super::graphics::Metadata>,
     pub runner_app_defaults: Option<RunnerAppDefaults>,
+    pub local_protonfixes: Vec<LocalProtonfix>,
     pub runner_capabilities: Option<RunnerCapabilities>,
     pub anti_cheat_hints: Vec<AntiCheatHint>,
+    pub mod_hygiene: Option<ModHygieneReport>,
+    pub d3d12_crash_evidence: Option<D3d12CrashEvidence>,
     pub tool_paths: BTreeMap<String, PathBuf>,
     pub tool_sources: BTreeMap<String, String>,
     // Private raw inputs are discarded after allowlisted projection.

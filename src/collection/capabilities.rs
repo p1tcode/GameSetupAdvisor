@@ -181,6 +181,18 @@ pub fn vkd3d_descriptor_heap_support(report: &AutomaticReport) -> ComponentSuppo
     ComponentSupport::Unknown
 }
 
+/// Returns `true` when the selected runner's VKD3D-Proton metadata reports v3.2+,
+/// where `descriptor_heap` may be enabled by default and requires `no_descriptor_heap` to opt out.
+pub fn vkd3d_descriptor_heap_default_on(report: &AutomaticReport) -> bool {
+    report
+        .runner_components
+        .iter()
+        .find(|m| m.component == Component::Vkd3dProton)
+        .filter(|m| !matches!(m.checkout, Checkout::Uninitialized | Checkout::Conflicted))
+        .and_then(|m| m.tag.as_ref())
+        .is_some_and(|tag| (tag.major, tag.minor) >= (3, 2))
+}
+
 fn parse_pci_selector(report: &AutomaticReport) -> Option<(GpuVendor, String)> {
     let settings = graphics_config::settings(report);
     let mut targets = Vec::new();

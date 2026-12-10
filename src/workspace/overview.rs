@@ -18,6 +18,7 @@ pub struct GameDiagnostics {
     pub graphics_apis: Vec<&'static str>,
     pub components: Vec<BinaryComponentDiagnostic>,
     pub anti_cheat_hints: Vec<&'static str>,
+    pub mod_conflicts: Vec<String>,
     pub binary_scan_complete: bool,
 }
 
@@ -39,6 +40,7 @@ pub struct RunnerDiagnostics {
     pub supported_proton_vars: Vec<String>,
     pub app_defaults_source: Option<&'static str>,
     pub app_defaults_vkd3d_tokens: Vec<String>,
+    pub local_protonfixes: Vec<collection::LocalProtonfix>,
     pub bundled_vkd3d_low_latency: bool,
     pub bundled_vkd3d_low_latency_revision: Option<String>,
 }
@@ -275,12 +277,26 @@ pub(super) fn diagnostics(
                 )
         });
 
+    let mod_conflicts: Vec<String> = report
+        .mod_hygiene
+        .as_ref()
+        .filter(|h| h.conflict_detected)
+        .map(|h| {
+            h.artifacts
+                .iter()
+                .filter_map(|a| collection::mod_hygiene::safe_relative_label(&a.relative_path))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+
     let game = GameDiagnostics {
         platform,
         architecture,
         graphics_apis,
         components,
         anti_cheat_hints,
+        mod_conflicts,
         binary_scan_complete,
     };
 
@@ -343,6 +359,19 @@ pub(super) fn diagnostics(
                     .collect()
             })
             .unwrap_or_default(),
+        local_protonfixes: report
+            .local_protonfixes
+            .iter()
+            .filter(|fix| {
+                fix.app_id > 0 && collection::protonfixes::is_allowed_source_kind(&fix.source_kind)
+            })
+            .take(16)
+            .map(|fix| collection::LocalProtonfix {
+                source_kind: fix.source_kind.clone(),
+                app_id: fix.app_id,
+                workarounds: collection::protonfixes::sanitize_summary(&fix.workarounds),
+            })
+            .collect(),
         bundled_vkd3d_low_latency: report.facts.bundled_low_latency.is_some(),
         bundled_vkd3d_low_latency_revision: report
             .facts

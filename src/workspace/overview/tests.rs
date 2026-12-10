@@ -279,3 +279,131 @@ fn redacts_tampered_proton_configuration_values_in_finalizable_settings_and_over
     }
     assert!(view.diagnostics.settings_summary.active_labels.is_empty());
 }
+
+#[test]
+fn mod_hygiene_projects_high_priority_warning_with_safe_relative_labels() {
+    use crate::collection::{ModArtifact, ModArtifactKind, ModHygieneReport};
+
+    let mut report = crate::workspace::tests::capture();
+    report.anti_cheat_hints = vec![AntiCheatHint::EasyAntiCheat];
+    report.mod_hygiene = Some(ModHygieneReport {
+        conflict_detected: true,
+        anti_cheat_engines: vec![AntiCheatHint::EasyAntiCheat],
+        artifacts: vec![
+            ModArtifact {
+                kind: ModArtifactKind::ProxyDll,
+                relative_path: "dxgi.dll".into(),
+                is_directory: false,
+            },
+            ModArtifact {
+                kind: ModArtifactKind::AsiInjector,
+                relative_path: "Binaries/Win64/plugins/mod.asi".into(),
+                is_directory: false,
+            },
+            ModArtifact {
+                kind: ModArtifactKind::ProxyDll,
+                relative_path: "/home/secret/evil.dll".into(),
+                is_directory: false,
+            },
+        ],
+    });
+
+    let view = ReportView::project(report, AttemptToken(9)).unwrap();
+    assert_eq!(
+        view.diagnostics.game.mod_conflicts,
+        vec![
+            "dxgi.dll".to_owned(),
+            "Binaries/Win64/plugins/mod.asi".to_owned()
+        ]
+    );
+    let row = view
+        .settings
+        .iter()
+        .find(|s| s.title == "Anti-cheat · Mod/proxy DLL conflict")
+        .expect("mod_hygiene SettingView row");
+    assert_eq!(row.priority, FindingPriority::High);
+    assert_eq!(row.state, FindingState::Change);
+    assert_eq!(row.area, SetupArea::Game);
+    assert!(row.current.contains("Binaries/Win64/plugins/mod.asi"));
+    assert!(!row.current.contains("/home/secret"));
+    assert_eq!(view.diagnostics.settings_summary.conflict_count, 1);
+}
+
+#[test]
+fn local_protonfixes_and_links_project_and_redact_tampered_entries() {
+    use crate::collection::{LocalProtonfix, ProtonfixEnvVar, ProtonfixSummary};
+
+    let mut report = crate::workspace::tests::capture();
+    report.advice_context = Some(crate::advice::Context {
+        steam_app_id: Some(1091500),
+        environment: Default::default(),
+        proton_options_checked: true,
+    });
+    report.local_protonfixes = vec![
+        LocalProtonfix {
+            source_kind: "Installed GE-Proton".into(),
+            app_id: 1091500,
+            workarounds: ProtonfixSummary {
+                has_fix: true,
+                vkd3d_config_tokens: vec!["descriptor_heap".into(), "/secret/token".into()],
+                env_vars: vec![
+                    ProtonfixEnvVar {
+                        key: "PROTON_DXVK_D3D8".into(),
+                        value: "1".into(),
+                    },
+                    ProtonfixEnvVar {
+                        key: "SECRET_PATH".into(),
+                        value: "/home/user/private".into(),
+                    },
+                ],
+                protontricks: vec!["vcrun2022".into(), "/bad/verb".into()],
+                winedll_overrides: vec!["dxgi=n,b".into(), "bad=/path".into()],
+                flags: vec!["disable_nvapi".into(), "arbitrary_code()".into()],
+            },
+        },
+        LocalProtonfix {
+            source_kind: "/home/user/GE-Proton9-20-secret".into(),
+            app_id: 1091500,
+            workarounds: ProtonfixSummary {
+                has_fix: true,
+                ..Default::default()
+            },
+        },
+    ];
+
+    let view = ReportView::project(report.clone(), AttemptToken(12)).unwrap();
+    assert_eq!(
+        view.links.protondb_url,
+        "https://www.protondb.com/app/1091500"
+    );
+    assert_eq!(
+        view.links.pcgamingwiki_url,
+        "https://www.pcgamingwiki.com/api/appid.php?appid=1091500"
+    );
+    assert_eq!(view.local_protonfixes.len(), 1);
+    assert_eq!(view.diagnostics.runner.local_protonfixes.len(), 1);
+    let summary = &view.local_protonfixes[0].workarounds;
+    assert_eq!(summary.vkd3d_config_tokens, vec!["descriptor_heap"]);
+    assert_eq!(
+        summary.env_vars,
+        vec![ProtonfixEnvVar {
+            key: "PROTON_DXVK_D3D8".into(),
+            value: "1".into(),
+        }]
+    );
+    assert_eq!(summary.protontricks, vec!["vcrun2022"]);
+    assert_eq!(summary.winedll_overrides, vec!["dxgi=n,b"]);
+    assert_eq!(summary.flags, vec!["disable_nvapi"]);
+
+    let debug = format!("{:?}{:?}", view.local_protonfixes, view.diagnostics.runner);
+    assert!(!debug.contains("/secret"));
+    assert!(!debug.contains("/home/user"));
+    assert!(!debug.contains("arbitrary_code"));
+
+    let text = crate::collection::text(&report);
+    assert!(text.contains("Installed GE-Proton"));
+    assert!(text.contains("https://www.protondb.com/app/1091500"));
+    assert!(text.contains("https://www.pcgamingwiki.com/api/appid.php?appid=1091500"));
+    assert!(!text.contains("/home/user/GE-Proton9-20-secret"));
+    assert!(!text.contains("/home/user/private"));
+}

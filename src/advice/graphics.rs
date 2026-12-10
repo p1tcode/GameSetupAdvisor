@@ -600,6 +600,88 @@ fn remove_descriptor_heap_action(
     }
 }
 
+fn set_no_descriptor_heap_action(
+    report: &AutomaticReport,
+    active_setting: Option<&Setting>,
+    location: &str,
+    other_tokens: &[String],
+    reason_prefix: &str,
+    extra_conditions: &[&str],
+) -> Action {
+    use crate::collection::Launcher;
+    let mut next_tokens: Vec<String> = other_tokens
+        .iter()
+        .filter(|t| t.as_str() != "no_descriptor_heap")
+        .cloned()
+        .collect();
+    next_tokens.push("no_descriptor_heap".into());
+    next_tokens.sort();
+    next_tokens.dedup();
+    let next_str = next_tokens.join(",");
+
+    let (instruction, rollback) = if uses_gsa_run(report) {
+        (
+            format!(
+                "{reason_prefix} Set VKD3D_CONFIG={next_str} in {location} (Tweaks tab → Apply). Existing global and per-game gsa-run settings stay intact."
+            ),
+            format!("Unset or remove VKD3D_CONFIG from {location}."),
+        )
+    } else if other_tokens.is_empty() {
+        let instr = if report.integration.launcher == Launcher::Steam && active_setting.is_none() {
+            format!(
+                "{reason_prefix} Add VKD3D_CONFIG=no_descriptor_heap before %command% in {location} (for example, VKD3D_CONFIG=no_descriptor_heap %command%). Preserve any existing wrappers and options."
+            )
+        } else {
+            format!(
+                "{reason_prefix} Add VKD3D_CONFIG=no_descriptor_heap in {location}. Preserve all other options."
+            )
+        };
+        let undo =
+            format!("Remove VKD3D_CONFIG=no_descriptor_heap from {location} to undo this change.");
+        (instr, undo)
+    } else {
+        let prev_str = other_tokens.join(",");
+        let instr = format!(
+            "{reason_prefix} Update VKD3D_CONFIG in {location} from {prev_str} to {next_str} so your other VKD3D flags stay intact."
+        );
+        let undo = format!("Restore VKD3D_CONFIG={prev_str} in {location} to undo this change.");
+        (instr, undo)
+    };
+
+    action(
+        Operation::Set,
+        "VKD3D_CONFIG",
+        Some(Value::Tokens(next_tokens)),
+        &instruction,
+        extra_conditions,
+        Some(&rollback),
+    )
+}
+
+fn format_crash_basis(crash: &crate::collection::D3d12CrashEvidence) -> String {
+    let mut parts = Vec::new();
+    if let Some(ver) = &crash.engine_version {
+        parts.push(format!("Unreal Engine {ver}"));
+    }
+    if let Some(err) = &crash.error_kind {
+        parts.push(err.clone());
+    }
+    let detail = if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", parts.join(", "))
+    };
+    let noun = if crash.d3d12core_crash_count == 1 {
+        "crash dump"
+    } else {
+        "crash dumps"
+    };
+    format!(
+        "Observed {} prefix {noun} faulting inside d3d12core{detail}.",
+        crash.d3d12core_crash_count
+    )
+}
+
 pub(super) fn vkd3d_descriptor_heap(
     report: &AutomaticReport,
     setting: Option<&Setting>,
@@ -611,7 +693,7 @@ pub(super) fn vkd3d_descriptor_heap(
         InstallationKind, Launcher,
         capabilities::{
             ComponentSupport, DriverSupport, descriptor_heap_vulkan_support,
-            vkd3d_descriptor_heap_support,
+            vkd3d_descriptor_heap_default_on, vkd3d_descriptor_heap_support,
         },
         launcher_config::EnvironmentOrder,
         renderer::{Wined3d, wined3d},
@@ -641,6 +723,7 @@ pub(super) fn vkd3d_descriptor_heap(
         })
         .unwrap_or_default();
     let has_descriptor_heap = current_tokens.iter().any(|t| t == "descriptor_heap");
+    let has_no_descriptor_heap = current_tokens.iter().any(|t| t == "no_descriptor_heap");
     let other_tokens: Vec<String> = current_tokens
         .iter()
         .filter(|t| t.as_str() != "descriptor_heap")
@@ -648,7 +731,24 @@ pub(super) fn vkd3d_descriptor_heap(
         .collect();
 
     let d3d12 = classify_d3d12(report, context);
-    if !has_descriptor_heap && !d3d12.is_d3d12() {
+    let runner_default = report
+        .runner_app_defaults
+        .as_ref()
+        .filter(|d| d.vkd3d_config_tokens.iter().any(|t| t == "descriptor_heap"));
+    let default_on = vkd3d_descriptor_heap_default_on(report);
+    let crash = report
+        .d3d12_crash_evidence
+        .as_ref()
+        .filter(|c| c.d3d12core_crash_count > 0);
+
+    // Never emit unsolicited recommendations to enable descriptor_heap. Only evaluate when the
+    // user set descriptor_heap / no_descriptor_heap, the runner enables it by default, or a
+    // vkd3d-proton 3.2+ build has d3d12core crash evidence.
+    if !has_descriptor_heap
+        && !has_no_descriptor_heap
+        && runner_default.is_none()
+        && !(default_on && crash.is_some())
+    {
         return None;
     }
 
@@ -661,8 +761,31 @@ pub(super) fn vkd3d_descriptor_heap(
         })
         .and_then(|s| edit_location_label(report, s.origin));
 
+    // 0. Contradictory descriptor_heap and no_descriptor_heap flags -> remove descriptor_heap.
+    if has_descriptor_heap && has_no_descriptor_heap {
+        finding.basis.push(
+            "VKD3D_CONFIG specifies both descriptor_heap and no_descriptor_heap at the same time."
+                .into(),
+        );
+        let Some(location) = can_edit_existing else {
+            finding.missing.push(
+                "A single resolved per-game VKD3D_CONFIG assignment to resolve conflicting descriptor_heap flags."
+                    .into(),
+            );
+            return None;
+        };
+        return Some(remove_descriptor_heap_action(
+            location,
+            &other_tokens,
+            "Remove the conflicting descriptor_heap token so no_descriptor_heap takes effect cleanly.",
+            &[
+                "Keep no_descriptor_heap if you intentionally want VKD3D-Proton's standard descriptor path.",
+            ],
+        ));
+    }
+
     // 1. Confirmed non-D3D12 game with descriptor_heap explicitly set -> cleanup.
-    if let D3d12Evidence::ConfirmedNonD3d12 { reason } = d3d12 {
+    if has_descriptor_heap && let D3d12Evidence::ConfirmedNonD3d12 { reason } = &d3d12 {
         finding.basis.push(format!(
             "VKD3D_CONFIG includes descriptor_heap, which applies only to Direct3D 12 via VKD3D-Proton. {reason}"
         ));
@@ -721,10 +844,6 @@ pub(super) fn vkd3d_descriptor_heap(
 
     let vkd3d_support = vkd3d_descriptor_heap_support(report);
     let driver_support = descriptor_heap_vulkan_support(report);
-    let runner_default = report
-        .runner_app_defaults
-        .as_ref()
-        .filter(|d| d.vkd3d_config_tokens.iter().any(|t| t == "descriptor_heap"));
 
     // 3. Documented regression exception takes precedence over general capability approval.
     if let Some(exc) = matching_exception("vkd3d.descriptor_heap", report, context) {
@@ -759,7 +878,112 @@ pub(super) fn vkd3d_descriptor_heap(
         ));
     }
 
-    // 4. Host Vulkan driver verified lacking VK_EXT_descriptor_heap.
+    // 4. Recent prefix d3d12core crash evidence while descriptor_heap is active.
+    if let Some(crash) = crash {
+        if has_descriptor_heap {
+            finding.basis.push(format_crash_basis(crash));
+            finding.basis.push(
+                "VKD3D_CONFIG=descriptor_heap is currently enabled; VKD3D-Proton's descriptor-heap path can trigger d3d12core crashes in some DirectX 12 titles and drivers."
+                    .into(),
+            );
+            let Some(location) = can_edit_existing else {
+                finding.missing.push(
+                    "A single resolved per-game VKD3D_CONFIG assignment to disable descriptor_heap."
+                        .into(),
+                );
+                return None;
+            };
+            if runner_default.is_some() || default_on {
+                return Some(set_no_descriptor_heap_action(
+                    report,
+                    active_setting,
+                    location,
+                    &other_tokens,
+                    "DirectX 12 crashes inside d3d12core were detected while descriptor_heap is active and enabled by default in this runner.",
+                    &[
+                        "If crashes persist with VKD3D_CONFIG=no_descriptor_heap, check GPU drivers or game-specific Proton logs.",
+                    ],
+                ));
+            }
+            return Some(remove_descriptor_heap_action(
+                location,
+                &other_tokens,
+                "DirectX 12 crashes inside d3d12core were detected while VKD3D_CONFIG=descriptor_heap is enabled.",
+                &[
+                    "Removing descriptor_heap returns VKD3D-Proton to its standard DirectX 12 descriptor path.",
+                    "If you also run a VKD3D-Proton 3.2+ build where descriptor_heap is enabled by default, set VKD3D_CONFIG=no_descriptor_heap instead.",
+                ],
+            ));
+        }
+        if !has_no_descriptor_heap && (runner_default.is_some() || default_on) {
+            finding.basis.push(format_crash_basis(crash));
+            if let Some(defaults) = runner_default {
+                finding.basis.push(format!(
+                    "The selected runner ({}) enables descriptor_heap by default for this game.",
+                    defaults.source
+                ));
+            } else {
+                finding.basis.push(
+                    "The selected runner ships VKD3D-Proton 3.2 or newer, which may enable descriptor_heap by default."
+                        .into(),
+                );
+            }
+            let Some(location) = can_add_descriptor_heap(report, active_setting) else {
+                finding.missing.push(
+                    "A single resolved per-game configuration target on a native launcher installation to set VKD3D_CONFIG=no_descriptor_heap."
+                        .into(),
+                );
+                return None;
+            };
+            let mut conditions = vec![
+                "Setting no_descriptor_heap disables VK_EXT_descriptor_heap and restores VKD3D-Proton's standard descriptor path.",
+                "If crashes persist with no_descriptor_heap, revert using the undo steps and inspect Proton/game logs.",
+            ];
+            if report.integration.launcher == Launcher::Heroic
+                && report
+                    .launcher_configuration
+                    .as_ref()
+                    .is_some_and(|c| c.environment_order == EnvironmentOrder::HeroicGlobalList)
+            {
+                conditions.push(
+                    "Heroic's per-game environment list replaces its global environment list rather than merging it; copy any needed global variables when adding this per-game entry.",
+                );
+            }
+            return Some(set_no_descriptor_heap_action(
+                report,
+                active_setting,
+                location,
+                &other_tokens,
+                "DirectX 12 crashes inside d3d12core were detected while descriptor_heap is enabled by default.",
+                &conditions,
+            ));
+        }
+        if has_no_descriptor_heap {
+            finding.basis.push(format_crash_basis(crash));
+            return Some(action(
+                Operation::Keep,
+                "VKD3D_CONFIG",
+                None,
+                "Keep VKD3D_CONFIG=no_descriptor_heap to bypass VKD3D-Proton's descriptor-heap path after observed d3d12core crashes.",
+                &[],
+                None,
+            ));
+        }
+    }
+
+    // Explicit opt-out without crashes: acknowledge and preserve user's choice.
+    if has_no_descriptor_heap && !has_descriptor_heap {
+        return Some(action(
+            Operation::Keep,
+            "VKD3D_CONFIG",
+            None,
+            "Keep VKD3D_CONFIG=no_descriptor_heap to keep VKD3D-Proton on its standard descriptor path.",
+            &[],
+            None,
+        ));
+    }
+
+    // 5. Host Vulkan driver verified lacking VK_EXT_descriptor_heap.
     if let DriverSupport::Unsupported {
         devices_checked,
         isolated_by_selector,
@@ -801,7 +1025,7 @@ pub(super) fn vkd3d_descriptor_heap(
         ));
     }
 
-    // 5. Selected runner's VKD3D-Proton version predates descriptor_heap support.
+    // 6. Selected runner's VKD3D-Proton version predates descriptor_heap support.
     if let ComponentSupport::Unsupported { label } = &vkd3d_support {
         finding.basis.push(format!(
             "Selected runner reports VKD3D-Proton {label}, which predates VK_EXT_descriptor_heap support (introduced in vkd3d-proton 3.1)."
@@ -834,7 +1058,7 @@ pub(super) fn vkd3d_descriptor_heap(
         ));
     }
 
-    // 6. Selected runner already sets descriptor_heap for this Steam App ID by default.
+    // 7. Selected runner already sets descriptor_heap for this Steam App ID by default.
     if let Some(defaults) = runner_default {
         finding.basis.push(format!(
             "The selected runner ({}) statically configures descriptor_heap for this game by default.",
@@ -870,14 +1094,15 @@ pub(super) fn vkd3d_descriptor_heap(
         ));
     }
 
-    // 7. If neither Vulkan capability probing nor VKD3D-Proton capability metadata was
-    // collected (for example in older snapshots or offline captures without probes),
-    // leave the neutral observed VKD3D_CONFIG display intact rather than emitting noise.
+    // 8. User explicitly opted in to descriptor_heap: verify capability proofs and confirm Keep
+    // (or report missing proofs), never auto-enable when unset.
+    if !has_descriptor_heap {
+        return None;
+    }
     if report.system.vulkan_devices.is_empty() && vkd3d_support == ComponentSupport::Unknown {
         return None;
     }
 
-    // 8. Verify all three proofs before recommending enabling or keeping descriptor_heap.
     let mut all_proofs = true;
     match &d3d12 {
         D3d12Evidence::Documented { game, .. } => {
@@ -971,96 +1196,13 @@ pub(super) fn vkd3d_descriptor_heap(
         return None;
     }
 
-    // All proofs check out!
-    if has_descriptor_heap {
-        return Some(action(
-            Operation::Keep,
-            "VKD3D_CONFIG",
-            None,
-            "Keep VKD3D_CONFIG=descriptor_heap. Your game uses Direct3D 12 and both your Vulkan driver and selected VKD3D-Proton build support VK_EXT_descriptor_heap.",
-            &[],
-            None,
-        ));
-    }
-
-    let Some(location) = can_add_descriptor_heap(report, active_setting) else {
-        finding.missing.push(
-            "A single resolved per-game configuration target on a native launcher installation."
-                .into(),
-        );
-        return None;
-    };
-
-    let mut next_tokens = other_tokens.clone();
-    next_tokens.push("descriptor_heap".into());
-    next_tokens.sort();
-    let next_str = next_tokens.join(",");
-
-    let (instruction, rollback) = if uses_gsa_run(report) {
-        (
-            format!(
-                "Set VKD3D_CONFIG={next_str} in {location} (Tweaks tab → Apply). Existing global and per-game gsa-run settings stay intact."
-            ),
-            format!("Unset or remove VKD3D_CONFIG from {location}."),
-        )
-    } else if other_tokens.is_empty() {
-        let instr = if report.integration.launcher == Launcher::Steam && active_setting.is_none() {
-            format!(
-                "Add VKD3D_CONFIG=descriptor_heap before %command% in {location} (for example, VKD3D_CONFIG=descriptor_heap %command%). Preserve any existing wrappers and options."
-            )
-        } else {
-            format!("Add VKD3D_CONFIG=descriptor_heap in {location}. Preserve all other options.")
-        };
-        let undo =
-            format!("Remove VKD3D_CONFIG=descriptor_heap from {location} to undo this change.");
-        (instr, undo)
-    } else {
-        let prev_str = other_tokens.join(",");
-        let instr = format!(
-            "Update VKD3D_CONFIG in {location} from {prev_str} to {next_str} so your existing VKD3D flags are preserved."
-        );
-        let undo = format!("Restore VKD3D_CONFIG={prev_str} in {location} to undo this change.");
-        (instr, undo)
-    };
-
-    let mut conditions = vec![
-        "Runtime compatibility with descriptor_heap can vary by game and driver. If you experience crashes, visual glitches or performance regressions, revert using the undo steps.",
-        "Host vulkaninfo reflects your default host Vulkan driver. Custom container runtimes or overridden VK_DRIVER_FILES may expose different extensions.",
-    ];
-    if matches!(
-        d3d12,
-        D3d12Evidence::StaticPeD3d12 {
-            multi_api: true,
-            ..
-        }
-    ) {
-        conditions.push(
-            "This game also imports Direct3D 11 or Vulkan. descriptor_heap applies only when the game is configured to run in DirectX 12 mode.",
-        );
-    }
-    if matches!(vkd3d_support, ComponentSupport::MetadataSupported { .. }) {
-        conditions.push(
-            "VKD3D-Proton support was determined from the runner's packaged version metadata rather than cryptographic DLL hashes.",
-        );
-    }
-    if report.integration.launcher == Launcher::Heroic
-        && report
-            .launcher_configuration
-            .as_ref()
-            .is_some_and(|c| c.environment_order == EnvironmentOrder::HeroicGlobalList)
-    {
-        conditions.push(
-            "Heroic's per-game environment list replaces its global environment list rather than merging it; copy any needed global variables when adding this per-game entry.",
-        );
-    }
-
     Some(action(
-        Operation::Set,
+        Operation::Keep,
         "VKD3D_CONFIG",
-        Some(Value::Tokens(next_tokens)),
-        &instruction,
-        &conditions,
-        Some(&rollback),
+        None,
+        "Keep VKD3D_CONFIG=descriptor_heap. Your game uses Direct3D 12 and both your Vulkan driver and selected VKD3D-Proton build support VK_EXT_descriptor_heap. Remove it if you experience DirectX 12 crashes or glitches.",
+        &[],
+        None,
     ))
 }
 
@@ -1138,26 +1280,64 @@ mod tests {
             extensions: vec![VulkanExtension::ExtDescriptorHeap],
         }];
 
-        // 1. Unset VKD3D_CONFIG with gsa-run active
+        // 1. Unset VKD3D_CONFIG on supported D3D12 game -> never auto-recommended
         let assessed = crate::advice::assess(&r, false).unwrap();
-        let f = assessed
+        assert!(
+            assessed
+                .findings
+                .iter()
+                .all(|f| f.rule_id != "graphics.vkd3d_descriptor_heap")
+        );
+
+        // 2. Prefix d3d12core crash while VKD3D_CONFIG=descriptor_heap is active -> RemoveDeclaration
+        r.d3d12_crash_evidence = Some(crate::collection::D3d12CrashEvidence {
+            d3d12core_crash_count: 2,
+            error_kind: Some("EXCEPTION_ACCESS_VIOLATION".into()),
+            engine_version: Some("5.5.4".into()),
+            source: "unreal_crash_context".into(),
+        });
+        graphics_config::record(
+            &mut r.graphics_configuration,
+            "VKD3D_CONFIG",
+            "descriptor_heap",
+            "gsa.game",
+            Selection::Configured,
+        );
+        let assessed_crash = crate::advice::assess(&r, false).unwrap();
+        let f_crash = assessed_crash
             .findings
             .iter()
             .find(|f| f.rule_id == "graphics.vkd3d_descriptor_heap")
             .unwrap();
-        let act = f.action.as_ref().unwrap();
-        assert_eq!(act.operation, Operation::Set);
-        assert_eq!(
-            act.instruction,
-            "Set VKD3D_CONFIG=descriptor_heap in GSA launch profile (Tweaks tab → Apply). Existing global and per-game gsa-run settings stay intact."
-        );
-        assert_eq!(
-            act.rollback.as_deref(),
-            Some("Unset or remove VKD3D_CONFIG from GSA launch profile.")
-        );
-        assert!(!act.instruction.contains("before %command%"));
+        let act_crash = f_crash.action.as_ref().unwrap();
+        assert_eq!(act_crash.operation, Operation::RemoveDeclaration);
+        assert!(act_crash.instruction.contains("d3d12core"));
+        assert!(act_crash.instruction.contains("GSA launch profile"));
 
-        // 2. Existing sibling token in gsa.game with gsa-run active
+        // 3. Prefix d3d12core crash on vkd3d-proton 3.2+ (default-on) with gsa-run active -> Set no_descriptor_heap
+        r.graphics_configuration.clear();
+        r.runner_components[0].tag.as_mut().unwrap().minor = 2;
+        let assessed_32 = crate::advice::assess(&r, false).unwrap();
+        let f_32 = assessed_32
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "graphics.vkd3d_descriptor_heap")
+            .unwrap();
+        let act_32 = f_32.action.as_ref().unwrap();
+        assert_eq!(act_32.operation, Operation::Set);
+        assert_eq!(
+            act_32.value,
+            Some(Value::Tokens(vec!["no_descriptor_heap".into()]))
+        );
+        assert!(
+            act_32
+                .instruction
+                .contains("VKD3D_CONFIG=no_descriptor_heap")
+        );
+        assert!(act_32.instruction.contains("Tweaks tab → Apply"));
+        assert!(!act_32.instruction.contains("before %command%"));
+
+        // 4. Existing sibling token in gsa.game with gsa-run active preserves sibling token
         graphics_config::record(
             &mut r.graphics_configuration,
             "VKD3D_CONFIG",
@@ -1173,15 +1353,19 @@ mod tests {
             .unwrap();
         let act_dxr = f_dxr.action.as_ref().unwrap();
         assert_eq!(
-            act_dxr.instruction,
-            "Set VKD3D_CONFIG=descriptor_heap,dxr in this game's GSA launch profile (Tweaks tab → Apply). Existing global and per-game gsa-run settings stay intact."
+            act_dxr.value,
+            Some(Value::Tokens(vec![
+                "dxr".into(),
+                "no_descriptor_heap".into()
+            ]))
         );
-        assert_eq!(
-            act_dxr.rollback.as_deref(),
-            Some("Unset or remove VKD3D_CONFIG from this game's GSA launch profile.")
+        assert!(
+            act_dxr.instruction.contains(
+                "Set VKD3D_CONFIG=dxr,no_descriptor_heap in this game's GSA launch profile"
+            )
         );
 
-        // 3. Without gsa-run, Steam still recommends adding before %command%
+        // 5. Without gsa-run, Steam recommends adding VKD3D_CONFIG=no_descriptor_heap before %command%
         r.graphics_configuration.clear();
         r.launch_chain.wrappers.clear();
         let assessed_steam = crate::advice::assess(&r, false).unwrap();
@@ -1196,7 +1380,27 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .instruction
-                .contains("before %command%")
+                .contains("VKD3D_CONFIG=no_descriptor_heap before %command%")
+        );
+
+        // 6. Contradictory descriptor_heap,no_descriptor_heap removes descriptor_heap
+        r.d3d12_crash_evidence = None;
+        graphics_config::record(
+            &mut r.graphics_configuration,
+            "VKD3D_CONFIG",
+            "descriptor_heap,no_descriptor_heap",
+            "steam.launch_options",
+            Selection::Configured,
+        );
+        let assessed_conflict = crate::advice::assess(&r, false).unwrap();
+        let f_conflict = assessed_conflict
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "graphics.vkd3d_descriptor_heap")
+            .unwrap();
+        assert_eq!(
+            f_conflict.action.as_ref().unwrap().value,
+            Some(Value::Tokens(vec!["no_descriptor_heap".into()]))
         );
     }
 }

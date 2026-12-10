@@ -247,6 +247,9 @@ fn projection(report: &AutomaticReport) -> Result<Projection, &'static str> {
     if let Some(defaults) = &report.runner_app_defaults {
         put!(Components, "runner_app_defaults", defaults);
     }
+    if !report.local_protonfixes.is_empty() {
+        put!(Components, "local_protonfixes", report.local_protonfixes);
+    }
     if let Some(caps) = &report.runner_capabilities {
         put!(Components, "runner_capabilities", caps);
     }
@@ -259,6 +262,9 @@ fn projection(report: &AutomaticReport) -> Result<Projection, &'static str> {
             "anti_cheat_hints",
             sorted(&report.anti_cheat_hints)?
         );
+    }
+    if let Some(mod_hygiene) = &report.mod_hygiene {
+        put!(Components, "mod_hygiene", mod_hygiene);
     }
 
     // Anonymous slots are scan positions, not persistent file identities. Match

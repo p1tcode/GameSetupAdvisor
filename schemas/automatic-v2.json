@@ -72,6 +72,17 @@
         }
       ]
     },
+    "d3d12_crash_evidence": {
+      "description": "Sanitized summary of Unreal Engine `d3d12core` crash contexts observed in the Wine prefix.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/D3d12CrashEvidence"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "envelope": {
       "$ref": "#/$defs/AutomaticEnvelope"
     },
@@ -148,9 +159,28 @@
     "level1_while_running": {
       "$ref": "#/$defs/RunningPolicy"
     },
+    "local_protonfixes": {
+      "description": "Local umu-protonfixes / compatibility-tool gamefix workarounds for the game's Steam AppID.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LocalProtonfix"
+      },
+      "maxItems": 16
+    },
     "maximum_fps": {
       "description": "Explicit maximum-FPS comparison goal, mutually exclusive with target_fps.\nConflicting goals are retained but never used for a comparison.",
       "type": "boolean"
+    },
+    "mod_hygiene": {
+      "description": "Leftover mod/proxy DLL or injector artifacts alongside anti-cheat markers; absent when clean.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ModHygieneReport"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "nvapi": {
       "$ref": "#/$defs/NvapiReport"
@@ -877,6 +907,46 @@
       "additionalProperties": false,
       "required": [
         "mode"
+      ]
+    },
+    "D3d12CrashEvidence": {
+      "type": "object",
+      "properties": {
+        "d3d12core_crash_count": {
+          "description": "Number of Unreal Engine crash contexts in this prefix faulting inside `d3d12core`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "engine_version": {
+          "description": "Sanitized Unreal Engine version (e.g. `5.5.4`), if observed.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 32,
+          "minLength": 1
+        },
+        "error_kind": {
+          "description": "Sanitized crash error classification (e.g. `EXCEPTION_ACCESS_VIOLATION`); never raw addresses.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "source": {
+          "description": "Bounded static source identifier (e.g. `unreal_crash_context`).",
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "d3d12core_crash_count",
+        "source"
       ]
     },
     "Declaration": {
@@ -2481,6 +2551,30 @@
         "streamline"
       ]
     },
+    "LocalProtonfix": {
+      "type": "object",
+      "properties": {
+        "app_id": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "source_kind": {
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "workarounds": {
+          "$ref": "#/$defs/ProtonfixSummary"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source_kind",
+        "app_id",
+        "workarounds"
+      ]
+    },
     "LogRuntime": {
       "type": "object",
       "properties": {
@@ -2565,6 +2659,63 @@
         "environment",
         "static_pe",
         "vulkan_probe"
+      ]
+    },
+    "ModArtifact": {
+      "type": "object",
+      "properties": {
+        "is_directory": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/ModArtifactKind"
+        },
+        "relative_path": {
+          "type": "string",
+          "maxLength": 256,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "relative_path"
+      ]
+    },
+    "ModArtifactKind": {
+      "type": "string",
+      "enum": [
+        "proxy_dll",
+        "optiscaler",
+        "asi_injector",
+        "reshade",
+        "fgmod",
+        "injected_upscaler"
+      ]
+    },
+    "ModHygieneReport": {
+      "type": "object",
+      "properties": {
+        "anti_cheat_engines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AntiCheatHint"
+          }
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModArtifact"
+          },
+          "maxItems": 64
+        },
+        "conflict_detected": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "conflict_detected"
       ]
     },
     "ModuleKind": {
@@ -3514,6 +3665,67 @@
         "nvidia_libs",
         "no_d3d11",
         "no_d3d10"
+      ]
+    },
+    "ProtonfixEnvVar": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "value"
+      ]
+    },
+    "ProtonfixSummary": {
+      "type": "object",
+      "properties": {
+        "env_vars": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProtonfixEnvVar"
+          }
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "has_fix": {
+          "type": "boolean"
+        },
+        "protontricks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "vkd3d_config_tokens": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "winedll_overrides": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "has_fix"
       ]
     },
     "Reason": {

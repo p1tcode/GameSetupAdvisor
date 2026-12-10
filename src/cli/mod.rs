@@ -1,5 +1,7 @@
 use clap::{Arg, ArgAction, ArgMatches, Command, error::ErrorKind};
+mod network;
 mod profile;
+mod remediate;
 mod snapshots;
 use gamesetupadvisor::{DISPLAY_NAME, TOOL_ID, VERSION};
 use gamesetupadvisor::{
@@ -135,6 +137,8 @@ fn command() -> Command {
         .subcommand_required(true)
         .subcommand(snapshots::command())
         .subcommand(profile::command())
+        .subcommand(remediate::command())
+        .subcommand(network::command())
         .subcommand(Command::new("discover").about("Discover games from enabled launcher indexes and manual registrations")
             .after_help("Reads identity/index metadata only, including while games run. Settings and binary contents require analyze and a stopped game. Private paths and account IDs are omitted. Native and Flatpak installations are separate integrations.")
             .arg(json()))
@@ -231,6 +235,12 @@ fn execute(matches: &ArgMatches) -> Result<i32, (i32, String)> {
     let (name, args) = matches.subcommand().expect("subcommand required");
     if name == "profile" {
         return profile::execute(args);
+    }
+    if name == "remediate" {
+        return remediate::execute(args);
+    }
+    if name == "network" {
+        return network::execute(args);
     }
     if name == "schema" {
         let schema = if args.get_flag("inspection") {
@@ -803,11 +813,14 @@ mod tests {
             advice: None,
             runner_components: vec![],
             runner_app_defaults: None,
+            local_protonfixes: vec![],
             runner_capabilities: Some(collection::RunnerCapabilities {
                 script_scanned: true,
                 supported_vars: vec!["PROTON_USE_NTSYNC".into()],
             }),
             anti_cheat_hints: vec![],
+            mod_hygiene: None,
+            d3d12_crash_evidence: None,
         };
         let origin = match launcher {
             Launcher::Lutris => gamesetupadvisor::collection::pacing::Origin::LutrisGame,

@@ -470,3 +470,108 @@ fn library_assess_all_updates_badges_filters_and_supports_stop() {
         assert!(controller2.service.take().unwrap().finish_idle().is_ok());
     });
 }
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn clicking_scrolled_library_card_preserves_scroll_position() {
+    on_gtk_thread(|| {
+        let library = LibraryView::new();
+        let window = adw::Window::builder()
+            .default_width(960)
+            .default_height(640)
+            .content(&library.root)
+            .build();
+        window.add_css_class("gsa-workspace");
+        window.present();
+        settle();
+
+        let mut session = WorkspaceSession::default();
+        let token = match session.intent(SessionIntent::Refresh).unwrap() {
+            JobRequest::Discover { token } => token,
+            _ => unreachable!(),
+        };
+        let rows: Vec<InstallationView> = (0..40)
+            .map(|i| InstallationView {
+                key: format!("steam-native-{:07}-{:012x}", 1000 + i, i),
+                title: format!("Test Game {:02}", i),
+                launcher: "Steam",
+                kind: "Native",
+                manual_profile: None,
+                cover: None,
+            })
+            .collect();
+        session.apply(JobEvent::Discovered {
+            token,
+            result: Ok(DiscoveryView {
+                installations: rows,
+                integrations: Vec::new(),
+                gaps: Vec::new(),
+                excluded_support_tools: 0,
+                withheld_installations: 0,
+            }),
+        });
+        library.render(&session);
+        settle();
+
+        let grid = descendants(&library.root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::GridView>().ok())
+            .next()
+            .expect("library GridView");
+        assert!(!grid.property::<bool>("focus-on-click"));
+        assert!(!grid.is_single_click_activate());
+
+        let scroller = grid
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_downcast::<gtk::ScrolledWindow>()
+            .expect("library ScrolledWindow");
+        let vadj = scroller.vadjustment();
+        let target_scroll = (vadj.upper() - vadj.page_size()).min(450.0);
+        assert!(
+            target_scroll > 100.0,
+            "expected scrollable library grid, got upper={} page={}",
+            vadj.upper(),
+            vadj.page_size()
+        );
+        vadj.set_value(target_scroll);
+        settle();
+
+        let remembered_scroll = Rc::new(Cell::new(None::<f64>));
+        let activated_key = Rc::new(RefCell::new(None::<String>));
+        let rem_c = remembered_scroll.clone();
+        let act_c = activated_key.clone();
+        library.connect_intent(move |intent| match intent {
+            SessionIntent::RememberLibrary(anchor) => rem_c.set(Some(anchor.scroll_y)),
+            SessionIntent::Activate(key) => {
+                act_c.replace(Some(key));
+            }
+            _ => {}
+        });
+
+        let card_btn = descendants(&grid)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .filter(|b| b.has_css_class("gsa-game-card") && b.is_visible())
+            .last()
+            .expect("visible scrolled-down card button");
+        assert!(!card_btn.property::<bool>("focus-on-click"));
+
+        card_btn.emit_clicked();
+        settle();
+
+        assert!(activated_key.borrow().is_some());
+        assert!(
+            remembered_scroll.get().unwrap_or(0.0) > 100.0,
+            "scroll position must not reset to top before activation (got {:?})",
+            remembered_scroll.get()
+        );
+        assert!(
+            vadj.value() > 100.0,
+            "vadjustment must stay scrolled after clicking card (got {})",
+            vadj.value()
+        );
+
+        window.close();
+        settle();
+    });
+}

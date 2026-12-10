@@ -6,10 +6,12 @@ pub mod history;
 mod jobs;
 pub mod launch_builder;
 mod launcher;
+pub mod links;
 mod proton;
 mod recheck;
 pub use cards::{CardSummary, ControlView};
 pub use launch_builder::{ProfileAction, ProfileItem, ProfileScopeAdvice, SuggestedLaunch};
+pub use links::{WorkspaceLinks, build_links};
 pub use recheck::RecheckStatus;
 mod overview;
 pub use overview::{
@@ -262,6 +264,20 @@ impl InstallationView {
             self.title, self.key
         )
     }
+    pub fn steam_app_id(&self) -> Option<u32> {
+        if self.launcher != "Steam" {
+            return None;
+        }
+        let tail = self
+            .key
+            .strip_prefix("steam-native-")
+            .or_else(|| self.key.strip_prefix("steam-flatpak-"))?;
+        let (app_id, _) = tail.split_once('-')?;
+        app_id.parse::<u32>().ok().filter(|&id| id > 0)
+    }
+    pub fn links(&self) -> WorkspaceLinks {
+        links::build_links(self.steam_app_id(), &self.title)
+    }
 }
 fn readable_id(id: &str) -> String {
     id.split(['-', '_'])
@@ -495,6 +511,8 @@ pub struct ReportView {
     pub session_coverage: Option<SessionCoverage>,
     pub suggested_launch: Option<SuggestedLaunch>,
     pub diagnostics: DiagnosticsOverview,
+    pub links: WorkspaceLinks,
+    pub local_protonfixes: Vec<collection::LocalProtonfix>,
     // Kept for same-capture parity and later drill-down, never passed as widget input.
     _captured: Box<AutomaticReport>,
 }
@@ -511,6 +529,14 @@ impl ReportView {
             .launch_chain
             .wrappers
             .contains(&collection::Wrapper::Goverlay)
+    }
+
+    /// Returns detected anti-cheat mod/proxy conflict details when assessment finalized.
+    pub fn mod_hygiene(&self) -> Option<&collection::ModHygieneReport> {
+        self._captured
+            .mod_hygiene
+            .as_ref()
+            .filter(|h| h.conflict_detected && self.finalizable())
     }
 
     /// Returns a typed `GsaGamescopeConfig` imported from an outer Steam `gamescope`
@@ -1025,6 +1051,14 @@ impl ReportView {
         let session_coverage = overview::session(&report, &installation, token);
         let suggested_launch = launch_builder::build(&report);
         let diagnostics = overview::diagnostics(&report, &settings);
+        let steam_app_id = report
+            .advice_context
+            .as_ref()
+            .and_then(|c| c.steam_app_id)
+            .filter(|&id| id > 0)
+            .or_else(|| installation.steam_app_id());
+        let links = links::build_links(steam_app_id, &installation.title);
+        let local_protonfixes = diagnostics.runner.local_protonfixes.clone();
         Ok(Self {
             installation,
             token,
@@ -1044,6 +1078,8 @@ impl ReportView {
             session_coverage,
             suggested_launch,
             diagnostics,
+            links,
+            local_protonfixes,
             _captured: Box::new(report),
         })
     }
@@ -1200,6 +1236,7 @@ fn known_source(source: &str) -> Option<&'static str> {
         "lutris.wine.installation",
         "prefix",
         "binary_search",
+        "mod_hygiene",
         "component_root",
         "component_directory",
         "runtime_display",
@@ -1322,8 +1359,11 @@ pub(crate) mod tests {
             cyberpunk: None,
             runner_components: Vec::new(),
             runner_app_defaults: None,
+            local_protonfixes: Vec::new(),
             runner_capabilities: None,
             anti_cheat_hints: Vec::new(),
+            mod_hygiene: None,
+            d3d12_crash_evidence: None,
             schema_version: AutomaticSchemaVersion::V2,
             envelope: AutomaticEnvelope::AutomaticAssessment,
             tool: Tool::Gamesetupadvisor,

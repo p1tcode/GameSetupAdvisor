@@ -15,8 +15,11 @@ pub(crate) fn report(app: u32, native: bool) -> AutomaticReport {
     AutomaticReport {
         runner_components: Vec::new(),
         runner_app_defaults: None,
+        local_protonfixes: Vec::new(),
         runner_capabilities: None,
         anti_cheat_hints: Vec::new(),
+        mod_hygiene: None,
+        d3d12_crash_evidence: None,
         schema_version: AutomaticSchemaVersion::V2,
         envelope: AutomaticEnvelope::AutomaticAssessment,
         tool: Tool::Gamesetupadvisor,

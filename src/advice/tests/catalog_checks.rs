@@ -683,7 +683,7 @@ fn vkd3d_descriptor_heap_evaluates_game_pe_driver_runner_defaults_and_launchers(
             .find(|f| f.rule_id == "graphics.vkd3d_descriptor_heap")
     };
 
-    // 1. Unfamiliar Steam game with PE D3D12 imports + vkd3d 3.1 + VK_EXT_descriptor_heap -> Conditional Set
+    // 1. Unfamiliar Steam game with PE D3D12 imports + vkd3d 3.1 + VK_EXT_descriptor_heap -> never auto-recommended when unset
     let mut r = report(999_999, false);
     r.launch_chain.status = ChainStatus::Supported;
     r.observations.push(Observation {
@@ -706,19 +706,9 @@ fn vkd3d_descriptor_heap_evaluates_game_pe_driver_runner_defaults_and_launchers(
         ),
         make_vk(GpuVendor::Amd, "13c0", VulkanDriverId::MesaRadv, true),
     ];
-    let f = find_rule(&r).unwrap();
-    assert_eq!(f.status, Status::Conditional);
-    let act = f.action.as_ref().unwrap();
-    assert_eq!(act.operation, Operation::Set);
-    assert_eq!(
-        act.value,
-        Some(Value::Tokens(vec!["descriptor_heap".into()]))
-    );
-    assert!(act.instruction.contains("Steam Properties"));
-    assert!(act.conditions.iter().any(|c| c.contains("DirectX 12 mode")));
-    assert!(act.rollback.is_some());
+    assert!(find_rule(&r).is_none());
 
-    // 2. Preserves sibling VKD3D_CONFIG tokens when recommending descriptor_heap
+    // 2. Sibling VKD3D_CONFIG token alone still does not auto-add descriptor_heap
     graphics_config::record(
         &mut r.graphics_configuration,
         "VKD3D_CONFIG",
@@ -726,13 +716,9 @@ fn vkd3d_descriptor_heap_evaluates_game_pe_driver_runner_defaults_and_launchers(
         "steam.launch_options",
         Selection::Configured,
     );
-    let f = find_rule(&r).unwrap();
-    assert_eq!(
-        f.action.as_ref().unwrap().value,
-        Some(Value::Tokens(vec!["descriptor_heap".into(), "dxr".into()]))
-    );
+    assert!(find_rule(&r).is_none());
 
-    // 3. Already set -> green Keep
+    // 3. User-set descriptor_heap on supported D3D12 setup -> green Keep
     r.graphics_configuration.clear();
     graphics_config::record(
         &mut r.graphics_configuration,
@@ -797,9 +783,8 @@ fn vkd3d_descriptor_heap_evaluates_game_pe_driver_runner_defaults_and_launchers(
         Operation::RemoveDeclaration
     );
 
-    // 8. Multi-GPU disagreement without selector -> NeedsEvidence
+    // 8. Multi-GPU disagreement without selector while descriptor_heap is set -> NeedsEvidence
     r.binaries = vec![make_pe(&[Library::D3d12], &[Symbol::D3d12CreateDevice])];
-    r.graphics_configuration.clear();
     r.system.vulkan_devices = vec![
         make_vk(
             GpuVendor::Nvidia,
@@ -814,7 +799,8 @@ fn vkd3d_descriptor_heap_evaluates_game_pe_driver_runner_defaults_and_launchers(
     assert!(f.action.is_none());
     assert!(f.missing.iter().any(|m| m.contains("1 of 2")));
 
-    // 9. Heroic multi-launcher advice unlocks when per-game config order is resolved
+    // 9. Heroic multi-launcher crash remediation unlocks when per-game config order is resolved
+    r.graphics_configuration.clear();
     r.integration.launcher = Launcher::Heroic;
     r.advice_context.as_mut().unwrap().steam_app_id = None;
     r.launch_chain.status = ChainStatus::NotCollected;
@@ -824,6 +810,13 @@ fn vkd3d_descriptor_heap_evaluates_game_pe_driver_runner_defaults_and_launchers(
         complete: true,
         launch_unresolved: false,
         controls: Vec::new(),
+    });
+    r.runner_components = vec![make_vkd3d_meta(3, 2, None)];
+    r.d3d12_crash_evidence = Some(crate::collection::D3d12CrashEvidence {
+        d3d12core_crash_count: 1,
+        error_kind: Some("EXCEPTION_ACCESS_VIOLATION".into()),
+        engine_version: Some("5.5.4".into()),
+        source: "unreal_crash_context".into(),
     });
     r.system.vulkan_devices = vec![make_vk(
         GpuVendor::Nvidia,
@@ -836,7 +829,7 @@ fn vkd3d_descriptor_heap_evaluates_game_pe_driver_runner_defaults_and_launchers(
     assert!(f.action.as_ref().unwrap().instruction.contains("Heroic"));
     assert_eq!(
         f.action.as_ref().unwrap().value,
-        Some(Value::Tokens(vec!["descriptor_heap".into()]))
+        Some(Value::Tokens(vec!["no_descriptor_heap".into()]))
     );
 
     // 10. Faugus blocks per-game edit when global envar.json sets VKD3D_CONFIG
