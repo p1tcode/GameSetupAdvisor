@@ -1179,10 +1179,25 @@ fn tier2_f3_analyze_heroic_gog_nile_and_sideload() {
     let games = disc["games"].as_array().unwrap();
     assert_eq!(games.len(), 3);
 
-    for (title, expected_env, expected_tool) in [
-        ("Analyze GOG", "PROTON_USE_NTSYNC", Some("gamemode")),
-        ("Analyze Nile", "PROTON_ENABLE_WAYLAND", None),
-        ("Analyze Sideload", "PROTON_USE_NTSYNC", Some("mangohud")),
+    for (title, expected_env, expected_proton_key, expected_tool) in [
+        (
+            "Analyze GOG",
+            "PROTON_USE_NTSYNC",
+            "use_ntsync",
+            Some("gamemode.launcher_requested"),
+        ),
+        (
+            "Analyze Nile",
+            "PROTON_ENABLE_WAYLAND",
+            "enable_wayland",
+            None,
+        ),
+        (
+            "Analyze Sideload",
+            "PROTON_USE_NTSYNC",
+            "use_ntsync",
+            Some("mangohud.launcher_requested"),
+        ),
     ] {
         let key = games
             .iter()
@@ -1199,16 +1214,27 @@ fn tier2_f3_analyze_heroic_gog_nile_and_sideload() {
             assert_eq!(out.status.code(), Some(3), "title={title}");
             assert_eq!(val["guard"]["state"], "completed");
             assert_eq!(val["execution"]["platform"], "windows");
+            assert_eq!(
+                val["advice_context"]["environment"][expected_env]["value"],
+                json!({"kind": "integer", "value": 1}),
+                "expected {expected_env}=1 in advice_context.environment for {title}: {}",
+                val["advice_context"]["environment"]
+            );
             assert!(
-                val["facts"]["environment"].get(expected_env).is_some(),
-                "expected {expected_env} for {title}: {}",
-                val["facts"]["environment"]
+                val["proton_configuration"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|d| d["key"] == expected_proton_key && d["value"] == "1"),
+                "expected {expected_proton_key}=1 in proton_configuration for {title}: {}",
+                val["proton_configuration"]
             );
             if let Some(tool) = expected_tool {
                 assert_eq!(
                     val["configured_tools"][tool],
                     json!({"kind": "boolean", "value": true}),
-                    "expected configured tool {tool} for {title}"
+                    "expected configured tool {tool} for {title}: {}",
+                    val["configured_tools"]
                 );
             }
             assert!(

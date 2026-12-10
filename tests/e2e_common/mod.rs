@@ -458,7 +458,7 @@ pub fn create_steam_game(
         write_file(
             &steam_root.join("config/config.vdf"),
             format!(
-                "\"InstallConfigStore\"\n{{\n  \"Software\"\n  {{\n    \"Valve\"\n    {{\n      \"Steam\"\n      {{\n        \"CompatToolMapping\"\n        {{\n          \"0\" {{ \"name\" \"{tool}\" }}\n        }}\n      }}\n    }}\n  }}\n}}\n"
+                "\"InstallConfigStore\"\n{{\n  \"Software\"\n  {{\n    \"Valve\"\n    {{\n      \"Steam\"\n      {{\n        \"CompatToolMapping\"\n        {{\n          \"{app_id}\" {{ \"name\" \"{tool}\" }}\n        }}\n      }}\n    }}\n  }}\n}}\n"
             ),
         );
     }
@@ -477,7 +477,7 @@ pub fn create_steam_compat_tool(
     write_file(
         &runner.join("compatibilitytool.vdf"),
         format!(
-            "\"compatibilitytools\"\n{{\n  \"compat_tools\"\n  {{\n    \"{tool_dir_name}\" {{ \"install_path\" \".\" }}\n  }}\n}}\n"
+            "\"compatibilitytools\"\n{{\n  \"compat_tools\"\n  {{\n    \"{tool_dir_name}\" {{ \"install_path\" \".\" \"from_oslist\" \"windows\" \"to_oslist\" \"linux\" }}\n  }}\n}}\n"
         ),
     );
     write_file(&runner.join("version"), format!("{version}\n"));
