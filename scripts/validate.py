@@ -17,13 +17,27 @@ def run(arguments, *, environment=None, directory=ROOT):
     subprocess.run(arguments, cwd=directory, env=environment, check=True)
 
 
+FAST_PYTHON_TESTS = [
+    "tests/test_appimage_package.py",
+    "tests/test_collection_progress.py",
+    "tests/test_desktop_driver.py",
+    "tests/test_desktop_install.py",
+    "tests/test_release_package.py",
+    "tests/test_rust_lsp.py",
+    "tests/test_shared_dispatch.py",
+    "tests/test_wayland_publication.py",
+    "tests/test_workspace_contract.py",
+    "tests/test_workspace_projection.py",
+]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--group",
-        choices=("all", "code", "dependencies"),
+        choices=("all", "code", "fast", "dependencies"),
         default="all",
-        help="Run every check (default), code checks, or dependency checks.",
+        help="Run every check (default), full code checks, fast CI checks, or dependency checks.",
     )
     arguments = parser.parse_args()
 
@@ -40,6 +54,14 @@ def main():
                     file=sys.stderr,
                 )
                 return 1
+
+        if arguments.group == "fast":
+            run(["cargo", "fmt-check"])
+            run(["cargo", "lint"])
+            run(["cargo", "test-all"])
+            run([sys.executable, "-B", "-m", "unittest", *FAST_PYTHON_TESTS])
+            run(["appstreamcli", "validate", "--no-net", "data/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml"])
+            run([sys.executable, str(ROOT / "scripts/generate_pe_fixtures.py"), "--check"])
 
         if arguments.group in ("all", "code"):
             run(["cargo", "fmt-check"])
