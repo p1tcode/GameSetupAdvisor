@@ -14,6 +14,33 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def run(arguments, *, environment=None, directory=ROOT):
     print("+ " + shlex.join(arguments), flush=True)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        proc = subprocess.Popen(
+            arguments,
+            cwd=directory,
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        tail = []
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            tail.append(line.rstrip("\r\n"))
+            if len(tail) > 40:
+                tail.pop(0)
+        rc = proc.wait()
+        if rc != 0:
+            summary = " | ".join(
+                line for line in tail
+                if any(k in line for k in ("FAILED", "panicked at", "error:", "error[", "FAIL:", "ERROR:", "assertion"))
+            )[:500]
+            if summary:
+                print(f"::error::{summary}", flush=True)
+            raise subprocess.CalledProcessError(rc, arguments)
+        return
     subprocess.run(arguments, cwd=directory, env=environment, check=True)
 
 
