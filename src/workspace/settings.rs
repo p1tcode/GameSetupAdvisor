@@ -1820,7 +1820,7 @@ fn change_summary(
             {
                 (
                     "Enable VKD3D descriptor heap for DirectX 12",
-                    "Uses VK_EXT_descriptor_heap for DirectX 12 resource binding when explicitly documented as required.",
+                    "Uses VK_EXT_descriptor_heap for DirectX 12 resource binding when your game, GPU driver, and VKD3D-Proton build all support it and no d3d12core crashes were detected.",
                 )
             }
             _ => (

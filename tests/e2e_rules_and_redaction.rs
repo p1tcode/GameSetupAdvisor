@@ -468,7 +468,7 @@ fn tier1_f2_dxvk_hud_and_fsr4_absent_dll_cleanup_m1() {
 #[test]
 fn tier1_f2_vkd3d_descriptor_heap_set_on_supported_driver_and_runner() {
     let sb = Sandbox::new();
-    // 1. Unset VKD3D_CONFIG on supported D3D12 game -> never auto-recommended
+    // 1. Unset VKD3D_CONFIG on supported D3D12 game without crashes -> Set descriptor_heap
     let b = SnapshotBuilder::windows_steam("steam-native-900000001-bb0000000013", 900_000_001)
         .with_gpu(
             "nvidia",
@@ -478,7 +478,36 @@ fn tier1_f2_vkd3d_descriptor_heap_set_on_supported_driver_and_runner() {
             &["ext_descriptor_heap"],
         )
         .with_binary(1, "executable", "pe32_plus", "x86_64", &["d3d12"]);
-    assert!(maybe_finding(&reassess(&sb, &b), "graphics.vkd3d_descriptor_heap").is_none());
+    let f_set = find_finding(&reassess(&sb, &b), "graphics.vkd3d_descriptor_heap");
+    assert_eq!(f_set["action"]["operation"], "set");
+    assert_eq!(
+        f_set["action"]["value"],
+        json!({ "kind": "tokens", "value": ["descriptor_heap"] })
+    );
+    assert_goal_and_undo(&f_set);
+
+    // 1b. Unset VKD3D_CONFIG with prefix d3d12core crash -> Keep unset (never re-recommend)
+    let mut b_unset_crash =
+        SnapshotBuilder::windows_steam("steam-native-900000001-bb0000000015", 900_000_001)
+            .with_gpu(
+                "nvidia",
+                "2c02",
+                "nvidia",
+                Some("nvidia_proprietary"),
+                &["ext_descriptor_heap"],
+            )
+            .with_binary(1, "executable", "pe32_plus", "x86_64", &["d3d12"]);
+    b_unset_crash.report["d3d12_crash_evidence"] = json!({
+        "d3d12core_crash_count": 1,
+        "error_kind": "EXCEPTION_ACCESS_VIOLATION",
+        "engine_version": "5.5.4",
+        "source": "unreal_crash_context"
+    });
+    let f_keep_unset = find_finding(
+        &reassess(&sb, &b_unset_crash),
+        "graphics.vkd3d_descriptor_heap",
+    );
+    assert_eq!(f_keep_unset["action"]["operation"], "keep");
 
     // 2. Explicit opt-in descriptor_heap without crashes -> Keep
     let mut b_opt_in =
@@ -707,7 +736,7 @@ fn tier1_f4_steam_launch_synthesis_and_goverlay_env_text() {
     assert!(txt.contains("Steam:"));
     assert!(txt.contains("PROTON_USE_NTSYNC=1"));
     assert!(txt.contains("PROTON_DLSS_UPGRADE=1"));
-    assert!(!txt.contains("VKD3D_CONFIG=descriptor_heap"));
+    assert!(txt.contains("VKD3D_CONFIG=descriptor_heap"));
     assert!(txt.contains("game-performance %command%"));
 
     let goverlay_section = txt
@@ -1849,12 +1878,12 @@ fn tier3_f1_f2_ntsync_dlss_nvidia_cache_and_obsolete_dxvk_cleanup() {
         ("graphics.nvidia_shader_cache", "set"),
         ("proton.wow64_and_laa", "remove_declaration"),
         ("graphics.obsolete_dxvk", "remove_declaration"),
+        ("graphics.vkd3d_descriptor_heap", "set"),
     ] {
         let f = find_finding(&r, rule_id);
         assert_eq!(f["action"]["operation"], op, "rule `{rule_id}`");
         assert_goal_and_undo(&f);
     }
-    assert!(maybe_finding(&r, "graphics.vkd3d_descriptor_heap").is_none());
 }
 
 #[test]
@@ -2026,20 +2055,22 @@ fn tier3_f4_f5_pe_d3d12_upscaler_gamescope_diagnostics_and_launch() {
     });
     let (id, r) = b.write_with_binary_advice(&sb);
 
-    // Wayland conflicts with Gamescope, DLSS upgrade recommended; descriptor_heap is opt-in only
+    // Wayland conflicts with Gamescope, DLSS upgrade and descriptor_heap are recommended
     let f_wl = find_finding(&r, "proton.wayland");
     assert_eq!(f_wl["action"]["operation"], "remove_declaration");
     assert_goal_and_undo(&f_wl);
     let f_dlss = find_finding(&r, "proton.dlss_upgrade");
     assert_eq!(f_dlss["action"]["operation"], "set");
     assert_goal_and_undo(&f_dlss);
-    assert!(maybe_finding(&r, "graphics.vkd3d_descriptor_heap").is_none());
+    let f_dh = find_finding(&r, "graphics.vkd3d_descriptor_heap");
+    assert_eq!(f_dh["action"]["operation"], "set");
+    assert_goal_and_undo(&f_dh);
 
     let txt = stdout_str(&sb.run(BIN_MAIN, &["snapshot", "show", &id]));
     assert!(txt.contains("Vulkan probe: nvidia PCI 2c02"));
     assert!(txt.contains("Gamescope 1 configured limits"));
     assert!(txt.contains("Suggested launch options:"));
-    assert!(!txt.contains("VKD3D_CONFIG=descriptor_heap"));
+    assert!(txt.contains("VKD3D_CONFIG=descriptor_heap"));
     assert!(txt.contains("PROTON_DLSS_UPGRADE=1"));
 }
 

@@ -683,7 +683,7 @@ fn vkd3d_descriptor_heap_evaluates_game_pe_driver_runner_defaults_and_launchers(
             .find(|f| f.rule_id == "graphics.vkd3d_descriptor_heap")
     };
 
-    // 1. Unfamiliar Steam game with PE D3D12 imports + vkd3d 3.1 + VK_EXT_descriptor_heap -> never auto-recommended when unset
+    // 1. Unfamiliar Steam game with PE D3D12 imports + vkd3d 3.1 + VK_EXT_descriptor_heap -> Set descriptor_heap
     let mut r = report(999_999, false);
     r.launch_chain.status = ChainStatus::Supported;
     r.observations.push(Observation {
@@ -706,9 +706,16 @@ fn vkd3d_descriptor_heap_evaluates_game_pe_driver_runner_defaults_and_launchers(
         ),
         make_vk(GpuVendor::Amd, "13c0", VulkanDriverId::MesaRadv, true),
     ];
-    assert!(find_rule(&r).is_none());
+    let f = find_rule(&r).unwrap();
+    assert_eq!(f.status, Status::Conditional);
+    let act = f.action.as_ref().unwrap();
+    assert_eq!(act.operation, Operation::Set);
+    assert_eq!(
+        act.value,
+        Some(Value::Tokens(vec!["descriptor_heap".into()]))
+    );
 
-    // 2. Sibling VKD3D_CONFIG token alone still does not auto-add descriptor_heap
+    // 2. Sibling VKD3D_CONFIG token is preserved when adding descriptor_heap
     graphics_config::record(
         &mut r.graphics_configuration,
         "VKD3D_CONFIG",
@@ -716,7 +723,11 @@ fn vkd3d_descriptor_heap_evaluates_game_pe_driver_runner_defaults_and_launchers(
         "steam.launch_options",
         Selection::Configured,
     );
-    assert!(find_rule(&r).is_none());
+    let f = find_rule(&r).unwrap();
+    assert_eq!(
+        f.action.as_ref().unwrap().value,
+        Some(Value::Tokens(vec!["descriptor_heap".into(), "dxr".into()]))
+    );
 
     // 3. User-set descriptor_heap on supported D3D12 setup -> green Keep
     r.graphics_configuration.clear();
