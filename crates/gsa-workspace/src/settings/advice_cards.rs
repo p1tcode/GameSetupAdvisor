@@ -1,0 +1,1020 @@
+use super::helpers::{
+    advice_value, change_summary, multi_target_current, priority, public_text, safe_relative_label,
+    suggested_value,
+};
+use super::types::*;
+use super::*;
+
+pub(super) fn project(
+    report: &AutomaticReport,
+    installation: &InstallationView,
+    token: AttemptToken,
+    rows: &mut Vec<SettingView>,
+) {
+    let graphics = collection::graphics_config::settings(report);
+    if let Some(advice) = &report.assessment.advice {
+        let preview = finalizable(report)
+            .then(|| advice::review_preview(report))
+            .flatten();
+        let (sources, public_prose) = advice::display_metadata(report);
+        let display_text = |value: &str| {
+            if public_prose.iter().any(|known| known == value) {
+                value.to_owned()
+            } else {
+                public_text(value)
+            }
+        };
+        for (index, finding) in advice.findings.iter().enumerate() {
+            let wrapper_edit = advice::steam_wrappers::Edit::from_capture(report, &finding.rule_id);
+            let default_check = advice::defaults::Check::from_rule(&finding.rule_id);
+            let saved_option = default_check.and_then(|check| {
+                report
+                    .configuration
+                    .proton
+                    .iter()
+                    .find(|d| d.key == check.key())
+            });
+            let (area, title, target) = match finding.rule_id.as_str() {
+                advice::steam_wrappers::PLACEMENT => (
+                    SetupArea::Launcher,
+                    "Steam wrapper placement",
+                    "steam.wrapper_position",
+                ),
+                advice::steam_wrappers::OVERLAY => (
+                    SetupArea::Launcher,
+                    "MangoHud with Gamescope",
+                    "gamescope.overlay",
+                ),
+                "cyberpunk.frame_generation_gpu" => (
+                    SetupArea::Game,
+                    "Cyberpunk 2077 · Frame generation",
+                    finding
+                        .action
+                        .as_ref()
+                        .map_or("FrameGeneration", |a| a.target.as_str()),
+                ),
+                "graphics.stale_dri_prime" => {
+                    (SetupArea::Graphics, "Mesa GPU selection", "DRI_PRIME")
+                }
+                "graphics.stale_mesa_device" => (
+                    SetupArea::Graphics,
+                    "Mesa Vulkan GPU selection",
+                    "MESA_VK_DEVICE_SELECT",
+                ),
+                "cpu.gamemode_ananicy_priority" => (
+                    SetupArea::System,
+                    "GameMode · Priority overlap",
+                    "gamemoderun",
+                ),
+                "cpu.gamemode_power_profile" => (
+                    SetupArea::System,
+                    "GameMode · Power-policy overlap",
+                    "gamemoderun",
+                ),
+                "cpu.gamemode_falcond" => (
+                    SetupArea::System,
+                    "GameMode · falcond overlap",
+                    "gamemoderun",
+                ),
+                "cs2.in_game_low_latency" => (
+                    SetupArea::Game,
+                    "CS2 · Low latency",
+                    "cs2.saved.setting.r_low_latency",
+                ),
+                "cs2.native_proton_declarations" => {
+                    (SetupArea::Launcher, "Native game · Proton declarations", "")
+                }
+                "cachyos.legacy_nvapi_toggle" => (
+                    SetupArea::Runner,
+                    "Legacy NVAPI toggle",
+                    "PROTON_ENABLE_NVAPI",
+                ),
+                "sm2.upload_heap_trial" => (
+                    SetupArea::Graphics,
+                    "Space Marine 2 · VKD3D context",
+                    "VKD3D_CONFIG",
+                ),
+                "graphics.mesa_shader_cache" => (
+                    SetupArea::Graphics,
+                    "Mesa disk shader cache",
+                    "MESA_SHADER_CACHE_DISABLE",
+                ),
+                "graphics.vkd3d_shader_cache" => (
+                    SetupArea::Graphics,
+                    "VKD3D shader cache",
+                    "VKD3D_SHADER_CACHE_PATH",
+                ),
+                "graphics.vkd3d_descriptor_heap" => {
+                    (SetupArea::Graphics, "VKD3D descriptor heap", "VKD3D_CONFIG")
+                }
+                "graphics.mesa_software_rendering" => (
+                    SetupArea::Graphics,
+                    "Mesa OpenGL software rendering",
+                    "LIBGL_ALWAYS_SOFTWARE",
+                ),
+                "space_marine_2.frame_generation_pacing" => (
+                    SetupArea::Graphics,
+                    "Frame generation and D3D12 pacing",
+                    "PROTON_VKD3D_LOWLATENCY",
+                ),
+                "graphics.wined3d_low_latency" => (
+                    SetupArea::Graphics,
+                    "WineD3D · Low-latency selection",
+                    "PROTON_USE_WINED3D",
+                ),
+                "graphics.vulkan_driver_filter" => (
+                    SetupArea::Graphics,
+                    "Vulkan driver filter",
+                    "VK_LOADER_DRIVERS_DISABLE",
+                ),
+                other if advice::proactive::is_proactive_rule(other) => {
+                    let (title, default_target) = advice::proactive::rule_target_name(other)
+                        .unwrap_or((
+                            "Proactive rule guidance",
+                            finding.action.as_ref().map_or("", |a| a.target.as_str()),
+                        ));
+                    let area = if other.starts_with("graphics.") {
+                        SetupArea::Graphics
+                    } else if other.starts_with("cpu.") {
+                        SetupArea::System
+                    } else {
+                        SetupArea::Runner
+                    };
+                    let target = finding
+                        .action
+                        .as_ref()
+                        .map(|a| a.target.as_str())
+                        .unwrap_or(default_target);
+                    (area, title, target)
+                }
+                _ => default_check.map_or(
+                    (SetupArea::Game, "Unmapped advice finding", ""),
+                    |check| {
+                        (
+                            if check == advice::defaults::Check::Renderer {
+                                SetupArea::Graphics
+                            } else {
+                                SetupArea::Runner
+                            },
+                            check.title(),
+                            check.key().name(),
+                        )
+                    },
+                ),
+            };
+            let graphics_setting = graphics.iter().find(|s| s.key.name() == target);
+            let cache_default = finding.rule_id == "graphics.vkd3d_shader_cache"
+                && finding
+                    .action
+                    .as_ref()
+                    .is_some_and(|a| a.operation == advice::Operation::Keep);
+            let core_key = match finding.rule_id.as_str() {
+                "graphics.wined3d_low_latency" => Some(EnvironmentKey::UseWined3d),
+                "space_marine_2.frame_generation_pacing" => Some(EnvironmentKey::Vkd3dLowLatency),
+                _ => None,
+            };
+            let core_value = core_key
+                .and_then(|k| report.launch.facts.environment.get(&k))
+                .and_then(|f| f.value.as_ref());
+            let current = if let Some(edit) = wrapper_edit {
+                edit.current()
+            } else if finding.rule_id == "cyberpunk.frame_generation_gpu" {
+                collection::cyberpunk::saved(report)
+                    .and_then(|s| s.value_for(target))
+                    .unwrap_or("Not collected")
+                    .into()
+            } else if default_check.is_some() {
+                match saved_option {
+                    Some(d) => d
+                        .value
+                        .as_deref()
+                        .and_then(|v| collection::proton_config::literal_for(d.key, v))
+                        .unwrap_or("Unrecognized value")
+                        .into(),
+                    None => "Unset in launch settings".into(),
+                }
+            } else if let Some(keys) = finding
+                .action
+                .as_ref()
+                .filter(|a| {
+                    a.operation == advice::Operation::RemoveDeclaration
+                        && finding.rule_id != "cs2.native_proton_declarations"
+                })
+                .and_then(|a| a.value.as_ref())
+                .and_then(|v| match v {
+                    advice::Value::Tokens(tokens) if !tokens.is_empty() => Some(tokens.as_slice()),
+                    _ => None,
+                })
+            {
+                multi_target_current(report, &graphics, keys)
+                    .unwrap_or_else(|| "Unset in launch settings".into())
+            } else if finding.rule_id == "cpu.power_wrapper" {
+                match target {
+                    "game-performance"
+                        if report
+                            .launch
+                            .chain
+                            .wrappers
+                            .contains(&collection::Wrapper::GamePerformance) =>
+                    {
+                        "game-performance".into()
+                    }
+                    "game-performance"
+                        if collection::environment::goverlay_game_performance_enabled(report) =>
+                    {
+                        "game-performance (GOverlay)".into()
+                    }
+                    "gamemoderun"
+                        if report
+                            .launch
+                            .chain
+                            .wrappers
+                            .contains(&collection::Wrapper::Gamemode) =>
+                    {
+                        "gamemoderun".into()
+                    }
+                    "launcher.gamemode"
+                        if report
+                            .launch
+                            .launcher_configuration
+                            .as_ref()
+                            .is_some_and(|c| {
+                                c.controls
+                                    .iter()
+                                    .rev()
+                                    .find(|ctrl| {
+                                        ctrl.key
+                                        == collection::launcher_config::LauncherControl::GameMode
+                                    })
+                                    .and_then(|ctrl| ctrl.value)
+                                    == Some(true)
+                            }) =>
+                    {
+                        "On".into()
+                    }
+                    _ => "Unset in launch settings".into(),
+                }
+            } else if cache_default
+                || (finding.rule_id == "graphics.vkd3d_descriptor_heap"
+                    && graphics_setting.is_none())
+                || (advice::proactive::is_proactive_rule(&finding.rule_id)
+                    && graphics_setting.is_none()
+                    && !report
+                        .assessment
+                        .advice_context
+                        .as_ref()
+                        .is_some_and(|c| c.environment.contains_key(target))
+                    && !report.configuration.proton.iter().any(|d| {
+                        d.key.name() == target
+                            && !matches!(
+                                d.selection,
+                                collection::pacing::Selection::Disabled
+                                    | collection::pacing::Selection::Bypassed
+                            )
+                    }))
+            {
+                "Unset in launch settings".into()
+            } else if core_key.is_some() {
+                compact_value(core_value)
+            } else if finding.rule_id == "cpu.gamemode_ananicy_priority" {
+                collection::controllers::priority_comparison(report).map_or_else(
+                    || "Not established".into(),
+                    |(renice, values)| {
+                        format!(
+                            "GameMode nice=-{renice} · ananicy nice={}",
+                            values
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    },
+                )
+            } else if finding.rule_id == "cpu.gamemode_power_profile" {
+                "desiredgov=performance · game-performance requested".into()
+            } else if finding.rule_id == "cpu.gamemode_falcond" {
+                "gamemoderun · falcond performance_mode=true".into()
+            } else if let Some(setting) = graphics_setting {
+                setting
+                    .value
+                    .clone()
+                    .unwrap_or_else(|| "Unsupported value".into())
+            } else if finding.rule_id == "cs2.native_proton_declarations" {
+                let keys = advice::native_keys(
+                    report,
+                    report
+                        .assessment
+                        .advice_context
+                        .as_ref()
+                        .unwrap_or(&advice::Context::default()),
+                );
+                match keys.len() {
+                    0 => "Not collected".into(),
+                    1 => "1 declaration".into(),
+                    n => format!("{n} declarations"),
+                }
+            } else if let Some(value) = report.configuration.game_declarations.get(target) {
+                declaration_value(target, value)
+            } else {
+                report
+                    .assessment
+                    .advice_context
+                    .as_ref()
+                    .and_then(|c| c.environment.get(target))
+                    .map(|d| advice_value(&d.value))
+                    .or_else(|| {
+                        report
+                            .configuration
+                            .tools
+                            .get(&format!("goverlay.fgmod.export.{target}"))
+                            .map(|v| compact_value(Some(v)))
+                    })
+                    .unwrap_or_else(|| "Not collected".into())
+            };
+            let state =
+                if !finalizable(report) || finding.status == advice::Status::CollectionIncomplete {
+                    FindingState::Withheld
+                } else {
+                    match finding.status {
+                        advice::Status::Draft => FindingState::Draft,
+                        advice::Status::NeedsEvidence => FindingState::Unknown,
+                        advice::Status::Recommended | advice::Status::Conditional
+                            if finding.review.is_some() && finding.action.is_some() =>
+                        {
+                            if finding
+                                .action
+                                .as_ref()
+                                .is_some_and(|a| a.operation == advice::Operation::Keep)
+                            {
+                                FindingState::Keep
+                            } else if finding.status == advice::Status::Conditional {
+                                FindingState::Conditional
+                            } else {
+                                FindingState::Change
+                            }
+                        }
+                        _ => FindingState::Draft,
+                    }
+                };
+            let action = finding.action.as_ref().filter(|_| state.actionable());
+            let suggested = action.map_or_else(
+                || {
+                    match state {
+                        FindingState::Draft => "Pending review",
+                        FindingState::Withheld => "Withheld",
+                        _ => "Not established",
+                    }
+                    .into()
+                },
+                |a| {
+                    if let Some(edit) = wrapper_edit {
+                        edit.suggested().into()
+                    } else if (default_check.is_some() || cache_default)
+                        && matches!(
+                            a.operation,
+                            advice::Operation::Keep | advice::Operation::RemoveDeclaration
+                        )
+                    {
+                        "Leave unset".into()
+                    } else {
+                        suggested_value(a)
+                    }
+                },
+            );
+            let mut facts = vec![
+                format!("Status: {}", state.label()),
+                format!("Current: {current}"),
+                format!("Recommended: {suggested}"),
+                format!("Rule version: {}", finding.rule_version),
+            ];
+            if let Some(setting) = graphics_setting {
+                facts.extend(setting.facts.clone());
+            }
+            if finding.review.is_none() {
+                facts.push("Draft rule. Source and applicability review is still required.".into());
+            }
+            if state == FindingState::Withheld {
+                facts.push("Advice from this attempt is withheld. Retry after collection can finish safely.".into());
+            } else {
+                facts.push(format!("Why: {}", display_text(&finding.rationale)));
+                for (prefix, values) in [
+                    ("Evidence", &finding.basis),
+                    ("Missing", &finding.missing),
+                    ("Limit", &finding.limitations),
+                ] {
+                    for value in values {
+                        facts.push(format!("{prefix}: {}", display_text(value)));
+                    }
+                }
+                if let Some(action) = action {
+                    let label = if action.operation == advice::Operation::Keep {
+                        "Recommended setup"
+                    } else {
+                        "Manual change"
+                    };
+                    facts.push(format!("{label}: {}", display_text(&action.instruction)));
+                    for condition in &action.conditions {
+                        facts.push(format!("Condition: {}", display_text(condition)));
+                    }
+                    if let Some(undo) = &action.rollback {
+                        facts.push(format!("Undo: {}", display_text(undo)));
+                    }
+                }
+            }
+            // Only known public source records can become UI text. No captured URLs.
+            for source in sources.iter().filter(|s| finding.sources.contains(&s.id)) {
+                facts.push(format!(
+                    "Source: {}\n{}\nRevision: {}\nScope: {}",
+                    source.id, source.url, source.revision, source.scope
+                ));
+            }
+            // Recreate background reports from the catalog, never captured text.
+            if finalizable(report)
+                && let Some(current) = preview.as_ref().and_then(|p| {
+                    p.findings.iter().find(|f| {
+                        f.rule_id == finding.rule_id && f.rule_version == finding.rule_version
+                    })
+                })
+            {
+                for case in &current.related_cases {
+                    facts.push(format!(
+                        "Related report ({}): {}",
+                        case.source,
+                        public_text(&case.outcome)
+                    ));
+                }
+            }
+            let detail = EvidenceRow {
+                id: format!("{}:{}:advice:{index}", installation.key, token.0),
+                title: title.into(),
+                facts,
+            };
+            let draft = preview.as_ref()
+                .and_then(|p| p.findings.iter().find(|f| f.rule_id == finding.rule_id
+                    && f.rule_version == finding.rule_version && f.status == advice::Status::Draft))
+                .filter(|_| state == FindingState::Draft)
+                .and_then(|f| f.proposed_action.as_ref().map(|action| (f, action)))
+                .map(|(_, action)| {
+                    let suggested = suggested_value(action);
+                    let mut detail = detail.clone();
+                    detail.facts.insert(0, "Draft preview only. This proposal has not been approved and changes nothing automatically.".into());
+                    detail.facts.push(format!("Proposed value: {suggested}"));
+                    // These strings come from the embedded evaluator above,
+                    // not the untrusted captured proposed_action field.
+                    detail.facts.push(format!("Proposed manual change: {}", action.instruction));
+                    for condition in &action.conditions {
+                        detail.facts.push(format!("Condition: {condition}"));
+                    }
+                    if let Some(undo) = &action.rollback {
+                        detail.facts.push(format!("Undo: {undo}"));
+                    }
+                    if let Some(value) = &action.value {
+                        detail.facts.push(format!("Target: {} · {}", action.target, advice_value(value)));
+                    }
+                    DraftPreview { suggested, detail, change: change_summary(report, action, &finding.rule_id, &str::to_owned) }
+                });
+            let declaration = report
+                .assessment
+                .advice_context
+                .as_ref()
+                .and_then(|c| c.environment.get(target));
+            let mut control = super::cards::environment(
+                report,
+                target,
+                declaration
+                    .and_then(|d| super::cards::advice_literal(&d.value))
+                    .or_else(|| core_value.and_then(super::cards::scalar))
+                    .or_else(|| {
+                        report
+                            .configuration
+                            .tools
+                            .get(&format!("goverlay.fgmod.export.{target}"))
+                            .and_then(super::cards::scalar)
+                    }),
+                declaration.map(|d| d.source.as_str()).or_else(|| {
+                    core_key
+                        .and_then(|k| report.launch.setting_sources.get(&k))
+                        .map(String::as_str)
+                }),
+            );
+            if let Some(control) = &mut control {
+                if core_key == Some(EnvironmentKey::UseWined3d) && finalizable(report) {
+                    control.context = Some("WineD3D request skips VKD3D selection".into());
+                    control.description = "This runner's WineD3D option also skips installation of the requested DirectX 12 component.";
+                }
+                if declaration.is_none()
+                    && graphics_setting.is_none()
+                    && core_key.is_none()
+                    && control.value.is_some()
+                {
+                    control.note = Some("Saved script declaration · runtime effect unverified");
+                }
+                control.recommended = action.map(|action| match action.operation {
+                    advice::Operation::RemoveDeclaration => {
+                        if matches!(control.name, "DRI_PRIME" | "MESA_VK_DEVICE_SELECT") {
+                            format!(
+                                "Remove {} · only if this GPU is no longer used",
+                                control.name
+                            )
+                        } else if control.name == "VKD3D_SHADER_CACHE_PATH" {
+                            "Remove VKD3D_SHADER_CACHE_PATH=0 · if disabling this cache was unintended".into()
+                        } else if control.name == "VKD3D_CONFIG" {
+                            "Remove VKD3D_CONFIG=descriptor_heap".into()
+                        } else if control.name == "VK_LOADER_DRIVERS_DISABLE" {
+                            "Remove VK_LOADER_DRIVERS_DISABLE='*' · if disabling all drivers was unintended".into()
+                        } else {
+                            format!("Remove {} · check wrapper use first", control.name)
+                        }
+                    }
+                    advice::Operation::Keep => {
+                        if control.value.is_some() {
+                            format!("Keep {}", control.assignment())
+                        } else {
+                            format!("Keep {} unset", control.name)
+                        }
+                    }
+                    advice::Operation::Set => action
+                        .value
+                        .as_ref()
+                        .and_then(super::cards::advice_literal)
+                        .map(|v| {
+                            let condition = match control.name {
+                                "PROTON_VKD3D_LOWLATENCY" => " · to keep frame generation",
+                                "MESA_SHADER_CACHE_DISABLE" => {
+                                    " · for Mesa games, if disabling the cache was unintended"
+                                }
+                                "LIBGL_ALWAYS_SOFTWARE" => {
+                                    " · for Mesa OpenGL, if hardware rendering is intended"
+                                }
+                                "PROTON_USE_WINED3D" => " · if the low-latency D3D12 path is intended",
+                                "VKD3D_CONFIG" => " · for DirectX 12 via VKD3D-Proton",
+                                _ => "",
+                            };
+                            format!("Set {}={v}{condition}", control.name)
+                        })
+                        .unwrap_or_else(|| "Check the change steps".into()),
+                    advice::Operation::Trial => {
+                        "Older trial proposal · reassess for current guidance".into()
+                    }
+                });
+            }
+            if let Some(check) = default_check {
+                control = Some(ControlView {
+                    name: check.key().name(),
+                    value: saved_option
+                        .and_then(|d| d.value.as_deref())
+                        .and_then(collection::proton_config::literal)
+                        .map(str::to_owned),
+                    location: Some(
+                        saved_option
+                            .and_then(|d| d.origin)
+                            .map_or("Selected launch settings", |o| o.label()),
+                    ),
+                    description: check.key().description(),
+                    context: None,
+                    note: (state == FindingState::Keep)
+                        .then_some("Unset in the selected launch settings"),
+                    recommended: action.map(|_| suggested.clone()),
+                });
+            } else if cache_default {
+                let key = collection::graphics_config::Key::Vkd3dCache;
+                control = Some(ControlView {
+                    name: key.name(),
+                    value: None,
+                    description: key.description(),
+                    context: None,
+                    location: Some("Selected launch settings"),
+                    note: Some("Unset in the selected launch settings"),
+                    recommended: action.map(|_| suggested.clone()),
+                });
+            } else if finding.rule_id == "graphics.vkd3d_descriptor_heap" && control.is_none() {
+                let key = collection::graphics_config::Key::Vkd3dConfig;
+                let recommended = action.map(|action| match action.operation {
+                    advice::Operation::Set => action
+                        .value
+                        .as_ref()
+                        .and_then(super::cards::advice_literal)
+                        .map(|v| format!("Set VKD3D_CONFIG={v} · for DirectX 12 via VKD3D-Proton"))
+                        .unwrap_or_else(|| suggested.clone()),
+                    advice::Operation::Keep => "Leave VKD3D_CONFIG unset".into(),
+                    _ => suggested.clone(),
+                });
+                control = Some(ControlView {
+                    name: key.name(),
+                    value: None,
+                    description: key.description(),
+                    context: None,
+                    location: Some("Selected launch settings"),
+                    note: Some("Unset in the selected launch settings"),
+                    recommended,
+                });
+            } else if advice::proactive::is_proactive_rule(&finding.rule_id) && control.is_none() {
+                if let Some(pkey) = collection::proton_config::Key::from_name(target) {
+                    let saved_val = report
+                        .configuration
+                        .proton
+                        .iter()
+                        .rev()
+                        .find(|d| {
+                            d.key == pkey
+                                && !matches!(
+                                    d.selection,
+                                    collection::pacing::Selection::Disabled
+                                        | collection::pacing::Selection::Bypassed
+                                )
+                        })
+                        .and_then(|d| d.value.as_deref())
+                        .and_then(collection::proton_config::literal)
+                        .map(str::to_owned);
+                    let recommended = action.map(|act| match act.operation {
+                        advice::Operation::Set => act
+                            .value
+                            .as_ref()
+                            .and_then(super::cards::advice_literal)
+                            .map(|v| format!("Set {}={v}", pkey.name()))
+                            .unwrap_or_else(|| suggested.clone()),
+                        advice::Operation::RemoveDeclaration => {
+                            format!("Remove {}", pkey.name())
+                        }
+                        advice::Operation::Keep => {
+                            if let Some(v) = &saved_val {
+                                format!("Keep {}={v}", pkey.name())
+                            } else {
+                                format!("Keep {} unset", pkey.name())
+                            }
+                        }
+                        advice::Operation::Trial => suggested.clone(),
+                    });
+                    control = Some(ControlView {
+                        name: pkey.name(),
+                        value: saved_val.clone(),
+                        description: pkey.description(),
+                        context: None,
+                        location: Some("Selected launch settings"),
+                        note: saved_val
+                            .is_none()
+                            .then_some("Unset in the selected launch settings"),
+                        recommended,
+                    });
+                } else if let Some(gkey) = collection::graphics_config::Key::from_name(target) {
+                    let recommended = action.map(|act| match act.operation {
+                        advice::Operation::Set => act
+                            .value
+                            .as_ref()
+                            .and_then(super::cards::advice_literal)
+                            .map(|v| format!("Set {}={v}", gkey.name()))
+                            .unwrap_or_else(|| suggested.clone()),
+                        advice::Operation::RemoveDeclaration => {
+                            format!("Remove {}", gkey.name())
+                        }
+                        advice::Operation::Keep => format!("Keep {}", gkey.name()),
+                        advice::Operation::Trial => suggested.clone(),
+                    });
+                    control = Some(ControlView {
+                        name: gkey.name(),
+                        value: None,
+                        description: gkey.description(),
+                        context: None,
+                        location: Some("Selected launch settings"),
+                        note: Some("Unset in the selected launch settings"),
+                        recommended,
+                    });
+                }
+            }
+            let advice_kind = match finding.rule_id.as_str() {
+                "cpu.gamemode_ananicy_priority" => AdviceCardKind::GameModePriorityOverlap,
+                "cpu.gamemode_power_profile" => AdviceCardKind::GameModePowerOverlap,
+                "cpu.gamemode_falcond" => AdviceCardKind::GameModeFalcondOverlap,
+                "cs2.in_game_low_latency" => AdviceCardKind::Cs2LowLatency,
+                "cs2.native_proton_declarations" => AdviceCardKind::NativeProtonDeclarations,
+                "sm2.upload_heap_trial" => AdviceCardKind::Sm2Vkd3dContext,
+                _ => AdviceCardKind::Standard,
+            };
+            rows.push(SettingView {
+                kind: CardKind::Advice {
+                    index,
+                    kind: advice_kind,
+                },
+                control,
+                area,
+                title: title.into(),
+                current,
+                suggested,
+                state,
+                priority: if state == FindingState::Conditional
+                    && action.is_some_and(|act| {
+                        (matches!(
+                            finding.rule_id.as_str(),
+                            "proton.dlss_upgrade"
+                                | "proton.fsr4_upgrade"
+                                | "proton.optiscaler_anticheat"
+                        ) && !report.inspection.anti_cheat_hints.is_empty()
+                            && act.operation == advice::Operation::RemoveDeclaration)
+                            || (finding.rule_id == "proton.ntsync"
+                                && act.operation == advice::Operation::RemoveDeclaration
+                                && (act.target == "PROTON_NO_NTSYNC"
+                                    || report
+                                        .system
+                                        .host_capabilities
+                                        .as_ref()
+                                        .is_some_and(|c| !c.ntsync_device)))
+                    }) {
+                    FindingPriority::High
+                } else if (matches!(
+                    finding.rule_id.as_str(),
+                    "cpu.gamemode_ananicy_priority"
+                        | "cpu.gamemode_power_profile"
+                        | "cpu.gamemode_falcond"
+                        | "graphics.vkd3d_shader_cache"
+                        | "graphics.vkd3d_descriptor_heap"
+                        | "graphics.vulkan_driver_filter"
+                        | "graphics.stale_dri_prime"
+                        | "graphics.stale_mesa_device"
+                        | "proton.renderer_default"
+                        | "proton.fsync_default"
+                ) || advice::proactive::is_proactive_rule(&finding.rule_id))
+                    && state == FindingState::Conditional
+                {
+                    FindingPriority::Medium
+                } else {
+                    priority(state, action)
+                },
+                change: action
+                    .map(|action| change_summary(report, action, &finding.rule_id, &display_text)),
+                detail,
+                preview: draft,
+            });
+        }
+    }
+    // Rank supported changes and cleanup. Unresolved advice, unsupported syntax,
+    // drafts and evidence gaps do not establish a problem with the user's setup.
+    // Keep one WineD3D card when the reviewed interaction supplies an action;
+    // retain the original setting's source/review details in the same dialog.
+    let renderer_advice = |row: &SettingView| {
+        row.reviewed_change().is_some()
+            && row
+                .control
+                .as_ref()
+                .is_some_and(|c| c.name == "PROTON_USE_WINED3D")
+    };
+    if rows.iter().any(renderer_advice)
+        && let Some(index) = rows.iter().position(|row| {
+            row.kind == CardKind::AssessedSetting
+                && row
+                    .control
+                    .as_ref()
+                    .is_some_and(|c| c.name == "PROTON_USE_WINED3D")
+        })
+    {
+        let previous = rows.remove(index);
+        if let Some(row) = rows.iter_mut().find(|row| renderer_advice(row)) {
+            row.detail
+                .facts
+                .push("Related renderer setting evidence:".into());
+            row.detail.facts.extend(previous.detail.facts);
+        }
+    }
+    // The collected variable leads. Older game reports remain background in its
+    // dialog and must not rename descriptor management as an upload-heap issue.
+    let vkd3d_row = |row: &SettingView| {
+        !matches!(
+            row.kind,
+            CardKind::Advice {
+                kind: AdviceCardKind::Sm2Vkd3dContext,
+                ..
+            }
+        ) && row
+            .control
+            .as_ref()
+            .is_some_and(|c| c.name == "VKD3D_CONFIG")
+    };
+    if rows.iter().any(vkd3d_row)
+        && let Some(index) = rows.iter().position(|row| {
+            matches!(
+                row.kind,
+                CardKind::Advice {
+                    kind: AdviceCardKind::Sm2Vkd3dContext,
+                    ..
+                }
+            ) && row.change.is_none()
+                && row.preview.is_none()
+        })
+    {
+        let background = rows.remove(index);
+        if let Some(row) = rows.iter_mut().find(|row| vkd3d_row(row)) {
+            row.detail.facts.push(
+                "Space Marine 2 background reports · no applicable workaround established:".into(),
+            );
+            row.detail.facts.extend(background.detail.facts);
+        }
+    }
+    crate::cards::combine_identical_checks(rows);
+    for key in [
+        EnvironmentKey::Vkd3dLowLatency,
+        EnvironmentKey::LowLatencyOffset,
+    ] {
+        let Some(setup) = collection::low_latency::setup(report, key) else {
+            continue;
+        };
+        let reviewed = |row: &SettingView| {
+            key == EnvironmentKey::Vkd3dLowLatency
+                && row.change.is_some()
+                && row
+                    .control
+                    .as_ref()
+                    .is_some_and(|control| control.name == collection::environment::name(key))
+        };
+        let background = |row: &SettingView| {
+            row.kind == CardKind::AssessedSetting
+                && row
+                    .control
+                    .as_ref()
+                    .is_some_and(|control| control.name == collection::environment::name(key))
+        };
+        if rows.iter().any(&reviewed) {
+            rows.retain(|row| !background(row) || reviewed(row));
+        }
+        for row in rows.iter_mut() {
+            let decision = reviewed(row);
+            if decision || background(row) {
+                if let Some(control) = row.control.as_mut() {
+                    control.context = Some(setup.summary.into());
+                }
+                if decision {
+                    row.detail.facts.extend(setup.facts.clone());
+                    for profile in &report.launch.goverlay_profiles {
+                        row.detail.facts.extend(profile.facts(Some(key)));
+                    }
+                } else {
+                    row.detail.facts.splice(0..0, setup.facts.clone());
+                }
+            }
+        }
+    }
+    crate::proton::merge(report, installation, token, rows);
+    if !rows
+        .iter()
+        .any(|r| r.kind == CardKind::CyberpunkFrameGeneration)
+        && report
+            .assessment
+            .advice_context
+            .as_ref()
+            .and_then(|c| c.steam_app_id)
+            == Some(1091500)
+        && (report.inspection.game_probes.contains_key("cyberpunk")
+            || report
+                .evidence
+                .coverage
+                .iter()
+                .any(|g| g.source == collection::cyberpunk::SOURCE))
+    {
+        let saved = collection::cyberpunk::saved(report);
+        let current = saved.map_or_else(|| "Not collected".into(), |s| s.display());
+        let verdict = advice::cyberpunk::coverage(report);
+        let mut facts = vec![
+            format!("In-game setting: {current}"),
+            verdict.into(),
+            "Open Cyberpunk 2077 → Settings → Graphics → Frame Generation. GSA reads UserSettings.json from the selected Proton prefix.".into(),
+        ];
+        if let Some(gap) = report
+            .evidence
+            .coverage
+            .iter()
+            .find(|g| g.source == collection::cyberpunk::SOURCE)
+        {
+            facts.push(format!(
+                "Saved graphics settings: {}",
+                super::issue_text(gap.issue)
+            ));
+        }
+        rows.push(SettingView {
+            kind: CardKind::CyberpunkFrameGeneration,
+            area: SetupArea::Game,
+            title: "Cyberpunk 2077 · Frame generation".into(),
+            current,
+            suggested: verdict.into(),
+            state: if !finalizable(report) {
+                FindingState::Withheld
+            } else if saved.is_some() {
+                FindingState::Observed
+            } else {
+                FindingState::Unknown
+            },
+            priority: FindingPriority::None,
+            change: None,
+            preview: None,
+            control: None,
+            detail: EvidenceRow {
+                id: format!(
+                    "{}:{}:cyberpunk-frame-generation",
+                    installation.key, token.0
+                ),
+                title: "Cyberpunk 2077 · Frame generation".into(),
+                facts,
+            },
+        });
+    }
+    rows.extend(super::launcher::settings(report, installation, token));
+    rows.extend(super::launcher::wrapper_files(report, installation, token));
+    if let Some(hygiene) = &report.inspection.mod_hygiene
+        && hygiene.conflict_detected
+    {
+        let usable = finalizable(report);
+        let engines: Vec<&'static str> = hygiene
+            .anti_cheat_engines
+            .iter()
+            .map(collection::AntiCheatHint::label)
+            .collect();
+        let engine_label = if engines.is_empty() {
+            "Anti-Cheat".to_owned()
+        } else {
+            engines.join(" / ")
+        };
+        let targets: Vec<String> = hygiene
+            .artifacts
+            .iter()
+            .map(|a| safe_relative_label(&a.relative_path))
+            .collect();
+        let current = if targets.is_empty() {
+            "Detected artifacts".to_owned()
+        } else {
+            targets.join(", ")
+        };
+        let mut facts = vec![
+            format!("Detected anti-cheat: {engine_label}"),
+            format!("Conflicting files ({}): {}", targets.len(), current),
+        ];
+        for artifact in &hygiene.artifacts {
+            let label = safe_relative_label(&artifact.relative_path);
+            let kind_label = match artifact.kind {
+                collection::ModArtifactKind::ProxyDll => "Proxy DLL",
+                collection::ModArtifactKind::OptiScaler => "OptiScaler",
+                collection::ModArtifactKind::AsiInjector => "ASI injector",
+                collection::ModArtifactKind::ReShade => "ReShade",
+                collection::ModArtifactKind::Fgmod => "fgmod",
+                collection::ModArtifactKind::InjectedUpscaler => "Injected upscaler DLL",
+            };
+            facts.push(format!(
+                "Artifact: {label} ({kind_label}{})",
+                if artifact.is_directory {
+                    ", directory"
+                } else {
+                    ""
+                }
+            ));
+        }
+        facts.push("Foreign proxy DLLs, ASI injectors, ReShade, fgmod, or OptiScaler next to the game executable alongside anti-cheat can trigger integrity errors or kicks.".into());
+        let title = "Anti-cheat · Mod/proxy DLL conflict".to_owned();
+        rows.push(SettingView {
+            kind: CardKind::AntiCheatModHygiene,
+            control: None,
+            area: SetupArea::Game,
+            title: title.clone(),
+            current,
+            suggested: if usable {
+                "Quarantine or disable conflicting files"
+            } else {
+                "Withheld"
+            }
+            .into(),
+            state: if usable {
+                FindingState::Change
+            } else {
+                FindingState::Withheld
+            },
+            priority: if usable {
+                FindingPriority::High
+            } else {
+                FindingPriority::None
+            },
+            change: usable.then(|| SuggestedChange {
+                set_value: None,
+                headline: "Remove or quarantine conflicting mod/proxy files".into(),
+                reason: format!(
+                    "{engine_label} was detected alongside leftover mod, proxy DLL, or injector files next to the game executable. These files can cause launch failures or anti-cheat integrity kicks."
+                ),
+                targets: targets.clone(),
+                steps: Some(ManualSteps {
+                    instruction: format!(
+                        "Use Quarantine or Disable in the workspace, or run `gsadvisor remediate {} --quarantine` (or `--disable`).",
+                        installation.key
+                    ),
+                    conditions: vec![
+                        "Close the game before quarantining or disabling files.".into(),
+                        "Keep these files only if you intentionally run this title offline without active anti-cheat enforcement.".into(),
+                    ],
+                    undo: Some(format!(
+                        "Run `gsadvisor remediate {} --restore` to restore quarantined or disabled files.",
+                        installation.key
+                    )),
+                }),
+            }),
+            detail: EvidenceRow {
+                id: format!("{}:{}:mod-hygiene", installation.key, token.0),
+                title,
+                facts,
+            },
+            preview: None,
+        });
+    }
+}

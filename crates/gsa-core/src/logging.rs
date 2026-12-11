@@ -1,0 +1,456 @@
+//! Bounded, path-redacted `tracing` subscriber and user-initiated diagnostics bundle export.
+//!
+//! Zero telemetry is ever sent automatically. All log records and exported bundles
+//! scrub `$HOME`, `$XDG_*`, `$USER`, `$LOGNAME`, `file://`, `~/`, and `/.../...` path tokens.
+
+use crate::error::DiagnosticsError;
+use gsa_storage::{TOOL_ID, atomic, open_user_dir_pinned, physical_syntax};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::VecDeque,
+    fmt::Write as _,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tracing::{
+    Event, Level, Metadata, Subscriber,
+    field::{Field, Visit},
+    span,
+};
+
+pub const MAX_LOG_ENTRIES: usize = 512;
+pub const MAX_LOG_MESSAGE_CHARS: usize = 512;
+pub const DIAGNOSTICS_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LogEntry {
+    pub timestamp_ms: u64,
+    pub level: String,
+    pub target: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct DiagnosticsEnvironment {
+    pub session_type: Option<String>,
+    pub desktop_env: Option<String>,
+    pub in_flatpak: bool,
+    pub in_appimage: bool,
+    pub os_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct DiagnosticsBundle {
+    pub schema_version: u32,
+    pub tool: String,
+    pub tool_version: String,
+    pub generated_unix_ms: u64,
+    pub environment: DiagnosticsEnvironment,
+    pub logs: Vec<LogEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+static GLOBAL_RING: OnceLock<Mutex<VecDeque<LogEntry>>> = OnceLock::new();
+static INITIALIZED: OnceLock<bool> = OnceLock::new();
+
+fn ring() -> &'static Mutex<VecDeque<LogEntry>> {
+    GLOBAL_RING.get_or_init(|| Mutex::new(VecDeque::with_capacity(MAX_LOG_ENTRIES)))
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0)
+}
+
+/// Scrub private user identifiers and filesystem paths from free-form log/panic text.
+pub fn redact_sensitive_text(raw: &str) -> String {
+    let mut sanitized: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+
+    for key in [
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "USER",
+        "LOGNAME",
+    ] {
+        if let Ok(val) = std::env::var(key)
+            && val.len() >= 2
+        {
+            sanitized = sanitized.replace(&val, "<redacted>");
+        }
+    }
+
+    let mut out = String::with_capacity(sanitized.len());
+    let bytes = sanitized.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &sanitized[i..];
+        let at_boundary = i == 0
+            || matches!(
+                bytes[i - 1],
+                b' ' | b'\t' | b'\'' | b'"' | b'=' | b'(' | b'[' | b':' | b','
+            );
+        let token_end = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | ')' | ']' | ',' | ';'))
+            .unwrap_or(rest.len());
+        let token = &rest[..token_end];
+        let is_path_prefix = at_boundary
+            && (token.starts_with("file://")
+                || token.starts_with("~/")
+                || (token.starts_with('/') && token.len() > 1 && token[1..].contains('/')));
+        if is_path_prefix {
+            out.push_str("<redacted-path>");
+            i += token_end;
+        } else if let Some(ch) = rest.chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    let mut truncated = String::new();
+    for ch in out.chars().take(MAX_LOG_MESSAGE_CHARS) {
+        truncated.push(ch);
+    }
+    if out.chars().count() > MAX_LOG_MESSAGE_CHARS {
+        truncated.push_str("...");
+    }
+    truncated.trim().to_owned()
+}
+
+fn sanitize_target(target: &str) -> String {
+    let cleaned: String = target
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'))
+        .take(96)
+        .collect();
+    if cleaned.is_empty() {
+        "gsa".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+fn push_to_ring(ring_buf: &Mutex<VecDeque<LogEntry>>, entry: LogEntry) {
+    let mut guard = ring_buf.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= MAX_LOG_ENTRIES {
+        guard.pop_front();
+    }
+    guard.push_back(entry);
+}
+
+pub fn push_redacted_entry(level: &str, target: &str, message: &str) {
+    let redacted = redact_sensitive_text(message);
+    if redacted.is_empty() {
+        return;
+    }
+    push_to_ring(
+        ring(),
+        LogEntry {
+            timestamp_ms: now_unix_ms(),
+            level: level.to_owned(),
+            target: sanitize_target(target),
+            message: redacted,
+        },
+    );
+}
+
+/// Record a panic report (already sanitized by the panic hook) into the bounded ring buffer.
+pub fn record_redacted_panic(report: &str) {
+    push_redacted_entry("ERROR", "panic", report);
+}
+
+/// Snapshot all currently buffered path-redacted log entries in chronological order.
+pub fn recent_entries() -> Vec<LogEntry> {
+    let guard = ring().lock().unwrap_or_else(|e| e.into_inner());
+    guard.iter().cloned().collect()
+}
+
+struct RedactedFieldVisitor {
+    message: Option<String>,
+    fields: String,
+}
+
+impl RedactedFieldVisitor {
+    fn new() -> Self {
+        Self {
+            message: None,
+            fields: String::new(),
+        }
+    }
+
+    fn push_field(&mut self, name: &str, raw_value: &str) {
+        if name == "message" {
+            self.message = Some(redact_sensitive_text(raw_value));
+            return;
+        }
+        if !self.fields.is_empty() {
+            self.fields.push(' ');
+        }
+        let clean_name: String = name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.'))
+            .take(48)
+            .collect();
+        let _ = write!(
+            self.fields,
+            "{}={}",
+            clean_name,
+            redact_sensitive_text(raw_value)
+        );
+    }
+
+    fn finish(self) -> String {
+        match (self.message, self.fields.is_empty()) {
+            (Some(msg), true) => msg,
+            (Some(msg), false) => redact_sensitive_text(&format!("{msg} [{}]", self.fields)),
+            (None, false) => redact_sensitive_text(&self.fields),
+            (None, true) => String::new(),
+        }
+    }
+}
+
+impl Visit for RedactedFieldVisitor {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.push_field(field.name(), &format!("{value:?}"));
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.push_field(field.name(), value);
+    }
+
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        self.push_field(field.name(), &value.to_string());
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        self.push_field(field.name(), &value.to_string());
+    }
+
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        self.push_field(field.name(), &value.to_string());
+    }
+}
+
+/// Lightweight in-memory `tracing::Subscriber` storing bounded path-redacted entries.
+pub struct RingBufferSubscriber {
+    max_level: Level,
+}
+
+impl RingBufferSubscriber {
+    pub fn new(max_level: Level) -> Self {
+        Self { max_level }
+    }
+}
+
+impl Default for RingBufferSubscriber {
+    fn default() -> Self {
+        Self::new(configured_level())
+    }
+}
+
+fn configured_level() -> Level {
+    match std::env::var("GSA_LOG")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "error" => Level::ERROR,
+        "warn" => Level::WARN,
+        "debug" => Level::DEBUG,
+        "trace" => Level::TRACE,
+        _ => Level::INFO,
+    }
+}
+
+impl Subscriber for RingBufferSubscriber {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        *metadata.level() <= self.max_level
+    }
+
+    fn new_span(&self, _span: &span::Attributes<'_>) -> span::Id {
+        span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &span::Id, _values: &span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &span::Id, _follows: &span::Id) {}
+
+    fn event(&self, event: &Event<'_>) {
+        let meta = event.metadata();
+        if !self.enabled(meta) {
+            return;
+        }
+        let mut visitor = RedactedFieldVisitor::new();
+        event.record(&mut visitor);
+        let msg = visitor.finish();
+        if msg.is_empty() {
+            return;
+        }
+        push_to_ring(
+            ring(),
+            LogEntry {
+                timestamp_ms: now_unix_ms(),
+                level: meta.level().as_str().to_owned(),
+                target: sanitize_target(meta.target()),
+                message: msg,
+            },
+        );
+    }
+
+    fn enter(&self, _span: &span::Id) {}
+
+    fn exit(&self, _span: &span::Id) {}
+}
+
+/// Initialize the global `tracing` subscriber once per process.
+/// Returns `true` if installed by this process (or already installed by `init_global`).
+pub fn init_global() -> bool {
+    *INITIALIZED.get_or_init(|| {
+        tracing::subscriber::set_global_default(RingBufferSubscriber::default()).is_ok()
+    })
+}
+
+fn read_os_id() -> Option<String> {
+    let raw = std::fs::read_to_string("/etc/os-release").ok()?;
+    for line in raw.lines() {
+        if let Some(val) = line.strip_prefix("ID=") {
+            let clean = val.trim().trim_matches('"').trim_matches('\'');
+            if !clean.is_empty()
+                && clean.len() <= 64
+                && clean
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            {
+                return Some(clean.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn safe_env_token(key: &str) -> Option<String> {
+    let raw = std::env::var(key).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
+    }
+    if trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+    {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+/// Build a strictly path-redacted diagnostics bundle from the in-memory ring buffer.
+pub fn build_diagnostics_bundle(notes: &[String]) -> DiagnosticsBundle {
+    DiagnosticsBundle {
+        schema_version: DIAGNOSTICS_SCHEMA_VERSION,
+        tool: TOOL_ID.to_owned(),
+        tool_version: crate::VERSION.to_owned(),
+        generated_unix_ms: now_unix_ms(),
+        environment: DiagnosticsEnvironment {
+            session_type: safe_env_token("XDG_SESSION_TYPE"),
+            desktop_env: safe_env_token("XDG_CURRENT_DESKTOP"),
+            in_flatpak: Path::new("/.flatpak-info").exists(),
+            in_appimage: std::env::var_os("APPIMAGE").is_some(),
+            os_id: read_os_id(),
+        },
+        logs: recent_entries(),
+        notes: notes
+            .iter()
+            .map(|n| redact_sensitive_text(n))
+            .filter(|n| !n.is_empty())
+            .collect(),
+    }
+}
+
+/// User-initiated export of a path-redacted [`DiagnosticsBundle`] to `dest_dir/filename`
+/// using pinned directory opens (`O_NOFOLLOW`) and atomic file publication (`0o600`).
+pub fn export_diagnostics_bundle(
+    dest_dir: &Path,
+    filename: &str,
+    bundle: &DiagnosticsBundle,
+) -> Result<PathBuf, DiagnosticsError> {
+    if !physical_syntax(dest_dir) {
+        return Err(DiagnosticsError::InvalidDestination);
+    }
+    if filename.is_empty()
+        || filename.len() > 128
+        || filename.starts_with('.')
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains('\0')
+        || !filename.ends_with(".json")
+    {
+        return Err(DiagnosticsError::InvalidFilename);
+    }
+    let dir_fd = open_user_dir_pinned(dest_dir, &[], true)
+        .map_err(|_| DiagnosticsError::WriteFailed("cannot open destination directory"))?;
+    let bytes = serde_json::to_vec_pretty(bundle)?;
+    atomic::publish(&dir_fd, filename, &bytes, true).map_err(DiagnosticsError::WriteFailed)?;
+    Ok(dest_dir.join(filename))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_sensitive_text_scrubs_paths_and_user_vars() {
+        let redacted = redact_sensitive_text(
+            "failed to read '/home/alice/.config/gamesetupadvisor/global.json' or ~/Games/Foo or file:///var/home/alice/bar",
+        );
+        assert!(!redacted.contains("alice"), "{redacted}");
+        assert!(!redacted.contains("global.json"), "{redacted}");
+        assert!(!redacted.contains("Games/Foo"), "{redacted}");
+        assert!(redacted.contains("<redacted-path>"), "{redacted}");
+    }
+
+    #[test]
+    fn ring_buffer_bounds_capacity_and_exports_redacted_bundle() {
+        let local_ring = Mutex::new(VecDeque::with_capacity(MAX_LOG_ENTRIES));
+        for i in 0..(MAX_LOG_ENTRIES + 25) {
+            push_to_ring(
+                &local_ring,
+                LogEntry {
+                    timestamp_ms: i as u64,
+                    level: "INFO".to_owned(),
+                    target: "test".to_owned(),
+                    message: format!("entry {i}"),
+                },
+            );
+        }
+        let guard = local_ring.lock().unwrap();
+        assert_eq!(guard.len(), MAX_LOG_ENTRIES);
+        assert_eq!(guard.front().unwrap().message, "entry 25");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let bundle =
+            build_diagnostics_bundle(&["note mentioning /home/secretuser/Games/Title".to_owned()]);
+        assert!(!bundle.notes[0].contains("secretuser"));
+        let out = export_diagnostics_bundle(tmp.path(), "gsa-diag.json", &bundle).unwrap();
+        assert!(out.is_file());
+        let parsed: DiagnosticsBundle =
+            serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+        assert_eq!(parsed.schema_version, DIAGNOSTICS_SCHEMA_VERSION);
+        assert!(!parsed.notes[0].contains("secretuser"));
+    }
+}

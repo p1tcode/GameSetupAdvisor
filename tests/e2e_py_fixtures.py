@@ -680,16 +680,23 @@ def build_synthetic_snapshot(
     }
     if integration_override is not None:
         rep["integration"] = integration_override
-    rep["execution"] = execution_override or {
+    runner_sec = rep.setdefault("runner", {})
+    launch_sec = rep.setdefault("launch", {})
+    config_sec = rep.setdefault("configuration", {})
+    inspect_sec = rep.setdefault("inspection", {})
+    evidence_sec = rep.setdefault("evidence", {})
+    assess_sec = rep.setdefault("assessment", {})
+
+    runner_sec["execution"] = execution_override or {
         "compatibility": "windows_compatibility",
         "platform": "windows",
         "source": None,
         "steam_runtime": None,
     }
     if launcher_configuration is not None:
-        rep["launcher_configuration"] = launcher_configuration
-    rep["launch_chain"] = launch_chain or {"status": "supported", "wrappers": ["gamemode"]}
-    rep["observations"] = observations if observations is not None else [
+        launch_sec["launcher_configuration"] = launcher_configuration
+    launch_sec["chain"] = launch_chain or {"status": "supported", "wrappers": ["gamemode"]}
+    evidence_sec["observations"] = observations if observations is not None else [
         {
             "source": "steam.launch_options",
             "method": "configuration",
@@ -704,11 +711,11 @@ def build_synthetic_snapshot(
     }
     if not ac_raw.get("proton_options_checked"):
         ac_raw.pop("proton_options_checked", None)
-    rep["advice_context"] = ac_raw
+    assess_sec["advice_context"] = ac_raw
     if proton_configuration:
-        rep["proton_configuration"] = proton_configuration
+        config_sec["proton"] = proton_configuration
     if graphics_configuration:
-        rep["graphics_configuration"] = graphics_configuration
+        config_sec["graphics"] = graphics_configuration
     rep["system"]["session"] = session
     rep["system"]["gpus"] = gpus if gpus is not None else [
         {
@@ -770,9 +777,9 @@ def build_synthetic_snapshot(
         rc_clean = {"script_scanned": bool(runner_capabilities["script_scanned"])}
         if runner_capabilities.get("supported_vars"):
             rc_clean["supported_vars"] = list(runner_capabilities["supported_vars"])
-        rep["runner_capabilities"] = rc_clean
+        runner_sec["capabilities"] = rc_clean
     else:
-        rep["runner_capabilities"] = {
+        runner_sec["capabilities"] = {
             "script_scanned": True,
             "supported_vars": [
                 "PROTON_USE_NTSYNC",
@@ -785,15 +792,15 @@ def build_synthetic_snapshot(
             ],
         }
     if runner_components:
-        rep["runner_components"] = runner_components
+        runner_sec["components"] = runner_components
     if runner_fact is not None:
-        rep["facts"]["runner"] = runner_fact
+        launch_sec.setdefault("facts", {})["runner"] = runner_fact
     if anti_cheat_hints:
-        rep["anti_cheat_hints"] = anti_cheat_hints
+        inspect_sec["anti_cheat_hints"] = anti_cheat_hints
     if binaries is not None:
-        rep["binaries"] = binaries
+        inspect_sec["binaries"] = binaries
     else:
-        rep["binaries"] = [
+        inspect_sec["binaries"] = [
             {
                 "area": "game",
                 "role": "executable",
@@ -843,7 +850,7 @@ def build_synthetic_snapshot(
             raise AssertionError(f"Reassess failed ({reass_res.returncode}): {reass_res.stderr}")
         reass = json.loads(reass_res.stdout)
         snap_path.unlink()
-        rep["advice"] = reass.get("advice")
+        assess_sec["advice"] = reass.get("advice")
         sid = hashlib.sha256(canonical_json_bytes(cap)).hexdigest()
         snap_obj = {"schema_version": "v1", "envelope": "snapshot", "id": sid, "capture": cap}
         snap_path = snap_dir / f"{sid}.json"

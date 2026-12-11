@@ -44,15 +44,7 @@ pub fn discovery(keys: &[&str]) -> DiscoveryReport {
 pub fn automatic_report(key: &str) -> AutomaticReport {
     let discovery = discovery(&[key]);
     AutomaticReport {
-        cyberpunk: None,
-        runner_components: Vec::new(),
-        runner_app_defaults: None,
-        local_protonfixes: Vec::new(),
-        runner_capabilities: None,
-        anti_cheat_hints: Vec::new(),
-        mod_hygiene: None,
-        d3d12_crash_evidence: None,
-        schema_version: AutomaticSchemaVersion::V2,
+        schema_version: AutomaticSchemaVersion::V3,
         envelope: AutomaticEnvelope::AutomaticAssessment,
         tool: Tool::Gamesetupadvisor, tool_version: "synthetic".into(),
         status: AnalysisStatus::Partial,
@@ -60,19 +52,60 @@ pub fn automatic_report(key: &str) -> AutomaticReport {
         level1_while_running: RunningPolicy::Block,
         guard: GuardSummary { state: GuardState::Completed, reason: None, transitions: Vec::new(),
             partial_insight_processes: 0, poll_ms: 100, stale_ms: 250, maximum_scan_ms: 1, insight: None },
-        facts: LaunchProfile::default(), launch_chain: LaunchChain::default(), runner_selection: None,
-        execution: None, setting_sources: Default::default(), environment_layers: Vec::new(), goverlay_profiles: Vec::new(), system: System::default(),
-        pacing: Vec::new(), graphics_configuration: Vec::new(), proton_configuration: Vec::new(),
-            launcher_configuration: None, wrapper_files: Vec::new(), session_log: None, controllers: None, target_fps: None, maximum_fps: false, configured_tools: Default::default(), game_declarations: Default::default(),
-        observations: Vec::new(), binaries: Vec::new(),
-        nvapi: serde_json::from_value(serde_json::json!({
-            "catalog_version":"synthetic", "catalog_sha256":"0".repeat(64),
-            "reference_release":"0.9.3", "copies":[], "declarations":{}, "features":[],
-            "effective_copy":"unknown", "runtime_use":"unknown", "recommendation":"insufficient_basis"
-        })).unwrap(),
-        coverage: Vec::new(), settings: Vec::new(), sources: Vec::new(),
-        knowledge_version: "synthetic".into(), knowledge_sha256: "0".repeat(64),
-        advice_context: None, advice: None,
+        system: System::default(),
+        runner: RunnerReport {
+            selection: None,
+            execution: None,
+            components: Vec::new(),
+            app_defaults: None,
+            local_protonfixes: Vec::new(),
+            capabilities: None,
+        },
+        launch: LaunchReport {
+            facts: LaunchProfile::default(),
+            chain: LaunchChain::default(),
+            setting_sources: Default::default(),
+            environment_layers: Vec::new(),
+            goverlay_profiles: Vec::new(),
+            launcher_configuration: None,
+            wrapper_files: Vec::new(),
+        },
+        configuration: ConfigurationReport {
+            graphics: Vec::new(),
+            proton: Vec::new(),
+            pacing: Vec::new(),
+            tools: Default::default(),
+            game_declarations: Default::default(),
+            nvapi: serde_json::from_value(serde_json::json!({
+                "catalog_version":"synthetic", "catalog_sha256":"0".repeat(64),
+                "reference_release":"0.9.3", "copies":[], "declarations":{}, "features":[],
+                "effective_copy":"unknown", "runtime_use":"unknown", "recommendation":"insufficient_basis"
+            })).unwrap(),
+        },
+        inspection: InspectionReport {
+            binaries: Vec::new(),
+            anti_cheat_hints: Vec::new(),
+            mod_hygiene: None,
+            d3d12_crash_evidence: None,
+            controllers: None,
+            session_log: None,
+            game_probes: Default::default(),
+            goal: ComparisonGoal { target_fps: None, maximum_fps: false },
+        },
+        evidence: EvidenceReport {
+            observations: Vec::new(),
+            coverage: Vec::new(),
+        },
+        knowledge: KnowledgeReport {
+            version: "synthetic".into(),
+            sha256: "0".repeat(64),
+            sources: Vec::new(),
+        },
+        assessment: AssessmentReport {
+            settings: Vec::new(),
+            advice_context: None,
+            advice: None,
+        },
     }
 }
 

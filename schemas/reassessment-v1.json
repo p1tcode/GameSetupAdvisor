@@ -4,24 +4,20 @@
   "title": "Reassessment",
   "type": "object",
   "properties": {
-    "advice": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Report"
-        },
-        {
-          "type": "null"
-        }
-      ]
+    "schema_version": {
+      "$ref": "#/$defs/SchemaVersion"
+    },
+    "envelope": {
+      "$ref": "#/$defs/ReassessmentEnvelope"
     },
     "based_on": {
       "$ref": "#/$defs/Id"
     },
+    "key": {
+      "$ref": "#/$defs/ComparisonKey"
+    },
     "captured_status": {
       "$ref": "#/$defs/AnalysisStatus"
-    },
-    "envelope": {
-      "$ref": "#/$defs/ReassessmentEnvelope"
     },
     "execution": {
       "anyOf": [
@@ -33,20 +29,14 @@
         }
       ]
     },
-    "key": {
-      "$ref": "#/$defs/ComparisonKey"
-    },
-    "knowledge_sha256": {
+    "tool_version": {
       "type": "string"
     },
     "knowledge_version": {
       "type": "string"
     },
-    "nvapi": {
-      "$ref": "#/$defs/NvapiReport"
-    },
-    "schema_version": {
-      "$ref": "#/$defs/SchemaVersion"
+    "knowledge_sha256": {
+      "type": "string"
     },
     "settings": {
       "type": "array",
@@ -54,14 +44,24 @@
         "$ref": "#/$defs/SettingReport"
       }
     },
+    "nvapi": {
+      "$ref": "#/$defs/NvapiReport"
+    },
     "sources": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/Source"
       }
     },
-    "tool_version": {
-      "type": "string"
+    "advice": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Report"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "additionalProperties": false,
@@ -79,123 +79,32 @@
     "sources"
   ],
   "$defs": {
-    "Action": {
-      "type": "object",
-      "properties": {
-        "conditions": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "instruction": {
-          "type": "string"
-        },
-        "operation": {
-          "$ref": "#/$defs/Operation"
-        },
-        "rollback": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "target": {
-          "type": "string"
-        },
-        "value": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Value"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "operation",
-        "target",
-        "instruction",
-        "conditions"
-      ]
-    },
-    "AnalysisStatus": {
+    "SchemaVersion": {
       "type": "string",
       "enum": [
-        "completed",
-        "partial",
-        "blocked",
-        "aborted",
-        "failed"
+        "v1"
       ]
     },
-    "Area": {
+    "ReassessmentEnvelope": {
       "type": "string",
       "enum": [
-        "discovery",
-        "launcher",
-        "runner",
-        "prefix",
-        "game",
-        "system",
-        "tools"
+        "snapshot_reassessment"
       ]
     },
-    "Assessment": {
+    "Id": {
+      "description": "Full lowercase SHA-256-shaped identifier; never accepted as a path.",
       "type": "string",
-      "enum": [
-        "suitable",
-        "possible_conflict",
-        "not_relevant",
-        "unclear"
-      ]
-    },
-    "Availability": {
-      "type": "string",
-      "enum": [
-        "available",
-        "unavailable",
-        "unknown"
-      ]
-    },
-    "Comparison": {
-      "type": "object",
-      "properties": {
-        "collected": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "comparison": {
-          "$ref": "#/$defs/Match"
-        },
-        "dimension": {
-          "type": "string"
-        },
-        "reported": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "dimension",
-        "reported",
-        "comparison"
-      ]
+      "pattern": "^[0-9a-f]{64}$"
     },
     "ComparisonKey": {
       "type": "object",
       "properties": {
-        "game": {
-          "$ref": "#/$defs/GameId"
-        },
         "local_instance": {
           "description": "Random per-XDG-data installation token, not a hardware ID or hostname.",
           "$ref": "#/$defs/Id"
+        },
+        "game": {
+          "$ref": "#/$defs/GameId"
         },
         "profile": {
           "$ref": "#/$defs/GameId"
@@ -208,40 +117,30 @@
         "profile"
       ]
     },
-    "CompatFlag": {
+    "GameId": {
       "type": "string",
-      "enum": [
-        "wined3d",
-        "vkd3d_low_latency"
-      ]
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
     },
-    "CompatibilityKind": {
+    "AnalysisStatus": {
       "type": "string",
       "enum": [
-        "none",
-        "steam_linux_runtime",
-        "linux_compatibility",
-        "windows_compatibility",
-        "unknown"
-      ]
-    },
-    "EvidenceStrength": {
-      "type": "string",
-      "enum": [
-        "a",
-        "b",
-        "c",
-        "d"
+        "completed",
+        "partial",
+        "blocked",
+        "aborted",
+        "failed"
       ]
     },
     "Execution": {
       "type": "object",
       "properties": {
-        "compatibility": {
-          "$ref": "#/$defs/CompatibilityKind"
-        },
         "platform": {
           "$ref": "#/$defs/LaunchPlatform"
+        },
+        "compatibility": {
+          "$ref": "#/$defs/CompatibilityKind"
         },
         "source": {
           "type": [
@@ -267,104 +166,68 @@
         "compatibility"
       ]
     },
-    "Fact": {
+    "LaunchPlatform": {
+      "type": "string",
+      "enum": [
+        "native_linux",
+        "windows",
+        "unknown"
+      ]
+    },
+    "CompatibilityKind": {
+      "type": "string",
+      "enum": [
+        "none",
+        "steam_linux_runtime",
+        "linux_compatibility",
+        "windows_compatibility",
+        "unknown"
+      ]
+    },
+    "RuntimeSelection": {
       "type": "object",
       "properties": {
-        "kind": {
-          "$ref": "#/$defs/FactKind"
+        "runtime": {
+          "$ref": "#/$defs/SteamRuntime"
         },
-        "origin": {
-          "$ref": "#/$defs/Origin"
+        "source": {
+          "type": "string"
         },
-        "value": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SettingValue"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "installation_found": {
+          "description": "Installation metadata only, not proof that the runtime can start or is in use.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false,
       "required": [
-        "origin",
-        "kind"
+        "runtime",
+        "source",
+        "installation_found"
       ]
     },
-    "FactKind": {
+    "SteamRuntime": {
       "type": "string",
       "enum": [
-        "included",
-        "configured",
-        "historically_observed"
+        "scout",
+        "soldier",
+        "sniper",
+        "steamrt4"
       ]
     },
-    "Finding": {
+    "SettingReport": {
       "type": "object",
       "properties": {
-        "action": {
-          "description": "Published advice only. Draft previews never populate this field.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Action"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "setting": {
+          "$ref": "#/$defs/SettingId"
         },
-        "basis": {
+        "valid_values": {
+          "$ref": "#/$defs/ValueDomain"
+        },
+        "prerequisites": {
           "type": "array",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/Requirement"
           }
-        },
-        "evidence_strength": {
-          "$ref": "#/$defs/EvidenceStrength"
-        },
-        "limitations": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "missing": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "proposed_action": {
-          "description": "Explicit review preview only; never an approved recommendation.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Action"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "rationale": {
-          "type": "string"
-        },
-        "related_cases": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/RelatedCase"
-          }
-        },
-        "review": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Review2"
-            },
-            {
-              "type": "null"
-            }
-          ]
         },
         "rule_id": {
           "type": "string"
@@ -374,33 +237,187 @@
           "format": "uint32",
           "minimum": 0
         },
+        "review_status": {
+          "$ref": "#/$defs/ReviewStatus"
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Review"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "availability": {
+          "$ref": "#/$defs/Availability"
+        },
+        "configured": {
+          "$ref": "#/$defs/Fact"
+        },
+        "documented_default": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assessment": {
+          "$ref": "#/$defs/Assessment"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Reason"
+          }
+        },
+        "recommendation": {
+          "$ref": "#/$defs/Recommendation"
+        },
         "sources": {
           "type": "array",
           "items": {
             "type": "string"
           }
         },
-        "status": {
-          "$ref": "#/$defs/Status"
-        },
-        "title": {
-          "type": "string"
+        "resolution": {
+          "description": "Absent in earlier reports; ranking never authorizes choosing a conflicting rule.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuleResolution"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
       "required": [
+        "setting",
+        "valid_values",
+        "prerequisites",
         "rule_id",
         "rule_version",
-        "title",
-        "status",
-        "evidence_strength",
-        "basis",
-        "rationale",
-        "limitations",
-        "missing",
-        "sources",
-        "related_cases"
+        "review_status",
+        "availability",
+        "configured",
+        "assessment",
+        "reasons",
+        "recommendation",
+        "sources"
       ]
+    },
+    "SettingId": {
+      "type": "string",
+      "enum": [
+        "proton_use_wined3d",
+        "proton_vkd3d_low_latency",
+        "vkd3d_low_latency_offset"
+      ]
+    },
+    "ValueDomain": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "boolean"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "integer"
+            },
+            "minimum": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "maximum": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "unit": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "minimum",
+            "maximum",
+            "unit"
+          ]
+        }
+      ]
+    },
+    "Requirement": {
+      "type": "string",
+      "enum": [
+        "pinned_runner",
+        "pinned_runner_script",
+        "pinned_component",
+        "graphics_api",
+        "component_presence",
+        "game_integration",
+        "frame_generation_variant",
+        "gpu_vendor",
+        "saved_frame_generation"
+      ]
+    },
+    "ReviewStatus": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "source_verified"
+      ]
+    },
+    "Review": {
+      "type": "object",
+      "properties": {
+        "reviewer": {
+          "type": "string"
+        },
+        "date": {
+          "type": "string"
+        },
+        "source_revisions": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Revision"
+          }
+        },
+        "frame_generation_variants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FrameGeneration"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "reviewer",
+        "date",
+        "source_revisions",
+        "frame_generation_variants"
+      ]
+    },
+    "Revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
     },
     "FrameGeneration": {
       "type": "string",
@@ -411,203 +428,59 @@
         "external"
       ]
     },
-    "GameId": {
-      "type": "string",
-      "maxLength": 64,
-      "minLength": 1,
-      "pattern": "^[a-z0-9][a-z0-9_-]*$"
-    },
-    "Id": {
-      "description": "Full lowercase SHA-256-shaped identifier; never accepted as a path.",
-      "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
-    },
-    "LaunchPlatform": {
+    "Availability": {
       "type": "string",
       "enum": [
-        "native_linux",
-        "windows",
+        "available",
+        "unavailable",
         "unknown"
       ]
     },
-    "Match": {
-      "type": "string",
-      "enum": [
-        "matches",
-        "differs",
-        "unknown"
-      ]
-    },
-    "NvapiCopy": {
+    "Fact": {
       "type": "object",
       "properties": {
-        "area": {
-          "$ref": "#/$defs/Area"
-        },
-        "exact_release_artifact": {
-          "description": "Some only for an exact SHA-256 + size + architecture match with usable evidence.",
+        "value": {
           "anyOf": [
             {
-              "$ref": "#/$defs/NvapiMatch"
+              "$ref": "#/$defs/SettingValue"
             },
             {
               "type": "null"
             }
           ]
         },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
         "kind": {
           "$ref": "#/$defs/FactKind"
-        },
-        "slot": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
         }
       },
       "additionalProperties": false,
       "required": [
-        "area",
-        "slot",
+        "origin",
         "kind"
       ]
     },
-    "NvapiDeclaration": {
-      "type": "object",
-      "properties": {
-        "kind": {
-          "$ref": "#/$defs/FactKind"
-        },
-        "source": {
-          "type": "string"
-        },
-        "sources": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "value": {
-          "$ref": "#/$defs/NvapiValue"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "value",
-        "source",
-        "kind",
-        "sources"
-      ]
-    },
-    "NvapiFeatureContext": {
-      "type": "object",
-      "properties": {
-        "applicability": {
-          "$ref": "#/$defs/Unknown"
-        },
-        "description": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
-        },
-        "requirements": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "sources": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "description",
-        "sources",
-        "requirements",
-        "applicability"
-      ]
-    },
-    "NvapiMatch": {
-      "type": "object",
-      "properties": {
-        "artifact": {
-          "description": "Upstream archive member, never an inspected private path.",
-          "type": "string"
-        },
-        "source": {
-          "type": "string"
-        },
-        "version": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "version",
-        "source",
-        "artifact"
-      ]
-    },
-    "NvapiReport": {
-      "type": "object",
-      "properties": {
-        "catalog_sha256": {
-          "type": "string"
-        },
-        "catalog_version": {
-          "type": "string"
-        },
-        "copies": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/NvapiCopy"
-          }
-        },
-        "declarations": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/NvapiDeclaration"
-          }
-        },
-        "effective_copy": {
-          "$ref": "#/$defs/Unknown"
-        },
-        "features": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/NvapiFeatureContext"
-          }
-        },
-        "recommendation": {
-          "$ref": "#/$defs/Recommendation"
-        },
-        "reference_release": {
-          "type": "string"
-        },
-        "runtime_use": {
-          "$ref": "#/$defs/Unknown"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "catalog_version",
-        "catalog_sha256",
-        "reference_release",
-        "copies",
-        "declarations",
-        "features",
-        "effective_copy",
-        "runtime_use",
-        "recommendation"
-      ]
-    },
-    "NvapiValue": {
+    "SettingValue": {
       "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "boolean"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "properties": {
@@ -617,41 +490,35 @@
             },
             "value": {
               "type": "integer",
-              "format": "uint32",
-              "minimum": 0
+              "format": "int32"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "value"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "type": "object",
           "properties": {
             "kind": {
               "type": "string",
-              "const": "empty"
+              "const": "compat_flags"
+            },
+            "value": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/CompatFlag"
+              }
             }
           },
-          "additionalProperties": false,
           "required": [
-            "kind"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "nonempty"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ]
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
         },
         {
           "type": "object",
@@ -661,20 +528,18 @@
               "const": "unknown"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "additionalProperties": false
         }
       ]
     },
-    "Operation": {
+    "CompatFlag": {
       "type": "string",
       "enum": [
-        "keep",
-        "set",
-        "remove_declaration",
-        "trial"
+        "wined3d",
+        "vkd3d_low_latency"
       ]
     },
     "Origin": {
@@ -690,6 +555,23 @@
         "game_config",
         "binary_inspection",
         "unavailable"
+      ]
+    },
+    "FactKind": {
+      "type": "string",
+      "enum": [
+        "included",
+        "configured",
+        "historically_observed"
+      ]
+    },
+    "Assessment": {
+      "type": "string",
+      "enum": [
+        "suitable",
+        "possible_conflict",
+        "not_relevant",
+        "unclear"
       ]
     },
     "Reason": {
@@ -719,12 +601,6 @@
         "collection_interrupted"
       ]
     },
-    "ReassessmentEnvelope": {
-      "type": "string",
-      "enum": [
-        "snapshot_reassessment"
-      ]
-    },
     "Recommendation": {
       "type": "string",
       "enum": [
@@ -734,50 +610,369 @@
         "review_manual_disable"
       ]
     },
-    "RelatedCase": {
+    "RuleResolution": {
       "type": "object",
       "properties": {
-        "comparisons": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Comparison"
-          }
+        "policy_version": {
+          "$ref": "#/$defs/SchemaVersion"
         },
-        "id": {
-          "type": "string"
+        "candidate": {
+          "description": "The rule's proposal before same-setting conflict resolution, not final advice.",
+          "$ref": "#/$defs/Recommendation"
         },
         "outcome": {
+          "$ref": "#/$defs/ResolutionOutcome"
+        },
+        "evidence_strength": {
+          "description": "Weakest referenced source; a source rating does not constitute rule review.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceStrength"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence_rank": {
+          "description": "Dense rank among actionable candidates for this setting; equal strength ties.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "related_rules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_version",
+        "candidate",
+        "outcome",
+        "related_rules"
+      ]
+    },
+    "ResolutionOutcome": {
+      "type": "string",
+      "enum": [
+        "not_actionable",
+        "supported",
+        "conflict",
+        "unresolved"
+      ]
+    },
+    "EvidenceStrength": {
+      "type": "string",
+      "enum": [
+        "a",
+        "b",
+        "c",
+        "d"
+      ]
+    },
+    "NvapiReport": {
+      "type": "object",
+      "properties": {
+        "catalog_version": {
+          "type": "string"
+        },
+        "catalog_sha256": {
+          "type": "string"
+        },
+        "reference_release": {
+          "type": "string"
+        },
+        "copies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NvapiCopy"
+          }
+        },
+        "declarations": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/NvapiDeclaration"
+          }
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NvapiFeatureContext"
+          }
+        },
+        "effective_copy": {
+          "$ref": "#/$defs/Unknown"
+        },
+        "runtime_use": {
+          "$ref": "#/$defs/Unknown"
+        },
+        "recommendation": {
+          "$ref": "#/$defs/Recommendation"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "catalog_version",
+        "catalog_sha256",
+        "reference_release",
+        "copies",
+        "declarations",
+        "features",
+        "effective_copy",
+        "runtime_use",
+        "recommendation"
+      ]
+    },
+    "NvapiCopy": {
+      "type": "object",
+      "properties": {
+        "area": {
+          "$ref": "#/$defs/Area"
+        },
+        "slot": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        },
+        "exact_release_artifact": {
+          "description": "Some only for an exact SHA-256 + size + architecture match with usable evidence.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NvapiMatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "area",
+        "slot",
+        "kind"
+      ]
+    },
+    "Area": {
+      "type": "string",
+      "enum": [
+        "discovery",
+        "launcher",
+        "runner",
+        "prefix",
+        "game",
+        "system",
+        "tools"
+      ]
+    },
+    "NvapiMatch": {
+      "type": "object",
+      "properties": {
+        "version": {
           "type": "string"
         },
         "source": {
+          "type": "string"
+        },
+        "artifact": {
+          "description": "Upstream archive member, never an inspected private path.",
           "type": "string"
         }
       },
       "additionalProperties": false,
       "required": [
-        "id",
+        "version",
         "source",
-        "outcome",
-        "comparisons"
+        "artifact"
+      ]
+    },
+    "NvapiDeclaration": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/NvapiValue"
+        },
+        "source": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "source",
+        "kind",
+        "sources"
+      ]
+    },
+    "NvapiValue": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "integer"
+            },
+            "value": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "empty"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "nonempty"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "NvapiFeatureContext": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "requirements": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "applicability": {
+          "$ref": "#/$defs/Unknown"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "description",
+        "sources",
+        "requirements",
+        "applicability"
+      ]
+    },
+    "Unknown": {
+      "type": "string",
+      "enum": [
+        "unknown"
+      ]
+    },
+    "Source": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
+        },
+        "checked": {
+          "type": "string"
+        },
+        "strength": {
+          "$ref": "#/$defs/EvidenceStrength"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "url",
+        "revision",
+        "location",
+        "checked",
+        "strength"
       ]
     },
     "Report": {
       "type": "object",
       "properties": {
+        "catalog_version": {
+          "type": "string"
+        },
         "catalog_sha256": {
           "type": "string"
         },
-        "catalog_version": {
-          "type": "string"
+        "preview": {
+          "type": "boolean"
         },
         "findings": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/Finding"
           }
-        },
-        "preview": {
-          "type": "boolean"
         },
         "sources": {
           "type": "array",
@@ -795,66 +990,124 @@
         "sources"
       ]
     },
-    "Requirement": {
-      "type": "string",
-      "enum": [
-        "pinned_runner",
-        "pinned_runner_script",
-        "pinned_component",
-        "graphics_api",
-        "component_presence",
-        "game_integration",
-        "frame_generation_variant",
-        "gpu_vendor",
-        "saved_frame_generation"
-      ]
-    },
-    "ResolutionOutcome": {
-      "type": "string",
-      "enum": [
-        "not_actionable",
-        "supported",
-        "conflict",
-        "unresolved"
-      ]
-    },
-    "Review": {
+    "Finding": {
       "type": "object",
       "properties": {
-        "date": {
+        "rule_id": {
           "type": "string"
         },
-        "frame_generation_variants": {
+        "rule_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/Status"
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Review2"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence_strength": {
+          "$ref": "#/$defs/EvidenceStrength"
+        },
+        "basis": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/FrameGeneration"
+            "type": "string"
           }
         },
-        "reviewer": {
+        "rationale": {
           "type": "string"
         },
-        "source_revisions": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/Revision"
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
           }
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "related_cases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RelatedCase"
+          }
+        },
+        "action": {
+          "description": "Published advice only. Draft previews never populate this field.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Action"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "proposed_action": {
+          "description": "Explicit review preview only; never an approved recommendation.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Action"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
       "required": [
-        "reviewer",
-        "date",
-        "source_revisions",
-        "frame_generation_variants"
+        "rule_id",
+        "rule_version",
+        "title",
+        "status",
+        "evidence_strength",
+        "basis",
+        "rationale",
+        "limitations",
+        "missing",
+        "sources",
+        "related_cases"
+      ]
+    },
+    "Status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "recommended",
+        "conditional",
+        "needs_evidence",
+        "collection_incomplete"
       ]
     },
     "Review2": {
       "type": "object",
       "properties": {
-        "date": {
+        "reviewer": {
           "type": "string"
         },
-        "reviewer": {
+        "date": {
           "type": "string"
         },
         "source_revisions": {
@@ -871,358 +1124,117 @@
         "source_revisions"
       ]
     },
-    "ReviewStatus": {
-      "type": "string",
-      "enum": [
-        "draft",
-        "source_verified"
-      ]
-    },
-    "Revision": {
-      "type": "string",
-      "pattern": "^[0-9a-f]{40}$"
-    },
-    "RuleResolution": {
+    "RelatedCase": {
       "type": "object",
       "properties": {
-        "candidate": {
-          "description": "The rule's proposal before same-setting conflict resolution, not final advice.",
-          "$ref": "#/$defs/Recommendation"
-        },
-        "evidence_rank": {
-          "description": "Dense rank among actionable candidates for this setting; equal strength ties.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
-        },
-        "evidence_strength": {
-          "description": "Weakest referenced source; a source rating does not constitute rule review.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/EvidenceStrength"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "outcome": {
-          "$ref": "#/$defs/ResolutionOutcome"
-        },
-        "policy_version": {
-          "$ref": "#/$defs/SchemaVersion"
-        },
-        "related_rules": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "policy_version",
-        "candidate",
-        "outcome",
-        "related_rules"
-      ]
-    },
-    "RuntimeSelection": {
-      "type": "object",
-      "properties": {
-        "installation_found": {
-          "description": "Installation metadata only, not proof that the runtime can start or is in use.",
-          "type": "boolean"
-        },
-        "runtime": {
-          "$ref": "#/$defs/SteamRuntime"
+        "id": {
+          "type": "string"
         },
         "source": {
           "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "comparisons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Comparison"
+          }
         }
       },
       "additionalProperties": false,
       "required": [
-        "runtime",
+        "id",
         "source",
-        "installation_found"
+        "outcome",
+        "comparisons"
       ]
     },
-    "SchemaVersion": {
-      "type": "string",
-      "enum": [
-        "v1"
-      ]
-    },
-    "SettingId": {
-      "type": "string",
-      "enum": [
-        "proton_use_wined3d",
-        "proton_vkd3d_low_latency",
-        "vkd3d_low_latency_offset"
-      ]
-    },
-    "SettingReport": {
+    "Comparison": {
       "type": "object",
       "properties": {
-        "assessment": {
-          "$ref": "#/$defs/Assessment"
-        },
-        "availability": {
-          "$ref": "#/$defs/Availability"
-        },
-        "configured": {
-          "$ref": "#/$defs/Fact"
-        },
-        "documented_default": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SettingValue"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "prerequisites": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Requirement"
-          }
-        },
-        "reasons": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Reason"
-          }
-        },
-        "recommendation": {
-          "$ref": "#/$defs/Recommendation"
-        },
-        "resolution": {
-          "description": "Absent in earlier reports; ranking never authorizes choosing a conflicting rule.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RuleResolution"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "review": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Review"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "review_status": {
-          "$ref": "#/$defs/ReviewStatus"
-        },
-        "rule_id": {
+        "dimension": {
           "type": "string"
         },
-        "rule_version": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
+        "reported": {
+          "type": "string"
         },
-        "setting": {
-          "$ref": "#/$defs/SettingId"
+        "collected": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
-        "sources": {
+        "comparison": {
+          "$ref": "#/$defs/Match"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "dimension",
+        "reported",
+        "comparison"
+      ]
+    },
+    "Match": {
+      "type": "string",
+      "enum": [
+        "matches",
+        "differs",
+        "unknown"
+      ]
+    },
+    "Action": {
+      "type": "object",
+      "properties": {
+        "operation": {
+          "$ref": "#/$defs/Operation"
+        },
+        "target": {
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "instruction": {
+          "type": "string"
+        },
+        "conditions": {
           "type": "array",
           "items": {
             "type": "string"
           }
         },
-        "valid_values": {
-          "$ref": "#/$defs/ValueDomain"
+        "rollback": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,
       "required": [
-        "setting",
-        "valid_values",
-        "prerequisites",
-        "rule_id",
-        "rule_version",
-        "review_status",
-        "availability",
-        "configured",
-        "assessment",
-        "reasons",
-        "recommendation",
-        "sources"
+        "operation",
+        "target",
+        "instruction",
+        "conditions"
       ]
     },
-    "SettingValue": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "boolean"
-            },
-            "value": {
-              "type": "boolean"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "value"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "integer"
-            },
-            "value": {
-              "type": "integer",
-              "format": "int32"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "value"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "compat_flags"
-            },
-            "value": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/CompatFlag"
-              },
-              "uniqueItems": true
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "value"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "unknown"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ]
-        }
-      ]
-    },
-    "Source": {
-      "type": "object",
-      "properties": {
-        "checked": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
-        },
-        "location": {
-          "type": "string"
-        },
-        "revision": {
-          "type": "string"
-        },
-        "strength": {
-          "$ref": "#/$defs/EvidenceStrength"
-        },
-        "url": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "url",
-        "revision",
-        "location",
-        "checked",
-        "strength"
-      ]
-    },
-    "Source2": {
-      "type": "object",
-      "properties": {
-        "checked": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
-        },
-        "revision": {
-          "type": "string"
-        },
-        "scope": {
-          "type": "string"
-        },
-        "strength": {
-          "$ref": "#/$defs/EvidenceStrength"
-        },
-        "url": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "url",
-        "revision",
-        "checked",
-        "strength",
-        "scope"
-      ]
-    },
-    "Status": {
+    "Operation": {
       "type": "string",
       "enum": [
-        "draft",
-        "recommended",
-        "conditional",
-        "needs_evidence",
-        "collection_incomplete"
-      ]
-    },
-    "SteamRuntime": {
-      "type": "string",
-      "enum": [
-        "scout",
-        "soldier",
-        "sniper",
-        "steamrt4"
-      ]
-    },
-    "Unknown": {
-      "type": "string",
-      "enum": [
-        "unknown"
+        "keep",
+        "set",
+        "remove_declaration",
+        "trial"
       ]
     },
     "Value": {
@@ -1238,11 +1250,11 @@
               "type": "boolean"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "value"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "type": "object",
@@ -1256,11 +1268,11 @@
               "format": "int32"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "value"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "type": "object",
@@ -1276,11 +1288,11 @@
               }
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "value"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "type": "object",
@@ -1290,55 +1302,43 @@
               "const": "unknown"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "additionalProperties": false
         }
       ]
     },
-    "ValueDomain": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "boolean"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ]
+    "Source2": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
         },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "integer"
-            },
-            "maximum": {
-              "type": "integer",
-              "format": "int32"
-            },
-            "minimum": {
-              "type": "integer",
-              "format": "int32"
-            },
-            "unit": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "minimum",
-            "maximum",
-            "unit"
-          ]
+        "url": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "checked": {
+          "type": "string"
+        },
+        "strength": {
+          "$ref": "#/$defs/EvidenceStrength"
+        },
+        "scope": {
+          "type": "string"
         }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "url",
+        "revision",
+        "checked",
+        "strength",
+        "scope"
       ]
     }
   }

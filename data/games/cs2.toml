@@ -1,0 +1,14 @@
+id = "cs2"
+name = "Counter-Strike 2"
+source_id = "cs2.saved_video"
+requires_d3d12 = false
+
+[identifiers]
+steam = [730]
+gog = []
+epic = []
+executables = ["cs2", "cs2.exe"]
+
+[probes]
+steam_userdata_cfg = "730/local/cfg/cs2_video.txt"
+game_relative_cfgs = ["game/cs2/cfg/cs2_video.txt"]

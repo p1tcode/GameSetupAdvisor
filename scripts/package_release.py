@@ -54,8 +54,15 @@ def runtime_requirements(binary):
 def production_packages(metadata):
     """Include normal/build dependencies; never mistake dev-only crates for the app."""
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
-    root = metadata["resolve"]["root"]
-    pending, selected = [root], set()
+    workspace_members = set(metadata.get("workspace_members") or ())
+    if workspace_members:
+        pending = list(workspace_members)
+        excluded = workspace_members
+    else:
+        root = metadata["resolve"]["root"]
+        pending = [root]
+        excluded = {root}
+    selected = set()
     while pending:
         package = pending.pop()
         if package in selected:
@@ -63,7 +70,7 @@ def production_packages(metadata):
         selected.add(package)
         pending.extend(dep["pkg"] for dep in nodes[package]["deps"]
                        if any(kind["kind"] != "dev" for kind in dep["dep_kinds"]))
-    return sorted((p for p in metadata["packages"] if p["id"] in selected and p["id"] != root),
+    return sorted((p for p in metadata["packages"] if p["id"] in selected and p["id"] not in excluded),
                   key=lambda p: (p["name"], p["version"]))
 
 
@@ -205,7 +212,7 @@ def main():
     args = parser.parse_args()
     try:
         if not args.skip_build:
-            subprocess.run(["cargo", "build", "--locked", "--release", "--all-features", "--bins"], cwd=ROOT, check=True)
+            subprocess.run(["cargo", "build", "--locked", "--release", "--workspace", "--all-features", "--bins"], cwd=ROOT, check=True)
         host = next(line.split(": ", 1)[1] for line in subprocess.check_output(["rustc", "-vV"], text=True).splitlines() if line.startswith("host: "))
         if "linux" not in host:
             raise ValueError("Release packaging currently supports Linux hosts")

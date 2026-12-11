@@ -3,15 +3,29 @@
   "title": "InspectionReport",
   "type": "object",
   "properties": {
-    "coverage": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/CoverageGap"
-      },
-      "uniqueItems": true
+    "schema_version": {
+      "$ref": "#/$defs/SchemaVersion"
     },
     "envelope": {
       "$ref": "#/$defs/Envelope"
+    },
+    "tool": {
+      "$ref": "#/$defs/Tool"
+    },
+    "game_id": {
+      "$ref": "#/$defs/GameId"
+    },
+    "profile_id": {
+      "$ref": "#/$defs/GameId"
+    },
+    "status": {
+      "$ref": "#/$defs/AnalysisStatus"
+    },
+    "level1_while_running": {
+      "$ref": "#/$defs/Level1Policy"
+    },
+    "guard": {
+      "$ref": "#/$defs/GuardSummary"
     },
     "files": {
       "type": "array",
@@ -19,26 +33,12 @@
         "$ref": "#/$defs/FileReport"
       }
     },
-    "game_id": {
-      "$ref": "#/$defs/GameId"
-    },
-    "guard": {
-      "$ref": "#/$defs/GuardSummary"
-    },
-    "level1_while_running": {
-      "$ref": "#/$defs/Level1Policy"
-    },
-    "profile_id": {
-      "$ref": "#/$defs/GameId"
-    },
-    "schema_version": {
-      "$ref": "#/$defs/SchemaVersion"
-    },
-    "status": {
-      "$ref": "#/$defs/AnalysisStatus"
-    },
-    "tool": {
-      "$ref": "#/$defs/Tool"
+    "coverage": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/CoverageGap"
+      }
     }
   },
   "additionalProperties": false,
@@ -55,6 +55,30 @@
     "coverage"
   ],
   "$defs": {
+    "SchemaVersion": {
+      "type": "string",
+      "enum": [
+        "v1"
+      ]
+    },
+    "Envelope": {
+      "type": "string",
+      "enum": [
+        "static_inspection"
+      ]
+    },
+    "Tool": {
+      "type": "string",
+      "enum": [
+        "gamesetupadvisor"
+      ]
+    },
+    "GameId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
     "AnalysisStatus": {
       "type": "string",
       "enum": [
@@ -65,210 +89,73 @@
         "failed"
       ]
     },
-    "Architecture": {
+    "Level1Policy": {
       "type": "string",
       "enum": [
-        "x86",
-        "x86_64",
-        "arm",
-        "aarch64",
-        "unknown"
+        "block"
       ]
     },
-    "CoverageGap": {
-      "type": "string",
-      "enum": [
-        "explicit_selections_only",
-        "launcher_chains_unverified",
-        "delay_imports_not_inspected",
-        "runtime_use_unknown",
-        "component_identity_unknown",
-        "partial_process_insight",
-        "file_incomplete",
-        "guard_stopped"
-      ]
-    },
-    "Digest": {
-      "description": "Content hash validation also applies to untrusted worker responses.",
-      "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
-    },
-    "Envelope": {
-      "type": "string",
-      "enum": [
-        "static_inspection"
-      ]
-    },
-    "EvidenceKind": {
-      "type": "string",
-      "enum": [
-        "included"
-      ]
-    },
-    "FileIdentity": {
+    "GuardSummary": {
       "type": "object",
       "properties": {
-        "changed_nanoseconds": {
-          "type": "integer",
-          "format": "int64"
+        "state": {
+          "$ref": "#/$defs/GuardState"
         },
-        "changed_seconds": {
-          "type": "integer",
-          "format": "int64"
-        },
-        "device": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "inode": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "modified_nanoseconds": {
-          "type": "integer",
-          "format": "int64"
-        },
-        "modified_seconds": {
-          "type": "integer",
-          "format": "int64"
-        },
-        "size": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "device",
-        "inode",
-        "size",
-        "modified_seconds",
-        "modified_nanoseconds",
-        "changed_seconds",
-        "changed_nanoseconds"
-      ]
-    },
-    "FileIssue": {
-      "type": "string",
-      "enum": [
-        "unreadable_or_unsafe_path",
-        "too_large",
-        "not_regular",
-        "changed",
-        "unsupported_format",
-        "malformed_pe",
-        "parser_limit",
-        "worker_failed",
-        "worker_timeout",
-        "worker_output_limit",
-        "worker_protocol",
-        "cancelled"
-      ]
-    },
-    "FileReport": {
-      "type": "object",
-      "properties": {
-        "evidence": {
+        "reason": {
           "anyOf": [
             {
-              "$ref": "#/$defs/PeEvidence"
+              "$ref": "#/$defs/GuardReason"
             },
             {
               "type": "null"
             }
           ]
         },
-        "identity": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/FileIdentity"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "issue": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/FileIssue"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "sha256": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Digest"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "slot": {
-          "description": "One-based position in the explicit selection list; rendered as `$GAME/<file-N>`.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "slot"
-      ]
-    },
-    "FixedVersion": {
-      "type": "object",
-      "properties": {
-        "file": {
+        "transitions": {
           "type": "array",
           "items": {
-            "type": "integer",
-            "format": "uint16",
-            "maximum": 65535,
-            "minimum": 0
-          },
-          "maxItems": 4,
-          "minItems": 4
+            "$ref": "#/$defs/Transition"
+          }
         },
-        "product": {
-          "type": "array",
-          "items": {
-            "type": "integer",
-            "format": "uint16",
-            "maximum": 65535,
-            "minimum": 0
-          },
-          "maxItems": 4,
-          "minItems": 4
+        "partial_insight_processes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "poll_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "stale_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "maximum_scan_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "insight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InsightDetail"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
       "required": [
-        "file",
-        "product"
-      ]
-    },
-    "GameId": {
-      "type": "string",
-      "maxLength": 64,
-      "minLength": 1,
-      "pattern": "^[a-z0-9][a-z0-9_-]*$"
-    },
-    "GuardReason": {
-      "type": "string",
-      "enum": [
-        "target_running",
-        "missing_insight",
-        "host_visibility",
-        "monitor_stale",
-        "invalid_target"
+        "state",
+        "transitions",
+        "partial_insight_processes",
+        "poll_ms",
+        "stale_ms",
+        "maximum_scan_ms"
       ]
     },
     "GuardState": {
@@ -284,72 +171,40 @@
         "failed"
       ]
     },
-    "GuardSummary": {
+    "GuardReason": {
+      "type": "string",
+      "enum": [
+        "target_running",
+        "missing_insight",
+        "host_visibility",
+        "monitor_stale",
+        "invalid_target"
+      ]
+    },
+    "Transition": {
       "type": "object",
       "properties": {
-        "insight": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/InsightDetail"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "maximum_scan_ms": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "partial_insight_processes": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "poll_ms": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "reason": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/GuardReason"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "stale_ms": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
         "state": {
           "$ref": "#/$defs/GuardState"
         },
-        "transitions": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Transition"
-          }
+        "elapsed_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "additionalProperties": false,
       "required": [
         "state",
-        "transitions",
-        "partial_insight_processes",
-        "poll_ms",
-        "stale_ms",
-        "maximum_scan_ms"
+        "elapsed_ms"
       ]
     },
     "InsightDetail": {
       "type": "object",
       "properties": {
+        "stage": {
+          "$ref": "#/$defs/InsightStage"
+        },
         "issue": {
           "$ref": "#/$defs/InsightIssue"
         },
@@ -359,14 +214,6 @@
             "null"
           ],
           "format": "int32"
-        },
-        "process_flags": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
         },
         "process_state": {
           "anyOf": [
@@ -378,6 +225,14 @@
             }
           ]
         },
+        "process_flags": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
         "process_threads": {
           "type": [
             "integer",
@@ -385,25 +240,12 @@
           ],
           "format": "uint32",
           "minimum": 0
-        },
-        "stage": {
-          "$ref": "#/$defs/InsightStage"
         }
       },
       "additionalProperties": false,
       "required": [
         "stage",
         "issue"
-      ]
-    },
-    "InsightIssue": {
-      "type": "string",
-      "enum": [
-        "permission_denied",
-        "invalid_data",
-        "empty_command_line",
-        "limit_exceeded",
-        "read_failed"
       ]
     },
     "InsightStage": {
@@ -421,6 +263,16 @@
         "scan_budget"
       ]
     },
+    "InsightIssue": {
+      "type": "string",
+      "enum": [
+        "permission_denied",
+        "invalid_data",
+        "empty_command_line",
+        "limit_exceeded",
+        "read_failed"
+      ]
+    },
     "InsightState": {
       "type": "string",
       "enum": [
@@ -435,51 +287,154 @@
         "other"
       ]
     },
-    "Level1Policy": {
-      "type": "string",
-      "enum": [
-        "block"
+    "FileReport": {
+      "type": "object",
+      "properties": {
+        "slot": {
+          "description": "One-based position in the explicit selection list; rendered as `$GAME/<file-N>`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "identity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PeEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "slot"
       ]
     },
-    "Library": {
-      "type": "string",
-      "enum": [
-        "d3d8",
-        "d3d9",
-        "d3d10",
-        "d3d11",
-        "d3d12",
-        "dxgi",
-        "open_gl",
-        "vulkan",
-        "nvapi",
-        "nvngx",
-        "streamline"
+    "FileIdentity": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "inode": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "size": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "modified_seconds": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "modified_nanoseconds": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "changed_seconds": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "changed_nanoseconds": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "device",
+        "inode",
+        "size",
+        "modified_seconds",
+        "modified_nanoseconds",
+        "changed_seconds",
+        "changed_nanoseconds"
       ]
+    },
+    "Digest": {
+      "description": "Content hash validation also applies to untrusted worker responses.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
     },
     "PeEvidence": {
       "type": "object",
       "properties": {
+        "format": {
+          "$ref": "#/$defs/PeFormat"
+        },
         "architecture": {
           "$ref": "#/$defs/Architecture"
         },
-        "component_identity": {
-          "$ref": "#/$defs/Unknown"
+        "kind": {
+          "$ref": "#/$defs/EvidenceKind"
         },
-        "configured_use": {
-          "$ref": "#/$defs/Unknown"
+        "import_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         },
         "export_count": {
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
-        "exported_symbols": {
+        "imported_libraries": {
           "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/Library"
+          }
+        },
+        "imported_symbols": {
+          "type": "array",
+          "uniqueItems": true,
           "items": {
             "$ref": "#/$defs/Symbol"
-          },
-          "uniqueItems": true
+          }
+        },
+        "exported_symbols": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/Symbol"
+          }
         },
         "fixed_version": {
           "anyOf": [
@@ -491,32 +446,13 @@
             }
           ]
         },
-        "format": {
-          "$ref": "#/$defs/PeFormat"
-        },
-        "import_count": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "imported_libraries": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Library"
-          },
-          "uniqueItems": true
-        },
-        "imported_symbols": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Symbol"
-          },
-          "uniqueItems": true
-        },
-        "kind": {
-          "$ref": "#/$defs/EvidenceKind"
+        "configured_use": {
+          "$ref": "#/$defs/Unknown"
         },
         "runtime_use": {
+          "$ref": "#/$defs/Unknown"
+        },
+        "component_identity": {
           "$ref": "#/$defs/Unknown"
         }
       },
@@ -542,10 +478,36 @@
         "pe32_plus"
       ]
     },
-    "SchemaVersion": {
+    "Architecture": {
       "type": "string",
       "enum": [
-        "v1"
+        "x86",
+        "x86_64",
+        "arm",
+        "aarch64",
+        "unknown"
+      ]
+    },
+    "EvidenceKind": {
+      "type": "string",
+      "enum": [
+        "included"
+      ]
+    },
+    "Library": {
+      "type": "string",
+      "enum": [
+        "d3d8",
+        "d3d9",
+        "d3d10",
+        "d3d11",
+        "d3d12",
+        "dxgi",
+        "open_gl",
+        "vulkan",
+        "nvapi",
+        "nvngx",
+        "streamline"
       ]
     },
     "Symbol": {
@@ -560,34 +522,72 @@
         "sl_init"
       ]
     },
-    "Tool": {
-      "type": "string",
-      "enum": [
-        "gamesetupadvisor"
-      ]
-    },
-    "Transition": {
+    "FixedVersion": {
       "type": "object",
       "properties": {
-        "elapsed_ms": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
+        "file": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "minItems": 4,
+          "maxItems": 4
         },
-        "state": {
-          "$ref": "#/$defs/GuardState"
+        "product": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "minItems": 4,
+          "maxItems": 4
         }
       },
       "additionalProperties": false,
       "required": [
-        "state",
-        "elapsed_ms"
+        "file",
+        "product"
       ]
     },
     "Unknown": {
       "type": "string",
       "enum": [
         "unknown"
+      ]
+    },
+    "FileIssue": {
+      "type": "string",
+      "enum": [
+        "unreadable_or_unsafe_path",
+        "too_large",
+        "not_regular",
+        "changed",
+        "unsupported_format",
+        "malformed_pe",
+        "parser_limit",
+        "worker_failed",
+        "worker_timeout",
+        "worker_output_limit",
+        "worker_protocol",
+        "cancelled"
+      ]
+    },
+    "CoverageGap": {
+      "type": "string",
+      "enum": [
+        "explicit_selections_only",
+        "launcher_chains_unverified",
+        "delay_imports_not_inspected",
+        "runtime_use_unknown",
+        "component_identity_unknown",
+        "partial_process_insight",
+        "file_incomplete",
+        "guard_stopped"
       ]
     }
   }

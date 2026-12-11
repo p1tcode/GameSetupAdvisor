@@ -9,7 +9,7 @@ class WorkspaceContract(unittest.TestCase):
     def test_planned_workspace_behavior(self):
         case = os.environ.get("GSA_TEST_WORKSPACE_CASE", "library_")
         result = subprocess.run(
-            ["cargo", "test", "--locked", "--test", "workspace_contract", case, "--", "--nocapture"],
+            ["cargo", "test", "--locked", "-p", "gsa-cli", "--test", "workspace_contract", case, "--", "--nocapture"],
             cwd=Path(__file__).resolve().parent.parent,
             capture_output=True, text=True, timeout=120,
         )

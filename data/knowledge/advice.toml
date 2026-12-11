@@ -246,11 +246,13 @@ sources = ["K001", "K002"]
 
 [[rules]]
 id = "cs2.native_proton_declarations"
-version = 1
+version = 2
 evaluator = "native_proton_declarations"
-title = "Clean up Proton-only declarations for native CS2"
-rationale = "The launcher selects the native Linux game. Proton's NVAPI, Wine Wayland/HDR and alternate Direct3D component selectors do not configure the native game's renderer."
-limitations = ["This is configuration cleanup, not an FPS claim.", "Script declarations are not effective-environment observations. Review the per-game wrapper/profile; a shared script can also serve Windows games.", "ENABLE_HDR_WSI and native Vulkan layers are separate controls and are not included in this removal candidate."]
+launchers = ["steam", "lutris", "heroic", "faugus"]
+priority = 85
+title = "Clean up Windows and Proton options on native Linux games"
+rationale = "This game runs natively on Linux rather than through Proton, so Windows-only Proton, DXVK, VKD3D, and NVAPI variables have no effect here."
+limitations = ["This is configuration cleanup only.", "If you use a shared launch script or global wrapper across Windows and native games, only edit the per-game profile."]
 sources = ["K003"]
 
 [rules.review]
@@ -682,9 +684,12 @@ scope = "DXVK environment variables including DXVK_HUD diagnostic overlay contro
 id = "proton.ntsync"
 version = 1
 evaluator = "proactive"
-title = "Enable kernel NTSync synchronization when supported"
-rationale = "Kernel NTSync (exposed via the ntsync misc driver) provides native Windows NT synchronization semantics with lower CPU overhead when supported by the selected Proton build."
-limitations = ["Requires kernel ntsync support and a Proton script that reads PROTON_USE_NTSYNC. Revert if a specific title has stability issues."]
+launchers = ["steam", "lutris", "heroic", "faugus"]
+target = "PROTON_USE_NTSYNC"
+priority = 60
+title = "Enable kernel NTSYNC synchronization when supported"
+rationale = "Your kernel exposes the NTSYNC device and this Proton build supports it, reducing Windows thread-synchronization CPU overhead."
+limitations = ["Trade-off: tiny chance of game-specific timing bugs; revert to ESync or FSync if a title behaves oddly."]
 sources = ["K003", "K033"]
 [rules.review]
 reviewer = "Project owner (conversation approval)"
@@ -786,9 +791,12 @@ K033 = "cachyos-gaming-wiki-checked-2026-12-02"
 id = "proton.wow64_and_laa"
 version = 1
 evaluator = "proactive"
+launchers = ["steam", "lutris", "heroic", "faugus"]
+target = "PROTON_USE_WOW64"
+priority = 25
 title = "Match 32-bit WoW64 and Large Address Aware options to the game binary"
-rationale = "32-bit Windows games can use Wine's modern WoW64 mode when supported by the runner, whereas PROTON_FORCE_LARGE_ADDRESS_AWARE has no effect on 64-bit-only games."
-limitations = ["Based on static PE inspection of discovered game executables. Revert WoW64 if legacy 32-bit DRM or mods require multilib Wine."]
+rationale = "32-bit Windows games without anti-cheat can optionally use Wine's modern WoW64 mode, whereas PROTON_FORCE_LARGE_ADDRESS_AWARE has no effect on 64-bit games."
+limitations = ["Optional opt-in: skipped when anti-cheat markers exist, and some legacy 32-bit DRM or mod loaders prefer multilib Wine."]
 sources = ["K003", "K033"]
 [rules.review]
 reviewer = "Project owner (conversation approval)"
@@ -801,9 +809,12 @@ K033 = "cachyos-gaming-wiki-checked-2026-12-02"
 id = "proton.pipewire"
 version = 1
 evaluator = "proactive"
-title = "Use Proton's native PipeWire audio path when available"
-rationale = "PROTON_USE_PIPEWIRE=1 enables direct PipeWire audio output when PipeWire is installed and supported by the selected Proton build."
-limitations = ["Revert if a specific title exhibits audio crackling or channel mapping issues."]
+launchers = ["steam", "lutris", "heroic", "faugus"]
+target = "PROTON_USE_PIPEWIRE"
+priority = 20
+title = "Optional native PipeWire audio driver for Proton"
+rationale = "PROTON_USE_PIPEWIRE=1 enables Proton's direct PipeWire audio driver instead of PulseAudio bridging when supported by your runner."
+limitations = ["Optional opt-in: some games and headsets experience microphone regressions or crackling under Wine PipeWire; revert if voice chat or audio breaks."]
 sources = ["K003", "K033"]
 [rules.review]
 reviewer = "Project owner (conversation approval)"
@@ -831,9 +842,12 @@ K033 = "cachyos-gaming-wiki-checked-2026-12-02"
 id = "graphics.nvidia_shader_cache"
 version = 1
 evaluator = "proactive"
-title = "Preserve NVIDIA shader caches and remove mismatched GPU variables"
-rationale = "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1 prevents NVIDIA's default shader cache size limit from evicting compiled shaders, and GPU variables targeting an absent vendor have no effect."
-limitations = ["Persistent shader caches grow over time; revert if disk space is limited."]
+launchers = ["steam", "lutris", "heroic", "faugus"]
+target = "__GL_SHADER_DISK_CACHE_SIZE"
+priority = 55
+title = "Keep NVIDIA shader cache roomy and clean up mismatched GPU variables"
+rationale = "Setting a 12 GiB __GL_SHADER_DISK_CACHE_SIZE limit prevents NVIDIA's small default cache from evicting shaders without growing without bound, and GPU flags targeting missing hardware have no effect."
+limitations = ["Uses up to 12 GiB for NVIDIA's shader cache unless per-game PROTON_LOCAL_SHADER_CACHE=1 is already enabled."]
 sources = ["K007", "K035"]
 [rules.review]
 reviewer = "Project owner (conversation approval)"
@@ -861,9 +875,11 @@ K033 = "cachyos-gaming-wiki-checked-2026-12-02"
 id = "cpu.power_wrapper"
 version = 1
 evaluator = "proactive"
-title = "Use the appropriate CPU performance wrapper for this distro"
-rationale = "Using game-performance (on CachyOS and power-profiles-daemon hosts) or gamemoderun (where supported and non-conflicting) switches CPU power policies during gameplay. Bazzite documents gamemoderun as unsupported."
-limitations = ["Requires an active power-profile daemon or GameMode service. Avoid combining competing CPU controllers."]
+launchers = ["steam", "lutris", "heroic", "faugus"]
+priority = 50
+title = "Use the right CPU performance wrapper for your system"
+rationale = "Using game-performance (with power-profiles-daemon or tuned-ppd) or GameMode (where supported without conflicting schedulers) keeps CPU boost policies tuned for gaming."
+limitations = ["Avoid stacking GameMode with game-performance, sched_ext, or ananicy-cpp."]
 sources = ["K008", "K011", "K033", "K036"]
 [rules.review]
 reviewer = "Project owner (conversation approval)"
@@ -968,9 +984,12 @@ K037 = "a78a467cadb22bee928904290cf8e7921b121851"
 id = "graphics.amd_vulkan_icd"
 version = 1
 evaluator = "proactive"
+launchers = ["steam", "lutris", "heroic", "faugus"]
+target = "AMD_VULKAN_ICD"
+priority = 70
 title = "Prefer Mesa RADV over AMDVLK for AMD Vulkan gaming"
-rationale = "AMD_VULKAN_ICD=AMDVLK overrides Mesa RADV on hosts where RADV is available; switching to RADV improves DXVK and VKD3D-Proton compatibility."
-limitations = ["Keep AMDVLK only if you have tested this specific title and require AMDVLK."]
+rationale = "AMD_VULKAN_ICD overrides Mesa RADV (the default open-source AMD Vulkan driver); removing unnecessary overrides or selecting RADV improves DXVK and VKD3D-Proton compatibility."
+limitations = ["Keep AMDVLK only if you specifically tested this title and require it."]
 sources = ["K007", "K033"]
 [rules.review]
 reviewer = "Teamwork M1 worker (source review delegated by project owner)"
@@ -978,18 +997,3 @@ date = "2026-12-02"
 [rules.review.source_revisions]
 K007 = "HTML-sha256:f394e515123a5b0f1715d394d8defb339cd41fbb34251f8ea3c3b762b4b4caa8"
 K033 = "cachyos-gaming-wiki-checked-2026-12-02"
-
-[[rules]]
-id = "graphics.nvidia_shader_cache_retention"
-version = 1
-evaluator = "proactive"
-title = "Preserve NVIDIA shader caches when mismatched GPU flags are present"
-rationale = "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1 prevents NVIDIA's default shader cache size limit from evicting compiled shaders even when unused AMD or RADV flags are also flagged for cleanup."
-limitations = ["Persistent shader caches grow over time; revert if disk space is limited."]
-sources = ["K007", "K035"]
-[rules.review]
-reviewer = "Teamwork M1 worker (source review delegated by project owner)"
-date = "2026-12-02"
-[rules.review.source_revisions]
-K007 = "HTML-sha256:f394e515123a5b0f1715d394d8defb339cd41fbb34251f8ea3c3b762b4b4caa8"
-K035 = "nvidia-580.82.09-checked-2026-12-02"

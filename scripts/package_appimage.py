@@ -120,8 +120,15 @@ def cargo_metadata_for_arch(architecture):
 
 def production_packages(metadata):
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
-    root = metadata["resolve"]["root"]
-    pending, selected = [root], set()
+    workspace_members = set(metadata.get("workspace_members") or ())
+    if workspace_members:
+        pending = list(workspace_members)
+        excluded = workspace_members
+    else:
+        root = metadata["resolve"]["root"]
+        pending = [root]
+        excluded = {root}
+    selected = set()
     while pending:
         package = pending.pop()
         if package in selected:
@@ -133,7 +140,7 @@ def production_packages(metadata):
             if any(kind["kind"] != "dev" for kind in dep["dep_kinds"])
         )
     return sorted(
-        (p for p in metadata["packages"] if p["id"] in selected and p["id"] != root),
+        (p for p in metadata["packages"] if p["id"] in selected and p["id"] not in excluded),
         key=lambda p: (p["name"], p["version"]),
     )
 
@@ -666,7 +673,7 @@ def main():
     try:
         if not args.skip_build:
             subprocess.run(
-                ["cargo", "build", "--locked", "--release", "--all-features", "--bins"],
+                ["cargo", "build", "--locked", "--release", "--workspace", "--all-features", "--bins"],
                 cwd=ROOT,
                 check=True,
             )

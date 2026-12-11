@@ -2,58 +2,79 @@
 name = "gamesetupadvisor"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.99.1"
+rust-version = "1.88"
 description = "Read-only, per-game setup advice for Linux"
 license = "MIT"
 repository = "https://github.com/p1tcode/GameSetupAdvisor"
 readme = "README.md"
 publish = false
-default-run = "gamesetupadvisor"
+autobins = false
 
 [features]
-default = []
-desktop = ["dep:gtk", "dep:adw"]
+default = ["schema", "lutris-sqlite"]
+schema = [
+    "gsa-core/schema",
+    "gsa-collect/schema",
+    "gsa-advice/schema",
+    "gsa-snapshots/schema",
+    "gsa-workspace/schema",
+]
+lutris-sqlite = ["gsa-collect/lutris-sqlite", "gsa-workspace/lutris-sqlite"]
+desktop = ["gsa-collect/desktop", "gsa-workspace/desktop", "dep:gsa-desktop"]
 
 [dependencies]
-clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
-schemars = "1"
-sha2 = "0.10"
-toml = { version = "1.1", default-features = false, features = ["parse", "serde"] }
-rustix = { version = "1", features = ["fs", "process", "thread"] }
-object = { version = "0.40", default-features = false, features = ["read_core", "pe", "elf", "std"] }
-async-channel = "2.5"
-rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled", "serialize", "limits", "hooks"] }
-gtk = { package = "gtk4", version = "=0.11.5", optional = true, features = ["v4_14"] }
-adw = { package = "libadwaita", version = "=0.9.2", optional = true, features = ["v1_5"] }
+gsa-advice = { path = "crates/gsa-advice", default-features = false }
+gsa-collect = { path = "crates/gsa-collect", default-features = false }
+gsa-core = { path = "crates/gsa-core", default-features = false }
+gsa-desktop = { path = "crates/gsa-desktop", default-features = false, optional = true }
+gsa-launch = { path = "crates/gsa-launch" }
+gsa-snapshots = { path = "crates/gsa-snapshots", default-features = false }
+gsa-storage = { path = "crates/gsa-storage" }
+gsa-workspace = { path = "crates/gsa-workspace", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
+jsonschema = { workspace = true }
+tempfile = { workspace = true }
+
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/p1tcode/GameSetupAdvisor"
+
+[workspace.dependencies]
+adw = { package = "libadwaita", version = "=0.9.2", features = ["v1_5"] }
+async-channel = "2.5"
+clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context"] }
+gtk = { package = "gtk4", version = "=0.11.5", features = ["v4_14"] }
 jsonschema = { version = "0.60", default-features = false }
+object = { version = "0.40", default-features = false, features = ["read_core", "pe", "elf", "std"] }
+rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled", "serialize", "limits", "hooks"] }
+rustix = { version = "1", features = ["fs", "process", "thread"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
 tempfile = "3"
+thiserror = "2.0"
+toml = { version = "1.1", default-features = false, features = ["parse", "serde"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 
-[[bin]]
-name = "gamesetupadvisor"
-path = "src/main.rs"
-
-[[bin]]
-name = "gsadvisor"
-path = "src/bin/gsadvisor.rs"
-
-[[bin]]
-name = "gsadvisor-desktop"
-path = "src/bin/gsadvisor_desktop.rs"
-required-features = ["desktop"]
-
-[[bin]]
-name = "gsa-run"
-path = "src/bin/gsa_run.rs"
-
-[lints.rust]
+[workspace.lints.rust]
 unsafe_code = "forbid"
 
-[lints.clippy]
+[workspace.lints.clippy]
 all = "warn"
+
+[lints]
+workspace = true
 
 # Full-file hashes run under the same CPU limit in local debug and release CLIs.
 # Keep the cryptographic compression loop optimized, without hiding application

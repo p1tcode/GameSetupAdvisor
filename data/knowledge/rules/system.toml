@@ -1,0 +1,111 @@
+[[sources]]
+id = "K038"
+url = "https://www.kernel.org/doc/html/latest/admin-guide/sysctl/vm.html"
+revision = "linux-kernel-docs-2026-12-01"
+checked = "2026-12-01"
+strength = "a"
+scope = "Linux sysctl vm.max_map_count and split_lock_mitigate kernel behavior for memory-heavy and multi-threaded Windows games."
+
+[[sources]]
+id = "K039"
+url = "https://github.com/ValveSoftware/Proton/wiki/Using-a-NTFS-disk-with-Linux-and-Windows"
+revision = "proton-wiki-ntfs-esync-2026-12-01"
+checked = "2026-12-01"
+strength = "a"
+scope = "Valve Proton documentation on NTFS/exFAT/FAT32 permissions/symlink breakage and ESync open-file-descriptor (RLIMIT_NOFILE) requirements."
+
+[[rules]]
+id = "cpu.windows_filesystem"
+version = 1
+target = "system.filesystem"
+priority = 90
+title = "Avoid NTFS, exFAT, or FAT32 drives for Proton prefixes and games"
+rationale = "Running Steam games or Wine prefixes from NTFS, exFAT, or FAT32 partitions often causes launch failures or broken saves because those filesystems lack native Linux ownership and symlink semantics."
+limitations = ["Moving the Steam library or prefix to an ext4, btrfs, or xfs Linux partition requires free space on a Linux-formatted drive."]
+sources = ["K039"]
+[rules.review]
+reviewer = "Teamwork S3-M2 maintainer"
+date = "2026-12-11"
+[rules.review.source_revisions]
+K039 = "proton-wiki-ntfs-esync-2026-12-01"
+
+[[rules.branches]]
+when = { op = "windows_filesystem_present" }
+operation = "trial"
+target = "system.filesystem"
+basis = "Detected filesystem: {actual}."
+instruction = "Move this game library or Wine prefix to a native Linux filesystem such as ext4, btrfs, or xfs."
+conditions = ["NTFS, exFAT, and FAT32 lack full POSIX permissions and symlinks needed by Proton prefixes."]
+rollback = "Move the folder back only if dual-boot sharing requires NTFS with Proton's manual mount options."
+
+[[rules]]
+id = "cpu.vm_max_map_count"
+version = 1
+target = "vm.max_map_count"
+priority = 80
+title = "Raise vm.max_map_count for memory-heavy games"
+rationale = "Your current vm.max_map_count limit ({actual}) is below 1048576, which can make large DirectX 12 games crash during loading or gameplay."
+limitations = ["Increasing vm.max_map_count raises virtual memory area limits globally for the OS session and requires sysctl configuration."]
+sources = ["K038"]
+[rules.review]
+reviewer = "Teamwork S3-M2 maintainer"
+date = "2026-12-11"
+[rules.review.source_revisions]
+K038 = "linux-kernel-docs-2026-12-01"
+
+[[rules.branches]]
+when = { op = "vm_max_map_count_below", threshold = 1048576 }
+operation = "trial"
+target = "vm.max_map_count"
+basis = "Current vm.max_map_count is {actual} (recommended: at least 1048576)."
+instruction = "Raise vm.max_map_count to at least 1048576 (for example by setting vm.max_map_count = 2147483642 in a sysctl.d drop-in file)."
+conditions = ["Helps prevent out-of-memory crashes in modern titles and heavy anticheat or allocator workloads."]
+rollback = "Remove the sysctl drop-in file and run sysctl --system to restore your distro default."
+
+[[rules]]
+id = "cpu.split_lock_mitigate"
+version = 1
+target = "kernel.split_lock_mitigate"
+priority = 75
+title = "Disable split-lock mitigation to prevent CPU stalls on Intel systems"
+rationale = "Your kernel currently enforces split-lock mitigation, which deliberately throttles older Windows games that perform unaligned atomic memory locks."
+limitations = ["Disabling split-lock detection trades strict alignment enforcement for smooth frame pacing in affected games."]
+sources = ["K038"]
+[rules.review]
+reviewer = "Teamwork S3-M2 maintainer"
+date = "2026-12-11"
+[rules.review.source_revisions]
+K038 = "linux-kernel-docs-2026-12-01"
+
+[[rules.branches]]
+when = { op = "split_lock_mitigate_equals", expected = 1 }
+operation = "trial"
+target = "kernel.split_lock_mitigate"
+basis = "Kernel sysctl kernel.split_lock_mitigate is set to {actual}."
+instruction = "Set kernel.split_lock_mitigate = 0 via sysctl if you hit sudden micro-stutters or severe frame drops in Windows games."
+conditions = ["Most helpful on Intel CPUs; affects kernel-wide split-lock throttling."]
+rollback = "Set kernel.split_lock_mitigate = 1 or remove the sysctl override to restore the default."
+
+[[rules]]
+id = "cpu.rlimit_nofile"
+version = 1
+target = "RLIMIT_NOFILE"
+priority = 70
+title = "Raise open file descriptor limit for Proton ESync"
+rationale = "Your current open-file soft limit ({actual}) is below 524288, so Proton may disable ESync or fail under high handle counts."
+limitations = ["Requires updating PAM or systemd file-descriptor limits for your user session."]
+sources = ["K039"]
+[rules.review]
+reviewer = "Teamwork S3-M2 maintainer"
+date = "2026-12-11"
+[rules.review.source_revisions]
+K039 = "proton-wiki-ntfs-esync-2026-12-01"
+
+[[rules.branches]]
+when = { op = "all", conditions = [{ op = "windows_platform", expected = true }, { op = "rlimit_nofile_soft_below", threshold = 524288 }] }
+operation = "trial"
+target = "RLIMIT_NOFILE"
+basis = "Current soft open-file limit (RLIMIT_NOFILE) is {actual} (ESync recommends at least 524288)."
+instruction = "Increase the soft open-file limit to at least 524288 in your user PAM limits.conf or systemd DefaultLimitNOFILE configuration."
+conditions = ["Not needed if you already run with FSync or NTSync active."]
+rollback = "Revert the limits.conf or systemd limit entry and restart your session."

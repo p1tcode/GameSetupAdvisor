@@ -1,0 +1,3 @@
+# Declarative per-game advice rules (data/games/*.toml handles identity & config probes).
+sources = []
+rules = []

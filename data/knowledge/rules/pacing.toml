@@ -1,0 +1,23 @@
+[[rules]]
+id = "pacing.conflicting_fps_caps"
+version = 1
+target = "pacing.fps_cap"
+priority = 85
+title = "Use one frame-rate limiter at a time"
+rationale = "Multiple active FPS caps can fight each other, introducing uneven frame pacing or extra input latency."
+limitations = ["Leave one preferred limiter (in-game, MangoHud, DXVK, or Gamescope) and turn the others off."]
+sources = ["K037"]
+[rules.review]
+reviewer = "Teamwork S3-M2 maintainer"
+date = "2026-12-11"
+[rules.review.source_revisions]
+K037 = "a78a467cadb22bee928904290cf8e7921b121851"
+
+[[rules.branches]]
+when = { op = "conflicting_fps_caps" }
+operation = "trial"
+target = "pacing.fps_cap"
+basis = "{details}."
+instruction = "Keep a single frame limiter enabled (usually the game's built-in limiter or MangoHud) and remove extra FPS caps."
+conditions = ["Using one clean limiter minimizes pacing jitter between layers."]
+rollback = "Re-enable your secondary limiter if a specific title needs two-stage capping."

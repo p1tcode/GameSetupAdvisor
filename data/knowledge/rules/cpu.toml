@@ -1,0 +1,32 @@
+[[sources]]
+id = "K044"
+url = "https://wiki.cachyos.org/configuration/sched-ext/"
+revision = "cachyos-sched-ext-2026-12-01"
+checked = "2026-12-01"
+strength = "b"
+scope = "Linux sched_ext BPF CPU scheduler interaction with userspace CPU priority helpers like gamemoderun and ananicy-cpp."
+
+[[rules]]
+id = "cpu.sched_ext_conflict"
+version = 1
+target = "cpu.sched_ext"
+priority = 72
+title = "Avoid stacking GameMode or ananicy-cpp on top of sched_ext"
+rationale = "A kernel sched_ext scheduler is already active on this system, so extra CPU renice or scheduling tweaks from GameMode or ananicy-cpp are usually redundant or counterproductive."
+limitations = ["Using game-performance to toggle power-profiles-daemon alone stays safe alongside sched_ext."]
+sources = ["K044", "K033"]
+[rules.review]
+reviewer = "Teamwork S3-M2 maintainer"
+date = "2026-12-11"
+[rules.review.source_revisions]
+K044 = "cachyos-sched-ext-2026-12-01"
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+
+[[rules.branches]]
+when = { op = "sched_ext_conflict" }
+operation = "trial"
+target = "cpu.sched_ext"
+basis = "{details}."
+instruction = "Prefer leaving CPU scheduling to sched_ext (using only game-performance for power profiles if installed) instead of combining GameMode or ananicy-cpp."
+conditions = ["Keep GameMode only for non-scheduler tweaks like screensaver inhibition if you specifically need it."]
+rollback = "Re-enable GameMode in {location} if you turn off sched_ext later."

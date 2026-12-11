@@ -1,0 +1,10 @@
+id = "darktide"
+name = "Warhammer 40,000: Darktide"
+requires_d3d12 = true
+knowledge_source_id = "K020"
+
+[identifiers]
+steam = [1361210]
+gog = []
+epic = ["6e227b67c8a440d494df092659656614"]
+executables = ["darktide.exe"]

@@ -1,0 +1,15 @@
+id = "cyberpunk"
+name = "Cyberpunk 2077"
+source_id = "cyberpunk.user_settings"
+requires_d3d12 = true
+knowledge_source_id = "K019"
+
+[identifiers]
+steam = [1091500]
+gog = ["1423049311", "2093619782"]
+epic = ["ginger", "77f2b98e2cef40c8a7437518bf420e47"]
+executables = ["cyberpunk2077.exe", "redprelauncher.exe"]
+
+[probes]
+prefix_appdata_json = "CD Projekt Red/Cyberpunk 2077/UserSettings.json"
+bin_dir = "bin/x64"

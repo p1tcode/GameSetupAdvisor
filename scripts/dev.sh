@@ -27,11 +27,11 @@ case "${1:-desktop}" in
         esac
         PATH="$bin_dir${PATH:+:$PATH}"
         export PATH
-        exec cargo run --locked --features desktop --bin gsadvisor-desktop
+        exec cargo run --locked -p gsa-desktop --features desktop --bin gsadvisor-desktop
         ;;
     gsa-run)
         shift
-        exec cargo run --locked --bin gsa-run -- ${1+"$@"}
+        exec cargo run --locked -p gsa-run --bin gsa-run -- ${1+"$@"}
         ;;
     cli|--)
         shift
@@ -47,4 +47,4 @@ if [ "$#" -eq 0 ]; then
     set -- --help
 fi
 
-exec cargo run --locked --bin gsadvisor -- "$@"
+exec cargo run --locked -p gsa-cli --bin gsadvisor -- "$@"

@@ -72,8 +72,8 @@ class TestLifecycleTier1F6(unittest.TestCase):
         if is_inspect:
             self.assertEqual(rep["files"], [])
         else:
-            self.assertEqual(rep["binaries"], [])
-            self.assertEqual(rep["observations"], [])
+            self.assertEqual(rep["inspection"]["binaries"], [])
+            self.assertEqual(rep["evidence"]["observations"], [])
         if watch is not None:
             self.assertEqual(watch.opened_paths(), [])
         if before_outside is not None:
@@ -197,8 +197,8 @@ class TestLifecycleTier1F6(unittest.TestCase):
                 else:
                     self.assertEqual(an.returncode, 4)
                     self.assertEqual(an_json["guard"]["reason"], "target_running")
-                    self.assertEqual(an_json["binaries"], [])
-                    self.assertEqual(an_json["observations"], [])
+                    self.assertEqual(an_json["inspection"]["binaries"], [])
+                    self.assertEqual(an_json["evidence"]["observations"], [])
 
                 insp = fx.run_cli(
                     self.gsadvisor,
@@ -221,7 +221,7 @@ class TestLifecycleTier1F6(unittest.TestCase):
                 else:
                     self.assertEqual(snap.returncode, 4)
                     self.assertEqual(snap_json["capture"]["report"]["guard"]["reason"], "target_running")
-                    self.assertEqual(snap_json["capture"]["report"]["binaries"], [])
+                    self.assertEqual(snap_json["capture"]["report"]["inspection"]["binaries"], [])
                 self.assertEqual(watch.opened_paths(), [])
                 self.assertEqual(fx.outside_xdg_fingerprint(sandbox), before)
             finally:
@@ -306,7 +306,7 @@ class TestLifecycleTier2F6(unittest.TestCase):
                 else:
                     self.assertEqual(res.returncode, 4)
                     self.assertEqual(rep["guard"]["reason"], "target_running")
-                self.assertEqual(rep["binaries"], [])
+                self.assertEqual(rep["inspection"]["binaries"], [])
             finally:
                 if running.stdout is not None:
                     running.stdout.close()
@@ -619,8 +619,8 @@ class TestLifecycleTier4(unittest.TestCase):
                         self.fail("GSA_REQUIRE_LIVE_HOST=1 forbids host_visibility")
                 else:
                     self.assertEqual(an_json["guard"]["reason"], "target_running")
-                self.assertEqual(an_json["binaries"], [])
-                self.assertEqual(an_json["observations"], [])
+                self.assertEqual(an_json["inspection"]["binaries"], [])
+                self.assertEqual(an_json["evidence"]["observations"], [])
 
                 insp = fx.run_cli(
                     self.gsadvisor,

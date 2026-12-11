@@ -18,7 +18,8 @@ fn parser_handles_quoting_layers_and_duplicates_without_execution() {
         "gamemoderun %command%",
         "env PROTON_USE_WINED3D=1 %command%",
         "PROTON_USE_WINED3D=1",
-        "%command% --token secret",
+        "%command% %command%",
+        "'%command%' -novid",
         "PROTON_USE_WINED3D='1 %command%",
         "%command%\necho x",
     ] {
@@ -30,6 +31,17 @@ fn parser_handles_quoting_layers_and_duplicates_without_execution() {
             "{syntax}"
         );
     }
+    let with_game_args = launch::parse("PROTON_USE_WINED3D=1 %command% --token secret", &[]);
+    assert!(with_game_args.diagnostics.is_empty());
+    assert_eq!(
+        with_game_args.environment[&EnvironmentKey::UseWined3d].value,
+        Some(SettingValue::Boolean(true))
+    );
+    assert!(
+        !serde_json::to_string(&with_game_args)
+            .unwrap()
+            .contains("secret")
+    );
 }
 
 #[test]

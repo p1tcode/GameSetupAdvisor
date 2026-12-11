@@ -1,0 +1,127 @@
+[[sources]]
+id = "K041"
+url = "https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderInterfaceArchitecture.md"
+revision = "khronos-vulkan-loader-2026-12-01"
+checked = "2026-12-01"
+strength = "a"
+scope = "Khronos Vulkan ICD loader requirements including 32-bit/64-bit ICD driver manifests."
+
+[[sources]]
+id = "K042"
+url = "https://docs.mesa3d.org/drivers/radv.html"
+revision = "mesa-radv-docs-2026-12-01"
+checked = "2026-12-01"
+strength = "a"
+scope = "Mesa RADV documentation: ACO, GPL, NGGC, and SAM have been enabled or removed in modern Mesa releases and no longer require RADV_PERFTEST flags."
+
+[[sources]]
+id = "K043"
+url = "https://github.com/jp7677/dxvk-nvapi/blob/0f26995d8126617d4d99f62c9571715fc7765da1/README.md"
+revision = "0f26995d8126617d4d99f62c9571715fc7765da1"
+checked = "2026-12-01"
+strength = "a"
+scope = "dxvk-nvapi configuration options for NVIDIA DLSS, Reflex, and cross-driver overrides."
+
+[[rules]]
+id = "graphics.vulkan_icd_health"
+version = 1
+target = "system.vulkan_icd"
+priority = 95
+title = "Ensure hardware Vulkan drivers (and 32-bit support) are installed"
+rationale = "Games running through DXVK or VKD3D-Proton depend on a working hardware Vulkan driver (ICD); missing drivers or software-only llvmpipe cause severe slowdowns or launch failures."
+limitations = ["Requires installing your distro's hardware Vulkan driver package (and 32-bit multilib Vulkan package for 32-bit games)."]
+sources = ["K041"]
+[rules.review]
+reviewer = "Teamwork S3-M2 maintainer"
+date = "2026-12-11"
+[rules.review.source_revisions]
+K041 = "khronos-vulkan-loader-2026-12-01"
+
+[[rules.branches]]
+when = { op = "vulkan_icd_zero_or_llvmpipe" }
+operation = "trial"
+target = "system.vulkan_icd"
+basis = "No hardware Vulkan ICD was detected (only software llvmpipe or zero Vulkan ICD manifests found)."
+instruction = "Install your GPU's hardware Vulkan driver package (for example mesa-vulkan-drivers, vulkan-radeon, or nvidia-utils) before launching DXVK or VKD3D titles."
+conditions = ["Software llvmpipe rendering runs on the CPU and is far too slow for 3D gaming."]
+rollback = "No launch option was changed."
+
+[[rules.branches]]
+when = { op = "missing_32bit_vulkan_icd" }
+operation = "trial"
+target = "system.vulkan_icd_32bit"
+basis = "This is a 32-bit Windows game, PROTON_USE_WOW64 is off, and only one Vulkan ICD manifest was detected."
+instruction = "Make sure your distro's 32-bit Vulkan driver package (such as lib32-vulkan-radeon or lib32-nvidia-utils) is installed if this game fails to start."
+conditions = ["Not needed if the game runs with PROTON_USE_WOW64=1 or if your distro bundles 32-bit and 64-bit ICDs in one manifest."]
+rollback = "No launch option was changed."
+
+[[rules]]
+id = "graphics.hybrid_prime_offload"
+version = 1
+target = "__NV_PRIME_RENDER_OFFLOAD"
+priority = 78
+title = "Clean up conflicting hybrid-GPU PRIME offload flags"
+rationale = "Combining NVIDIA and Mesa PRIME offload variables—or leaving PRIME offload flags set on a single-GPU system—can send rendering to the wrong GPU or do nothing."
+limitations = ["Keep explicit PRIME variables only if your laptop setup intentionally routes a specific adapter."]
+sources = ["K007", "K035"]
+[rules.review]
+reviewer = "Teamwork S3-M2 maintainer"
+date = "2026-12-11"
+[rules.review.source_revisions]
+K007 = "HTML-sha256:f394e515123a5b0f1715d394d8defb339cd41fbb34251f8ea3c3b762b4b4caa8"
+K035 = "nvidia-580.82.09-checked-2026-12-02"
+
+[[rules.branches]]
+when = { op = "all", conditions = [{ op = "hybrid_prime_misconfigured" }, { op = "can_edit_env" }] }
+operation = "remove_declaration"
+basis = "{details}"
+instruction = "Remove {target} from {location} so your GPU offload selection stays consistent."
+conditions = ["Keep only the offload flag matching the GPU you want to render the game."]
+rollback = "Restore {target} in {location} if a specific title needs manual GPU selection."
+
+[[rules]]
+id = "graphics.obsolete_radv_perftest"
+version = 1
+target = "RADV_PERFTEST"
+priority = 76
+title = "Remove outdated RADV_PERFTEST placeholder flags"
+rationale = "Modern Mesa RADV already enables ACO and GPL by default (and retired old nggc and sam toggles), so leaving aco, gpl, nggc, or sam in RADV_PERFTEST has no benefit."
+limitations = ["Other active RADV_PERFTEST tokens (if any) are preserved."]
+sources = ["K042"]
+[rules.review]
+reviewer = "Teamwork S3-M2 maintainer"
+date = "2026-12-11"
+[rules.review.source_revisions]
+K042 = "mesa-radv-docs-2026-12-01"
+
+[[rules.branches]]
+when = { op = "all", conditions = [{ op = "obsolete_radv_perftest" }, { op = "can_edit_env" }] }
+operation = "remove_declaration"
+target = "RADV_PERFTEST"
+basis = "RADV_PERFTEST includes outdated tokens ({details}) that are already default or retired in modern Mesa RADV."
+instruction = "Clean up outdated RADV_PERFTEST tokens ({details}) in {location}."
+conditions = ["Modern Mesa RADV enables shader optimizations automatically without these legacy flags."]
+rollback = "Restore your previous RADV_PERFTEST setting in {location} if troubleshooting an ancient Mesa release."
+
+[[rules]]
+id = "graphics.nvapi_capability"
+version = 1
+target = "DXVK_ENABLE_NVAPI"
+priority = 74
+title = "Keep NVAPI enabled for NVIDIA DLSS and Reflex titles"
+rationale = "Disabling dxvk-nvapi or Reflex on an NVIDIA GPU prevents games with bundled NVIDIA libraries from using DLSS or NVIDIA Reflex, while forcing NVAPI on non-NVIDIA hardware has no effect."
+limitations = ["Keep NVAPI disabled only if you specifically disabled it to work around a crash in this game."]
+sources = ["K043"]
+[rules.review]
+reviewer = "Teamwork S3-M2 maintainer"
+date = "2026-12-11"
+[rules.review.source_revisions]
+K043 = "0f26995d8126617d4d99f62c9571715fc7765da1"
+
+[[rules.branches]]
+when = { op = "all", conditions = [{ op = "nvapi_misconfigured" }, { op = "can_edit_env" }] }
+operation = "remove_declaration"
+basis = "{details}"
+instruction = "Remove {target} from {location} so NVIDIA DLSS and Reflex can work normally."
+conditions = ["Keep this override only if turning off NVAPI was a deliberate stability workaround."]
+rollback = "Restore {target} in {location} to undo."

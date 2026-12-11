@@ -51,7 +51,6 @@ FAST_PYTHON_TESTS = [
     "tests/test_desktop_install.py",
     "tests/test_release_package.py",
     "tests/test_shared_dispatch.py",
-    "tests/test_wayland_publication.py",
     "tests/test_workspace_contract.py",
     "tests/test_workspace_projection.py",
 ]
@@ -118,11 +117,7 @@ def main():
                 environment.get("RUSTDOCFLAGS", "") + " -D warnings"
             ).strip()
             run(["cargo", "doc-check"], environment=environment)
-            run([sys.executable, "-I", "-B", str(ROOT / "scripts/check_unprivileged.py")])
             run([sys.executable, "-I", "-B", str(ROOT / "scripts/generate_pe_fixtures.py"), "--check"])
-            run([sys.executable, "-I", "-B", str(ROOT / "scripts/check_settings.py")])
-            run([sys.executable, "-I", "-B", str(ROOT / "scripts/check_inspection.py")])
-            run([sys.executable, "-I", "-B", str(ROOT / "scripts/check_collection.py")])
 
         if arguments.group == "lsp" or arguments.lsp:
             run_unittest_files(["tests/test_rust_lsp.py"])

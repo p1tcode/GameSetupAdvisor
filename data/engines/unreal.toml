@@ -1,0 +1,29 @@
+id = "unreal"
+name = "Unreal Engine"
+
+[probes]
+ini_section = "/Script/Engine.GameUserSettings"
+keys = ["bUseVSync", "FrameRateLimit"]
+saved_appdata_subdir = "Saved/Config"
+windows_platform_prefix = "Windows"
+saved_ini_name = "GameUserSettings.ini"
+
+[[probes.locations]]
+label = "unreal.default"
+relative = "Config/DefaultGameUserSettings.ini"
+windows_only = false
+
+[[probes.locations]]
+label = "unreal.saved_windows"
+relative = "Saved/Config/Windows/GameUserSettings.ini"
+windows_only = true
+
+[[probes.locations]]
+label = "unreal.saved_windows_no_editor"
+relative = "Saved/Config/WindowsNoEditor/GameUserSettings.ini"
+windows_only = true
+
+[[probes.locations]]
+label = "unreal.saved_linux"
+relative = "Saved/Config/Linux/GameUserSettings.ini"
+windows_only = false

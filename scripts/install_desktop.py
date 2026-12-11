@@ -514,7 +514,7 @@ def uninstall(binary, entry, env_dropin=None):
 
 
 def build(debug=False):
-    command = ["cargo", "build", "--locked", "--features", "desktop",
+    command = ["cargo", "build", "--locked", "--workspace", "--all-features",
                "--bin", "gsadvisor-desktop", "--bin", "gsa-run", "--bin", "gsadvisor",
                "--message-format=json-render-diagnostics"]
     if not debug:

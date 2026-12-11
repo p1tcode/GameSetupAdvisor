@@ -1,33 +1,34 @@
 //! Deterministic assessment of explicitly supplied, privacy-filtered game facts.
+//!
+//! Facade crate re-exporting the decoupled `gsa-*` workspace crates for root
+//! integration tests and `fuzz/`.
 
-pub mod advice;
-pub mod catalog;
-pub mod collection;
+pub use gsa_advice::{advice, rules};
+pub use gsa_collect::{catalog, guard, inspection, launcher_setup, network, remediation};
+pub use gsa_core::{
+    DISPLAY_NAME, TOOL_ID, VERSION, error, launch, links, logging, model, privacy, versions,
+};
 #[cfg(feature = "desktop")]
-pub mod desktop;
-pub mod gamescope_profile;
-pub mod guard;
-pub mod inspection;
-pub mod launch;
-pub mod launch_profile;
-pub mod launcher_setup;
-pub mod model;
-pub mod network;
-pub mod privacy;
-pub mod remediation;
-pub mod reports;
-pub mod rules;
-pub mod snapshots;
-pub mod storage;
-pub mod tweak_catalog;
-pub mod versions;
-pub mod workspace;
+pub use gsa_desktop::desktop;
+pub use gsa_launch::{gamescope_profile, launch_profile, tweak_catalog};
+pub use gsa_snapshots as snapshots;
+pub use gsa_workspace as workspace;
 
-/// Stable identifier for serialized data and application-owned directories.
-pub const TOOL_ID: &str = "gamesetupadvisor";
+pub mod collection {
+    pub use gsa_advice::{
+        analyze, analyze_batch, analyze_with_log, analyze_with_observer,
+        analyze_with_snapshot_and_log,
+    };
+    pub use gsa_collect::collection::*;
+    pub use gsa_workspace::report_text as text;
+}
 
-/// Human-readable project name.
-pub const DISPLAY_NAME: &str = "GameSetupAdvisor";
+pub mod reports {
+    pub use gsa_advice::manual_report_text as text;
+    pub use gsa_core::reports::*;
+}
 
-/// Version of this build.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub mod storage {
+    pub use gsa_core::registry::Registry;
+    pub use gsa_storage::*;
+}

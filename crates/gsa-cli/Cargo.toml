@@ -1,0 +1,50 @@
+[package]
+name = "gsa-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "gsadvisor"
+path = "src/bin/gsadvisor.rs"
+
+[[bin]]
+name = "gamesetupadvisor"
+path = "src/bin/gamesetupadvisor.rs"
+
+[features]
+default = ["schema", "lutris-sqlite"]
+schema = [
+    "gsa-core/schema",
+    "gsa-collect/schema",
+    "gsa-advice/schema",
+    "gsa-snapshots/schema",
+    "gsa-workspace/schema",
+]
+lutris-sqlite = ["gsa-collect/lutris-sqlite", "gsa-workspace/lutris-sqlite"]
+
+[dependencies]
+clap = { workspace = true }
+gsa-advice = { path = "../gsa-advice", default-features = false }
+gsa-collect = { path = "../gsa-collect", default-features = false }
+gsa-core = { path = "../gsa-core", default-features = false }
+gsa-launch = { path = "../gsa-launch" }
+gsa-snapshots = { path = "../gsa-snapshots", default-features = false }
+gsa-storage = { path = "../gsa-storage" }
+gsa-workspace = { path = "../gsa-workspace", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+gamesetupadvisor = { path = "../.." }
+jsonschema = { workspace = true }
+rusqlite = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

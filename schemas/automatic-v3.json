@@ -1,0 +1,5524 @@
+{
+  "$id": "https://p1tcode.github.io/GameSetupAdvisor/schemas/automatic-v3.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AutomaticReport",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "$ref": "#/$defs/AutomaticSchemaVersion"
+    },
+    "envelope": {
+      "$ref": "#/$defs/AutomaticEnvelope"
+    },
+    "tool": {
+      "$ref": "#/$defs/Tool"
+    },
+    "tool_version": {
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/AnalysisStatus"
+    },
+    "game": {
+      "$ref": "#/$defs/GameSummary"
+    },
+    "integration": {
+      "$ref": "#/$defs/Instance"
+    },
+    "level1_while_running": {
+      "$ref": "#/$defs/RunningPolicy"
+    },
+    "guard": {
+      "$ref": "#/$defs/GuardSummary"
+    },
+    "runner": {
+      "$ref": "#/$defs/RunnerReport"
+    },
+    "launch": {
+      "$ref": "#/$defs/LaunchReport"
+    },
+    "configuration": {
+      "$ref": "#/$defs/ConfigurationReport"
+    },
+    "system": {
+      "$ref": "#/$defs/System"
+    },
+    "inspection": {
+      "$ref": "#/$defs/InspectionReport"
+    },
+    "evidence": {
+      "$ref": "#/$defs/EvidenceReport"
+    },
+    "knowledge": {
+      "$ref": "#/$defs/KnowledgeReport"
+    },
+    "assessment": {
+      "$ref": "#/$defs/AssessmentReport"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "envelope",
+    "tool",
+    "tool_version",
+    "status",
+    "game",
+    "integration",
+    "level1_while_running",
+    "guard",
+    "runner",
+    "launch",
+    "configuration",
+    "system",
+    "inspection",
+    "evidence",
+    "knowledge",
+    "assessment"
+  ],
+  "$defs": {
+    "AutomaticSchemaVersion": {
+      "type": "string",
+      "enum": [
+        "v3"
+      ]
+    },
+    "AutomaticEnvelope": {
+      "type": "string",
+      "enum": [
+        "automatic_assessment"
+      ]
+    },
+    "Tool": {
+      "type": "string",
+      "enum": [
+        "gamesetupadvisor"
+      ]
+    },
+    "AnalysisStatus": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "partial",
+        "blocked",
+        "aborted",
+        "failed"
+      ]
+    },
+    "GameSummary": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "instance": {
+          "type": "string"
+        },
+        "build": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "title",
+        "instance"
+      ]
+    },
+    "Instance": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "launcher": {
+          "$ref": "#/$defs/Launcher"
+        },
+        "installation": {
+          "$ref": "#/$defs/InstallationKind"
+        },
+        "policy": {
+          "$ref": "#/$defs/IntegrationPolicy"
+        },
+        "detected": {
+          "type": "boolean"
+        },
+        "format": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "launcher",
+        "installation",
+        "policy",
+        "detected",
+        "format"
+      ]
+    },
+    "Launcher": {
+      "type": "string",
+      "enum": [
+        "steam",
+        "faugus",
+        "lutris",
+        "heroic",
+        "manual"
+      ]
+    },
+    "InstallationKind": {
+      "type": "string",
+      "enum": [
+        "native",
+        "flatpak",
+        "manual"
+      ]
+    },
+    "IntegrationPolicy": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "enabled",
+        "disabled"
+      ]
+    },
+    "RunningPolicy": {
+      "type": "string",
+      "enum": [
+        "block"
+      ]
+    },
+    "GuardSummary": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/GuardState"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GuardReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transitions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Transition"
+          }
+        },
+        "partial_insight_processes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "poll_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "stale_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "maximum_scan_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "insight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InsightDetail"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "transitions",
+        "partial_insight_processes",
+        "poll_ms",
+        "stale_ms",
+        "maximum_scan_ms"
+      ]
+    },
+    "GuardState": {
+      "type": "string",
+      "enum": [
+        "ready",
+        "preflight",
+        "monitoring",
+        "inspecting",
+        "completed",
+        "aborted",
+        "blocked",
+        "failed"
+      ]
+    },
+    "GuardReason": {
+      "type": "string",
+      "enum": [
+        "target_running",
+        "missing_insight",
+        "host_visibility",
+        "monitor_stale",
+        "invalid_target"
+      ]
+    },
+    "Transition": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/GuardState"
+        },
+        "elapsed_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "elapsed_ms"
+      ]
+    },
+    "InsightDetail": {
+      "type": "object",
+      "properties": {
+        "stage": {
+          "$ref": "#/$defs/InsightStage"
+        },
+        "issue": {
+          "$ref": "#/$defs/InsightIssue"
+        },
+        "os_error": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "process_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InsightState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "process_flags": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "process_threads": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "stage",
+        "issue"
+      ]
+    },
+    "InsightStage": {
+      "type": "string",
+      "enum": [
+        "process_list",
+        "process_directory",
+        "identity",
+        "initial_state",
+        "command_line",
+        "control_group",
+        "executable",
+        "working_directory",
+        "final_state",
+        "scan_budget"
+      ]
+    },
+    "InsightIssue": {
+      "type": "string",
+      "enum": [
+        "permission_denied",
+        "invalid_data",
+        "empty_command_line",
+        "limit_exceeded",
+        "read_failed"
+      ]
+    },
+    "InsightState": {
+      "type": "string",
+      "enum": [
+        "running",
+        "sleeping",
+        "disk_sleep",
+        "stopped",
+        "trace_stopped",
+        "zombie",
+        "dead",
+        "idle",
+        "other"
+      ]
+    },
+    "RunnerReport": {
+      "type": "object",
+      "properties": {
+        "selection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunnerSelection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "execution": {
+          "description": "Launcher-declared platform and runtime; absent in earlier captures.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Execution"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "components": {
+          "description": "Packaged source metadata only.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RunnerComponentMetadata"
+          },
+          "maxItems": 3
+        },
+        "app_defaults": {
+          "description": "Static per-AppID defaults observed in runner scripts or protonfixes.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunnerAppDefaults"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "local_protonfixes": {
+          "description": "Local umu-protonfixes / compatibility-tool gamefix workarounds.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LocalProtonfix"
+          },
+          "maxItems": 16
+        },
+        "capabilities": {
+          "description": "Allowlisted `PROTON_*` variables referenced by the selected runner's `proton` script.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunnerCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "RunnerSelection": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "installation_found": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "source",
+        "installation_found"
+      ]
+    },
+    "Execution": {
+      "type": "object",
+      "properties": {
+        "platform": {
+          "$ref": "#/$defs/LaunchPlatform"
+        },
+        "compatibility": {
+          "$ref": "#/$defs/CompatibilityKind"
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "steam_runtime": {
+          "description": "A native game's selected runtime or a compatibility tool's declared dependency.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeSelection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "platform",
+        "compatibility"
+      ]
+    },
+    "LaunchPlatform": {
+      "type": "string",
+      "enum": [
+        "native_linux",
+        "windows",
+        "unknown"
+      ]
+    },
+    "CompatibilityKind": {
+      "type": "string",
+      "enum": [
+        "none",
+        "steam_linux_runtime",
+        "linux_compatibility",
+        "windows_compatibility",
+        "unknown"
+      ]
+    },
+    "RuntimeSelection": {
+      "type": "object",
+      "properties": {
+        "runtime": {
+          "$ref": "#/$defs/SteamRuntime"
+        },
+        "source": {
+          "type": "string"
+        },
+        "installation_found": {
+          "description": "Installation metadata only, not proof that the runtime can start or is in use.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "runtime",
+        "source",
+        "installation_found"
+      ]
+    },
+    "SteamRuntime": {
+      "type": "string",
+      "enum": [
+        "scout",
+        "soldier",
+        "sniper",
+        "steamrt4"
+      ]
+    },
+    "RunnerComponentMetadata": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "$ref": "#/$defs/RunnerGraphicsComponent"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "tag": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunnerComponentTag"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "checkout": {
+          "$ref": "#/$defs/RunnerComponentStatus"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "component",
+        "revision",
+        "checkout"
+      ]
+    },
+    "RunnerGraphicsComponent": {
+      "type": "string",
+      "enum": [
+        "dxvk",
+        "vkd3d_proton",
+        "dxvk_nvapi"
+      ]
+    },
+    "Revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "RunnerComponentTag": {
+      "type": "object",
+      "properties": {
+        "major": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "minor": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "patch": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "commits_after_tag": {
+          "description": "Distance from the named tag, not a later released version.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "major",
+        "minor"
+      ]
+    },
+    "RunnerComponentStatus": {
+      "type": "string",
+      "enum": [
+        "recorded",
+        "different_revision",
+        "uninitialized",
+        "conflicted"
+      ]
+    },
+    "RunnerAppDefaults": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "description": "Bounded static source where the per-AppID default was observed (never executed).",
+          "type": "string"
+        },
+        "vkd3d_config_tokens": {
+          "description": "Allowlisted `VKD3D_CONFIG` tokens statically declared for this App ID.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source"
+      ]
+    },
+    "LocalProtonfix": {
+      "type": "object",
+      "properties": {
+        "source_kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "app_id": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "workarounds": {
+          "$ref": "#/$defs/ProtonfixSummary"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source_kind",
+        "app_id",
+        "workarounds"
+      ]
+    },
+    "ProtonfixSummary": {
+      "type": "object",
+      "properties": {
+        "has_fix": {
+          "type": "boolean"
+        },
+        "vkd3d_config_tokens": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "env_vars": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProtonfixEnvVar"
+          }
+        },
+        "protontricks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "winedll_overrides": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "has_fix"
+      ]
+    },
+    "ProtonfixEnvVar": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "value"
+      ]
+    },
+    "RunnerCapabilities": {
+      "type": "object",
+      "properties": {
+        "script_scanned": {
+          "description": "True when the runner's `proton` entry script was read and scanned cleanly.",
+          "type": "boolean"
+        },
+        "supported_vars": {
+          "description": "Allowlisted `PROTON_*` variable names referenced by the selected `proton` script.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "script_scanned"
+      ]
+    },
+    "LaunchReport": {
+      "type": "object",
+      "properties": {
+        "facts": {
+          "$ref": "#/$defs/LaunchProfile"
+        },
+        "chain": {
+          "$ref": "#/$defs/LaunchChain"
+        },
+        "setting_sources": {
+          "type": "object",
+          "properties": {
+            "PROTON_USE_WINED3D": {
+              "type": "string"
+            },
+            "PROTON_VKD3D_LOWLATENCY": {
+              "type": "string"
+            },
+            "STEAM_COMPAT_CONFIG": {
+              "type": "string"
+            },
+            "VKD3D_LOW_LATENCY_OFFSET": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "environment_layers": {
+          "description": "Ordered Steam/GOverlay declarations, including overlaps.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EnvironmentLayer"
+          }
+        },
+        "goverlay_profiles": {
+          "description": "Selected bgmod profile and an optional, unselected global comparison.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GoverlayProfile"
+          }
+        },
+        "launcher_configuration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LauncherConfiguration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "wrapper_files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WrapperFile"
+          },
+          "maxItems": 64
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "facts",
+        "chain",
+        "setting_sources"
+      ]
+    },
+    "LaunchProfile": {
+      "type": "object",
+      "properties": {
+        "environment": {
+          "type": "object",
+          "properties": {
+            "PROTON_USE_WINED3D": {
+              "$ref": "#/$defs/Fact"
+            },
+            "PROTON_VKD3D_LOWLATENCY": {
+              "$ref": "#/$defs/Fact"
+            },
+            "STEAM_COMPAT_CONFIG": {
+              "$ref": "#/$defs/Fact"
+            },
+            "VKD3D_LOW_LATENCY_OFFSET": {
+              "$ref": "#/$defs/Fact"
+            }
+          },
+          "additionalProperties": false
+        },
+        "diagnostics": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/Diagnostic"
+          }
+        },
+        "runner": {
+          "$ref": "#/$defs/ComponentIdentity"
+        },
+        "vkd3d": {
+          "$ref": "#/$defs/ComponentIdentity"
+        },
+        "features": {
+          "$ref": "#/$defs/FeatureProfile"
+        },
+        "system": {
+          "$ref": "#/$defs/SystemProfile"
+        },
+        "runner_script": {
+          "description": "Exact source match for the runner's entry script, not its whole source tree.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComponentIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bundled_low_latency": {
+          "description": "Included alternate DLL set; does not identify an effective prefix copy.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComponentIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "environment",
+        "diagnostics",
+        "runner",
+        "vkd3d",
+        "features",
+        "system"
+      ]
+    },
+    "Fact": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "kind"
+      ]
+    },
+    "SettingValue": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "boolean"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "integer"
+            },
+            "value": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "compat_flags"
+            },
+            "value": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/CompatFlag"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "CompatFlag": {
+      "type": "string",
+      "enum": [
+        "wined3d",
+        "vkd3d_low_latency"
+      ]
+    },
+    "Origin": {
+      "type": "string",
+      "enum": [
+        "manual",
+        "environment",
+        "launch_options",
+        "compat_config",
+        "launcher_config",
+        "system_detection",
+        "runner_metadata",
+        "game_config",
+        "binary_inspection",
+        "unavailable"
+      ]
+    },
+    "FactKind": {
+      "type": "string",
+      "enum": [
+        "included",
+        "configured",
+        "historically_observed"
+      ]
+    },
+    "Diagnostic": {
+      "type": "string",
+      "enum": [
+        "unsupported_launch_syntax",
+        "wrapper_effects_unverified",
+        "input_too_large",
+        "omitted_environment",
+        "invalid_value"
+      ]
+    },
+    "ComponentIdentity": {
+      "type": "object",
+      "properties": {
+        "family": {
+          "$ref": "#/$defs/ComponentFamily"
+        },
+        "version": {
+          "$ref": "#/$defs/VersionLabel"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Revision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "family",
+        "version",
+        "origin"
+      ]
+    },
+    "ComponentFamily": {
+      "type": "string",
+      "enum": [
+        "valve_proton",
+        "proton_experimental",
+        "cachyos_proton",
+        "ge_proton",
+        "vkd3d_low_latency",
+        "unknown"
+      ]
+    },
+    "VersionLabel": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "FeatureProfile": {
+      "type": "object",
+      "properties": {
+        "graphics_api": {
+          "$ref": "#/$defs/Fact2"
+        },
+        "frame_generation": {
+          "$ref": "#/$defs/Fact3"
+        },
+        "low_latency_component": {
+          "$ref": "#/$defs/Fact4"
+        },
+        "low_latency_integration": {
+          "$ref": "#/$defs/Fact4"
+        },
+        "observed_low_latency": {
+          "$ref": "#/$defs/Fact4"
+        },
+        "saved_frame_generation_enabled": {
+          "description": "Saved on/off declaration, without inventing a DLSS/FSR variant or runtime use.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fact4"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "graphics_api",
+        "frame_generation",
+        "low_latency_component",
+        "low_latency_integration",
+        "observed_low_latency"
+      ]
+    },
+    "Fact2": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GraphicsApi"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "kind"
+      ]
+    },
+    "GraphicsApi": {
+      "type": "string",
+      "enum": [
+        "d3d11",
+        "d3d12",
+        "vulkan"
+      ]
+    },
+    "Fact3": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameGeneration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "kind"
+      ]
+    },
+    "FrameGeneration": {
+      "type": "string",
+      "enum": [
+        "disabled",
+        "dlss",
+        "fsr",
+        "external"
+      ]
+    },
+    "Fact4": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "kind"
+      ]
+    },
+    "SystemProfile": {
+      "type": "object",
+      "properties": {
+        "gpu_vendor": {
+          "$ref": "#/$defs/Fact5"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "gpu_vendor"
+      ]
+    },
+    "Fact5": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GpuVendor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "kind"
+      ]
+    },
+    "GpuVendor": {
+      "type": "string",
+      "enum": [
+        "nvidia",
+        "amd",
+        "intel",
+        "other"
+      ]
+    },
+    "LaunchChain": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/ChainStatus"
+        },
+        "wrappers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Wrapper"
+          }
+        },
+        "gamescope": {
+          "description": "Literal Gamescope arguments; absent in older captures. Never runtime evidence.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GamescopeInvocation"
+          }
+        },
+        "steam_wrapper_argument": {
+          "description": "A tool name occupying the game-argument position in selected Steam options.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SteamWrapperArgument"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "trailing_args": {
+          "description": "Bounded safe trailing game arguments after `%command%`; omitted when empty.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "omitted_trailing_args": {
+          "description": "True when trailing arguments after `%command%` were omitted for safety or length limits.",
+          "type": "boolean"
+        },
+        "fgmod_invocation": {
+          "description": "How `fgmod` was invoked (bare name, `./fgmod`, or redacted explicit path).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FgmodInvocation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gsa_profile_id": {
+          "description": "Target GSA launch profile ID when `gsa-run --game <id>` is present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "wrappers"
+      ]
+    },
+    "ChainStatus": {
+      "type": "string",
+      "enum": [
+        "not_collected",
+        "supported",
+        "unsupported"
+      ]
+    },
+    "Wrapper": {
+      "type": "string",
+      "enum": [
+        "env",
+        "gamemode",
+        "mangohud",
+        "gamescope",
+        "goverlay",
+        "goverlay_fgmod",
+        "dlss_swapper",
+        "game_performance",
+        "gsa_run"
+      ]
+    },
+    "GamescopeInvocation": {
+      "type": "object",
+      "properties": {
+        "wrapper_index": {
+          "description": "Zero-based position in `LaunchChain::wrappers`, preserving nested invocations.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "source": {
+          "type": "string"
+        },
+        "limits": {
+          "description": "In argument order, including superseded declarations.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GamescopeLimit"
+          }
+        },
+        "mangoapp_requested": {
+          "type": "boolean"
+        },
+        "flags": {
+          "description": "Allowlisted canonicalized Gamescope flags in argument order; absent in older captures.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "wrapper_index",
+        "source",
+        "limits",
+        "mangoapp_requested"
+      ]
+    },
+    "GamescopeLimit": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/GamescopeLimitKind"
+        },
+        "value": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "value"
+      ]
+    },
+    "GamescopeLimitKind": {
+      "type": "string",
+      "enum": [
+        "foreground",
+        "background",
+        "refresh_divisor"
+      ]
+    },
+    "SteamWrapperArgument": {
+      "type": "object",
+      "properties": {
+        "spelling": {
+          "$ref": "#/$defs/SteamWrapperSpelling"
+        },
+        "after_game_command": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "spelling",
+        "after_game_command"
+      ]
+    },
+    "SteamWrapperSpelling": {
+      "type": "string",
+      "enum": [
+        "gamemoderun",
+        "mangohud",
+        "gamescope",
+        "gamescope_with_separator"
+      ]
+    },
+    "FgmodInvocation": {
+      "type": "string",
+      "enum": [
+        "bare",
+        "local_relative",
+        "explicit_path_redacted"
+      ]
+    },
+    "EnvironmentLayer": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/EnvironmentSource"
+        },
+        "values": {
+          "type": "object",
+          "properties": {
+            "PROTON_USE_WINED3D": {
+              "$ref": "#/$defs/SettingValue"
+            },
+            "PROTON_VKD3D_LOWLATENCY": {
+              "$ref": "#/$defs/SettingValue"
+            },
+            "STEAM_COMPAT_CONFIG": {
+              "$ref": "#/$defs/SettingValue"
+            },
+            "VKD3D_LOW_LATENCY_OFFSET": {
+              "$ref": "#/$defs/SettingValue"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "values"
+      ]
+    },
+    "EnvironmentSource": {
+      "type": "string",
+      "enum": [
+        "steam_launch_options",
+        "goverlay_config",
+        "gsa_global",
+        "gsa_game",
+        "faugus_global_settings",
+        "faugus_game_settings",
+        "faugus_environment",
+        "faugus_arguments",
+        "lutris_system",
+        "lutris_runner",
+        "lutris_game",
+        "heroic_global",
+        "heroic_game"
+      ]
+    },
+    "GoverlayProfile": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/GoverlayScope"
+        },
+        "selected": {
+          "$ref": "#/$defs/GoverlaySaved"
+        },
+        "unselected_global": {
+          "description": "Comparison only. Never fed into launch facts, precedence or advice.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoverlaySaved"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "selected"
+      ]
+    },
+    "GoverlayScope": {
+      "type": "string",
+      "enum": [
+        "per_game",
+        "global",
+        "beside_wrapper"
+      ]
+    },
+    "GoverlaySaved": {
+      "type": "object",
+      "properties": {
+        "tweaks_enabled": {
+          "type": "boolean"
+        },
+        "values": {
+          "description": "Allowlisted saved declarations, including those behind a disabled gate.",
+          "type": "object",
+          "properties": {
+            "PROTON_USE_WINED3D": {
+              "$ref": "#/$defs/SettingValue"
+            },
+            "PROTON_VKD3D_LOWLATENCY": {
+              "$ref": "#/$defs/SettingValue"
+            },
+            "STEAM_COMPAT_CONFIG": {
+              "$ref": "#/$defs/SettingValue"
+            },
+            "VKD3D_LOW_LATENCY_OFFSET": {
+              "$ref": "#/$defs/SettingValue"
+            }
+          },
+          "additionalProperties": false
+        },
+        "game_performance": {
+          "description": "None means an older capture did not collect this control, not absence.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoverlayPerformance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gamemode": {
+          "description": "Saved UI switch, not an implicit launch request. Older captures omit it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoverlayGamemode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tweaks_enabled",
+        "values"
+      ]
+    },
+    "GoverlayPerformance": {
+      "type": "string",
+      "enum": [
+        "not_set",
+        "flag_or_one",
+        "zero",
+        "other_value"
+      ]
+    },
+    "GoverlayGamemode": {
+      "type": "string",
+      "enum": [
+        "not_set",
+        "on",
+        "off",
+        "other_value"
+      ]
+    },
+    "LauncherConfiguration": {
+      "type": "object",
+      "properties": {
+        "environment_order": {
+          "$ref": "#/$defs/EnvironmentOrder"
+        },
+        "wine": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Setup"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "complete": {
+          "description": "All selected saved configuration inputs parsed; not a runtime claim.",
+          "type": "boolean"
+        },
+        "launch_unresolved": {
+          "type": "boolean"
+        },
+        "controls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SavedControl"
+          },
+          "maxItems": 9
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "environment_order",
+        "complete",
+        "launch_unresolved",
+        "controls"
+      ]
+    },
+    "EnvironmentOrder": {
+      "type": "string",
+      "enum": [
+        "faugus_global_last",
+        "lutris_cascade",
+        "heroic_game_list",
+        "heroic_global_list"
+      ]
+    },
+    "Setup": {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/Layout"
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dxvk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Switch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vkd3d": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Switch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dll_overrides": {
+          "description": "Presence only. Private DLL names and paths never enter the report.",
+          "type": "boolean"
+        },
+        "umu_found": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "layout",
+        "dll_overrides"
+      ]
+    },
+    "Layout": {
+      "type": "string",
+      "enum": [
+        "proton",
+        "wine",
+        "custom",
+        "system",
+        "dynamic",
+        "unresolved",
+        "environment_override"
+      ]
+    },
+    "CollectionIssue": {
+      "type": "string",
+      "enum": [
+        "missing",
+        "unreadable",
+        "unsafe_path",
+        "changed",
+        "too_large",
+        "limit",
+        "unsupported_format",
+        "cancelled",
+        "ambiguous",
+        "game_mismatch",
+        "unexpected_log_header",
+        "unknown_version",
+        "unsupported_chain",
+        "not_collected",
+        "selection_limit",
+        "runtime_unknown",
+        "component_identity_unknown",
+        "launcher_chains_unverified"
+      ]
+    },
+    "Switch": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/ControlSource"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source"
+      ]
+    },
+    "ControlSource": {
+      "type": "string",
+      "enum": [
+        "faugus_global",
+        "faugus_game",
+        "lutris_system",
+        "lutris_runner",
+        "lutris_game",
+        "heroic_global",
+        "heroic_game"
+      ]
+    },
+    "SavedControl": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/LauncherControl"
+        },
+        "value": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/ControlSource"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "source"
+      ]
+    },
+    "LauncherControl": {
+      "type": "string",
+      "enum": [
+        "game_mode",
+        "mango_hud",
+        "gamescope"
+      ]
+    },
+    "WrapperFile": {
+      "type": "object",
+      "properties": {
+        "wrapper": {
+          "$ref": "#/$defs/Wrapper"
+        },
+        "location": {
+          "$ref": "#/$defs/WrapperLocation"
+        },
+        "bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "executable_bits": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "wrapper",
+        "location"
+      ]
+    },
+    "WrapperLocation": {
+      "type": "string",
+      "enum": [
+        "explicit_path",
+        "game_directory_candidate",
+        "host_candidate"
+      ]
+    },
+    "ConfigurationReport": {
+      "type": "object",
+      "properties": {
+        "graphics": {
+          "description": "Ordered GPU/rendering declarations.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GraphicsDeclaration"
+          },
+          "maxItems": 128
+        },
+        "proton": {
+          "description": "Literal Proton controls, including nonnumeric spellings.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProtonDeclaration"
+          },
+          "maxItems": 128
+        },
+        "pacing": {
+          "description": "Ordered, redacted frame-pacing declarations.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PacingLayer"
+          }
+        },
+        "tools": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SettingValue"
+          }
+        },
+        "game_declarations": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SettingValue"
+          }
+        },
+        "nvapi": {
+          "$ref": "#/$defs/NvapiReport"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tools",
+        "game_declarations",
+        "nvapi"
+      ]
+    },
+    "GraphicsDeclaration": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/GraphicsOption"
+        },
+        "value": {
+          "description": "Closed literal grammar only. None retains an unsupported declaration without its raw text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PacingOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selection": {
+          "$ref": "#/$defs/PacingSelection"
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "selection"
+      ]
+    },
+    "GraphicsOption": {
+      "type": "string",
+      "enum": [
+        "vkd3d_config",
+        "vkd3d_cache",
+        "dri_prime",
+        "mesa_device",
+        "mesa_only",
+        "nvidia_offload",
+        "nvidia_order",
+        "glx_vendor",
+        "mesa_cache",
+        "software",
+        "vkd3d_device",
+        "vulkan_disable",
+        "vulkan_select",
+        "vulkan_files",
+        "vulkan_legacy_files",
+        "vulkan_add_files",
+        "nvidia_cache_skip_cleanup",
+        "nvidia_cache_size",
+        "mesa_cache_max_size",
+        "amd_vulkan_icd",
+        "radv_perftest",
+        "radv_debug",
+        "dxvk_async",
+        "dxvk_state_cache",
+        "dxvk_hdr",
+        "dxvk_hud"
+      ]
+    },
+    "PacingOrigin": {
+      "type": "string",
+      "enum": [
+        "steam_launch_options",
+        "goverlay_config",
+        "gsa_global",
+        "gsa_game",
+        "faugus_environment",
+        "faugus_arguments",
+        "faugus_global_settings",
+        "faugus_game_settings",
+        "lutris_game",
+        "lutris_system",
+        "lutris_runner",
+        "heroic_game",
+        "heroic_global"
+      ]
+    },
+    "PacingSelection": {
+      "type": "string",
+      "enum": [
+        "configured",
+        "candidate",
+        "bypassed",
+        "disabled"
+      ]
+    },
+    "ProtonDeclaration": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/ProtonOption"
+        },
+        "value": {
+          "description": "Only a closed set of literal spellings; arbitrary values are omitted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PacingOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selection": {
+          "$ref": "#/$defs/PacingSelection"
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "selection"
+      ]
+    },
+    "ProtonOption": {
+      "type": "string",
+      "enum": [
+        "use_wined3d",
+        "use_wined3d11",
+        "log",
+        "vkd3d_low_latency",
+        "dxvk_low_latency",
+        "no_fsync",
+        "no_esync",
+        "no_ntsync",
+        "use_ntsync",
+        "large_address_aware",
+        "heap_delay_free",
+        "heap_zero_memory",
+        "hide_nvidia",
+        "disable_nvapi",
+        "force_nvapi",
+        "enable_nvapi",
+        "enable_wayland",
+        "use_wayland",
+        "enable_hdr",
+        "prefer_sdl",
+        "use_sdl",
+        "use_pipewire",
+        "use_wow64",
+        "local_shader_cache",
+        "fsr4_upgrade",
+        "fsr4_rdna3_upgrade",
+        "dlss_upgrade",
+        "xess_upgrade",
+        "use_optiscaler",
+        "dlss_indicator",
+        "dxvk_d3d8",
+        "nvidia_libs",
+        "no_d3d11",
+        "no_d3d10"
+      ]
+    },
+    "PacingLayer": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/PacingSource"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PacingOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MangoPresetContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selection": {
+          "$ref": "#/$defs/PacingSelection"
+        },
+        "declarations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PacingDeclaration"
+          }
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "selection",
+        "declarations"
+      ]
+    },
+    "PacingSource": {
+      "type": "string",
+      "enum": [
+        "mango_environment",
+        "mango_fps_environment",
+        "mango_explicit",
+        "mango_global",
+        "mango_system",
+        "mango_application",
+        "mango_executable_directory",
+        "mango_preset_explicit",
+        "mango_preset_candidate",
+        "dxvk_environment",
+        "dxvk_fps_environment",
+        "vkd3d_fps_environment",
+        "dxvk_explicit",
+        "dxvk_installation_candidate"
+      ]
+    },
+    "MangoPresetContext": {
+      "type": "object",
+      "properties": {
+        "number": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "inherits_builtin": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "number",
+        "inherits_builtin"
+      ]
+    },
+    "PacingDeclaration": {
+      "type": "object",
+      "properties": {
+        "option": {
+          "$ref": "#/$defs/PacingOptionKey"
+        },
+        "value": {
+          "$ref": "#/$defs/PacingValue"
+        },
+        "section": {
+          "description": "Anonymous section number; names and paths never leave collection.",
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "scope": {
+          "$ref": "#/$defs/PacingScope"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "option",
+        "value",
+        "section",
+        "scope"
+      ]
+    },
+    "PacingOptionKey": {
+      "type": "string",
+      "enum": [
+        "mango_fps_limit",
+        "mango_fps_environment",
+        "mango_method",
+        "mango_vsync",
+        "mango_gl_vsync",
+        "mango_present_mode",
+        "mango_preset",
+        "dxgi_max_frame_rate",
+        "d3d9_max_frame_rate",
+        "dxvk_max_frame_rate",
+        "dxvk_fps_environment",
+        "vkd3d_fps_environment",
+        "dxgi_max_frame_latency",
+        "d3d9_max_frame_latency",
+        "dxgi_sync_interval",
+        "d3d9_present_interval",
+        "dxvk_latency_sleep",
+        "dxvk_disable_nv_low_latency2"
+      ]
+    },
+    "PacingValue": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "rates"
+            },
+            "value": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "integers"
+            },
+            "value": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int32"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "choice"
+            },
+            "value": {
+              "$ref": "#/$defs/PacingChoice"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "PacingChoice": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "enabled",
+        "disabled",
+        "early",
+        "late",
+        "fifo",
+        "relaxed",
+        "immediate",
+        "mailbox",
+        "shared_demand_refresh",
+        "shared_continuous_refresh",
+        "fifo_latest_ready"
+      ]
+    },
+    "PacingScope": {
+      "type": "string",
+      "enum": [
+        "global",
+        "matching_executable",
+        "other_executable",
+        "unknown_executable"
+      ]
+    },
+    "NvapiReport": {
+      "type": "object",
+      "properties": {
+        "catalog_version": {
+          "type": "string"
+        },
+        "catalog_sha256": {
+          "type": "string"
+        },
+        "reference_release": {
+          "type": "string"
+        },
+        "copies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NvapiCopy"
+          }
+        },
+        "declarations": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/NvapiDeclaration"
+          }
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NvapiFeatureContext"
+          }
+        },
+        "effective_copy": {
+          "$ref": "#/$defs/Unknown"
+        },
+        "runtime_use": {
+          "$ref": "#/$defs/Unknown"
+        },
+        "recommendation": {
+          "$ref": "#/$defs/Recommendation"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "catalog_version",
+        "catalog_sha256",
+        "reference_release",
+        "copies",
+        "declarations",
+        "features",
+        "effective_copy",
+        "runtime_use",
+        "recommendation"
+      ]
+    },
+    "NvapiCopy": {
+      "type": "object",
+      "properties": {
+        "area": {
+          "$ref": "#/$defs/Area"
+        },
+        "slot": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        },
+        "exact_release_artifact": {
+          "description": "Some only for an exact SHA-256 + size + architecture match with usable evidence.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NvapiMatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "area",
+        "slot",
+        "kind"
+      ]
+    },
+    "Area": {
+      "type": "string",
+      "enum": [
+        "discovery",
+        "launcher",
+        "runner",
+        "prefix",
+        "game",
+        "system",
+        "tools"
+      ]
+    },
+    "NvapiMatch": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "artifact": {
+          "description": "Upstream archive member, never an inspected private path.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "source",
+        "artifact"
+      ]
+    },
+    "NvapiDeclaration": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/NvapiValue"
+        },
+        "source": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "source",
+        "kind",
+        "sources"
+      ]
+    },
+    "NvapiValue": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "integer"
+            },
+            "value": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "empty"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "nonempty"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "NvapiFeatureContext": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "requirements": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "applicability": {
+          "$ref": "#/$defs/Unknown"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "description",
+        "sources",
+        "requirements",
+        "applicability"
+      ]
+    },
+    "Unknown": {
+      "type": "string",
+      "enum": [
+        "unknown"
+      ]
+    },
+    "Recommendation": {
+      "type": "string",
+      "enum": [
+        "insufficient_basis",
+        "keep_configured",
+        "keep_default",
+        "review_manual_disable"
+      ]
+    },
+    "System": {
+      "type": "object",
+      "properties": {
+        "gpus": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Gpu"
+          }
+        },
+        "kernel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vulkan_manifest_api_versions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pci_inventory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PciInventory"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vulkan_devices": {
+          "description": "Bounded, unprivileged user-space Vulkan probe facts; absent in older v2 captures.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VulkanDevice"
+          },
+          "maxItems": 16
+        },
+        "host_capabilities": {
+          "description": "Read-only host kernel, distro, and standard tool presence; absent in older captures.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "telemetry": {
+          "description": "Extended host, kernel, filesystem, RLIMIT, and CPU topology telemetry (automatic-v3+).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostTelemetry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "gpus",
+        "vulkan_manifest_api_versions"
+      ]
+    },
+    "Gpu": {
+      "type": "object",
+      "properties": {
+        "vendor": {
+          "$ref": "#/$defs/GpuVendor"
+        },
+        "pci_device": {
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GpuName"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "driver": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "driver_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "vendor",
+        "pci_device"
+      ]
+    },
+    "GpuName": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "description": "Display label from the installed PCI ID database, not driver capabilities.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "source": {
+          "$ref": "#/$defs/GpuNameSource"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "source"
+      ]
+    },
+    "GpuNameSource": {
+      "type": "string",
+      "enum": [
+        "hwdata",
+        "misc",
+        "share"
+      ]
+    },
+    "PciInventory": {
+      "type": "object",
+      "properties": {
+        "devices_checked": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "complete": {
+          "description": "Complete for the bounded host PCI inventory, not a Vulkan device enumeration.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "devices_checked",
+        "complete"
+      ]
+    },
+    "VulkanDevice": {
+      "type": "object",
+      "properties": {
+        "vendor": {
+          "$ref": "#/$defs/GpuVendor"
+        },
+        "pci_device": {
+          "type": "string"
+        },
+        "api_version": {
+          "type": "string"
+        },
+        "driver_id": {
+          "$ref": "#/$defs/VulkanDriverId"
+        },
+        "driver_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extensions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VulkanExtension"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "vendor",
+        "pci_device",
+        "api_version",
+        "driver_id"
+      ]
+    },
+    "VulkanDriverId": {
+      "type": "string",
+      "enum": [
+        "nvidia_proprietary",
+        "mesa_radv",
+        "mesa_anv",
+        "mesa_hasvk",
+        "mesa_nvk",
+        "mesa_lvp",
+        "amd_proprietary",
+        "other"
+      ]
+    },
+    "VulkanExtension": {
+      "type": "string",
+      "enum": [
+        "ext_descriptor_heap",
+        "ext_descriptor_buffer",
+        "nv_low_latency2"
+      ]
+    },
+    "HostCapabilities": {
+      "type": "object",
+      "properties": {
+        "distro": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DistroFamily"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ntsync_device": {
+          "type": "boolean"
+        },
+        "sched_ext_active": {
+          "type": "boolean"
+        },
+        "pipewire_present": {
+          "type": "boolean"
+        },
+        "game_performance_installed": {
+          "type": "boolean"
+        },
+        "gamemoderun_installed": {
+          "type": "boolean"
+        },
+        "mangohud_installed": {
+          "type": "boolean"
+        },
+        "gamescope_installed": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DistroFamily": {
+      "type": "string",
+      "enum": [
+        "cachyos",
+        "bazzite",
+        "nobara",
+        "steamos",
+        "arch",
+        "fedora",
+        "ubuntu",
+        "debian",
+        "opensuse",
+        "other"
+      ]
+    },
+    "HostTelemetry": {
+      "type": "object",
+      "properties": {
+        "vm_max_map_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "split_lock_mitigate": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "rlimit_nofile": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RlimitNofile"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "game_fs_type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MountFilesystem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prefix_fs_type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MountFilesystem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vulkan_icd_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "cpu_topology": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CpuTopology"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "extended_vulkan": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExtendedVulkanDevice"
+          },
+          "maxItems": 16
+        }
+      },
+      "additionalProperties": false
+    },
+    "RlimitNofile": {
+      "type": "object",
+      "properties": {
+        "soft": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "hard": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "MountFilesystem": {
+      "type": "string",
+      "enum": [
+        "ext4",
+        "btrfs",
+        "xfs",
+        "tmpfs",
+        "ntfs",
+        "exfat",
+        "vfat",
+        "fuse",
+        "other"
+      ]
+    },
+    "CpuTopology": {
+      "type": "object",
+      "properties": {
+        "logical_cpus": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "physical_cores": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "vendor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CpuVendor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hybrid_pe": {
+          "type": "boolean"
+        },
+        "amd_x3d_dual_ccd": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "logical_cpus"
+      ]
+    },
+    "CpuVendor": {
+      "type": "string",
+      "enum": [
+        "amd",
+        "intel",
+        "arm",
+        "other"
+      ]
+    },
+    "ExtendedVulkanDevice": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "$ref": "#/$defs/VulkanDevice"
+        },
+        "driver_info_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extended_extensions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExtendedVulkanExtension"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "device"
+      ]
+    },
+    "ExtendedVulkanExtension": {
+      "type": "string",
+      "enum": [
+        "ext_descriptor_heap",
+        "ext_descriptor_buffer",
+        "nv_low_latency2",
+        "ext_graphics_pipeline_library",
+        "ext_hdr_metadata",
+        "khr_present_wait",
+        "khr_ray_tracing_pipeline",
+        "khr_acceleration_structure",
+        "nv_optical_flow"
+      ]
+    },
+    "InspectionReport": {
+      "type": "object",
+      "properties": {
+        "binaries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Binary"
+          }
+        },
+        "anti_cheat_hints": {
+          "description": "Read-only anti-cheat presence hints observed during game directory inspection.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AntiCheatHint"
+          },
+          "maxItems": 8
+        },
+        "mod_hygiene": {
+          "description": "Leftover mod/proxy DLL or injector artifacts alongside anti-cheat markers; absent when clean.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModHygieneReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "d3d12_crash_evidence": {
+          "description": "Sanitized summary of Unreal Engine `d3d12core` crash contexts observed in the Wine prefix.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/D3d12CrashEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "controllers": {
+          "description": "Optional read-only controller evidence.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Controllers"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_log": {
+          "description": "Explicitly imported historical log; never promoted into current launch facts.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionLog"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "game_probes": {
+          "description": "Game-specific probe results keyed by game probe ID (e.g. `\"cyberpunk\"`).",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/GameProbe"
+          }
+        },
+        "goal": {
+          "$ref": "#/$defs/ComparisonGoal"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "binaries"
+      ]
+    },
+    "Binary": {
+      "type": "object",
+      "properties": {
+        "area": {
+          "$ref": "#/$defs/Area"
+        },
+        "role": {
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/FileReport"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "area",
+        "role",
+        "result"
+      ]
+    },
+    "FileReport": {
+      "type": "object",
+      "properties": {
+        "slot": {
+          "description": "One-based position in the explicit selection list; rendered as `$GAME/<file-N>`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "identity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PeEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "slot"
+      ]
+    },
+    "FileIdentity": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "inode": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "size": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "modified_seconds": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "modified_nanoseconds": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "changed_seconds": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "changed_nanoseconds": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "device",
+        "inode",
+        "size",
+        "modified_seconds",
+        "modified_nanoseconds",
+        "changed_seconds",
+        "changed_nanoseconds"
+      ]
+    },
+    "Digest": {
+      "description": "Content hash validation also applies to untrusted worker responses.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "PeEvidence": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "$ref": "#/$defs/PeFormat"
+        },
+        "architecture": {
+          "$ref": "#/$defs/Architecture"
+        },
+        "kind": {
+          "$ref": "#/$defs/EvidenceKind"
+        },
+        "import_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "export_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "imported_libraries": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/Library"
+          }
+        },
+        "imported_symbols": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/Symbol"
+          }
+        },
+        "exported_symbols": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/Symbol"
+          }
+        },
+        "fixed_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FixedVersion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "configured_use": {
+          "$ref": "#/$defs/Unknown"
+        },
+        "runtime_use": {
+          "$ref": "#/$defs/Unknown"
+        },
+        "component_identity": {
+          "$ref": "#/$defs/Unknown"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "architecture",
+        "kind",
+        "import_count",
+        "export_count",
+        "imported_libraries",
+        "imported_symbols",
+        "exported_symbols",
+        "configured_use",
+        "runtime_use",
+        "component_identity"
+      ]
+    },
+    "PeFormat": {
+      "type": "string",
+      "enum": [
+        "pe32",
+        "pe32_plus"
+      ]
+    },
+    "Architecture": {
+      "type": "string",
+      "enum": [
+        "x86",
+        "x86_64",
+        "arm",
+        "aarch64",
+        "unknown"
+      ]
+    },
+    "EvidenceKind": {
+      "type": "string",
+      "enum": [
+        "included"
+      ]
+    },
+    "Library": {
+      "type": "string",
+      "enum": [
+        "d3d8",
+        "d3d9",
+        "d3d10",
+        "d3d11",
+        "d3d12",
+        "dxgi",
+        "open_gl",
+        "vulkan",
+        "nvapi",
+        "nvngx",
+        "streamline"
+      ]
+    },
+    "Symbol": {
+      "type": "string",
+      "enum": [
+        "d3d11_create_device",
+        "d3d12_create_device",
+        "create_dxgi_factory",
+        "vk_get_instance_proc_addr",
+        "nv_api_query_interface",
+        "nvngx_d3d12_init",
+        "sl_init"
+      ]
+    },
+    "FixedVersion": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "product": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "minItems": 4,
+          "maxItems": 4
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "product"
+      ]
+    },
+    "FileIssue": {
+      "type": "string",
+      "enum": [
+        "unreadable_or_unsafe_path",
+        "too_large",
+        "not_regular",
+        "changed",
+        "unsupported_format",
+        "malformed_pe",
+        "parser_limit",
+        "worker_failed",
+        "worker_timeout",
+        "worker_output_limit",
+        "worker_protocol",
+        "cancelled"
+      ]
+    },
+    "AntiCheatHint": {
+      "type": "string",
+      "enum": [
+        "easy_anti_cheat",
+        "battl_eye",
+        "game_guard",
+        "ace",
+        "vac",
+        "denuvo_anti_cheat"
+      ]
+    },
+    "ModHygieneReport": {
+      "type": "object",
+      "properties": {
+        "conflict_detected": {
+          "type": "boolean"
+        },
+        "anti_cheat_engines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AntiCheatHint"
+          }
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModArtifact"
+          },
+          "maxItems": 64
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "conflict_detected"
+      ]
+    },
+    "ModArtifact": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ModArtifactKind"
+        },
+        "relative_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "is_directory": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "relative_path"
+      ]
+    },
+    "ModArtifactKind": {
+      "type": "string",
+      "enum": [
+        "proxy_dll",
+        "optiscaler",
+        "asi_injector",
+        "reshade",
+        "fgmod",
+        "injected_upscaler"
+      ]
+    },
+    "D3d12CrashEvidence": {
+      "type": "object",
+      "properties": {
+        "d3d12core_crash_count": {
+          "description": "Number of Unreal Engine crash contexts in this prefix faulting inside `d3d12core`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "error_kind": {
+          "description": "Sanitized crash error classification (e.g. `EXCEPTION_ACCESS_VIOLATION`); never raw addresses.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "engine_version": {
+          "description": "Sanitized Unreal Engine version (e.g. `5.5.4`), if observed.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "source": {
+          "description": "Bounded static source identifier (e.g. `unreal_crash_context`).",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "d3d12core_crash_count",
+        "source"
+      ]
+    },
+    "Controllers": {
+      "type": "object",
+      "properties": {
+        "observed": {
+          "description": "Allowlisted comm and executable basenames agreed during collection. No PID retained.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Controller"
+          }
+        },
+        "name_only": {
+          "description": "Matching comm remained readable, but executable access was denied (often a root daemon).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Controller"
+          }
+        },
+        "scan_issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gamemode_configs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PolicyDeclaration"
+          }
+        },
+        "ananicy_configs": {
+          "description": "Standard-path candidates only; daemon environment/alternate paths are unknown.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AnanicyConfig"
+          }
+        },
+        "game_rules": {
+          "description": "Exact rule-name matches against files in this game's installation. No paths retained.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GameRules"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "power": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PowerSetup"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "falcond": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FalcondSetup"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "observed",
+        "gamemode_configs"
+      ]
+    },
+    "Controller": {
+      "type": "string",
+      "enum": [
+        "game_mode",
+        "ananicy_cpp",
+        "falcond",
+        "power_profiles_daemon"
+      ]
+    },
+    "PolicyDeclaration": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/ConfigSource"
+        },
+        "renice": {
+          "description": "GameMode's non-negative renice amount (0 disables this action), not OS niceness.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source"
+      ]
+    },
+    "ConfigSource": {
+      "type": "string",
+      "enum": [
+        "distribution",
+        "system",
+        "user"
+      ]
+    },
+    "AnanicyConfig": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/AnanicySource"
+        },
+        "apply_nice": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "rule_load": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "type_load": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source"
+      ]
+    },
+    "AnanicySource": {
+      "type": "string",
+      "enum": [
+        "standard",
+        "documented_alternative"
+      ]
+    },
+    "GameRules": {
+      "type": "object",
+      "properties": {
+        "matches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RuleMatch"
+          }
+        },
+        "files_read": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "rules_issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "game_scan_issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "matches",
+        "files_read"
+      ]
+    },
+    "RuleMatch": {
+      "type": "object",
+      "properties": {
+        "slot": {
+          "description": "One-based, capture-local match number. Never an executable name or PID.",
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "selected_executable": {
+          "type": "boolean"
+        },
+        "steam_app_id": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "nice": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int8",
+          "minimum": -128,
+          "maximum": 127
+        },
+        "scheduler": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuleScheduler"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inherited_nice": {
+          "type": "boolean"
+        },
+        "rule": {
+          "$ref": "#/$defs/RuleSource"
+        },
+        "type_rule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuleSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "slot",
+        "selected_executable",
+        "inherited_nice",
+        "rule"
+      ]
+    },
+    "RuleScheduler": {
+      "type": "string",
+      "enum": [
+        "normal",
+        "batch",
+        "idle",
+        "fifo",
+        "rr"
+      ]
+    },
+    "RuleSource": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "line",
+        "sha256"
+      ]
+    },
+    "PowerSetup": {
+      "type": "object",
+      "properties": {
+        "gamemode": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PowerConfig"
+          }
+        },
+        "game_performance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WrapperFile2"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "wrapper_issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "policies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CpuPolicy"
+          }
+        },
+        "policies_issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "gamemode",
+        "policies"
+      ]
+    },
+    "PowerConfig": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/ConfigSource"
+        },
+        "values": {
+          "description": "Absent key, explicit empty/unsupported value and a known literal stay distinct.",
+          "type": "object",
+          "properties": {
+            "default_governor": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Governor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "desired_governor": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Governor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "igpu_governor": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Governor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "values"
+      ]
+    },
+    "Governor": {
+      "type": "string",
+      "enum": [
+        "performance",
+        "powersave",
+        "schedutil",
+        "ondemand",
+        "conservative",
+        "userspace"
+      ]
+    },
+    "WrapperFile2": {
+      "type": "object",
+      "properties": {
+        "sha256": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sha256",
+        "size"
+      ]
+    },
+    "CpuPolicy": {
+      "type": "object",
+      "properties": {
+        "driver": {
+          "$ref": "#/$defs/CpuDriver"
+        },
+        "governor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Governor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "epp_available": {
+          "description": "The EPP interface exists; its value is not a performance measurement.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "driver",
+        "epp_available"
+      ]
+    },
+    "CpuDriver": {
+      "type": "string",
+      "enum": [
+        "intel_pstate",
+        "amd_pstate_epp",
+        "amd_pstate",
+        "acpi_cpufreq",
+        "other"
+      ]
+    },
+    "FalcondSetup": {
+      "type": "object",
+      "properties": {
+        "enable_performance_mode": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "profile_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProfileMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "config_issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "matches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProfileMatch"
+          }
+        },
+        "proton_fallback": {
+          "description": "Generic Proton fallback remains a candidate: its parent/process exclusions need runtime identity.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "profiles_issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "game_scan_issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files_read": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "matches",
+        "files_read"
+      ]
+    },
+    "ProfileMode": {
+      "type": "string",
+      "enum": [
+        "none",
+        "handheld",
+        "htpc"
+      ]
+    },
+    "ProfileMatch": {
+      "type": "object",
+      "properties": {
+        "slot": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "selected_executable": {
+          "type": "boolean"
+        },
+        "performance_mode": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProfileSource"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "slot",
+        "selected_executable",
+        "sources"
+      ]
+    },
+    "ProfileSource": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "user_override": {
+          "type": "boolean"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "user_override",
+        "sha256"
+      ]
+    },
+    "SessionLog": {
+      "type": "object",
+      "properties": {
+        "app_id": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "modified_unix_ms": {
+          "description": "File modification time is provenance, not a verified session start or end.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "components": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Component"
+          }
+        },
+        "waitable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Waitable"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reflex": {
+          "$ref": "#/$defs/Reflex"
+        },
+        "runtime": {
+          "description": "Absent in older imports; reimport to collect the additional runtime statements.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogRuntime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "app_id",
+        "sha256",
+        "bytes",
+        "components",
+        "reflex"
+      ]
+    },
+    "Component": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "$ref": "#/$defs/ComponentKind"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "component",
+        "label"
+      ]
+    },
+    "ComponentKind": {
+      "type": "string",
+      "enum": [
+        "proton",
+        "dxvk",
+        "dxvk_nvapi",
+        "vkd3d_proton"
+      ]
+    },
+    "Waitable": {
+      "type": "object",
+      "properties": {
+        "samples": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "minimum_tenths_percent": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "maximum_tenths_percent": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "largest_reported_frame_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "samples",
+        "minimum_tenths_percent",
+        "maximum_tenths_percent",
+        "largest_reported_frame_count"
+      ]
+    },
+    "Reflex": {
+      "type": "object",
+      "properties": {
+        "enabled_call_seen": {
+          "type": "boolean"
+        },
+        "disabled_call_seen": {
+          "type": "boolean"
+        },
+        "unavailable_call_seen": {
+          "type": "boolean"
+        },
+        "sleep_call_seen": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "enabled_call_seen",
+        "disabled_call_seen",
+        "unavailable_call_seen",
+        "sleep_call_seen"
+      ]
+    },
+    "LogRuntime": {
+      "type": "object",
+      "properties": {
+        "modules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModuleLoad"
+          }
+        },
+        "sleep_mode": {
+          "$ref": "#/$defs/CallResults"
+        },
+        "sleep": {
+          "$ref": "#/$defs/CallResults"
+        },
+        "markers": {
+          "$ref": "#/$defs/CallResults"
+        },
+        "ignored_marker_seen": {
+          "type": "boolean"
+        },
+        "swapchain": {
+          "$ref": "#/$defs/Swapchain"
+        },
+        "pacer": {
+          "$ref": "#/$defs/SoftwarePacer"
+        },
+        "vkd3d": {
+          "description": "Allowlisted VKD3D-Proton startup/descriptor-heap diagnostics; absent in older imports.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Vkd3dDiagnostics"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "modules",
+        "sleep_mode",
+        "sleep",
+        "markers",
+        "ignored_marker_seen",
+        "swapchain",
+        "pacer"
+      ]
+    },
+    "ModuleLoad": {
+      "type": "object",
+      "properties": {
+        "module": {
+          "$ref": "#/$defs/GraphicsModule"
+        },
+        "kind": {
+          "$ref": "#/$defs/ModuleKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "module",
+        "kind"
+      ]
+    },
+    "GraphicsModule": {
+      "type": "string",
+      "enum": [
+        "nvapi",
+        "nvapi64",
+        "dxgi",
+        "d3d11",
+        "d3d12",
+        "d3d12_core",
+        "wine_vulkan",
+        "vulkan1"
+      ]
+    },
+    "ModuleKind": {
+      "type": "string",
+      "enum": [
+        "native",
+        "builtin"
+      ]
+    },
+    "CallResults": {
+      "type": "object",
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        },
+        "unavailable": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "accepted",
+        "unavailable",
+        "error"
+      ]
+    },
+    "Swapchain": {
+      "type": "object",
+      "properties": {
+        "waitable_handle_seen": {
+          "type": "boolean"
+        },
+        "mode_on_seen": {
+          "type": "boolean"
+        },
+        "mode_off_seen": {
+          "type": "boolean"
+        },
+        "present_frame_id_seen": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "waitable_handle_seen",
+        "mode_on_seen",
+        "mode_off_seen",
+        "present_frame_id_seen"
+      ]
+    },
+    "SoftwarePacer": {
+      "type": "object",
+      "properties": {
+        "low_latency_seen": {
+          "type": "boolean"
+        },
+        "min_latency_seen": {
+          "type": "boolean"
+        },
+        "max_frame_latency_seen": {
+          "type": "boolean"
+        },
+        "missing_timestamps_seen": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "low_latency_seen",
+        "min_latency_seen",
+        "max_frame_latency_seen",
+        "missing_timestamps_seen"
+      ]
+    },
+    "Vkd3dDiagnostics": {
+      "type": "object",
+      "properties": {
+        "config_tokens": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "descriptor_heap_active": {
+          "type": "boolean"
+        },
+        "descriptor_heap_unsupported": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GameProbe": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cyberpunk"
+            },
+            "mode": {
+              "$ref": "#/$defs/CyberpunkFrameGenerationMode"
+            },
+            "multiplier": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CyberpunkFrameGenerationMultiplier"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "replacement_detected": {
+              "description": "Known frame-generation replacement files found, absent, or directory unread.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "mode"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "declarations"
+            },
+            "values": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/SettingValue"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "CyberpunkFrameGenerationMode": {
+      "type": "string",
+      "enum": [
+        "off",
+        "dlss",
+        "fsr3",
+        "fsr4",
+        "xess",
+        "other"
+      ]
+    },
+    "CyberpunkFrameGenerationMultiplier": {
+      "type": "string",
+      "enum": [
+        "x2",
+        "x3",
+        "x4",
+        "x5",
+        "x6",
+        "dynamic",
+        "other"
+      ]
+    },
+    "ComparisonGoal": {
+      "type": "object",
+      "properties": {
+        "target_fps": {
+          "description": "Explicit user comparison goal, never a detected setting or advice input.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "maximum_fps": {
+          "description": "Explicit maximum-FPS comparison goal, mutually exclusive with target_fps.\nConflicting goals are retained but never used for a comparison.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "EvidenceReport": {
+      "type": "object",
+      "properties": {
+        "observations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Observation"
+          }
+        },
+        "coverage": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Gap"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "observations",
+        "coverage"
+      ]
+    },
+    "Observation": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "method": {
+          "$ref": "#/$defs/Method"
+        },
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "method",
+        "kind"
+      ]
+    },
+    "Method": {
+      "type": "string",
+      "enum": [
+        "index",
+        "configuration",
+        "sysfs",
+        "environment",
+        "static_pe",
+        "vulkan_probe"
+      ]
+    },
+    "Gap": {
+      "type": "object",
+      "properties": {
+        "area": {
+          "$ref": "#/$defs/Area"
+        },
+        "source": {
+          "type": "string"
+        },
+        "issue": {
+          "$ref": "#/$defs/CollectionIssue"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "area",
+        "source",
+        "issue"
+      ]
+    },
+    "KnowledgeReport": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Source"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "sha256",
+        "sources"
+      ]
+    },
+    "Source": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
+        },
+        "checked": {
+          "type": "string"
+        },
+        "strength": {
+          "$ref": "#/$defs/EvidenceStrength"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "url",
+        "revision",
+        "location",
+        "checked",
+        "strength"
+      ]
+    },
+    "EvidenceStrength": {
+      "type": "string",
+      "enum": [
+        "a",
+        "b",
+        "c",
+        "d"
+      ]
+    },
+    "AssessmentReport": {
+      "type": "object",
+      "properties": {
+        "settings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingReport"
+          }
+        },
+        "advice_context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Context"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "advice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Report"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "settings"
+      ]
+    },
+    "SettingReport": {
+      "type": "object",
+      "properties": {
+        "setting": {
+          "$ref": "#/$defs/SettingId"
+        },
+        "valid_values": {
+          "$ref": "#/$defs/ValueDomain"
+        },
+        "prerequisites": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Requirement"
+          }
+        },
+        "rule_id": {
+          "type": "string"
+        },
+        "rule_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "review_status": {
+          "$ref": "#/$defs/ReviewStatus"
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Review"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "availability": {
+          "$ref": "#/$defs/Availability"
+        },
+        "configured": {
+          "$ref": "#/$defs/Fact"
+        },
+        "documented_default": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assessment": {
+          "$ref": "#/$defs/Assessment"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Reason"
+          }
+        },
+        "recommendation": {
+          "$ref": "#/$defs/Recommendation"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "resolution": {
+          "description": "Absent in earlier reports; ranking never authorizes choosing a conflicting rule.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuleResolution"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "setting",
+        "valid_values",
+        "prerequisites",
+        "rule_id",
+        "rule_version",
+        "review_status",
+        "availability",
+        "configured",
+        "assessment",
+        "reasons",
+        "recommendation",
+        "sources"
+      ]
+    },
+    "SettingId": {
+      "type": "string",
+      "enum": [
+        "proton_use_wined3d",
+        "proton_vkd3d_low_latency",
+        "vkd3d_low_latency_offset"
+      ]
+    },
+    "ValueDomain": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "boolean"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "integer"
+            },
+            "minimum": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "maximum": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "unit": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "minimum",
+            "maximum",
+            "unit"
+          ]
+        }
+      ]
+    },
+    "Requirement": {
+      "type": "string",
+      "enum": [
+        "pinned_runner",
+        "pinned_runner_script",
+        "pinned_component",
+        "graphics_api",
+        "component_presence",
+        "game_integration",
+        "frame_generation_variant",
+        "gpu_vendor",
+        "saved_frame_generation"
+      ]
+    },
+    "ReviewStatus": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "source_verified"
+      ]
+    },
+    "Review": {
+      "type": "object",
+      "properties": {
+        "reviewer": {
+          "type": "string"
+        },
+        "date": {
+          "type": "string"
+        },
+        "source_revisions": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Revision"
+          }
+        },
+        "frame_generation_variants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FrameGeneration"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "reviewer",
+        "date",
+        "source_revisions",
+        "frame_generation_variants"
+      ]
+    },
+    "Availability": {
+      "type": "string",
+      "enum": [
+        "available",
+        "unavailable",
+        "unknown"
+      ]
+    },
+    "Assessment": {
+      "type": "string",
+      "enum": [
+        "suitable",
+        "possible_conflict",
+        "not_relevant",
+        "unclear"
+      ]
+    },
+    "Reason": {
+      "type": "string",
+      "enum": [
+        "rule_unreviewed",
+        "version_unknown",
+        "launch_unclear",
+        "api_unknown",
+        "api_not_applicable",
+        "component_unknown",
+        "component_absent",
+        "frame_generation_unknown",
+        "variant_scope_unknown",
+        "integration_unknown",
+        "integration_absent",
+        "documented_frame_generation_limitation",
+        "selection_only",
+        "offset_range",
+        "default_unknown",
+        "configured_value_unknown",
+        "offset_tuning",
+        "hardware_unknown",
+        "hardware_unsupported",
+        "saved_frame_generation_excludes_low_latency",
+        "saved_frame_generation_disabled",
+        "collection_interrupted"
+      ]
+    },
+    "RuleResolution": {
+      "type": "object",
+      "properties": {
+        "policy_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "candidate": {
+          "description": "The rule's proposal before same-setting conflict resolution, not final advice.",
+          "$ref": "#/$defs/Recommendation"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ResolutionOutcome"
+        },
+        "evidence_strength": {
+          "description": "Weakest referenced source; a source rating does not constitute rule review.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceStrength"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence_rank": {
+          "description": "Dense rank among actionable candidates for this setting; equal strength ties.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "related_rules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_version",
+        "candidate",
+        "outcome",
+        "related_rules"
+      ]
+    },
+    "SchemaVersion": {
+      "type": "string",
+      "enum": [
+        "v1"
+      ]
+    },
+    "ResolutionOutcome": {
+      "type": "string",
+      "enum": [
+        "not_actionable",
+        "supported",
+        "conflict",
+        "unresolved"
+      ]
+    },
+    "Context": {
+      "type": "object",
+      "properties": {
+        "steam_app_id": {
+          "description": "Public store identity, never an account ID or a title-derived guess.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "environment": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Declaration"
+          }
+        },
+        "proton_options_checked": {
+          "description": "This collector checked the per-game Proton switches, aliases and related overrides.\nOmission in older captures preserves their original coverage.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "environment"
+      ]
+    },
+    "Declaration": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/Value"
+        },
+        "source": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/FactKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "source",
+        "kind"
+      ]
+    },
+    "Value": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "boolean"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "integer"
+            },
+            "value": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "tokens"
+            },
+            "value": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Report": {
+      "type": "object",
+      "properties": {
+        "catalog_version": {
+          "type": "string"
+        },
+        "catalog_sha256": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Finding"
+          }
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Source2"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "catalog_version",
+        "catalog_sha256",
+        "preview",
+        "findings",
+        "sources"
+      ]
+    },
+    "Finding": {
+      "type": "object",
+      "properties": {
+        "rule_id": {
+          "type": "string"
+        },
+        "rule_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/Status"
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Review2"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence_strength": {
+          "$ref": "#/$defs/EvidenceStrength"
+        },
+        "basis": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "related_cases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RelatedCase"
+          }
+        },
+        "action": {
+          "description": "Published advice only. Draft previews never populate this field.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Action"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "proposed_action": {
+          "description": "Explicit review preview only; never an approved recommendation.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Action"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "rule_id",
+        "rule_version",
+        "title",
+        "status",
+        "evidence_strength",
+        "basis",
+        "rationale",
+        "limitations",
+        "missing",
+        "sources",
+        "related_cases"
+      ]
+    },
+    "Status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "recommended",
+        "conditional",
+        "needs_evidence",
+        "collection_incomplete"
+      ]
+    },
+    "Review2": {
+      "type": "object",
+      "properties": {
+        "reviewer": {
+          "type": "string"
+        },
+        "date": {
+          "type": "string"
+        },
+        "source_revisions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "reviewer",
+        "date",
+        "source_revisions"
+      ]
+    },
+    "RelatedCase": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "comparisons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Comparison"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "source",
+        "outcome",
+        "comparisons"
+      ]
+    },
+    "Comparison": {
+      "type": "object",
+      "properties": {
+        "dimension": {
+          "type": "string"
+        },
+        "reported": {
+          "type": "string"
+        },
+        "collected": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "comparison": {
+          "$ref": "#/$defs/Match"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "dimension",
+        "reported",
+        "comparison"
+      ]
+    },
+    "Match": {
+      "type": "string",
+      "enum": [
+        "matches",
+        "differs",
+        "unknown"
+      ]
+    },
+    "Action": {
+      "type": "object",
+      "properties": {
+        "operation": {
+          "$ref": "#/$defs/Operation"
+        },
+        "target": {
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "instruction": {
+          "type": "string"
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rollback": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "target",
+        "instruction",
+        "conditions"
+      ]
+    },
+    "Operation": {
+      "type": "string",
+      "enum": [
+        "keep",
+        "set",
+        "remove_declaration",
+        "trial"
+      ]
+    },
+    "Source2": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "checked": {
+          "type": "string"
+        },
+        "strength": {
+          "$ref": "#/$defs/EvidenceStrength"
+        },
+        "scope": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "url",
+        "revision",
+        "checked",
+        "strength",
+        "scope"
+      ]
+    }
+  }
+}

@@ -1,0 +1,32 @@
+[package]
+name = "gsa-advice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = ["schema"]
+schema = ["gsa-core/schema", "gsa-collect/schema"]
+test-fixtures = ["gsa-collect/test-fixtures"]
+
+[dependencies]
+gsa-collect = { path = "../gsa-collect", default-features = false }
+gsa-core = { path = "../gsa-core", default-features = false }
+gsa-launch = { path = "../gsa-launch" }
+gsa-storage = { path = "../gsa-storage" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+gsa-collect = { path = "../gsa-collect", default-features = false, features = ["test-fixtures"] }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

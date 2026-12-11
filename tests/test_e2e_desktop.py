@@ -107,21 +107,21 @@ def _click_copy(bridge: fx.XvfbBridge, pid: int, button_name: str, timeout: floa
 
 
 def _ensure_inspect_tab(bridge: fx.XvfbBridge, pid: int, tab: str) -> list[dict]:
-    items = bridge.snapshot(pid)
-    tab_roles = ["ATSPI_ROLE_PAGE_TAB", "ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_RADIO_BUTTON"]
-    if not any(it["name"] == tab and it["role"] in tab_roles and it["sensitive"] for it in items):
-        if any(it["name"] == "Inspect" and it["role"] == "ATSPI_ROLE_TOGGLE_BUTTON" and it["sensitive"] for it in items):
-            bridge.activate(pid, "Inspect", roles=["ATSPI_ROLE_TOGGLE_BUTTON"], index=-1)
-        elif any(it["name"] == "Open Inspect" and it["role"] == "ATSPI_ROLE_BUTTON" and it["sensitive"] for it in items):
-            bridge.click(pid, "Open Inspect", index=-1)
-        items = bridge.wait_name(pid, tab)
-    bridge.activate(pid, tab, roles=tab_roles, index=-1)
+    tab_roles = ["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_RADIO_BUTTON", "ATSPI_ROLE_PAGE_TAB"]
+    target_tab = (
+        "Diagnostics & Evidence"
+        if tab in ("Diagnostics", "Settings", "Evidence", "Diagnostics & Evidence")
+        else tab
+    )
+    bridge.activate(pid, target_tab, roles=tab_roles, index=-1)
     if tab == "Diagnostics":
         return bridge.wait_name(pid, "Game & Binaries")
     if tab == "Settings":
         return bridge.wait_name(pid, "Collected settings")
     if tab == "Evidence":
         return bridge.wait_name(pid, "Evidence & coverage")
+    if tab == "Diagnostics & Evidence":
+        return bridge.wait_name(pid, "Export Diagnostics Bundle…")
     return bridge.snapshot(pid)
 
 
@@ -320,19 +320,11 @@ class TestDesktopTier1Workspace(unittest.TestCase):
             cls._tmp.cleanup()
 
     def _ensure_advice_tab(self) -> list[dict]:
+        tab_roles = ["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_RADIO_BUTTON", "ATSPI_ROLE_PAGE_TAB"]
         items = self.bridge.snapshot(self.pid)
-        if any(it["name"] == "Back to Advice" and it["role"] == "ATSPI_ROLE_BUTTON" and it["sensitive"] for it in items):
-            self.bridge.click(self.pid, "Back to Advice", index=-1)
-            items = self.bridge.wait_name(self.pid, "Quick apply")
-        elif any(
-            it["name"] == "Inspect"
-            and it["role"] == "ATSPI_ROLE_TOGGLE_BUTTON"
-            and (it.get("pressed") or it.get("checked"))
-            and it["sensitive"]
-            for it in items
-        ):
-            self.bridge.activate(self.pid, "Inspect", roles=["ATSPI_ROLE_TOGGLE_BUTTON"], index=-1)
-            items = self.bridge.wait_name(self.pid, "Quick apply")
+        if any(it["name"] == "Advice" and it["role"] in tab_roles and it["sensitive"] for it in items):
+            self.bridge.activate(self.pid, "Advice", roles=tab_roles, index=-1)
+            self.bridge.wait_name(self.pid, "Quick apply")
         return _ensure_quick_apply_mode(self.bridge, self.pid, "Steam")
 
     # --- F7: Launch Card Fix & Copy/Export Workflow (5 Tier 1 tests) ---
@@ -387,7 +379,8 @@ class TestDesktopTier1Workspace(unittest.TestCase):
         text = _all_text(items)
         # M2 F7 requirement: SuggestedLaunch card renders `launch.changes` bullets directly.
         self.assertIn("Set PROTON_USE_NTSYNC=1", text)
-        self.assertIn("Set PROTON_USE_PIPEWIRE=1", text)
+        self.assertIn("Set __GL_SHADER_DISK_CACHE_SIZE=12884901888", text)
+        self.assertIn("Set PROTON_LOCAL_SHADER_CACHE=1", text)
         self.assertNotIn("Set PROTON_ENABLE_WAYLAND=1", text)
 
     def test_t1_f7_suggested_launch_copy_triggers_toast_and_launch_card(self) -> None:
@@ -414,8 +407,9 @@ class TestDesktopTier1Workspace(unittest.TestCase):
         self.assertIn("DLSS", text)
         self.assertIn("3.7.10.0", text)
         self.assertTrue(
-            any(it["name"] in ("Overview", "Diagnostics") for it in items) or "anti-cheat" in text.lower(),
-            "Expected DiagnosticsOverview tab or anti-cheat status",
+            any(it["name"] in ("Overview", "Diagnostics", "Diagnostics & Evidence") for it in items)
+            or "anti-cheat" in text.lower(),
+            "Expected Diagnostics tab or anti-cheat status",
         )
 
     def test_t1_f8_diagnostics_runner_identity_and_proton_vars_surfaced(self) -> None:
@@ -699,16 +693,15 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
                 identity = f"NavGame · Steam (native launcher) · {key}"
                 self.bridge.wait_name(pid, identity)
                 self.bridge.click(pid, identity)
-                self.bridge.wait_name(pid, "Ready to assess")
-                # M4 F8/F10: Inspect toggle enters Diagnostics/Settings/Evidence sub-workspace and returns via Back to Advice
-                self.bridge.activate(pid, "Inspect", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
-                items = self.bridge.wait_name(pid, "Back to Advice")
+                items = self.bridge.wait_name(pid, "Ready to assess")
+                # S3-M1: 4-tab ViewSwitcher replaces Inspect toggle & Back to Advice
                 names = {it["name"] for it in items}
-                self.assertIn("Diagnostics", names)
-                self.assertIn("Settings", names)
-                self.assertIn("Evidence", names)
-                self.bridge.click(pid, "Back to Advice")
-                self.bridge.wait_absent(pid, "Back to Advice")
+                for tab_name in ("Advice", "Tweaks", "Gamescope", "Diagnostics & Evidence"):
+                    self.assertIn(tab_name, names)
+                tab_roles = ["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_RADIO_BUTTON", "ATSPI_ROLE_PAGE_TAB"]
+                self.bridge.activate(pid, "Diagnostics & Evidence", roles=tab_roles)
+                self.bridge.wait_name(pid, "Export Diagnostics Bundle…")
+                self.bridge.activate(pid, "Advice", roles=tab_roles)
                 self.bridge.wait_name(pid, "Ready to assess")
                 self.bridge.click(pid, "Library")
                 self.bridge.wait_absent(pid, "More")
@@ -735,27 +728,30 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
                 self.bridge.click(pid, identity)
                 self.bridge.wait_name(pid, "Ready to assess")
 
-                # Wide Workspace Inspect toggle -> Diagnostics / Settings / Evidence -> Back to Advice
-                self.bridge.activate(pid, "Inspect", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
-                self.bridge.wait_name(pid, "Diagnostics unavailable until assessed")
-                self.bridge.activate(pid, "Settings", roles=["ATSPI_ROLE_PAGE_TAB", "ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_RADIO_BUTTON"])
-                self.bridge.wait_name(pid, "No collected settings yet")
-                self.bridge.activate(pid, "Evidence", roles=["ATSPI_ROLE_PAGE_TAB", "ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_RADIO_BUTTON"])
-                self.bridge.wait_name(pid, "No evidence collected yet")
-                self.bridge.click(pid, "Back to Advice")
-                items = self.bridge.wait_absent(pid, "Back to Advice")
-                inspect_toggles = [it for it in items if it["name"] == "Inspect" and it["role"] == "ATSPI_ROLE_TOGGLE_BUTTON"]
-                self.assertTrue(inspect_toggles and not (inspect_toggles[0].get("pressed") or inspect_toggles[0].get("checked")))
+                tab_roles = ["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_RADIO_BUTTON", "ATSPI_ROLE_PAGE_TAB"]
+                # S3-M1: Wide Workspace 4-tab ViewSwitcher -> Tweaks / Gamescope / Diagnostics & Evidence -> Advice
+                self.bridge.activate(pid, "Tweaks", roles=tab_roles)
+                self.bridge.wait_name(pid, "Gamescope")
+                self.bridge.activate(pid, "Gamescope", roles=tab_roles)
+                self.bridge.wait_name(pid, "Gamescope Compositor")
+                self.bridge.activate(pid, "Diagnostics & Evidence", roles=tab_roles)
+                self.bridge.wait_name(pid, "Assessment required for detailed diagnostics")
+                self.bridge.wait_name(pid, "Export Diagnostics Bundle…")
+                self.bridge.activate(pid, "Advice", roles=tab_roles)
+                items = self.bridge.wait_name(pid, "Assess Setup")
+                advice_toggles = [it for it in items if it["name"] == "Advice" and it["role"] in tab_roles]
+                self.assertTrue(advice_toggles and (advice_toggles[0].get("pressed") or advice_toggles[0].get("checked")))
 
-                # Narrow 390x800 compact Inspect toggle in compact_bar
+                # Narrow 390x800 compact ViewSwitcherBar (shortens tab title to "Diagnostics")
                 self.bridge.resize(390, 800)
-                self.bridge.activate(pid, "Inspect", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
-                self.bridge.wait_name(pid, "Back to Advice")
-                self.bridge.click(pid, "Back to Advice")
-                self.bridge.wait_absent(pid, "Back to Advice")
+                self.bridge.wait_name(pid, "Diagnostics")
+                self.bridge.activate(pid, "Diagnostics", roles=tab_roles)
+                self.bridge.wait_name(pid, "Assessment required for detailed diagnostics")
+                self.bridge.activate(pid, "Advice", roles=tab_roles)
+                self.bridge.wait_name(pid, "Ready to assess")
                 self.bridge.resize(1280, 900)
 
-                # Saved report Inspect mode -> 2x2 Diagnostics grid + Settings + Evidence + Back to Advice
+                # Saved report -> 2x2 Diagnostics grid + Collected settings + Evidence & coverage + Advice
                 _open_saved_report(self.bridge, pid, from_workspace=True)
                 diag_items = _ensure_inspect_tab(self.bridge, pid, "Diagnostics")
                 diag_names = {it["name"] for it in diag_items}
@@ -763,11 +759,10 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
                     self.assertIn(group_title, diag_names)
                 _ensure_inspect_tab(self.bridge, pid, "Settings")
                 _ensure_inspect_tab(self.bridge, pid, "Evidence")
-                self.bridge.click(pid, "Back to Advice", index=-1)
-                self.bridge.wait_absent(pid, "Back to Advice")
+                self.bridge.activate(pid, "Advice", roles=tab_roles, index=-1)
                 adv_items = self.bridge.wait_name(pid, "Quick apply")
-                hist_inspect = [it for it in adv_items if it["name"] == "Inspect" and it["role"] == "ATSPI_ROLE_TOGGLE_BUTTON"]
-                self.assertTrue(hist_inspect and not (hist_inspect[-1].get("pressed") or hist_inspect[-1].get("checked")))
+                hist_advice = [it for it in adv_items if it["name"] == "Advice" and it["role"] in tab_roles]
+                self.assertTrue(hist_advice and (hist_advice[-1].get("pressed") or hist_advice[-1].get("checked")))
 
                 self.bridge.click(pid, "Close history")
                 self.bridge.wait_absent(pid, "Close history")
@@ -1086,7 +1081,7 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
                 self.assertNotIn("Quick apply", names)
                 self.assertNotIn("Import to GOverlay…", names)
                 self.assertNotIn("Copy Steam launch options", names)
-                self.assertIn("Open Inspect", names)
+                self.assertIn("Diagnostics & Evidence", names)
                 self.bridge.click(pid, "Close history")
                 self.bridge.click(pid, "Close")
                 rc, _, stderr = self.bridge.wait_exit(pid)
@@ -1162,11 +1157,11 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
                 self.assertIn("Copy Lutris environment variables", names)
                 self.assertNotIn("Import to GOverlay…", names)
                 self.assertNotIn("Copy Steam launch options", names)
-                items = _ensure_expander_open(self.bridge, pid, "View environment variables", "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1")
+                items = _ensure_expander_open(self.bridge, pid, "View environment variables", "__GL_SHADER_DISK_CACHE_SIZE=12884901888")
                 self.assertIn("Copy Lutris environment variables", {it["name"] for it in items})
                 clip = _click_copy(self.bridge, pid, "Copy Lutris environment variables")
                 self.assertNotIn("%command%", clip)
-                self.assertIn("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1", clip)
+                self.assertIn("__GL_SHADER_DISK_CACHE_SIZE=12884901888", clip)
                 self.bridge.click(pid, "Close history")
                 self.bridge.click(pid, "Close")
                 rc, _, stderr = self.bridge.wait_exit(pid)
@@ -1283,7 +1278,7 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
                 text = _all_text(items)
                 if require_diag_tab:
                     self.assertTrue(
-                        any(it["name"] in ("Overview", "Diagnostics") for it in items),
+                        any(it["name"] in ("Overview", "Diagnostics", "Diagnostics & Evidence") for it in items),
                         "Expected Overview/Diagnostics tab in Game Workspace",
                     )
                 for tok in expected_tokens:
@@ -2076,7 +2071,12 @@ class TestDesktopTier3Pairwise(unittest.TestCase):
                 self.assertIn("Direct3D 12", diag_text)
                 self.assertIn("64-bit", diag_text)
                 self.assertIn("DLSS", diag_text)
-                self.bridge.click(pid, "Back to Advice")
+                self.bridge.activate(
+                    pid,
+                    "Advice",
+                    roles=["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_RADIO_BUTTON", "ATSPI_ROLE_PAGE_TAB"],
+                    index=-1,
+                )
                 self.bridge.wait_name(pid, "Apply to GSA Profile…")
                 _ensure_quick_apply_mode(self.bridge, pid, "Steam")
                 clip = _click_copy(self.bridge, pid, "Copy Steam launch options")
@@ -2241,16 +2241,20 @@ class TestDesktopTier3Pairwise(unittest.TestCase):
                 _open_saved_report(self.bridge, pid)
                 for tab, marker in (
                     ("Advice", "Quick apply"),
-                    ("Settings", "Collected settings"),
-                    ("Evidence", "Evidence & coverage"),
+                    ("Tweaks", "Tweaks"),
+                    ("Gamescope", "Gamescope Compositor"),
+                    ("Diagnostics & Evidence", "Collected settings"),
                 ):
                     if tab == "Advice":
                         items = self.bridge.wait_name(pid, marker)
                     else:
                         items = _ensure_inspect_tab(self.bridge, pid, tab)
+                        if marker not in {it["name"] for it in items}:
+                            items = self.bridge.wait_name(pid, marker)
                     for secret in fx.PRIVATE_MARKERS:
                         self.assertNotIn(secret, _all_text(items))
-                    shot = sb / f"tab-{tab.lower()}.png"
+                    slug = tab.lower().replace(" & ", "-").replace(" ", "-")
+                    shot = sb / f"tab-{slug}.png"
                     self.bridge.screenshot(shot, window_only=True)
                     fx.validate_png_file(shot, min_width=600, min_height=400)
                 self.bridge.click(pid, "Close history")
@@ -2391,9 +2395,10 @@ class TestDesktopTier4Scenarios(unittest.TestCase):
                 self.bridge.click(pid, "Open saved assessment")
                 self.bridge.wait_name(pid, "Quick apply")
                 _ensure_quick_apply_mode(self.bridge, pid, "Lutris")
-                items = _ensure_expander_open(self.bridge, pid, "View environment variables", "PROTON_USE_PIPEWIRE=1")
+                items = _ensure_expander_open(self.bridge, pid, "View environment variables", "PROTON_USE_NTSYNC=1")
                 text = _all_text(items)
-                self.assertIn("PROTON_USE_PIPEWIRE=1", text)
+                self.assertIn("PROTON_USE_NTSYNC=1", text)
+                self.assertIn("MESA_SHADER_CACHE_MAX_SIZE=12G", text)
                 self.assertNotIn("PROTON_ENABLE_WAYLAND=1", text)
                 self.assertIn("Remove PROTON_NO_FSYNC", text)
                 clip = _click_copy(self.bridge, pid, "Copy Lutris environment variables")
@@ -2590,12 +2595,12 @@ class TestDesktopTier4Scenarios(unittest.TestCase):
                 _ensure_quick_apply_mode(self.bridge, pid, "Steam")
                 self.assertIn("%command%", _click_copy(self.bridge, pid, "Copy Steam launch options"))
 
-                self.bridge.activate(pid, "Enable Proton's native PipeWire audio driver", roles=["ATSPI_ROLE_LIST_ITEM"])
+                self.bridge.activate(pid, "Upgrade the game's bundled DLSS library", roles=["ATSPI_ROLE_LIST_ITEM"])
                 self.bridge.wait_name(pid, "Where to change")
                 _ensure_expander_open(self.bridge, pid, "Technical evidence & sources", "Copy all")
                 self.bridge.wait_name(pid, "Copy all")
                 detail_clip = _click_copy(self.bridge, pid, "Copy all")
-                self.assertIn("PROTON_USE_PIPEWIRE", detail_clip)
+                self.assertIn("PROTON_DLSS_UPGRADE", detail_clip)
 
                 # 4. Wide Light screenshot
                 self.bridge.resize(1280, 900)
@@ -2823,8 +2828,8 @@ class TestDesktopTier2V010Coverage(unittest.TestCase):
                     "Global profile actions",
                     roles=["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_BUTTON"],
                 )
-                self.bridge.wait_name(pid, "Delete global.json")
-                self.bridge.click(pid, "Delete global.json")
+                self.bridge.wait_name(pid, "Delete global profile")
+                self.bridge.click(pid, "Delete global profile")
                 self.bridge.wait_name(pid, "Delete")
                 self.bridge.click(pid, "Delete")
                 deadline = time.monotonic() + 5.0
@@ -2898,7 +2903,7 @@ class TestDesktopTier2V010Coverage(unittest.TestCase):
                 dlg_text = _all_text(dlg_items)
                 self.assertIn("Staged profile changes", dlg_text)
                 self.assertIn("Also enable gsa-run in Lutris", dlg_text)
-                self.assertIn("Exact files to update", dlg_text)
+                self.assertIn("Preview of changes (automatic backup saved)", dlg_text)
                 self.bridge.click(pid, "Cancel")
                 self.bridge.wait_absent(pid, "Confirm & Save")
                 self.assertFalse(launch_dir.exists(), "Cancel must not create launch profiles")

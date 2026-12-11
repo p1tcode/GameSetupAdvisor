@@ -1,0 +1,104 @@
+[[sources]]
+id = "K040"
+url = "https://github.com/Open-Wine-Components/umu-protonfixes"
+revision = "umu-protonfixes-2026-12-01"
+checked = "2026-12-01"
+strength = "a"
+scope = "Proton runtime compatibility fixes and protonfixes environment variable precedence."
+
+[[rules]]
+id = "proton.local_protonfix_overlap"
+version = 1
+target = "proton.protonfixes"
+priority = 65
+title = "Avoid duplicating variables already applied by Protonfixes"
+rationale = "Your runner already applies built-in Protonfixes for this game, so repeating the same variables manually can cause surprises if the fix is updated later."
+limitations = ["Keep your manual override only if you deliberately want a different value than the built-in fix."]
+sources = ["K040"]
+[rules.review]
+reviewer = "Teamwork S3-M2 maintainer"
+date = "2026-12-11"
+[rules.review.source_revisions]
+K040 = "umu-protonfixes-2026-12-01"
+
+[[rules.branches]]
+when = { op = "local_protonfix_overlap" }
+operation = "trial"
+target = "proton.protonfixes"
+basis = "Built-in local Protonfixes already touch: {details}."
+instruction = "Review overlapping variables ({details}) in {location} and remove ones you do not intentionally override."
+conditions = ["Letting Protonfixes manage game workarounds avoids stale flags after runner updates."]
+rollback = "Restore your explicit override if the built-in Protonfix stops working for your setup."
+
+[[rules]]
+id = "proton.outdated_runner"
+version = 1
+target = "proton.runner_version"
+priority = 70
+title = "Consider a newer Proton release for better compatibility"
+rationale = "Your selected runner ({actual}) is from an older Proton generation and misses newer DXVK, VKD3D-Proton, Wayland, and NTSync improvements."
+limitations = ["Keep an older Proton release only if this specific game is known to regress on newer Proton builds."]
+sources = ["K003", "K040"]
+[rules.review]
+reviewer = "Teamwork S3-M2 maintainer"
+date = "2026-12-11"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+K040 = "umu-protonfixes-2026-12-01"
+
+[[rules.branches]]
+when = { op = "all", conditions = [{ op = "windows_platform", expected = true }, { op = "outdated_proton_below", major = 9 }] }
+operation = "trial"
+target = "proton.runner_version"
+basis = "Selected compatibility tool reports {actual} (Proton 9 or newer is recommended)."
+instruction = "Switch to Proton 9, Proton Experimental, or a current GE-Proton or Proton-CachyOS build in your launcher compatibility settings."
+conditions = ["Test cleanly; if an old title breaks on newer Proton, switching back in launcher settings restores the old version."]
+rollback = "Re-select {actual} in launcher compatibility settings if the newer runner introduces regressions."
+
+[[rules]]
+id = "proton.stale_prefix_version"
+version = 1
+target = "proton.prefix_version"
+priority = 60
+title = "Refresh a Wine prefix created by an older Proton release"
+rationale = "This game's Wine prefix was initialized by an older Proton major release than the runner now selected, which can leave outdated Windows runtime files behind."
+limitations = ["Recreating a Wine prefix removes prefix-local saves or installed redistributables unless backed up first."]
+sources = ["K003"]
+[rules.review]
+reviewer = "Teamwork S3-M2 maintainer"
+date = "2026-12-11"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+
+[[rules.branches]]
+when = { op = "all", conditions = [{ op = "windows_platform", expected = true }, { op = "stale_prefix_version" }] }
+operation = "trial"
+target = "proton.prefix_version"
+basis = "Detected {actual}."
+instruction = "If you hit crashes or missing DLL errors, back up any prefix-only saves and let Proton regenerate the prefix cleanly."
+conditions = ["Games with Steam Cloud saves remain safe, but local-only prefix saves should be backed up before resetting."]
+rollback = "Keep your backup copy of the old pfx folder until you confirm the refreshed prefix launches cleanly."
+
+[[rules]]
+id = "proton.missing_wrapper"
+version = 1
+target = "launch.wrapper"
+priority = 88
+title = "Install or remove missing launch wrapper commands"
+rationale = "Your launch configuration requests wrapper tools that were not found on this host, which can silently break launches or disable overlays."
+limitations = ["If you launch inside a custom container or Flatpak sandbox that bundles these tools, ignore host absence."]
+sources = ["K033"]
+[rules.review]
+reviewer = "Teamwork S3-M2 maintainer"
+date = "2026-12-11"
+[rules.review.source_revisions]
+K033 = "cachyos-gaming-wiki-checked-2026-12-02"
+
+[[rules.branches]]
+when = { op = "missing_requested_wrapper" }
+operation = "trial"
+target = "launch.wrapper"
+basis = "Requested wrapper(s) not found on host PATH: {details}."
+instruction = "Install {details} through your distro package manager, or remove it from {location} so launches do not fail."
+conditions = ["Verify the command runs from a normal terminal before re-enabling it."]
+rollback = "Re-add the wrapper command once the package is installed."

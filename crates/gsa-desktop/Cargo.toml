@@ -1,0 +1,52 @@
+[package]
+name = "gsa-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "gsadvisor-desktop"
+path = "src/bin/gsadvisor_desktop.rs"
+required-features = ["desktop"]
+
+[features]
+default = []
+desktop = [
+    "dep:gtk",
+    "dep:adw",
+    "gsa-collect/desktop",
+    "gsa-workspace/desktop",
+    "gsa-collect/lutris-sqlite",
+    "gsa-workspace/lutris-sqlite",
+]
+
+[dependencies]
+adw = { workspace = true, optional = true }
+async-channel = { workspace = true }
+gsa-advice = { path = "../gsa-advice", default-features = false }
+gsa-collect = { path = "../gsa-collect", default-features = false }
+gsa-core = { path = "../gsa-core", default-features = false }
+gsa-launch = { path = "../gsa-launch" }
+gsa-snapshots = { path = "../gsa-snapshots", default-features = false }
+gsa-storage = { path = "../gsa-storage" }
+gsa-workspace = { path = "../gsa-workspace", default-features = false }
+gtk = { workspace = true, optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+gamesetupadvisor = { path = "../..", default-features = false }
+gsa-advice = { path = "../gsa-advice", default-features = false, features = ["test-fixtures"] }
+gsa-collect = { path = "../gsa-collect", default-features = false, features = ["test-fixtures"] }
+gsa-snapshots = { path = "../gsa-snapshots", default-features = false, features = ["test-fixtures"] }
+gsa-workspace = { path = "../gsa-workspace", default-features = false, features = ["test-fixtures"] }
+jsonschema = { workspace = true }
+rustix = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

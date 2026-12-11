@@ -11,7 +11,7 @@ class SharedDispatch(unittest.TestCase):
     def test_recognized_worker_never_falls_through(self):
         name = 'shared_dispatch_fails_closed_and_leaves_ordinary_os_arguments_alone'
         result = subprocess.run(
-            ['cargo', 'test', '--locked', '--features', 'desktop', '--test',
+            ['cargo', 'test', '--locked', '-p', 'gsa-desktop', '--features', 'desktop', '--test',
              'desktop_worker_contract', name, '--', '--exact', '--nocapture'],
             cwd=Path(__file__).resolve().parents[1], stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, timeout=120)

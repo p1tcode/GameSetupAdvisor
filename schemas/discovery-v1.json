@@ -4,20 +4,17 @@
   "title": "DiscoveryReport",
   "type": "object",
   "properties": {
-    "coverage": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/Gap"
-      }
+    "schema_version": {
+      "$ref": "#/$defs/SchemaVersion"
     },
     "envelope": {
       "$ref": "#/$defs/DiscoveryEnvelope"
     },
-    "games": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/GameSummary"
-      }
+    "tool": {
+      "$ref": "#/$defs/Tool"
+    },
+    "tool_version": {
+      "type": "string"
     },
     "instances": {
       "type": "array",
@@ -25,8 +22,11 @@
         "$ref": "#/$defs/Instance"
       }
     },
-    "schema_version": {
-      "$ref": "#/$defs/SchemaVersion"
+    "games": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GameSummary"
+      }
     },
     "support_tools": {
       "type": "array",
@@ -34,11 +34,11 @@
         "$ref": "#/$defs/GameSummary"
       }
     },
-    "tool": {
-      "$ref": "#/$defs/Tool"
-    },
-    "tool_version": {
-      "type": "string"
+    "coverage": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Gap"
+      }
     }
   },
   "additionalProperties": false,
@@ -53,6 +53,128 @@
     "coverage"
   ],
   "$defs": {
+    "SchemaVersion": {
+      "type": "string",
+      "enum": [
+        "v1"
+      ]
+    },
+    "DiscoveryEnvelope": {
+      "type": "string",
+      "enum": [
+        "discovery"
+      ]
+    },
+    "Tool": {
+      "type": "string",
+      "enum": [
+        "gamesetupadvisor"
+      ]
+    },
+    "Instance": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "launcher": {
+          "$ref": "#/$defs/Launcher"
+        },
+        "installation": {
+          "$ref": "#/$defs/InstallationKind"
+        },
+        "policy": {
+          "$ref": "#/$defs/IntegrationPolicy"
+        },
+        "detected": {
+          "type": "boolean"
+        },
+        "format": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "launcher",
+        "installation",
+        "policy",
+        "detected",
+        "format"
+      ]
+    },
+    "Launcher": {
+      "type": "string",
+      "enum": [
+        "steam",
+        "faugus",
+        "lutris",
+        "heroic",
+        "manual"
+      ]
+    },
+    "InstallationKind": {
+      "type": "string",
+      "enum": [
+        "native",
+        "flatpak",
+        "manual"
+      ]
+    },
+    "IntegrationPolicy": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "enabled",
+        "disabled"
+      ]
+    },
+    "GameSummary": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "instance": {
+          "type": "string"
+        },
+        "build": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "title",
+        "instance"
+      ]
+    },
+    "Gap": {
+      "type": "object",
+      "properties": {
+        "area": {
+          "$ref": "#/$defs/Area"
+        },
+        "source": {
+          "type": "string"
+        },
+        "issue": {
+          "$ref": "#/$defs/CollectionIssue"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "area",
+        "source",
+        "issue"
+      ]
+    },
     "Area": {
       "type": "string",
       "enum": [
@@ -86,128 +208,6 @@
         "runtime_unknown",
         "component_identity_unknown",
         "launcher_chains_unverified"
-      ]
-    },
-    "DiscoveryEnvelope": {
-      "type": "string",
-      "enum": [
-        "discovery"
-      ]
-    },
-    "GameSummary": {
-      "type": "object",
-      "properties": {
-        "build": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "instance": {
-          "type": "string"
-        },
-        "key": {
-          "type": "string"
-        },
-        "title": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "key",
-        "title",
-        "instance"
-      ]
-    },
-    "Gap": {
-      "type": "object",
-      "properties": {
-        "area": {
-          "$ref": "#/$defs/Area"
-        },
-        "issue": {
-          "$ref": "#/$defs/CollectionIssue"
-        },
-        "source": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "area",
-        "source",
-        "issue"
-      ]
-    },
-    "InstallationKind": {
-      "type": "string",
-      "enum": [
-        "native",
-        "flatpak",
-        "manual"
-      ]
-    },
-    "Instance": {
-      "type": "object",
-      "properties": {
-        "detected": {
-          "type": "boolean"
-        },
-        "format": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
-        },
-        "installation": {
-          "$ref": "#/$defs/InstallationKind"
-        },
-        "launcher": {
-          "$ref": "#/$defs/Launcher"
-        },
-        "policy": {
-          "$ref": "#/$defs/IntegrationPolicy"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "launcher",
-        "installation",
-        "policy",
-        "detected",
-        "format"
-      ]
-    },
-    "IntegrationPolicy": {
-      "type": "string",
-      "enum": [
-        "auto",
-        "enabled",
-        "disabled"
-      ]
-    },
-    "Launcher": {
-      "type": "string",
-      "enum": [
-        "steam",
-        "faugus",
-        "lutris",
-        "heroic",
-        "manual"
-      ]
-    },
-    "SchemaVersion": {
-      "type": "string",
-      "enum": [
-        "v1"
-      ]
-    },
-    "Tool": {
-      "type": "string",
-      "enum": [
-        "gamesetupadvisor"
       ]
     }
   }

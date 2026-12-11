@@ -11,8 +11,12 @@ import unittest
 
 class WorkspaceProjection(unittest.TestCase):
     def test_five_group_projection(self):
-        result = subprocess.run(['cargo', 'test', '--locked', '--lib', 'workspace::tests::',
-                                 '--', '--nocapture'], cwd=Path(__file__).resolve().parents[1],
+        result = subprocess.run([
+            'cargo', 'test', '--locked', '-p', 'gsa-workspace', '--lib', 'tests::',
+            '--', '--skip', '::tests::', '--skip', '_cross_tests::',
+            '--skip', 'progress_tests::', '--skip', 'gap_source_tests::',
+            '--skip', 'm2_tests::', '--nocapture',
+        ], cwd=Path(__file__).resolve().parents[1],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, timeout=120)
         self.assertIn('running 4 tests', result.stdout, result.stdout)

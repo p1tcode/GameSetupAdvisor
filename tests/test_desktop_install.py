@@ -378,9 +378,9 @@ class DesktopInstall(unittest.TestCase):
         log = self.root / "arguments"
         env = {**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}", "GSA_TEST_ARGS": str(log)}
         for args, expected in [
-            ([], ["run", "--locked", "--features", "desktop", "--bin", "gsadvisor-desktop"]),
-            (["cli", "analyze", "key with spaces"], ["run", "--locked", "--bin", "gsadvisor", "--", "analyze", "key with spaces"]),
-            (["cli"], ["run", "--locked", "--bin", "gsadvisor", "--", "--help"]),
+            ([], ["run", "--locked", "-p", "gsa-desktop", "--features", "desktop", "--bin", "gsadvisor-desktop"]),
+            (["cli", "analyze", "key with spaces"], ["run", "--locked", "-p", "gsa-cli", "--bin", "gsadvisor", "--", "analyze", "key with spaces"]),
+            (["cli"], ["run", "--locked", "-p", "gsa-cli", "--bin", "gsadvisor", "--", "--help"]),
         ]:
             subprocess.run([str(ROOT / "scripts/dev.sh"), *args], env=env, check=True)
             self.assertEqual(log.read_text().splitlines(), expected)

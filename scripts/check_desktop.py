@@ -126,11 +126,16 @@ def cargo_artifact(target, kind='bin'):
     metadata = subprocess.run([cargo, 'metadata', '--locked', '--no-deps', '--format-version', '1'],
                               cwd=ROOT, capture_output=True, text=True, check=True, timeout=30)
     packages = json.loads(metadata.stdout)['packages']
-    package = next(p for p in packages if Path(p['manifest_path']) == ROOT / 'Cargo.toml')
-    matches = [t for t in package['targets'] if t['name'] == target and kind in t['kind']]
+    matches = [
+        (p, t)
+        for p in packages
+        for t in p['targets']
+        if t['name'] == target and kind in t['kind']
+    ]
     require(len(matches) == 1, f'Missing required {kind} target: {target}')
-    args = ([cargo, 'build', '--bin', target] if kind == 'bin'
-            else [cargo, 'test', '--test', target, '--no-run'])
+    package, _ = matches[0]
+    args = ([cargo, 'build', '-p', package['name'], '--bin', target] if kind == 'bin'
+            else [cargo, 'test', '-p', package['name'], '--test', target, '--no-run'])
     code, output = bounded_run(args + ['--locked', '--features', 'desktop', '--message-format=json'],
                                timeout=600)
     require(code == 0, 'Native target build failed; run the corresponding Cargo command for diagnostics')

@@ -78,5 +78,5 @@ Sources (review status is shown per rule):
   S003 [a]: https://github.com/netborg-afps/vkd3d-low-latency/blob/f4e0518cdd35fee0629e25367422bcbc17cbc122/README.md
     Options; Reflex API Requirements; Status & Limitations; checked 2026-10-31
 
-Knowledge: 0.2.2 | sha256: 3620fec2e3f99c951b253a96f3aab2a4a1607b435ef614ae8b8097458142d1b5
+Knowledge: 0.2.2 | sha256: 431588df6ad58874b814861ea567a023fc4dcb67fd337834a547bc557816eeaf
 Schema: v1 | tool: 0.1.0

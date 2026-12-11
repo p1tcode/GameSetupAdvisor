@@ -1,0 +1,18 @@
+id = "space_marine_2"
+name = "Warhammer 40,000: Space Marine 2"
+source_id = "space_marine_2.platform_user_settings"
+requires_d3d12 = true
+knowledge_source_id = "K021"
+
+[identifiers]
+steam = [2183900]
+gog = []
+epic = ["f4496574c0474f7fa718e76be31f3a6b"]
+executables = [
+    "warhammer 40000 space marine 2.exe",
+    "warhammer 40000 space marine 2 - retail.exe",
+]
+
+[probes]
+prefix_appdata_user_cfg = "Saber/Space Marine 2/storage/user"
+user_cfg_suffix = "MainLocal/config/platform_usr_settings.cfg"

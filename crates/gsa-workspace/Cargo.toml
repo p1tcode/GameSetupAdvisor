@@ -1,0 +1,41 @@
+[package]
+name = "gsa-workspace"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = ["schema", "lutris-sqlite"]
+schema = ["gsa-core/schema", "gsa-collect/schema", "gsa-advice/schema", "gsa-snapshots/schema"]
+lutris-sqlite = ["gsa-collect/lutris-sqlite"]
+desktop = ["gsa-collect/desktop"]
+test-fixtures = ["gsa-collect/test-fixtures", "gsa-advice/test-fixtures", "gsa-snapshots/test-fixtures"]
+
+[dependencies]
+async-channel = { workspace = true }
+gsa-advice = { path = "../gsa-advice", default-features = false }
+gsa-collect = { path = "../gsa-collect", default-features = false }
+gsa-core = { path = "../gsa-core", default-features = false }
+gsa-launch = { path = "../gsa-launch" }
+gsa-snapshots = { path = "../gsa-snapshots", default-features = false }
+gsa-storage = { path = "../gsa-storage" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+gsa-advice = { path = "../gsa-advice", default-features = false, features = ["test-fixtures"] }
+gsa-collect = { path = "../gsa-collect", default-features = false, features = ["test-fixtures"] }
+gsa-snapshots = { path = "../gsa-snapshots", default-features = false, features = ["test-fixtures"] }
+jsonschema = { workspace = true }
+rustix = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

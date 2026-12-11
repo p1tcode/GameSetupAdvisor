@@ -1,0 +1,635 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AmdGeneration {
+    Rdna4,
+    Rdna3,
+    Legacy,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NvidiaGeneration {
+    Rtx20Plus,
+    PreRtx,
+    Unknown,
+}
+
+fn parse_pci_id(raw: &str) -> Option<u16> {
+    let trimmed = raw.trim();
+    let hex = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    u16::from_str_radix(hex, 16).ok()
+}
+
+fn classify_amd_gpu(gpu: &gsa_collect::collection::Gpu) -> AmdGeneration {
+    if let Some(id) = parse_pci_id(&gpu.pci_device) {
+        match id {
+            // RDNA 4 (Navi 48 / Navi 44: RX 9070 / RX 9060 / R9700)
+            0x7550 | 0x7551 | 0x7590 => return AmdGeneration::Rdna4,
+            // RDNA 3 / 3.5 (Navi 31/32/33 + Phoenix / Strix Point / Strix Halo / Krackan iGPUs)
+            0x7440..=0x749f | 0x15bf | 0x15c8 | 0x150e | 0x1586 | 0x1114 => {
+                return AmdGeneration::Rdna3;
+            }
+            // Legacy AMD (RDNA 2, Steam Deck Van Gogh/Sephiroth, RDNA 1, Vega, Polaris, older GCN)
+            0x163f
+            | 0x1435
+            | 0x164d
+            | 0x1681
+            | 0x164e
+            | 0x13c0
+            | 0x1506
+            | 0x15dd
+            | 0x15d8
+            | 0x1636
+            | 0x1638
+            | 0x164c
+            | 0x15e7
+            | 0x6600..=0x69ff
+            | 0x6fdf
+            | 0x7300..=0x73ff
+            | 0x7420..=0x743f
+            | 0x9800..=0x98ff => return AmdGeneration::Legacy,
+            _ => {}
+        }
+    }
+    if let Some(name) = gpu.name.as_ref().map(|n| n.label.to_ascii_lowercase()) {
+        if name.contains("rx 90")
+            || name.contains("radeon 90")
+            || name.contains("r9700")
+            || name.contains("rdna 4")
+            || name.contains("navi 4")
+        {
+            return AmdGeneration::Rdna4;
+        }
+        if name.contains("rx 79")
+            || name.contains("rx 78")
+            || name.contains("rx 77")
+            || name.contains("rx 76")
+            || name.contains("w7900")
+            || name.contains("w7800")
+            || name.contains("w7700")
+            || name.contains("w7600")
+            || name.contains("w7500")
+            || name.contains("780m")
+            || name.contains("760m")
+            || name.contains("880m")
+            || name.contains("890m")
+            || name.contains("8060s")
+            || name.contains("8050s")
+            || name.contains("rdna 3")
+            || name.contains("navi 3")
+        {
+            return AmdGeneration::Rdna3;
+        }
+        if name.contains("rx 6")
+            || name.contains("rx 5")
+            || name.contains("rx 4")
+            || name.contains("vangogh")
+            || name.contains("van gogh")
+            || name.contains("vega")
+            || name.contains("polaris")
+            || name.contains("680m")
+            || name.contains("660m")
+            || name.contains("rdna 2")
+            || name.contains("rdna 1")
+            || name.contains("radeon r9")
+            || name.contains("radeon r7")
+        {
+            return AmdGeneration::Legacy;
+        }
+    }
+    AmdGeneration::Unknown
+}
+
+fn classify_nvidia_gpu(gpu: &gsa_collect::collection::Gpu) -> NvidiaGeneration {
+    if let Some(id) = parse_pci_id(&gpu.pci_device) {
+        match id {
+            // Turing TU102/104/106 RTX 20, Ampere RTX 30, Ada RTX 40, Blackwell RTX 50
+            0x1e00..=0x1f7f | 0x2200..=0x28ff | 0x2b00..=0x2fff => {
+                return NvidiaGeneration::Rtx20Plus;
+            }
+            // Turing TU117/TU116 GTX 16-series (no Tensor Cores), Pascal GTX 10, Maxwell, Kepler, older
+            0x1f80..=0x1fff | 0x2180..=0x21ff | 0x0600..=0x1dff => {
+                return NvidiaGeneration::PreRtx;
+            }
+            _ => {}
+        }
+    }
+    if let Some(name) = gpu.name.as_ref().map(|n| n.label.to_ascii_lowercase()) {
+        if name.contains("rtx ") || name.contains("geforce rtx") {
+            return NvidiaGeneration::Rtx20Plus;
+        }
+        if name.contains("gtx ")
+            || name.contains("geforce gt ")
+            || name.contains("quadro p")
+            || name.contains("quadro m")
+            || name.contains("quadro k")
+            || name.contains("geforce mx")
+        {
+            return NvidiaGeneration::PreRtx;
+        }
+    }
+    NvidiaGeneration::Unknown
+}
+
+fn selected_pci_selector(report: &AutomaticReport) -> Option<(GpuVendor, String)> {
+    let settings = graphics_config::settings(report);
+    let mut targets = Vec::new();
+    for key in [GKey::MesaDevice, GKey::DriPrime] {
+        let Some(setting) = settings.iter().find(|s| s.key == key) else {
+            continue;
+        };
+        if !setting.resolved || setting.disabled || setting.repeated {
+            return None;
+        }
+        let value = setting.value.as_deref()?;
+        let trimmed = value.trim_end_matches('!');
+        let (vendor_hex, device_hex) = trimmed.split_once(':')?;
+        let vendor = match u16::from_str_radix(vendor_hex, 16).ok()? {
+            0x10de => GpuVendor::Nvidia,
+            0x1002 => GpuVendor::Amd,
+            0x8086 => GpuVendor::Intel,
+            _ => return None,
+        };
+        targets.push((vendor, device_hex.to_ascii_lowercase()));
+    }
+    match targets.as_slice() {
+        [(vendor, pci)] => Some((*vendor, pci.clone())),
+        _ => None,
+    }
+}
+
+fn selected_amd_gpu(report: &AutomaticReport) -> Option<&gsa_collect::collection::Gpu> {
+    if only_vendor(report, GpuVendor::Amd) {
+        return report
+            .system
+            .gpus
+            .iter()
+            .find(|g| g.vendor == GpuVendor::Amd);
+    }
+    if let Some((GpuVendor::Amd, pci)) = selected_pci_selector(report) {
+        let matches: Vec<_> = report
+            .system
+            .gpus
+            .iter()
+            .filter(|g| g.vendor == GpuVendor::Amd && g.pci_device.eq_ignore_ascii_case(&pci))
+            .collect();
+        if let [only] = matches.as_slice() {
+            return Some(*only);
+        }
+    }
+    None
+}
+
+pub(super) fn eval_dlss_upgrade(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
+    if !is_windows(report) {
+        return None;
+    }
+    let dlss_present =
+        has_game_role(report, "dlss_component") || has_game_role(report, "streamline_component");
+    let reflex_only_streamline =
+        !dlss_present && has_game_role(report, "streamline_reflex_component");
+    let nvidia_gpus: Vec<_> = report
+        .system
+        .gpus
+        .iter()
+        .filter(|g| g.vendor == GpuVendor::Nvidia)
+        .collect();
+    let has_nvidia = !nvidia_gpus.is_empty();
+    let has_rtx20_plus = nvidia_gpus
+        .iter()
+        .any(|g| classify_nvidia_gpu(g) == NvidiaGeneration::Rtx20Plus);
+    let all_pre_rtx = has_nvidia
+        && nvidia_gpus
+            .iter()
+            .all(|g| classify_nvidia_gpu(g) == NvidiaGeneration::PreRtx);
+    let enabled = proton_enabled(report, PKey::DlssUpgrade);
+    let supported = runner_supports(report, "PROTON_DLSS_UPGRADE");
+    let location = edit_location(report)?;
+
+    if enabled && !has_nvidia && !report.system.gpus.is_empty() {
+        finding.basis.push(
+            "PROTON_DLSS_UPGRADE is enabled, but no NVIDIA GPU was detected in the host inventory."
+                .into(),
+        );
+        return Some(remove_env_action(
+            "PROTON_DLSS_UPGRADE",
+            location,
+            "DLSS upgrade applies only to NVIDIA RTX GPUs.",
+            &["Keep this variable only if you use OptiScaler or an external NVIDIA GPU."],
+        ));
+    }
+
+    if enabled && all_pre_rtx {
+        finding.basis.push(
+            "PROTON_DLSS_UPGRADE is enabled, but the detected NVIDIA GPU is GTX 10/16-series or older without DLSS Tensor Cores."
+                .into(),
+        );
+        return Some(remove_env_action(
+            "PROTON_DLSS_UPGRADE",
+            location,
+            "DLSS requires an NVIDIA RTX 20-series or newer GPU; GTX 10/16 and older cards do not support DLSS.",
+            &["Keep this variable only if an RTX GPU is added or selected for this session."],
+        ));
+    }
+
+    if enabled && !dlss_present && game_binary_scan_complete(report) {
+        finding.basis.push(if reflex_only_streamline {
+            "PROTON_DLSS_UPGRADE is enabled, but completed game binary inspection found only Streamline Reflex DLLs and no DLSS super-resolution or frame-generation DLLs."
+                .into()
+        } else {
+            "PROTON_DLSS_UPGRADE is enabled, but completed game binary inspection found no DLSS super-resolution or frame-generation DLLs."
+                .into()
+        });
+        return Some(remove_env_action(
+            "PROTON_DLSS_UPGRADE",
+            location,
+            "This game does not appear to bundle DLSS super-resolution or frame-generation libraries.",
+            &["Keep this variable only if the game downloads DLSS DLLs into a separate directory."],
+        ));
+    }
+
+    if !report.inspection.anti_cheat_hints.is_empty() {
+        if enabled {
+            let ac = anti_cheat_label(&report.inspection.anti_cheat_hints);
+            finding.basis.push(format!(
+                "PROTON_DLSS_UPGRADE is enabled, and {ac} files were detected in the game installation."
+            ));
+            return Some(remove_env_action(
+                "PROTON_DLSS_UPGRADE",
+                location,
+                "Replacing signed upscaler DLLs on anti-cheat titles can trigger integrity failures or kicks.",
+                &[
+                    "Keep PROTON_DLSS_UPGRADE only if you have confirmed this anti-cheat title permits upgraded NGX DLLs.",
+                ],
+            ));
+        }
+        return None;
+    }
+
+    if dlss_present && has_nvidia && supported == Some(true) {
+        if has_rtx20_plus {
+            finding.basis.push(
+                "Game bundles DLSS super-resolution/frame-generation libraries, an NVIDIA RTX 20+ GPU is present, no anti-cheat markers were found, and the selected Proton script supports PROTON_DLSS_UPGRADE."
+                    .into(),
+            );
+            if enabled {
+                return Some(action(
+                    Operation::Keep,
+                    "PROTON_DLSS_UPGRADE",
+                    None,
+                    "Keep PROTON_DLSS_UPGRADE to use the newer DLSS library supplied by your Proton runner.",
+                    &[],
+                    None,
+                ));
+            }
+            return Some(set_env_action(
+                report,
+                "PROTON_DLSS_UPGRADE",
+                1,
+                location,
+                &[
+                    "Upgrades the game's bundled DLSS library to the newer version provided by your Proton build.",
+                    "Revert using the undo step if the upgraded DLSS DLL causes visual artifacts or instability.",
+                ],
+            ));
+        }
+        if enabled && !all_pre_rtx {
+            finding.basis.push(
+                "Game bundles DLSS libraries and PROTON_DLSS_UPGRADE is enabled, though the NVIDIA GPU generation could not be matched from PCI metadata."
+                    .into(),
+            );
+            return Some(action(
+                Operation::Keep,
+                "PROTON_DLSS_UPGRADE",
+                None,
+                "Keep PROTON_DLSS_UPGRADE if this NVIDIA GPU is RTX 20-series or newer.",
+                &["DLSS requires NVIDIA RTX 20-series or newer hardware with Tensor Cores."],
+                None,
+            ));
+        }
+    }
+    None
+}
+
+pub(super) fn eval_fsr4_upgrade(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
+    if !is_windows(report) {
+        return None;
+    }
+    let fsr31_present = has_game_role(report, "fsr31_component");
+    let legacy_fsr_present = has_game_role(report, "fsr_component");
+    let amd_gpus: Vec<_> = report
+        .system
+        .gpus
+        .iter()
+        .filter(|g| g.vendor == GpuVendor::Amd)
+        .collect();
+    let has_amd = !amd_gpus.is_empty();
+    let use_fsr4 = proton_enabled(report, PKey::Fsr4Upgrade);
+    let use_rdna3 = proton_enabled(report, PKey::Fsr4Rdna3Upgrade);
+    let enabled = use_fsr4 || use_rdna3;
+    let mut active_vars = Vec::new();
+    if use_fsr4 {
+        active_vars.push("PROTON_FSR4_UPGRADE".to_owned());
+    }
+    if use_rdna3 {
+        active_vars.push("PROTON_FSR4_RDNA3_UPGRADE".to_owned());
+    }
+    let active_list = active_vars.join(", ");
+    let active_var = if use_rdna3 && !use_fsr4 {
+        "PROTON_FSR4_RDNA3_UPGRADE"
+    } else {
+        "PROTON_FSR4_UPGRADE"
+    };
+    let location = edit_location(report)?;
+    let remove_fsr4 = |why: &str, conditions: &[&str]| -> Action {
+        if active_vars.len() == 1 {
+            remove_env_action(&active_vars[0], location, why, conditions)
+        } else {
+            let instruction =
+                format!("{why} Remove {active_list} from {location}. Preserve all other options.");
+            let rollback = format!("Restore {active_list} in {location} to undo this change.");
+            action(
+                Operation::RemoveDeclaration,
+                "proton.fsr4_conflicts",
+                Some(Value::Tokens(active_vars.clone())),
+                &instruction,
+                conditions,
+                Some(&rollback),
+            )
+        }
+    };
+
+    if enabled && !has_amd && !report.system.gpus.is_empty() {
+        finding.basis.push(format!(
+            "{active_list} is enabled, but no AMD GPU was detected in the host inventory."
+        ));
+        return Some(remove_fsr4(
+            "FSR 4 upgrade targets AMD RDNA 3/4 GPUs.",
+            &["Keep this variable only if you connect an AMD eGPU."],
+        ));
+    }
+
+    if enabled && !fsr31_present && game_binary_scan_complete(report) {
+        finding.basis.push(if legacy_fsr_present {
+            format!(
+                "{active_list} is enabled, but completed game binary inspection found only legacy FSR 2.x/3.0 DLLs rather than upgradable FSR 3.1+ libraries."
+            )
+        } else {
+            format!(
+                "{active_list} is enabled, but completed game binary inspection found no upgradable AMD FidelityFX FSR 3.1+ DLLs."
+            )
+        });
+        return Some(remove_fsr4(
+            "FSR 4 upgrade requires bundled FSR 3.1+ libraries; legacy FSR 2.x/3.0 DLLs cannot be upgraded.",
+            &[
+                "Keep this variable only if the game downloads FSR 3.1+ DLLs outside its install directory.",
+            ],
+        ));
+    }
+
+    if !report.inspection.anti_cheat_hints.is_empty() {
+        if enabled {
+            let ac = anti_cheat_label(&report.inspection.anti_cheat_hints);
+            finding.basis.push(format!(
+                "{active_list} is enabled, and {ac} files were detected in the game installation."
+            ));
+            return Some(remove_fsr4(
+                "Replacing upscaler DLLs on anti-cheat titles can trigger integrity errors.",
+                &["Keep this variable only if you confirmed this title allows FSR DLL upgrades."],
+            ));
+        }
+        return None;
+    }
+
+    let selected_amd = selected_amd_gpu(report);
+    let target_amd_gens: Vec<_> = if let Some(gpu) = selected_amd {
+        vec![classify_amd_gpu(gpu)]
+    } else {
+        amd_gpus.iter().map(|g| classify_amd_gpu(g)).collect()
+    };
+    let all_legacy_amd =
+        !target_amd_gens.is_empty() && target_amd_gens.iter().all(|g| *g == AmdGeneration::Legacy);
+
+    if enabled && all_legacy_amd {
+        finding.basis.push(format!(
+            "{active_list} is enabled, but the targeted AMD GPU is RDNA 2, Steam Deck, RDNA 1, Vega, Polaris, or older."
+        ));
+        return Some(remove_fsr4(
+            "FSR 4 upgrade requires AMD RDNA 3 or RDNA 4 hardware and does not work on RDNA 2, Steam Deck, Vega, or Polaris GPUs.",
+            &["Keep this variable only if a compatible RDNA 3/4 GPU is used."],
+        ));
+    }
+
+    if use_fsr4
+        && !use_rdna3
+        && !target_amd_gens.is_empty()
+        && target_amd_gens.iter().all(|g| *g == AmdGeneration::Rdna3)
+    {
+        finding.basis.push(
+            "PROTON_FSR4_UPGRADE is enabled on an AMD RDNA 3 GPU, which lacks native FP8 WMMA and requires PROTON_FSR4_RDNA3_UPGRADE=1 instead."
+                .into(),
+        );
+        return Some(remove_env_action(
+            "PROTON_FSR4_UPGRADE",
+            location,
+            "RDNA 3 GPUs require PROTON_FSR4_RDNA3_UPGRADE=1 rather than PROTON_FSR4_UPGRADE=1.",
+            &[
+                "Set PROTON_FSR4_RDNA3_UPGRADE=1 instead if your Proton runner supports RDNA 3 FSR 4 emulation.",
+            ],
+        ));
+    }
+
+    if fsr31_present && has_amd {
+        if let Some(gpu) = selected_amd {
+            let gpu_gen = classify_amd_gpu(gpu);
+            match gpu_gen {
+                AmdGeneration::Rdna4 => {
+                    if runner_supports(report, "PROTON_FSR4_UPGRADE") == Some(true) {
+                        finding.basis.push(
+                            "Game bundles FSR 3.1+ libraries, an AMD RDNA 4 GPU is selected, no anti-cheat markers were found, and the selected Proton script supports PROTON_FSR4_UPGRADE."
+                                .into(),
+                        );
+                        if use_fsr4 {
+                            return Some(action(
+                                Operation::Keep,
+                                "PROTON_FSR4_UPGRADE",
+                                None,
+                                "Keep PROTON_FSR4_UPGRADE for native FSR 4 upscaling on AMD RDNA 4 hardware.",
+                                &[],
+                                None,
+                            ));
+                        }
+                        return Some(set_env_action(
+                            report,
+                            "PROTON_FSR4_UPGRADE",
+                            1,
+                            location,
+                            &[
+                                "Enables FSR 4 upscaling on your AMD RDNA 4 GPU for this FSR 3.1+ title.",
+                                "Revert using the undo step if FSR 4 exhibits artifacts in this game.",
+                            ],
+                        ));
+                    }
+                }
+                AmdGeneration::Rdna3 => {
+                    if runner_supports(report, "PROTON_FSR4_RDNA3_UPGRADE") == Some(true) {
+                        finding.basis.push(
+                            "Game bundles FSR 3.1+ libraries, an AMD RDNA 3 GPU is selected, no anti-cheat markers were found, and the selected Proton script supports PROTON_FSR4_RDNA3_UPGRADE."
+                                .into(),
+                        );
+                        if use_rdna3 {
+                            return Some(action(
+                                Operation::Keep,
+                                "PROTON_FSR4_RDNA3_UPGRADE",
+                                None,
+                                "Keep PROTON_FSR4_RDNA3_UPGRADE for RDNA 3 FSR 4 upscaling.",
+                                &[],
+                                None,
+                            ));
+                        }
+                        return Some(set_env_action(
+                            report,
+                            "PROTON_FSR4_RDNA3_UPGRADE",
+                            1,
+                            location,
+                            &[
+                                "Uses Proton's RDNA 3 FSR 4 upgrade path for this FSR 3.1+ title.",
+                                "Revert using the undo step if RDNA 3 FSR 4 emulation reduces performance or causes artifacts.",
+                            ],
+                        ));
+                    }
+                }
+                AmdGeneration::Legacy => return None,
+                AmdGeneration::Unknown => {
+                    if enabled && runner_supports(report, active_var) == Some(true) {
+                        finding.basis.push(format!(
+                            "Game bundles FSR 3.1+ libraries and {active_var} is configured, though the AMD GPU generation could not be matched from PCI metadata."
+                        ));
+                        return Some(action(
+                            Operation::Keep,
+                            active_var,
+                            None,
+                            &format!("Keep {active_var} if this AMD GPU is RDNA 3 or RDNA 4."),
+                            &[
+                                "FSR 4 requires AMD RDNA 3 (with PROTON_FSR4_RDNA3_UPGRADE) or RDNA 4 hardware.",
+                            ],
+                            None,
+                        ));
+                    }
+                    return None;
+                }
+            }
+            return None;
+        }
+
+        // Multi-GPU host without an explicit AMD PCI selector: only request selection if a
+        // RDNA 3 or RDNA 4 GPU is actually present and supported by the runner.
+        let has_eligible_amd = amd_gpus.iter().any(|gpu| match classify_amd_gpu(gpu) {
+            AmdGeneration::Rdna4 => runner_supports(report, "PROTON_FSR4_UPGRADE") == Some(true),
+            AmdGeneration::Rdna3 => {
+                runner_supports(report, "PROTON_FSR4_RDNA3_UPGRADE") == Some(true)
+            }
+            AmdGeneration::Legacy | AmdGeneration::Unknown => false,
+        });
+        if enabled && !all_legacy_amd && runner_supports(report, active_var) == Some(true) {
+            finding.basis.push(format!(
+                "Game bundles FSR 3.1+ libraries and {active_var} is configured on a multi-GPU host with an AMD GPU installed."
+            ));
+            return Some(action(
+                Operation::Keep,
+                active_var,
+                None,
+                &format!("Keep {active_var} if this game runs on your AMD GPU."),
+                &["Confirm this game runs on your AMD GPU rather than another installed GPU."],
+                None,
+            ));
+        }
+        if has_eligible_amd {
+            finding.basis.push(
+                "Game bundles FSR 3.1+ libraries and a compatible AMD RDNA 3/4 GPU is installed alongside another GPU."
+                    .into(),
+            );
+            finding.missing.push(
+                "An explicit PCI GPU selector (MESA_VK_DEVICE_SELECT or DRI_PRIME) targeting your AMD GPU on this multi-GPU host."
+                    .into(),
+            );
+        }
+        return None;
+    }
+    None
+}
+
+pub(super) fn eval_xess_upgrade(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
+    if !is_windows(report) {
+        return None;
+    }
+    let xess_present = has_game_role(report, "xess_component");
+    let enabled = proton_enabled(report, PKey::XessUpgrade);
+    let supported = runner_supports(report, "PROTON_XESS_UPGRADE");
+    let location = edit_location(report)?;
+
+    if enabled && !xess_present && game_binary_scan_complete(report) {
+        finding.basis.push(
+            "PROTON_XESS_UPGRADE is enabled, but completed game binary inspection found no XeSS DLLs."
+                .into(),
+        );
+        return Some(remove_env_action(
+            "PROTON_XESS_UPGRADE",
+            location,
+            "This game does not appear to bundle Intel XeSS libraries.",
+            &[
+                "Keep this variable only if the game stores XeSS DLLs outside its install directory.",
+            ],
+        ));
+    }
+
+    if !report.inspection.anti_cheat_hints.is_empty() {
+        if enabled {
+            let ac = anti_cheat_label(&report.inspection.anti_cheat_hints);
+            finding.basis.push(format!(
+                "PROTON_XESS_UPGRADE is enabled, and {ac} files were detected in the game installation."
+            ));
+            return Some(remove_env_action(
+                "PROTON_XESS_UPGRADE",
+                location,
+                "Replacing signed upscaler DLLs on anti-cheat titles can trigger integrity failures or kicks.",
+                &[
+                    "Keep PROTON_XESS_UPGRADE only if you have confirmed this anti-cheat title permits upgraded XeSS DLLs.",
+                ],
+            ));
+        }
+        return None;
+    }
+
+    if xess_present && supported == Some(true) {
+        finding.basis.push(
+            "Game bundles Intel XeSS libraries, no anti-cheat markers were found, and the selected Proton script supports PROTON_XESS_UPGRADE."
+                .into(),
+        );
+        if enabled {
+            return Some(action(
+                Operation::Keep,
+                "PROTON_XESS_UPGRADE",
+                None,
+                "Keep PROTON_XESS_UPGRADE to use the updated XeSS library from your Proton build.",
+                &[],
+                None,
+            ));
+        }
+        return Some(set_env_action(
+            report,
+            "PROTON_XESS_UPGRADE",
+            1,
+            location,
+            &[
+                "Upgrades the game's bundled XeSS DLL to the newer version shipped with your Proton runner.",
+                "Revert using the undo step if XeSS exhibits artifacts in this title.",
+            ],
+        ));
+    }
+    None
+}

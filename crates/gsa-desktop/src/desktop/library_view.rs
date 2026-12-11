@@ -1,0 +1,1606 @@
+//! Native cover library. Positions only locate objects; intents carry full keys.
+mod covers;
+mod launchers;
+use super::{clear, column, label, scroll};
+use crate::{collection::Launcher, workspace::*};
+use adw::prelude::*;
+use gsa_workspace::history::{LibraryAdvice, LibraryResult, LibraryResults};
+use gtk::{
+    accessible::{Property, State},
+    glib,
+};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+};
+
+type IntentHandler = Rc<RefCell<Option<Box<dyn Fn(SessionIntent)>>>>;
+type RowButtons = Rc<RefCell<BTreeMap<String, glib::WeakRef<gtk::Button>>>>;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct GameProfileBadges {
+    pub has_profile: bool,
+    pub has_gamescope: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum LibrarySort {
+    #[default]
+    TitleAsc,
+    NeedsChanges,
+    RecentlyAssessed,
+    HasProfile,
+}
+
+impl LibrarySort {
+    pub const ALL: [Self; 4] = [
+        Self::TitleAsc,
+        Self::NeedsChanges,
+        Self::RecentlyAssessed,
+        Self::HasProfile,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::TitleAsc => "A–Z",
+            Self::NeedsChanges => "Needs changes",
+            Self::RecentlyAssessed => "Recently assessed",
+            Self::HasProfile => "Has profile",
+        }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::TitleAsc => "az",
+            Self::NeedsChanges => "needs_changes",
+            Self::RecentlyAssessed => "recent",
+            Self::HasProfile => "has_profile",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "needs_changes" => Self::NeedsChanges,
+            "recent" => Self::RecentlyAssessed,
+            "has_profile" => Self::HasProfile,
+            _ => Self::TitleAsc,
+        }
+    }
+}
+
+#[derive(Default)]
+struct LibraryFilter {
+    terms: Vec<String>,
+    launcher: Option<Launcher>,
+    changes_only: bool,
+    results: LibraryResults,
+    profile_badges: BTreeMap<String, GameProfileBadges>,
+    sort: LibrarySort,
+}
+
+impl LibraryFilter {
+    fn matches(&self, row: &InstallationView) -> bool {
+        self.matches_launcher(row) && self.matches_terms(row)
+    }
+
+    fn matches_launcher(&self, row: &InstallationView) -> bool {
+        self.launcher
+            .is_none_or(|source| launcher_label(source) == row.launcher)
+    }
+
+    fn matches_search(&self, row: &InstallationView) -> bool {
+        if self.terms.is_empty() {
+            return true;
+        }
+        let text = search_text(&format!(
+            "{} {} {} {}",
+            row.title,
+            row.launcher,
+            row.kind,
+            row.manual_profile.as_deref().unwrap_or("")
+        ));
+        self.terms.iter().all(|term| text.contains(term))
+    }
+
+    fn has_suggested_changes(&self, row: &InstallationView) -> bool {
+        self.results
+            .get(&row.key)
+            .is_some_and(LibraryResult::has_changes)
+    }
+
+    fn matches_terms(&self, row: &InstallationView) -> bool {
+        if self.changes_only && !self.has_suggested_changes(row) {
+            return false;
+        }
+        self.matches_search(row)
+    }
+
+    fn compare_rows(&self, a: &InstallationView, b: &InstallationView) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        let cmp_title = || {
+            a.title
+                .to_ascii_lowercase()
+                .cmp(&b.title.to_ascii_lowercase())
+                .then_with(|| a.title.cmp(&b.title))
+                .then_with(|| a.key.cmp(&b.key))
+        };
+        match self.sort {
+            LibrarySort::TitleAsc => cmp_title(),
+            LibrarySort::NeedsChanges => {
+                let score =
+                    |row: &InstallationView| match self.results.get(&row.key).map(|r| r.advice) {
+                        Some(LibraryAdvice::Changes(n)) if n > 0 => (2u8, n),
+                        Some(LibraryAdvice::Changes(0)) => (1u8, 0),
+                        _ => (0u8, 0),
+                    };
+                match score(b).cmp(&score(a)) {
+                    Ordering::Equal => cmp_title(),
+                    other => other,
+                }
+            }
+            LibrarySort::RecentlyAssessed => {
+                let ts = |row: &InstallationView| {
+                    self.results.get(&row.key).map_or(0, |r| r.captured_ms)
+                };
+                match ts(b).cmp(&ts(a)) {
+                    Ordering::Equal => cmp_title(),
+                    other => other,
+                }
+            }
+            LibrarySort::HasProfile => {
+                let score = |row: &InstallationView| {
+                    let b = self
+                        .profile_badges
+                        .get(&row.key)
+                        .copied()
+                        .unwrap_or_default();
+                    (b.has_profile || b.has_gamescope, b.has_gamescope)
+                };
+                match score(b).cmp(&score(a)) {
+                    Ordering::Equal => cmp_title(),
+                    other => other,
+                }
+            }
+        }
+    }
+}
+
+type SortCallback = RefCell<Option<Box<dyn Fn(LibrarySort)>>>;
+
+struct LibrarySearch {
+    root: gtk::Box,
+    search_row: gtk::Box,
+    entry: gtk::SearchEntry,
+    sort_dropdown: gtk::DropDown,
+    launchers: launchers::LauncherFilters,
+    changes: gtk::CheckButton,
+    changes_count: gtk::Label,
+    history_notice: gtk::Label,
+    filter: Rc<RefCell<LibraryFilter>>,
+    predicate: gtk::CustomFilter,
+    filtered: gtk::FilterListModel,
+    sorter: gtk::CustomSorter,
+    sorted: gtk::SortListModel,
+    count: gtk::Label,
+    empty: gtk::Box,
+    sort_callback: SortCallback,
+    suppress_sort: Cell<bool>,
+}
+
+impl LibrarySearch {
+    fn new(model: &gtk::gio::ListStore) -> Rc<Self> {
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let search_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let entry = gtk::SearchEntry::builder()
+            .placeholder_text("Search games or launchers")
+            .width_chars(10)
+            .hexpand(true)
+            .build();
+        entry.set_widget_name("library-search");
+        entry.set_sensitive(false);
+        entry.update_property(&[Property::Label("Search game library")]);
+        search_row.append(&entry);
+
+        let sort_labels: Vec<&str> = LibrarySort::ALL.iter().map(|s| s.label()).collect();
+        let sort_dropdown = gtk::DropDown::from_strings(&sort_labels);
+        sort_dropdown.set_widget_name("library-sort");
+        sort_dropdown.set_valign(gtk::Align::Center);
+        sort_dropdown.set_tooltip_text(Some("Sort discovered games"));
+        sort_dropdown.update_property(&[Property::Label("Sort game library")]);
+        search_row.append(&sort_dropdown);
+        root.append(&search_row);
+
+        let launchers = launchers::LauncherFilters::new();
+        root.append(&launchers.row);
+        let changes = gtk::CheckButton::new();
+        changes.set_widget_name("library-changes-filter");
+        changes.add_css_class("gsa-changes-filter");
+        changes.set_valign(gtk::Align::Center);
+        changes.update_property(&[Property::Label("Has suggested changes")]);
+        changes.set_tooltip_text(Some(
+            "Show games with reviewed edits in their latest assessment.",
+        ));
+        let changes_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        changes_box.append(&gtk::Label::new(Some("Has suggested changes")));
+        let changes_count = gtk::Label::new(Some("0"));
+        changes_count.set_widget_name("library-changes-count");
+        changes_count.add_css_class("gsa-launcher-count");
+        changes_box.append(&changes_count);
+        changes.set_child(Some(&changes_box));
+        launchers.append_control(&changes);
+        let history_notice = label("", "caption");
+        history_notice.add_css_class("dim-label");
+        history_notice.set_visible(false);
+        root.append(&history_notice);
+        let count = label("", "caption");
+        count.add_css_class("dim-label");
+        count.set_widget_name("library-search-count");
+        count.set_visible(false);
+        root.append(&count);
+        let reset = gtk::Button::with_label("Clear filters");
+        reset.add_css_class("pill");
+        reset.set_halign(gtk::Align::Center);
+        let empty = super::empty_state(
+            "system-search-symbolic",
+            "No matching games",
+            "Try clearing search terms or switching launcher filters.",
+            Some(&reset),
+        );
+        empty.set_visible(false);
+        empty.set_widget_name("library-no-matches");
+        root.append(&empty);
+
+        let filter = Rc::new(RefCell::new(LibraryFilter::default()));
+        let criteria = filter.clone();
+        let predicate = gtk::CustomFilter::new(move |object| {
+            let row = object
+                .downcast_ref::<glib::BoxedAnyObject>()
+                .expect("installation");
+            criteria.borrow().matches(&row.borrow::<InstallationView>())
+        });
+        let filtered = gtk::FilterListModel::new(Some(model.clone()), Some(predicate.clone()));
+
+        let sort_criteria = filter.clone();
+        let sorter = gtk::CustomSorter::new(move |obj_a, obj_b| {
+            let a = obj_a
+                .downcast_ref::<glib::BoxedAnyObject>()
+                .expect("installation a");
+            let b = obj_b
+                .downcast_ref::<glib::BoxedAnyObject>()
+                .expect("installation b");
+            let ord = sort_criteria.borrow().compare_rows(
+                &a.borrow::<InstallationView>(),
+                &b.borrow::<InstallationView>(),
+            );
+            match ord {
+                std::cmp::Ordering::Less => gtk::Ordering::Smaller,
+                std::cmp::Ordering::Equal => gtk::Ordering::Equal,
+                std::cmp::Ordering::Greater => gtk::Ordering::Larger,
+            }
+        });
+        let sorted = gtk::SortListModel::new(Some(filtered.clone()), Some(sorter.clone()));
+
+        let search = Rc::new(Self {
+            root,
+            search_row,
+            entry,
+            sort_dropdown,
+            launchers,
+            changes,
+            changes_count,
+            history_notice,
+            filter,
+            predicate,
+            filtered,
+            sorter,
+            sorted,
+            count,
+            empty,
+            sort_callback: RefCell::new(None),
+            suppress_sort: Cell::new(false),
+        });
+        let weak = Rc::downgrade(&search);
+        search.entry.connect_changed(move |entry| {
+            if let Some(search) = weak.upgrade() {
+                search.filter.borrow_mut().terms = search_text(&entry.text())
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect();
+                search.update_launcher_counts();
+                search.refilter();
+            }
+        });
+        search.entry.connect_stop_search(|entry| entry.set_text(""));
+        let weak = Rc::downgrade(&search);
+        search.sort_dropdown.connect_selected_notify(move |dd| {
+            if let Some(search) = weak.upgrade() {
+                if search.suppress_sort.get() {
+                    return;
+                }
+                let sort = LibrarySort::ALL
+                    .get(dd.selected() as usize)
+                    .copied()
+                    .unwrap_or_default();
+                search.filter.borrow_mut().sort = sort;
+                search.sorter.changed(gtk::SorterChange::Different);
+                if let Some(cb) = search.sort_callback.borrow().as_ref() {
+                    cb(sort);
+                }
+            }
+        });
+        let weak = Rc::downgrade(&search);
+        search.changes.connect_toggled(move |button| {
+            if let Some(search) = weak.upgrade() {
+                search.filter.borrow_mut().changes_only = button.is_active();
+                search.update_launcher_counts();
+                search.refilter();
+            }
+        });
+        let weak = Rc::downgrade(&search);
+        search.launchers.connect_changed(move |launcher| {
+            if let Some(search) = weak.upgrade() {
+                search.filter.borrow_mut().launcher = launcher;
+                search.update_changes_count();
+                search.refilter();
+            }
+        });
+        let weak = Rc::downgrade(&search);
+        reset.connect_clicked(move |_| {
+            if let Some(search) = weak.upgrade() {
+                search.launchers.select_all();
+                search.changes.set_active(false);
+                search.entry.set_text("");
+                search.entry.grab_focus();
+            }
+        });
+        search
+    }
+
+    fn refilter(&self) {
+        self.predicate.changed(gtk::FilterChange::Different);
+        self.update();
+    }
+
+    fn update_changes_count(&self) {
+        let mut with_changes = 0usize;
+        let filter = self.filter.borrow();
+        let mut visit = |row: &InstallationView| {
+            if filter.matches_launcher(row)
+                && filter.matches_search(row)
+                && filter.has_suggested_changes(row)
+            {
+                with_changes += 1;
+            }
+        };
+        let model = self.filtered.model().expect("installed games model");
+        for index in 0..model.n_items() {
+            if let Some(game) = model.item(index).and_downcast::<glib::BoxedAnyObject>() {
+                visit(&game.borrow::<InstallationView>());
+            }
+        }
+        drop(filter);
+        self.changes_count.set_label(&with_changes.to_string());
+        if with_changes > 0 {
+            self.changes_count.add_css_class("gsa-changes-nonzero");
+        } else {
+            self.changes_count.remove_css_class("gsa-changes-nonzero");
+        }
+    }
+
+    fn update_launcher_counts(&self) {
+        let mut matches = BTreeMap::new();
+        {
+            let filter = self.filter.borrow();
+            let mut count = |row: &InstallationView| {
+                *matches.entry(row.launcher).or_insert(0) += usize::from(filter.matches_terms(row));
+            };
+            let model = self.filtered.model().expect("installed games model");
+            for index in 0..model.n_items() {
+                if let Some(game) = model.item(index).and_downcast::<glib::BoxedAnyObject>() {
+                    count(&game.borrow::<InstallationView>());
+                }
+            }
+        }
+        self.launchers.update_counts(&matches);
+        self.update_changes_count();
+    }
+
+    fn update(&self) {
+        let filter = self.filter.borrow();
+        let filtering =
+            filter.changes_only || filter.launcher.is_some() || !filter.terms.is_empty();
+        let installations = self.filtered.n_items();
+        self.count.set_visible(filtering);
+        let games = format!(
+            "{installations} installation{}",
+            if installations == 1 { "" } else { "s" }
+        );
+        self.count.set_label(&games);
+        self.empty.set_visible(filtering && installations == 0);
+    }
+}
+
+fn search_text(value: &str) -> String {
+    glib::normalize(glib::casefold(value), glib::NormalizeMode::AllCompose).replace(['-', '_'], " ")
+}
+
+struct RecycledCard {
+    button: gtk::Button,
+    cover: covers::CoverSlot,
+    title_lbl: gtk::Label,
+    tags: launchers::CardTagsSlot,
+    result_group: gtk::Box,
+    result_badge: gtk::Label,
+    result_stamp: gtk::Label,
+}
+
+impl RecycledCard {
+    fn new() -> Self {
+        let button = gtk::Button::new();
+        button.set_has_frame(false);
+        button.set_hexpand(true);
+        button.set_valign(gtk::Align::Start);
+        // Prevent left-click focus grabs from causing GtkGridView/GtkListBase to snap
+        // back to its stale focus tracker (position 0) and jump scroll to the top.
+        button.set_focus_on_click(false);
+        button.add_css_class("gsa-game-card");
+
+        let tile = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let cover = covers::CoverSlot::new();
+        tile.append(&cover.box_);
+
+        let caption = gtk::Box::new(gtk::Orientation::Vertical, 5);
+        caption.add_css_class("gsa-game-caption");
+        let title_lbl = label("", "gsa-game-title");
+        title_lbl.set_yalign(0.0);
+        title_lbl.set_lines(2);
+        title_lbl.set_max_width_chars(16);
+        title_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        caption.append(&title_lbl);
+
+        let tags = launchers::CardTagsSlot::new();
+        caption.append(&tags.row);
+        tile.append(&caption);
+
+        let result_group = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        result_group.add_css_class("gsa-library-result");
+        let result_badge = label("", "gsa-library-badge");
+        result_badge.set_halign(gtk::Align::Start);
+        let result_stamp = label("", "metadata");
+        result_group.append(&result_badge);
+        result_group.append(&result_stamp);
+        result_group.set_visible(false);
+        tile.append(&result_group);
+
+        button.set_child(Some(&tile));
+        Self {
+            button,
+            cover,
+            title_lbl,
+            tags,
+            result_group,
+            result_badge,
+            result_stamp,
+        }
+    }
+
+    fn update_result(&self, result: Option<LibraryResult>) {
+        let Some(result) = result else {
+            self.result_group.set_visible(false);
+            self.button.update_property(&[Property::Description("")]);
+            self.button.set_tooltip_text(None);
+            return;
+        };
+        let title = match result.advice {
+            LibraryAdvice::Changes(0) => "No suggested changes".into(),
+            LibraryAdvice::Changes(1) => "1 suggested change".into(),
+            LibraryAdvice::Changes(n) => format!("{n} suggested changes"),
+            LibraryAdvice::Interrupted => "Assessment interrupted".into(),
+            LibraryAdvice::Assessing => "Assessing…".into(),
+        };
+        let source = if result.saved {
+            "Saved"
+        } else {
+            "This session"
+        };
+        let time = glib::DateTime::from_unix_local((result.captured_ms / 1000) as i64).ok();
+        let stamp = time
+            .as_ref()
+            .and_then(|t| t.format("%d %b %Y").ok())
+            .map_or_else(|| source.to_owned(), |d| format!("{source} · {d}"));
+        let full = time
+            .and_then(|t| t.format("%d %b %Y %H:%M:%S %Z").ok())
+            .map_or_else(|| source.to_owned(), |d| format!("{source} · {d}"));
+        let description = format!("{title}. {full}");
+        self.button
+            .update_property(&[Property::Description(&description)]);
+        self.button.set_tooltip_text(Some(&description));
+        self.result_badge.set_label(&title);
+        if result.has_changes() {
+            self.result_badge.add_css_class("needs-change");
+        } else {
+            self.result_badge.remove_css_class("needs-change");
+        }
+        self.result_stamp.set_label(&stamp);
+        self.result_group.set_visible(true);
+    }
+
+    fn bind(
+        &self,
+        installation: &InstallationView,
+        cover_cache: &Rc<RefCell<covers::CoverCache>>,
+        result: Option<LibraryResult>,
+        badges: GameProfileBadges,
+    ) {
+        self.title_lbl.set_label(&installation.title);
+        self.title_lbl.set_tooltip_text(Some(&installation.title));
+        self.cover.bind(installation, cover_cache);
+        self.tags
+            .bind(installation, badges.has_profile, badges.has_gamescope);
+        self.update_result(result);
+        self.button
+            .update_property(&[Property::Label(&installation.label())]);
+    }
+}
+
+fn area_title(area: gsa_collect::collection::Area) -> &'static str {
+    match area {
+        gsa_collect::collection::Area::Discovery => "Discovery",
+        gsa_collect::collection::Area::Launcher => "Launcher",
+        gsa_collect::collection::Area::Runner => "Runner / compatibility",
+        gsa_collect::collection::Area::Prefix => "Wine / Proton prefix",
+        gsa_collect::collection::Area::Game => "Game settings",
+        gsa_collect::collection::Area::System => "System / display",
+        gsa_collect::collection::Area::Tools => "Tools / wrappers",
+    }
+}
+
+pub struct LibraryView {
+    pub(super) assess_all: gtk::Button,
+    pub(super) assess_stop: gtk::Button,
+    pub(super) global_profile: gtk::Button,
+    global_profile_label: gtk::Label,
+    pub(super) global_gamescope: gtk::Button,
+    global_gamescope_label: gtk::Label,
+    pub(super) history: gtk::Button,
+    pub(super) coverage: gtk::Box,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) coverage_exp: gtk::Expander,
+    pub root: adw::Clamp,
+    content: gtk::Box,
+    batch_card: gtk::Box,
+    batch_spinner: gtk::Spinner,
+    batch_heading: gtk::Label,
+    batch_progress: gtk::ProgressBar,
+    batch_detail: gtk::Label,
+    list: gtk::GridView,
+    scroller: gtk::ScrolledWindow,
+    empty_library: gtk::Box,
+    onboarding_card: gtk::Box,
+    dismiss_onb: gtk::Button,
+    onboarding_available: Cell<bool>,
+    onboarding_dismissed: Rc<Cell<bool>>,
+    generation: Cell<Option<AttemptToken>>,
+    saved_results: RefCell<LibraryResults>,
+    model: gtk::gio::ListStore,
+    heading: gtk::Label,
+    explanation: gtk::Label,
+    search: Rc<LibrarySearch>,
+    handler: IntentHandler,
+    buttons: RowButtons,
+    cards: Rc<RefCell<Vec<Rc<RecycledCard>>>>,
+}
+
+impl Default for LibraryView {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LibraryView {
+    pub fn new() -> Self {
+        let page = column();
+        page.set_widget_name("library");
+        page.update_property(&[Property::Label("Game library")]);
+        page.set_spacing(10);
+        page.set_margin_top(12);
+
+        // Header-bar action buttons (owned by LibraryView and packed into library_header by DesktopController)
+        let assess_all = gtk::Button::new();
+        assess_all.set_widget_name("library-assess-all");
+        assess_all.add_css_class("suggested-action");
+        let assess_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        assess_row.append(&gtk::Image::from_icon_name("system-search-symbolic"));
+        let assess_name = label("Assess all", "gsa-card-action");
+        assess_name.set_wrap(false);
+        assess_row.append(&assess_name);
+        assess_all.set_child(Some(&assess_row));
+        assess_all.update_property(&[Property::Label("Assess all")]);
+        assess_all.set_tooltip_text(Some(
+            "Assess every discovered game one at a time without launching any game or changing settings.",
+        ));
+        assess_all.set_sensitive(false);
+
+        let history = gtk::Button::new();
+        history.add_css_class("flat");
+        let hist_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        hist_row.append(&gtk::Image::from_icon_name("document-open-recent-symbolic"));
+        let hist_name = label("Saved assessments", "gsa-card-action");
+        hist_name.set_wrap(false);
+        hist_row.append(&hist_name);
+        history.set_child(Some(&hist_row));
+        history.update_property(&[Property::Label("Saved assessments")]);
+        history.set_tooltip_text(Some("Browse and compare saved assessment snapshots"));
+
+        let coverage = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        coverage.set_widget_name("library-coverage");
+        let coverage_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .propagate_natural_height(true)
+            .max_content_height(180)
+            .child(&coverage)
+            .build();
+        let coverage_exp = super::expander("Discovery coverage");
+        coverage_exp.set_child(Some(&coverage_scroll));
+
+        let masthead = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let titles = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        titles.set_hexpand(true);
+        titles.set_valign(gtk::Align::Center);
+        let lib_heading = super::heading("Game library", "title-2", 1);
+        lib_heading.set_wrap(false);
+        titles.append(&lib_heading);
+        let heading = label("Discovering games…", "dim-label");
+        heading.set_wrap(false);
+        heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        heading.set_valign(gtk::Align::Center);
+        titles.append(&heading);
+        masthead.append(&titles);
+
+        let tools = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        tools.set_widget_name("library-tools");
+        tools.set_valign(gtk::Align::Center);
+        tools.append(&assess_all);
+        tools.append(&history);
+        masthead.append(&tools);
+
+        let global_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        global_bar.add_css_class("gsa-global-shortcuts-bar");
+        global_bar.set_widget_name("library-global-shortcuts");
+        global_bar.set_valign(gtk::Align::Center);
+
+        let global_profile = gtk::Button::new();
+        global_profile.set_widget_name("library-global-profile");
+        global_profile.add_css_class("gsa-library-shortcut");
+        global_profile.add_css_class("gsa-global-tweaks-btn");
+        let gp_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        gp_row.append(&gtk::Image::from_icon_name("preferences-system-symbolic"));
+        let global_profile_label = label("Global Tweaks Profile", "gsa-card-action");
+        global_profile_label.set_wrap(false);
+        gp_row.append(&global_profile_label);
+        global_profile.set_child(Some(&gp_row));
+        global_profile.update_property(&[Property::Label("Global Tweaks Profile")]);
+        global_profile.set_tooltip_text(Some(
+            "Configure baseline gsa-run environment tweaks and wrappers shared across all games",
+        ));
+        global_bar.append(&global_profile);
+
+        let global_gamescope = gtk::Button::new();
+        global_gamescope.set_widget_name("library-global-gamescope");
+        global_gamescope.add_css_class("gsa-library-shortcut");
+        global_gamescope.add_css_class("gsa-global-gamescope-btn");
+        let gs_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        gs_row.append(&gtk::Image::from_icon_name("video-display-symbolic"));
+        let global_gamescope_label = label("Global Gamescope Config", "gsa-card-action");
+        global_gamescope_label.set_wrap(false);
+        gs_row.append(&global_gamescope_label);
+        global_gamescope.set_child(Some(&gs_row));
+        global_gamescope.update_property(&[Property::Label("Global Gamescope Config")]);
+        global_gamescope.set_tooltip_text(Some(
+            "Configure global Gamescope display, upscaling, and compositor defaults inherited by games",
+        ));
+        global_bar.append(&global_gamescope);
+
+        page.append(&masthead);
+        page.append(&global_bar);
+
+        let explanation = label(
+            "Looking for installations through supported launchers.",
+            "body",
+        );
+        page.append(&explanation);
+
+        let onboarding_card = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        onboarding_card.set_widget_name("library-onboarding-banner");
+        onboarding_card.add_css_class("gsa-status-strip");
+        onboarding_card.set_visible(false);
+        let onb_text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        onb_text.set_hexpand(true);
+        onb_text.append(&label(
+            "Getting started with gsa-run launch profiles",
+            "heading",
+        ));
+        onb_text.append(&label(
+            "Set shared defaults in Global Tweaks Profile or Global Gamescope Config above, open any game to Assess and customize per-game Tweaks, then enable gsa-run once per game (automatic for Lutris, Heroic, and Faugus; one-time Steam Launch Options setup).",
+            "metadata",
+        ));
+        onboarding_card.append(&onb_text);
+        let dismiss_onb = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .tooltip_text("Dismiss guide")
+            .valign(gtk::Align::Start)
+            .build();
+        dismiss_onb.add_css_class("flat");
+        dismiss_onb.set_widget_name("library-onboarding-dismiss");
+        dismiss_onb.update_property(&[Property::Label("Dismiss getting started guide")]);
+        onboarding_card.append(&dismiss_onb);
+        page.append(&onboarding_card);
+
+        let batch_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        batch_card.set_widget_name("library-batch-status");
+        batch_card.add_css_class("card");
+        batch_card.add_css_class("gsa-batch-card");
+        batch_card.set_visible(false);
+        let batch_header = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let batch_title_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        batch_title_row.set_hexpand(true);
+        let batch_spinner = gtk::Spinner::new();
+        let batch_heading = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .accessible_role(gtk::AccessibleRole::Status)
+            .hexpand(true)
+            .build();
+        batch_heading.add_css_class("title-4");
+        batch_title_row.append(&batch_spinner);
+        batch_title_row.append(&batch_heading);
+        let assess_stop = gtk::Button::with_label("Stop");
+        assess_stop.set_widget_name("library-assess-stop");
+        assess_stop.set_valign(gtk::Align::Center);
+        assess_stop.set_halign(gtk::Align::Start);
+        assess_stop.update_property(&[Property::Description("Stop batch assessment")]);
+        assess_stop.set_tooltip_text(Some("Stop after the current game finishes assessing"));
+        batch_header.append(&batch_title_row);
+        batch_header.append(&assess_stop);
+        let batch_progress = gtk::ProgressBar::new();
+        batch_progress.add_css_class("gsa-cap-bar");
+        let batch_detail = label("", "metadata");
+        batch_card.append(&batch_header);
+        batch_card.append(&batch_progress);
+        batch_card.append(&batch_detail);
+        page.append(&batch_card);
+
+        let model = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
+        let buttons: RowButtons = Rc::default();
+        let cards: Rc<RefCell<Vec<Rc<RecycledCard>>>> = Rc::default();
+        let cover_cache: Rc<RefCell<covers::CoverCache>> = Rc::default();
+        let search = LibrarySearch::new(&model);
+        page.append(&search.root);
+
+        let empty_global_btn = gtk::Button::with_label("Open Global Tweaks Profile");
+        empty_global_btn.set_widget_name("empty-open-global-profile");
+        empty_global_btn.add_css_class("pill");
+        empty_global_btn.set_halign(gtk::Align::Center);
+        let gp_btn_w = global_profile.downgrade();
+        empty_global_btn.connect_clicked(move |_| {
+            if let Some(btn) = gp_btn_w.upgrade() {
+                btn.emit_clicked();
+            }
+        });
+        let empty_library = super::empty_state(
+            "input-gaming-symbolic",
+            "No games found",
+            "Installations discovered from Steam, Lutris, Heroic, or Faugus appear here.\nYou can still configure Global Tweaks Profile or Global Gamescope Config above — gsa-run will apply them automatically once games are installed.",
+            Some(&empty_global_btn),
+        );
+        empty_library.set_visible(false);
+        page.append(&empty_library);
+
+        let selection = gtk::NoSelection::new(Some(search.sorted.clone()));
+        let handler: IntentHandler = Rc::default();
+        let factory = gtk::SignalListItemFactory::new();
+
+        {
+            let focus_handler = handler.clone();
+            let click_handler = handler.clone();
+            let cards_setup = cards.clone();
+            factory.connect_setup(move |_, item| {
+                let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
+                item.set_focusable(false);
+                item.set_selectable(false);
+                item.set_activatable(false);
+
+                let card = Rc::new(RecycledCard::new());
+                let weak_click = item.downgrade();
+                let on_click = click_handler.clone();
+                card.button.connect_clicked(move |btn| {
+                    if let Some(item) = weak_click.upgrade()
+                        && let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>()
+                        && let Some(handler) = on_click.borrow().as_ref()
+                    {
+                        let key = object.borrow::<InstallationView>().key.clone();
+                        let scroll_y = btn
+                            .ancestor(gtk::ScrolledWindow::static_type())
+                            .and_downcast::<gtk::ScrolledWindow>()
+                            .map_or(0.0, |scroller| scroller.vadjustment().value());
+                        handler(SessionIntent::RememberLibrary(ViewAnchor {
+                            focused_key: Some(key.clone()),
+                            scroll_y,
+                        }));
+                        handler(SessionIntent::Activate(key));
+                    }
+                });
+                let focus = gtk::EventControllerFocus::new();
+                let weak = item.downgrade();
+                let handler = focus_handler.clone();
+                focus.connect_enter(move |_| {
+                    if let Some(item) = weak.upgrade()
+                        && let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>()
+                        && let Some(handler) = handler.borrow().as_ref()
+                    {
+                        handler(SessionIntent::Focus(
+                            object.borrow::<InstallationView>().key.clone(),
+                        ));
+                    }
+                });
+                card.button.add_controller(focus);
+                item.set_child(Some(&card.button));
+                cards_setup.borrow_mut().push(card);
+            });
+        }
+        {
+            let bound_buttons = buttons.clone();
+            let criteria = search.filter.clone();
+            let cards_bind = cards.clone();
+            let cache_bind = cover_cache.clone();
+            factory.connect_bind(move |_, item| {
+                let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
+                let object = item
+                    .item()
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    .expect("installation");
+                let installation = object.borrow::<InstallationView>();
+                let button = item
+                    .child()
+                    .and_downcast::<gtk::Button>()
+                    .expect("row button");
+                let card = cards_bind
+                    .borrow()
+                    .iter()
+                    .find(|c| c.button == button)
+                    .cloned();
+                if let Some(card) = card {
+                    let f = criteria.borrow();
+                    let result = f.results.get(&installation.key).copied();
+                    let badges = f
+                        .profile_badges
+                        .get(&installation.key)
+                        .copied()
+                        .unwrap_or_default();
+                    drop(f);
+                    card.bind(&installation, &cache_bind, result, badges);
+                }
+                bound_buttons
+                    .borrow_mut()
+                    .insert(installation.key.clone(), button.downgrade());
+            });
+        }
+        {
+            let unbound_buttons = buttons.clone();
+            let cards_unbind = cards.clone();
+            factory.connect_unbind(move |_, item| {
+                let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
+                if let Some(button) = item.child().and_downcast::<gtk::Button>() {
+                    if let Some(card) = cards_unbind.borrow().iter().find(|c| c.button == button) {
+                        card.cover.unbind();
+                    }
+                    if let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>() {
+                        let row = object.borrow::<InstallationView>();
+                        let mut bound = unbound_buttons.borrow_mut();
+                        if bound
+                            .get(&row.key)
+                            .and_then(glib::WeakRef::upgrade)
+                            .as_ref()
+                            == Some(&button)
+                        {
+                            bound.remove(&row.key);
+                        }
+                    }
+                }
+            });
+        }
+
+        let list = gtk::GridView::new(Some(selection), Some(factory));
+        list.set_min_columns(1);
+        list.set_max_columns(5);
+        list.set_single_click_activate(false);
+        list.set_focus_on_click(false);
+        list.add_css_class("installations");
+        list.update_property(&[Property::Label("Discovered installations")]);
+        // A direct scroll child keeps GTK's tile recycling active for large libraries.
+        let scroller = scroll(&list);
+        scroller.set_min_content_height(80);
+        scroller.set_visible(false);
+        let weak_scroller = scroller.downgrade();
+        search
+            .filtered
+            .connect_items_changed(move |model, _, _, _| {
+                if let Some(scroller) = weak_scroller.upgrade() {
+                    scroller.set_visible(model.n_items() > 0);
+                }
+            });
+        page.append(&scroller);
+        page.append(&coverage_exp);
+
+        let responsive = adw::BreakpointBin::builder()
+            .width_request(300)
+            .height_request(360)
+            .child(&page)
+            .build();
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            760.0,
+            adw::LengthUnit::Sp,
+        ));
+        narrow.add_setter(
+            &masthead,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        let compact_actions = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            500.0,
+            adw::LengthUnit::Sp,
+        ));
+        compact_actions.add_setter(
+            &masthead,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        compact_actions.add_setter(
+            &search.search_row,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        compact_actions.add_setter(
+            &batch_header,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        compact_actions.add_setter(
+            &global_bar,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        compact_actions.add_setter(&global_bar, "spacing", Some(&4i32.to_value()));
+        compact_actions.add_setter(&page, "spacing", Some(&8i32.to_value()));
+        let compact_tools = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            378.0,
+            adw::LengthUnit::Sp,
+        ));
+        compact_tools.add_setter(
+            &masthead,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        compact_tools.add_setter(
+            &search.search_row,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        compact_tools.add_setter(
+            &batch_header,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        compact_tools.add_setter(
+            &tools,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        compact_tools.add_setter(
+            &global_bar,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        compact_tools.add_setter(&global_bar, "spacing", Some(&4i32.to_value()));
+        compact_tools.add_setter(&page, "spacing", Some(&6i32.to_value()));
+        responsive.add_breakpoint(narrow);
+        responsive.add_breakpoint(compact_actions);
+        responsive.add_breakpoint(compact_tools);
+
+        let root = super::clamp(&responsive);
+        let activation_handler = handler.clone();
+        let rows = search.sorted.clone();
+        let adjustment = scroller.vadjustment();
+        list.connect_activate(move |_, position| {
+            if let Some(object) = rows.item(position).and_downcast::<glib::BoxedAnyObject>()
+                && let Some(handler) = activation_handler.borrow().as_ref()
+            {
+                let key = object.borrow::<InstallationView>().key.clone();
+                handler(SessionIntent::RememberLibrary(ViewAnchor {
+                    focused_key: Some(key.clone()),
+                    scroll_y: adjustment.value(),
+                }));
+                handler(SessionIntent::Activate(key));
+            }
+        });
+
+        let onboarding_available = Cell::new(false);
+        let onboarding_dismissed = Rc::new(Cell::new(false));
+        let view = Self {
+            assess_all,
+            assess_stop,
+            global_profile,
+            global_profile_label,
+            global_gamescope,
+            global_gamescope_label,
+            history,
+            coverage,
+            coverage_exp,
+            root,
+            content: page,
+            batch_card,
+            batch_spinner,
+            batch_heading,
+            batch_progress,
+            batch_detail,
+            list,
+            scroller,
+            empty_library,
+            onboarding_card,
+            dismiss_onb: dismiss_onb.clone(),
+            onboarding_available,
+            onboarding_dismissed: onboarding_dismissed.clone(),
+            generation: Cell::new(None),
+            saved_results: RefCell::new(LibraryResults::new()),
+            model,
+            heading,
+            explanation,
+            search,
+            handler,
+            buttons,
+            cards,
+        };
+        let card_w = view.onboarding_card.downgrade();
+        dismiss_onb.connect_clicked(move |_| {
+            onboarding_dismissed.set(true);
+            if let Some(card) = card_w.upgrade() {
+                card.set_visible(false);
+            }
+        });
+        view
+    }
+
+    pub(super) fn focus_search(&self) -> bool {
+        self.search.entry.is_sensitive() && self.search.entry.grab_focus()
+    }
+
+    pub(super) fn set_sort(&self, sort: LibrarySort) {
+        let idx = LibrarySort::ALL
+            .iter()
+            .position(|s| *s == sort)
+            .unwrap_or(0) as u32;
+        self.search.suppress_sort.set(true);
+        self.search.sort_dropdown.set_selected(idx);
+        self.search.suppress_sort.set(false);
+        self.search.filter.borrow_mut().sort = sort;
+        self.search.sorter.changed(gtk::SorterChange::Different);
+    }
+
+    pub(super) fn connect_sort_changed(&self, f: impl Fn(LibrarySort) + 'static) {
+        self.search.sort_callback.replace(Some(Box::new(f)));
+    }
+
+    pub(super) fn set_onboarding_dismissed(&self, dismissed: bool) {
+        self.onboarding_dismissed.set(dismissed);
+        self.onboarding_card.set_visible(
+            self.onboarding_available.get() && !dismissed && !self.empty_library.is_visible(),
+        );
+    }
+
+    pub(super) fn connect_onboarding_dismissed(&self, f: impl Fn() + 'static) {
+        self.dismiss_onb.connect_clicked(move |_| f());
+    }
+
+    pub(super) fn set_profile_badges(&self, badges: BTreeMap<String, GameProfileBadges>) {
+        let old = std::mem::replace(&mut self.search.filter.borrow_mut().profile_badges, badges);
+        let sort_by_profile = self.search.filter.borrow().sort == LibrarySort::HasProfile;
+        if sort_by_profile {
+            self.search.sorter.changed(gtk::SorterChange::Different);
+        }
+        let buttons = self.buttons.borrow();
+        let cards = self.cards.borrow();
+        let filter = self.search.filter.borrow();
+        for index in 0..self.model.n_items() {
+            let Some(obj) = self
+                .model
+                .item(index)
+                .and_downcast::<glib::BoxedAnyObject>()
+            else {
+                continue;
+            };
+            let inst = obj.borrow::<InstallationView>();
+            let cur = filter
+                .profile_badges
+                .get(&inst.key)
+                .copied()
+                .unwrap_or_default();
+            if old.get(&inst.key).copied().unwrap_or_default() == cur {
+                continue;
+            }
+            if let Some(btn) = buttons.get(&inst.key).and_then(glib::WeakRef::upgrade)
+                && let Some(card) = cards.iter().find(|c| c.button == btn)
+            {
+                card.tags.bind(&inst, cur.has_profile, cur.has_gamescope);
+            }
+        }
+    }
+
+    pub(super) fn set_onboarding_available(&self, available: bool) {
+        self.onboarding_available.set(available);
+        self.onboarding_card.set_visible(
+            available && !self.onboarding_dismissed.get() && !self.empty_library.is_visible(),
+        );
+    }
+
+    pub(super) fn prepend_status(&self, status: &gtk::Box) {
+        self.content.prepend(status);
+    }
+
+    pub(super) fn set_global_profile_count(&self, active_count: usize) {
+        let text = if active_count > 0 {
+            format!("Global Tweaks Profile ({active_count})")
+        } else {
+            "Global Tweaks Profile".into()
+        };
+        self.global_profile_label.set_label(&text);
+    }
+
+    pub(super) fn set_global_gamescope_status(&self, enabled: bool, has_defaults: bool) {
+        let text = if enabled {
+            "Global Gamescope Config · On"
+        } else if has_defaults {
+            "Global Gamescope Config · Defaults"
+        } else {
+            "Global Gamescope Config"
+        };
+        self.global_gamescope_label.set_label(text);
+    }
+
+    pub(super) fn render_batch(&self, progress: Option<&BatchProgress>, stage: Option<&str>) {
+        let Some(progress) = progress else {
+            self.batch_spinner.set_spinning(false);
+            self.batch_spinner.update_state(&[State::Busy(false)]);
+            self.batch_card.set_visible(false);
+            return;
+        };
+        let heading = progress.heading();
+        if self.batch_heading.label() != heading {
+            self.batch_heading.set_label(&heading);
+            self.batch_heading
+                .update_property(&[Property::Label(&heading)]);
+        }
+        self.batch_progress.set_fraction(progress.fraction());
+        self.batch_detail.set_label(&progress.detail(stage));
+        self.assess_stop.set_sensitive(!progress.stopping);
+        self.assess_stop.set_label(if progress.stopping {
+            "Stopping…"
+        } else {
+            "Stop"
+        });
+        self.batch_spinner.set_spinning(true);
+        self.batch_spinner.update_state(&[State::Busy(true)]);
+        self.batch_card.set_visible(true);
+    }
+
+    pub fn connect_intent(&self, handler: impl Fn(SessionIntent) + 'static) {
+        self.handler.replace(Some(Box::new(handler)));
+    }
+
+    pub(super) fn set_saved(&self, result: Result<LibraryResults, &'static str>) {
+        self.search.history_notice.set_label(if result.is_err() {
+            "Saved assessment badges are unavailable. Refresh the library to retry."
+        } else {
+            ""
+        });
+        self.search.history_notice.set_visible(result.is_err());
+        self.saved_results.replace(result.unwrap_or_default());
+    }
+
+    pub fn render(&self, session: &WorkspaceSession) {
+        self.root.set_focusable(session.discovery().is_none());
+        let automatic: Vec<_> = session
+            .installations()
+            .iter()
+            .filter(|row| !row.is_manual())
+            .collect();
+        let saved = self.saved_results.borrow();
+        let results: LibraryResults = session
+            .installations()
+            .iter()
+            .filter_map(|row| {
+                let latest = session
+                    .installation(&row.key)
+                    .and_then(|s| s.latest_attempt.as_ref());
+                LibraryResult::for_installation(latest, saved.get(&row.key).copied())
+                    .map(|r| (row.key.clone(), r))
+            })
+            .collect();
+        let old = std::mem::replace(&mut self.search.filter.borrow_mut().results, results);
+        let changed = |key: &str| old.get(key) != self.search.filter.borrow().results.get(key);
+        let unchanged = self.model.n_items() as usize == automatic.len()
+            && automatic.iter().copied().enumerate().all(|(index, row)| {
+                self.model
+                    .item(index as u32)
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    .is_some_and(|object| *object.borrow::<InstallationView>() == *row)
+            });
+        let refreshed = self.generation.replace(session.discovery_generation())
+            != session.discovery_generation();
+        let badges_changed = session.installations().iter().any(|r| changed(&r.key));
+        if !unchanged || refreshed {
+            let items: Vec<_> = automatic
+                .into_iter()
+                .map(|row| glib::BoxedAnyObject::new(row.clone()))
+                .collect();
+            self.model.splice(0, self.model.n_items(), &items);
+        }
+        if badges_changed {
+            for row in session
+                .installations()
+                .iter()
+                .filter(|row| changed(&row.key))
+            {
+                let button = self
+                    .buttons
+                    .borrow()
+                    .get(&row.key)
+                    .and_then(glib::WeakRef::upgrade);
+                if let Some(button) = button
+                    && let Some(card) = self.cards.borrow().iter().find(|c| c.button == button)
+                {
+                    let result = self.search.filter.borrow().results.get(&row.key).copied();
+                    card.update_result(result);
+                }
+            }
+            if matches!(
+                self.search.filter.borrow().sort,
+                LibrarySort::NeedsChanges | LibrarySort::RecentlyAssessed
+            ) {
+                self.search.sorter.changed(gtk::SorterChange::Different);
+            }
+        }
+        if refreshed || !unchanged || badges_changed {
+            self.search.update_launcher_counts();
+        }
+        if badges_changed && self.search.filter.borrow().changes_only {
+            self.search.predicate.changed(gtk::FilterChange::Different);
+        }
+        self.search
+            .entry
+            .set_sensitive(session.discovery().is_some());
+        self.search.update();
+        let no_games =
+            session.discovery_state() == DiscoveryState::Ready && self.model.n_items() == 0;
+        self.empty_library.set_visible(no_games);
+        self.onboarding_card.set_visible(
+            self.onboarding_available.get() && !self.onboarding_dismissed.get() && !no_games,
+        );
+        self.heading.set_label(&session.heading());
+        self.explanation.set_label(session.explanation());
+        self.explanation.set_visible(
+            !no_games
+                && (session.discovery_state() != DiscoveryState::Ready
+                    || self.model.n_items() == 0),
+        );
+        self.list.update_state(&[State::Busy(matches!(
+            session.discovery_state(),
+            DiscoveryState::Pending | DiscoveryState::Refreshing
+        ))]);
+
+        clear(&self.coverage);
+        self.coverage
+            .append(&super::heading("Discovery coverage", "title-4", 2));
+        if let Some(view) = session.discovery() {
+            let generation = session
+                .discovery_generation()
+                .expect("discovery generation")
+                .0;
+            let coverage_list = gtk::ListBox::builder()
+                .selection_mode(gtk::SelectionMode::None)
+                .build();
+            coverage_list.add_css_class("boxed-list");
+            let gen_title = format!(
+                "Discovery result {generation}{}",
+                if matches!(
+                    session.discovery_state(),
+                    DiscoveryState::Refreshing | DiscoveryState::RefreshFailed
+                ) {
+                    " · Previous discovery"
+                } else {
+                    ""
+                }
+            );
+            let gen_row = super::action_row(
+                &gen_title,
+                Some(&format!("{} recorded discovery gaps", view.gaps.len())),
+            );
+            gen_row.set_activatable(false);
+            gen_row.set_focusable(false);
+            coverage_list.append(&gen_row);
+            if view.gaps.is_empty() {
+                let row = super::action_row(EMPTY_GAPS, None);
+                row.set_activatable(false);
+                row.set_focusable(false);
+                coverage_list.append(&row);
+            }
+            for gap in &view.gaps {
+                let row = super::action_row(
+                    &format!(
+                        "Gap {} · {} · {}",
+                        gap.index + 1,
+                        area_title(gap.area),
+                        gap.source
+                    ),
+                    Some(issue_text(gap.issue)),
+                );
+                row.set_activatable(false);
+                row.set_focusable(false);
+                coverage_list.append(&row);
+            }
+            let tools_row = super::action_row(
+                &format!(
+                    "{} support tools excluded from the game library",
+                    view.excluded_support_tools
+                ),
+                Some(GAP_LIMIT),
+            );
+            tools_row.set_activatable(false);
+            tools_row.set_focusable(false);
+            coverage_list.append(&tools_row);
+            if view.withheld_installations != 0 {
+                let withheld_row = super::action_row(
+                    &format!(
+                        "{} installation identities could not be safely displayed or selected.",
+                        view.withheld_installations
+                    ),
+                    None,
+                );
+                withheld_row.set_activatable(false);
+                withheld_row.set_focusable(false);
+                coverage_list.append(&withheld_row);
+            }
+            self.coverage.append(&coverage_list);
+
+            self.coverage
+                .append(&super::heading("Launcher integrations", "title-4", 2));
+            let launchers_list = gtk::ListBox::builder()
+                .selection_mode(gtk::SelectionMode::None)
+                .build();
+            launchers_list.add_css_class("boxed-list");
+            for integration in &view.integrations {
+                let row = super::action_row(
+                    &format!(
+                        "{} · {} · Policy: {}",
+                        integration.label,
+                        integration.detection_label(),
+                        integration.policy_label()
+                    ),
+                    None,
+                );
+                row.set_activatable(false);
+                row.set_focusable(false);
+                launchers_list.append(&row);
+            }
+            self.coverage.append(&launchers_list);
+        } else {
+            self.coverage.append(&label(
+                if session.discovery_state() == DiscoveryState::Pending {
+                    "Discovery coverage is pending."
+                } else {
+                    "Discovery coverage is unavailable."
+                },
+                "body",
+            ));
+        }
+        let retained = session.retained_unavailable();
+        if !retained.is_empty() {
+            self.coverage
+                .append(&super::heading("Retained session results", "heading", 2));
+            self.coverage.append(&label("These installations are unavailable. Earlier results are unchanged and can still be read. This session only.", "body"));
+            for row in retained {
+                let button = gtk::Button::new();
+                let text = row.label();
+                button.set_child(Some(&label(&text, "body")));
+                button.update_property(&[Property::Label(&text)]);
+                button.set_tooltip_text(Some(&text));
+                let handler = self.handler.clone();
+                button.connect_clicked(move |_| {
+                    if let Some(handler) = handler.borrow().as_ref() {
+                        handler(SessionIntent::Activate(row.key.clone()));
+                    }
+                });
+                self.coverage.append(&button);
+            }
+        }
+    }
+
+    pub fn restore(&self, anchor: &ViewAnchor) {
+        let position = (0..self.search.sorted.n_items()).find(|position| {
+            self.search
+                .sorted
+                .item(*position)
+                .and_downcast::<glib::BoxedAnyObject>()
+                .is_some_and(|object| {
+                    anchor.focused_key.as_deref()
+                        == Some(object.borrow::<InstallationView>().key.as_str())
+                })
+        });
+        if let Some(position) = position {
+            self.list
+                .scroll_to(position, gtk::ListScrollFlags::FOCUS, None);
+        } else if self.search.sorted.n_items() != 0 {
+            self.list.grab_focus();
+        } else if self.search.entry.is_sensitive() {
+            self.search.entry.grab_focus();
+        } else {
+            self.heading.set_focusable(true);
+            self.heading.grab_focus();
+        }
+        let adjustment = self.scroller.vadjustment();
+        let value = anchor.scroll_y;
+        let buttons = self.buttons.clone();
+        let key = anchor.focused_key.clone();
+        glib::idle_add_local_once(move || {
+            let button = key
+                .as_ref()
+                .and_then(|key| buttons.borrow().get(key).and_then(glib::WeakRef::upgrade));
+            if let Some(button) = button.filter(|button| button.is_visible()) {
+                button.grab_focus();
+            }
+            adjustment.set_value(value);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(
+        key: &str,
+        title: &str,
+        launcher: &'static str,
+        kind: &'static str,
+        manual_profile: Option<&str>,
+    ) -> InstallationView {
+        InstallationView {
+            key: key.into(),
+            title: title.into(),
+            launcher,
+            kind,
+            manual_profile: manual_profile.map(str::to_owned),
+            cover: None,
+        }
+    }
+
+    #[test]
+    fn search_text_normalizes_case_diacritics_and_separators() {
+        assert_eq!(search_text("Cyber-Punk_2077"), "cyber punk 2077");
+        assert_eq!(search_text("Observatory Ω"), "observatory ω");
+        assert_eq!(search_text("Café_Racer-HD"), "café racer hd");
+    }
+
+    #[test]
+    fn library_filter_matches_launcher_terms_profile_and_changes_only() {
+        let steam_row = row(
+            "steam-native-100-0123456789ab",
+            "Cyber-Punk 2077",
+            "Steam",
+            "Native",
+            None,
+        );
+        let lutris_row = row(
+            "lutris-flatpak-0123456789ab",
+            "Elden Ring",
+            "Lutris",
+            "Flatpak",
+            None,
+        );
+        let manual_row = row(
+            "manual-0123456789ab",
+            "Witcher 3",
+            "Manual",
+            "Manual",
+            Some("Low-Latency Profile"),
+        );
+
+        let mut results = LibraryResults::new();
+        results.insert(
+            steam_row.key.clone(),
+            LibraryResult {
+                advice: LibraryAdvice::Changes(2),
+                captured_ms: 1000,
+                saved: true,
+            },
+        );
+        results.insert(
+            lutris_row.key.clone(),
+            LibraryResult {
+                advice: LibraryAdvice::Changes(0),
+                captured_ms: 2000,
+                saved: true,
+            },
+        );
+        results.insert(
+            manual_row.key.clone(),
+            LibraryResult {
+                advice: LibraryAdvice::Interrupted,
+                captured_ms: 3000,
+                saved: false,
+            },
+        );
+
+        let default_filter = LibraryFilter::default();
+        assert!(default_filter.matches(&steam_row));
+        assert!(default_filter.matches(&lutris_row));
+        assert!(default_filter.matches(&manual_row));
+
+        let launcher_filter = LibraryFilter {
+            launcher: Some(Launcher::Lutris),
+            ..Default::default()
+        };
+        assert!(!launcher_filter.matches(&steam_row));
+        assert!(launcher_filter.matches(&lutris_row));
+        assert!(!launcher_filter.matches(&manual_row));
+
+        let terms_filter = LibraryFilter {
+            terms: vec!["cyber".into(), "punk".into(), "native".into()],
+            ..Default::default()
+        };
+        assert!(terms_filter.matches(&steam_row));
+        assert!(!terms_filter.matches(&lutris_row));
+
+        let profile_terms_filter = LibraryFilter {
+            launcher: Some(Launcher::Manual),
+            terms: vec!["low".into(), "latency".into()],
+            ..Default::default()
+        };
+        assert!(!profile_terms_filter.matches(&steam_row));
+        assert!(profile_terms_filter.matches(&manual_row));
+
+        let changes_filter = LibraryFilter {
+            changes_only: true,
+            results: results.clone(),
+            ..Default::default()
+        };
+        assert!(changes_filter.matches(&steam_row));
+        assert!(!changes_filter.matches(&lutris_row));
+        assert!(!changes_filter.matches(&manual_row));
+
+        let sort_changes = LibraryFilter {
+            sort: LibrarySort::NeedsChanges,
+            results: results.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            sort_changes.compare_rows(&steam_row, &lutris_row),
+            std::cmp::Ordering::Less
+        );
+
+        let sort_recent = LibraryFilter {
+            sort: LibrarySort::RecentlyAssessed,
+            results,
+            ..Default::default()
+        };
+        assert_eq!(
+            sort_recent.compare_rows(&lutris_row, &steam_row),
+            std::cmp::Ordering::Less
+        );
+    }
+}

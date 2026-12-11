@@ -1,0 +1,945 @@
+# Canonical Environment Variable Registry — Single Source of Truth.
+# Drives gsa-launch (env_registry, tweak_catalog, gsa-run allowlist),
+# gsa-core (advice_model), gsa-collect (graphics_config, proton_config, nvapi),
+# and gsa-advice (native Proton/Windows-only cleanup, conflict groups, rule DSL).
+version = "1.0.0"
+
+# ── Graphics & Vulkan Environment Keys ────────────────────────────────────────
+
+[[vars]]
+key = "VKD3D_CONFIG"
+tier = "tier1"
+scope = "graphics"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "vkd3d_config"
+grammar = "vkd3d_config"
+default_value = "descriptor_heap"
+
+[[vars]]
+key = "VKD3D_SHADER_CACHE_PATH"
+tier = "collect_only"
+scope = "graphics"
+windows_only = true
+private_path = true
+advice_key = false
+grammar = "private_path"
+
+[[vars]]
+key = "DRI_PRIME"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = false
+conflict_group = "gpu_selector"
+grammar = "gpu_selector"
+default_value = "1"
+
+[[vars]]
+key = "MESA_VK_DEVICE_SELECT"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = false
+conflict_group = "gpu_selector"
+grammar = "gpu_selector"
+default_value = "0000:0000"
+
+[[vars]]
+key = "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = false
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "__NV_PRIME_RENDER_OFFLOAD"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = false
+conflict_group = "nvidia_prime"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "__VK_LAYER_NV_optimus"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = false
+conflict_group = "nvidia_prime"
+grammar = "enum"
+default_value = "NVIDIA_only"
+
+[[vars]]
+key = "__GLX_VENDOR_LIBRARY_NAME"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = false
+conflict_group = "nvidia_prime"
+grammar = "enum"
+default_value = "nvidia"
+
+[[vars]]
+key = "MESA_SHADER_CACHE_DISABLE"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = false
+grammar = "bool_tf"
+default_value = "true"
+
+[[vars]]
+key = "LIBGL_ALWAYS_SOFTWARE"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = false
+grammar = "bool_tf"
+default_value = "true"
+
+[[vars]]
+key = "VKD3D_VULKAN_DEVICE"
+tier = "tier1"
+scope = "graphics"
+windows_only = true
+private_path = false
+advice_key = false
+conflict_group = "gpu_selector"
+grammar = "int_range"
+default_value = "0"
+
+[[vars]]
+key = "VK_LOADER_DRIVERS_DISABLE"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = false
+conflict_group = "vk_driver_filter"
+grammar = "driver_filter"
+default_value = "*lvp*"
+
+[[vars]]
+key = "VK_LOADER_DRIVERS_SELECT"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = false
+conflict_group = "vk_driver_filter"
+grammar = "driver_filter"
+default_value = "*nvidia*"
+
+[[vars]]
+key = "VK_DRIVER_FILES"
+tier = "collect_only"
+scope = "graphics"
+windows_only = false
+private_path = true
+advice_key = false
+grammar = "private_path"
+
+[[vars]]
+key = "VK_ICD_FILENAMES"
+tier = "collect_only"
+scope = "graphics"
+windows_only = false
+private_path = true
+advice_key = false
+grammar = "private_path"
+
+[[vars]]
+key = "VK_ADD_DRIVER_FILES"
+tier = "collect_only"
+scope = "graphics"
+windows_only = false
+private_path = true
+advice_key = false
+grammar = "private_path"
+
+[[vars]]
+key = "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = true
+conflict_group = "nvidia_shader_cache"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "__GL_SHADER_DISK_CACHE_SIZE"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = true
+conflict_group = "nvidia_shader_cache"
+grammar = "int_range"
+default_value = "12884901888"
+
+[[vars]]
+key = "MESA_SHADER_CACHE_MAX_SIZE"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = true
+conflict_group = "mesa_shader_cache"
+grammar = "size_with_unit"
+default_value = "12G"
+
+[[vars]]
+key = "AMD_VULKAN_ICD"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = true
+conflict_group = "amd_vulkan_icd"
+grammar = "enum"
+default_value = "RADV"
+
+[[vars]]
+key = "RADV_PERFTEST"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = true
+grammar = "radv_perftest"
+default_value = "transfer_queue"
+
+[[vars]]
+key = "RADV_DEBUG"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = true
+grammar = "radv_debug"
+default_value = "nodcc"
+
+[[vars]]
+key = "DXVK_ASYNC"
+tier = "tier1"
+scope = "graphics"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "DXVK_STATE_CACHE"
+tier = "tier1"
+scope = "graphics"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "DXVK_HDR"
+tier = "tier1"
+scope = "graphics"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "DXVK_HUD"
+tier = "tier1"
+scope = "graphics"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "dxvk_hud"
+default_value = "fps"
+
+# ── Proton Runtime Environment Keys ───────────────────────────────────────────
+
+[[vars]]
+key = "PROTON_USE_WINED3D"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "d3d_renderer"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_USE_WINED3D11"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = false
+conflict_group = "d3d_renderer"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_LOG"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = false
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_VKD3D_LOWLATENCY"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "d3d_renderer"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_DXVK_LOWLATENCY"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_NO_FSYNC"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "wine_sync"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_NO_ESYNC"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "wine_sync"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_NO_NTSYNC"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "wine_sync"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_USE_NTSYNC"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "wine_sync"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_FORCE_LARGE_ADDRESS_AWARE"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_HEAP_DELAY_FREE"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = false
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_HEAP_ZERO_MEMORY"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = false
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_HIDE_NVIDIA_GPU"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "nvapi"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_DISABLE_NVAPI"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+nvapi = true
+conflict_group = "nvapi"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_FORCE_NVAPI"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+nvapi = true
+conflict_group = "nvapi"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_ENABLE_NVAPI"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "nvapi"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_ENABLE_WAYLAND"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "wayland_driver"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_USE_WAYLAND"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "wayland_driver"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_ENABLE_HDR"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_PREFER_SDL"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "sdl_input"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_USE_SDL"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "sdl_input"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_USE_PIPEWIRE"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_USE_WOW64"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "wow64_nvidia_libs"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_LOCAL_SHADER_CACHE"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_FSR4_UPGRADE"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "fsr4_upgrade"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_FSR4_RDNA3_UPGRADE"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "fsr4_upgrade"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_DLSS_UPGRADE"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_XESS_UPGRADE"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_USE_OPTISCALER"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_DLSS_INDICATOR"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_DXVK_D3D8"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_NVIDIA_LIBS"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "wow64_nvidia_libs"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_NO_D3D11"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_NO_D3D10"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+# ── NVAPI, Pacing, Overlays, WSI & Wine Controls ──────────────────────────────
+
+[[vars]]
+key = "DXVK_ENABLE_NVAPI"
+tier = "tier1"
+scope = "nvapi"
+windows_only = true
+private_path = false
+advice_key = true
+nvapi = true
+conflict_group = "nvapi"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "DXVK_NVAPI_ALLOW_OTHER_DRIVERS"
+tier = "tier1"
+scope = "nvapi"
+windows_only = true
+private_path = false
+advice_key = false
+nvapi = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "DXVK_NVAPI_D3D12_NV_SHADER_EXTN"
+tier = "tier1"
+scope = "nvapi"
+windows_only = true
+private_path = false
+advice_key = false
+nvapi = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "DXVK_NVAPI_VKREFLEX"
+tier = "tier1"
+scope = "nvapi"
+windows_only = true
+private_path = false
+advice_key = true
+nvapi = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "DXVK_NVAPI_FAKE_VKREFLEX"
+tier = "tier1"
+scope = "nvapi"
+windows_only = true
+private_path = false
+advice_key = true
+nvapi = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "DISABLE_DXVK_NVAPI_VKREFLEX"
+tier = "tier1"
+scope = "nvapi"
+windows_only = true
+private_path = false
+advice_key = true
+nvapi = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "DXVK_NVAPI_DRIVER_VERSION"
+tier = "tier1"
+scope = "nvapi"
+windows_only = true
+private_path = false
+advice_key = false
+nvapi = true
+grammar = "int_range"
+default_value = "58000"
+
+[[vars]]
+key = "VKD3D_LOW_LATENCY_OFFSET"
+tier = "tier1"
+scope = "pacing"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "int_range"
+default_value = "100"
+
+[[vars]]
+key = "VKD3D_FRAME_RATE"
+tier = "tier1"
+scope = "pacing"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "fps_cap"
+grammar = "int_range"
+default_value = "120"
+
+[[vars]]
+key = "DXVK_FRAME_RATE"
+tier = "tier1"
+scope = "pacing"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "fps_cap"
+grammar = "int_range"
+default_value = "120"
+
+[[vars]]
+key = "LOW_LATENCY_LAYER"
+tier = "tier1"
+scope = "pacing"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "LOW_LATENCY_LAYER_REFLEX"
+tier = "tier1"
+scope = "pacing"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "WINEFSYNC"
+tier = "tier1"
+scope = "wine"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "wine_sync"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "WINEESYNC"
+tier = "tier1"
+scope = "wine"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "wine_sync"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "WINE_DISABLE_FAST_SYNC"
+tier = "tier1"
+scope = "wine"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "wine_sync"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "WINE_CPU_TOPOLOGY"
+tier = "tier1"
+scope = "wine"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "cpu_topology"
+default_value = "8:0,1,2,3,4,5,6,7"
+
+[[vars]]
+key = "ENABLE_HDR_WSI"
+tier = "tier1"
+scope = "wsi"
+windows_only = false
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "ENABLE_GAMESCOPE_WSI"
+tier = "tier1"
+scope = "wsi"
+windows_only = false
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "MANGOHUD"
+tier = "tier1"
+scope = "overlay"
+windows_only = false
+private_path = false
+advice_key = false
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "MANGOHUD_DLSYM"
+tier = "tier1"
+scope = "overlay"
+windows_only = false
+private_path = false
+advice_key = false
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "MANGOHUD_CONFIG"
+tier = "tier1"
+scope = "overlay"
+windows_only = false
+private_path = false
+advice_key = false
+grammar = "mangohud_config"
+default_value = "fps_only"
+
+[[vars]]
+key = "MANGOHUD_FPS_LIMIT"
+tier = "tier1"
+scope = "overlay"
+windows_only = false
+private_path = false
+advice_key = false
+conflict_group = "fps_cap"
+grammar = "int_range"
+default_value = "60"
+
+[[vars]]
+key = "DXVK_CONFIG"
+tier = "tier1"
+scope = "graphics"
+windows_only = true
+private_path = false
+advice_key = false
+grammar = "dxvk_config"
+default_value = "dxgi.syncInterval=0"
+
+[[vars]]
+key = "ENABLE_VKBASALT"
+tier = "tier1"
+scope = "overlay"
+windows_only = false
+private_path = false
+advice_key = false
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "MESA_VK_WSI_PRESENT_MODE"
+tier = "tier1"
+scope = "wsi"
+windows_only = false
+private_path = false
+advice_key = false
+grammar = "enum"
+default_value = "mailbox"
+
+[[vars]]
+key = "SDL_VIDEODRIVER"
+tier = "tier1"
+scope = "wsi"
+windows_only = false
+private_path = false
+advice_key = true
+grammar = "enum"
+default_value = "wayland"
+
+[[vars]]
+key = "OBS_VKCAPTURE"
+tier = "tier1"
+scope = "overlay"
+windows_only = false
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+# ── Collect-Only Redacted Keys ────────────────────────────────────────────────
+
+[[vars]]
+key = "WINEDLLOVERRIDES"
+tier = "collect_only"
+scope = "wine"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "presence_only"
+
+[[vars]]
+key = "VKD3D_FILTER_DEVICE_NAME"
+tier = "collect_only"
+scope = "graphics"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "presence_only"

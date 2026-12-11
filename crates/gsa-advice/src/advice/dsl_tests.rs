@@ -1,0 +1,402 @@
+use super::*;
+use crate::test_fixtures::ReportBuilder;
+use gsa_collect::collection::{
+    AntiCheatHint, Area, Binary, DistroFamily, HostCapabilities, Launcher, LocalProtonfix,
+    NvapiDeclaration, NvapiValue, ProtonfixEnvVar, ProtonfixSummary, Wrapper,
+    controllers::{Controller, Controllers},
+    graphics::{Checkout, Component, Metadata, Tag},
+    pacing::{
+        Declaration as PacingDecl, Layer as PacingLayer, OptionKey, Selection,
+        Source as PacingSource, Value as PacingVal,
+    },
+    system::{HostTelemetry, MountFilesystem, RlimitNofile},
+    vulkan_probe::VulkanDriverId,
+};
+use gsa_core::{
+    model::{ComponentFamily, FactKind, GpuVendor, SettingValue},
+    versions::{Revision, VersionLabel},
+};
+use gsa_launch::gamescope_types::{GamescopeInvocation, GamescopeLimit, GamescopeLimitKind};
+use std::collections::BTreeSet;
+
+fn find_rule<'a>(report: &'a Report, rule_id: &str) -> Option<&'a Finding> {
+    report.findings.iter().find(|f| f.rule_id == rule_id)
+}
+
+#[test]
+fn telemetry_rules_positive_and_negative_fixtures() {
+    // 1. Windows filesystem (NTFS/exFAT/VFAT)
+    let ntfs = ReportBuilder::windows_steam(100)
+        .with_telemetry(HostTelemetry {
+            game_fs_type: Some(MountFilesystem::Ntfs),
+            vm_max_map_count: Some(65_530),
+            split_lock_mitigate: Some(1),
+            rlimit_nofile: Some(RlimitNofile {
+                soft: Some(1024),
+                hard: Some(524_288),
+            }),
+            ..Default::default()
+        })
+        .build();
+    let assessed = assess(&ntfs, false).unwrap();
+    for rule_id in [
+        "cpu.windows_filesystem",
+        "cpu.vm_max_map_count",
+        "cpu.split_lock_mitigate",
+        "cpu.rlimit_nofile",
+    ] {
+        assert!(
+            find_rule(&assessed, rule_id).is_some(),
+            "expected positive finding for {rule_id}"
+        );
+    }
+
+    // Negative: healthy ext4, high vm.max_map_count, split_lock=0, soft nofile >= 524288
+    let healthy = ReportBuilder::windows_steam(100)
+        .with_telemetry(HostTelemetry {
+            game_fs_type: Some(MountFilesystem::Ext4),
+            prefix_fs_type: Some(MountFilesystem::Btrfs),
+            vm_max_map_count: Some(2_147_483_642),
+            split_lock_mitigate: Some(0),
+            rlimit_nofile: Some(RlimitNofile {
+                soft: Some(524_288),
+                hard: Some(1_048_576),
+            }),
+            vulkan_icd_count: Some(2),
+            ..Default::default()
+        })
+        .build();
+    let clean = assess(&healthy, false).unwrap();
+    for rule_id in [
+        "cpu.windows_filesystem",
+        "cpu.vm_max_map_count",
+        "cpu.split_lock_mitigate",
+        "cpu.rlimit_nofile",
+    ] {
+        assert!(
+            find_rule(&clean, rule_id).is_none(),
+            "unexpected false-positive for {rule_id}"
+        );
+    }
+}
+
+#[test]
+fn vulkan_icd_llvmpipe_and_32bit_icd_checks() {
+    use gsa_collect::inspection::{
+        Architecture, EvidenceKind, FileReport, PeEvidence, PeFormat, Unknown,
+    };
+
+    // llvmpipe-only triggers graphics.vulkan_icd_health
+    let llvmpipe = ReportBuilder::windows_steam(101)
+        .with_vulkan(GpuVendor::Other, "0000", VulkanDriverId::MesaLvp)
+        .build();
+    assert!(
+        find_rule(
+            &assess(&llvmpipe, false).unwrap(),
+            "graphics.vulkan_icd_health"
+        )
+        .is_some()
+    );
+
+    // 32-bit binary with single ICD and no WoW64 triggers 32-bit ICD guidance
+    let mut bit32 = ReportBuilder::windows_steam(101)
+        .with_vulkan(GpuVendor::Amd, "744c", VulkanDriverId::MesaRadv)
+        .with_telemetry(HostTelemetry {
+            vulkan_icd_count: Some(1),
+            ..Default::default()
+        })
+        .build();
+    bit32.inspection.binaries.push(Binary {
+        area: Area::Game,
+        role: "executable".into(),
+        result: FileReport {
+            slot: 1,
+            identity: None,
+            sha256: None,
+            evidence: Some(PeEvidence {
+                format: PeFormat::Pe32,
+                architecture: Architecture::X86,
+                kind: EvidenceKind::Included,
+                import_count: 0,
+                export_count: 0,
+                imported_libraries: BTreeSet::new(),
+                imported_symbols: BTreeSet::new(),
+                exported_symbols: BTreeSet::new(),
+                fixed_version: None,
+                configured_use: Unknown::Unknown,
+                runtime_use: Unknown::Unknown,
+                component_identity: Unknown::Unknown,
+            }),
+            issue: None,
+        },
+    });
+    let r32 = assess(&bit32, false).unwrap();
+    assert!(find_rule(&r32, "graphics.vulkan_icd_health").is_some());
+
+    // Negative: hardware Vulkan + 2 ICDs (or WoW64 enabled) clears it
+    bit32.system.telemetry.as_mut().unwrap().vulkan_icd_count = Some(2);
+    assert!(
+        find_rule(
+            &assess(&bit32, false).unwrap(),
+            "graphics.vulkan_icd_health"
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn conflicting_fps_caps_missing_wrappers_protonfix_overlap_and_sched_ext() {
+    let mut r = ReportBuilder::windows_steam(202)
+        .with_host_capabilities(HostCapabilities {
+            distro: Some(DistroFamily::Arch),
+            sched_ext_active: true,
+            gamemoderun_installed: false,
+            mangohud_installed: true,
+            gamescope_installed: true,
+            ..Default::default()
+        })
+        .with_graphics_env("VKD3D_CONFIG", "no_upload_hvv", "steam.launch_options")
+        .build();
+    r.launch.chain.wrappers.push(Wrapper::Gamemode);
+    r.launch.chain.gamescope.push(GamescopeInvocation {
+        wrapper_index: 1,
+        source: "steam.launch_options".into(),
+        limits: vec![GamescopeLimit {
+            kind: GamescopeLimitKind::Foreground,
+            value: 120,
+        }],
+        mangoapp_requested: false,
+        flags: Vec::new(),
+    });
+    r.configuration.pacing.push(PacingLayer {
+        source: PacingSource::MangoExplicit,
+        origin: None,
+        preset: None,
+        selection: Selection::Configured,
+        declarations: vec![PacingDecl {
+            option: OptionKey::MangoFpsLimit,
+            value: PacingVal::Rates(vec![60.0]),
+            section: 1,
+            scope: gsa_collect::collection::pacing::Scope::MatchingExecutable,
+        }],
+        issue: None,
+    });
+    r.runner.local_protonfixes.push(LocalProtonfix {
+        source_kind: "umu".into(),
+        app_id: 202,
+        workarounds: ProtonfixSummary {
+            has_fix: true,
+            vkd3d_config_tokens: vec!["no_upload_hvv".into()],
+            env_vars: vec![ProtonfixEnvVar {
+                key: "VKD3D_CONFIG".into(),
+                value: "no_upload_hvv".into(),
+            }],
+            ..Default::default()
+        },
+    });
+    r.assessment
+        .advice_context
+        .as_mut()
+        .unwrap()
+        .environment
+        .insert(
+            "VKD3D_CONFIG".into(),
+            Declaration {
+                value: Value::Tokens(vec!["no_upload_hvv".into()]),
+                source: "steam.launch_options".into(),
+                kind: FactKind::Configured,
+            },
+        );
+    r.inspection.controllers = Some(Controllers {
+        observed: vec![Controller::AnanicyCpp],
+        ..Default::default()
+    });
+
+    let assessed = assess(&r, false).unwrap();
+    assert!(find_rule(&assessed, "pacing.conflicting_fps_caps").is_some());
+    assert!(find_rule(&assessed, "proton.missing_wrapper").is_some());
+    assert!(find_rule(&assessed, "proton.local_protonfix_overlap").is_some());
+    assert!(find_rule(&assessed, "cpu.sched_ext_conflict").is_some());
+}
+
+#[test]
+fn outdated_proton_stale_prefix_obsolete_radv_perftest_and_nvapi() {
+    let mut r = ReportBuilder::windows_steam(303)
+        .with_gpu(GpuVendor::Amd, "744c", "amdgpu")
+        .with_vulkan(GpuVendor::Amd, "744c", VulkanDriverId::MesaRadv)
+        .with_graphics_env("RADV_PERFTEST", "aco,gpl,sam,rt", "steam.launch_options")
+        .build();
+    r.launch.facts.runner.family = ComponentFamily::ValveProton;
+    r.launch.facts.runner.version = VersionLabel::new("9.0-4").unwrap();
+    r.configuration
+        .game_declarations
+        .insert("prefix.proton_major".into(), SettingValue::Integer(8));
+
+    let assessed = assess(&r, false).unwrap();
+    assert!(find_rule(&assessed, "proton.stale_prefix_version").is_some());
+    assert!(find_rule(&assessed, "proton.outdated_runner").is_none());
+
+    let radv = find_rule(&assessed, "graphics.obsolete_radv_perftest")
+        .unwrap()
+        .action
+        .as_ref()
+        .unwrap();
+    assert_eq!(radv.operation, Operation::Set);
+    assert_eq!(radv.value, Some(Value::Tokens(vec!["rt".into()])));
+
+    // Outdated Proton 8 triggers outdated_runner; NVAPI misconfig triggers nvapi_capability
+    r.launch.facts.runner.version = VersionLabel::new("8.0-5").unwrap();
+    r.configuration.nvapi.declarations.insert(
+        "PROTON_FORCE_NVAPI".into(),
+        NvapiDeclaration {
+            value: NvapiValue::Integer(1),
+            source: "steam.launch_options".into(),
+            kind: FactKind::Configured,
+            sources: vec!["G003".into()],
+        },
+    );
+    let assessed_old = assess(&r, false).unwrap();
+    assert!(find_rule(&assessed_old, "proton.outdated_runner").is_some());
+    assert!(find_rule(&assessed_old, "graphics.nvapi_capability").is_some());
+}
+
+#[test]
+fn hybrid_prime_nvidia_dgpu_skips_mesa_cache_nag_and_clean_local_cache() {
+    let hybrid = ReportBuilder::windows_steam(404)
+        .with_host_capabilities(HostCapabilities {
+            distro: Some(DistroFamily::Arch),
+            ..Default::default()
+        })
+        .with_gpu(GpuVendor::Amd, "164e", "amdgpu")
+        .with_gpu(GpuVendor::Nvidia, "2c02", "nvidia")
+        .with_graphics_env("__NV_PRIME_RENDER_OFFLOAD", "1", "steam.launch_options")
+        .with_proton_env("PROTON_LOCAL_SHADER_CACHE", "1", "steam.launch_options")
+        .build();
+    let assessed = assess(&hybrid, false).unwrap();
+    // Hybrid laptop targeting NVIDIA dGPU skips Mesa shader cache nag
+    assert!(find_rule(&assessed, "graphics.shader_cache_size").is_none());
+    // PROTON_LOCAL_SHADER_CACHE=1 suppresses NVIDIA shader cache disk-size nag
+    assert!(find_rule(&assessed, "graphics.nvidia_shader_cache").is_none());
+
+    // Conflicting PRIME offload on hybrid laptop (both __NV_PRIME_RENDER_OFFLOAD and DRI_PRIME)
+    let conflict = ReportBuilder::windows_steam(404)
+        .with_gpu(GpuVendor::Intel, "9a49", "i915")
+        .with_gpu(GpuVendor::Nvidia, "2c02", "nvidia")
+        .with_graphics_env("__NV_PRIME_RENDER_OFFLOAD", "1", "steam.launch_options")
+        .with_graphics_env("DRI_PRIME", "1", "steam.launch_options")
+        .build();
+    assert!(
+        find_rule(
+            &assess(&conflict, false).unwrap(),
+            "graphics.hybrid_prime_offload"
+        )
+        .is_some()
+    );
+}
+
+#[test]
+fn wow64_gated_on_anticheat_no_masking_and_generalized_native_cleanup() {
+    use gsa_collect::inspection::{EvidenceKind, FileReport, PeEvidence, PeFormat, Unknown};
+
+    // 1. 32-bit game with anti-cheat does NOT recommend PROTON_USE_WOW64=1, and removes it if set
+    let mut ac = ReportBuilder::windows_steam(505)
+        .with_host_capabilities(HostCapabilities {
+            distro: Some(DistroFamily::Arch),
+            ..Default::default()
+        })
+        .with_proton_env("PROTON_USE_WOW64", "1", "steam.launch_options")
+        .build();
+    ac.inspection.anti_cheat_hints.push(AntiCheatHint::BattlEye);
+    ac.runner.capabilities = Some(gsa_collect::collection::RunnerCapabilities {
+        script_scanned: true,
+        supported_vars: vec!["PROTON_USE_WOW64".into()],
+    });
+    ac.inspection.binaries.push(Binary {
+        area: Area::Game,
+        role: "executable".into(),
+        result: FileReport {
+            slot: 1,
+            identity: None,
+            sha256: None,
+            evidence: Some(PeEvidence {
+                format: PeFormat::Pe32,
+                architecture: gsa_collect::inspection::Architecture::X86,
+                kind: EvidenceKind::Included,
+                import_count: 0,
+                export_count: 0,
+                imported_libraries: BTreeSet::new(),
+                imported_symbols: BTreeSet::new(),
+                exported_symbols: BTreeSet::new(),
+                fixed_version: None,
+                configured_use: Unknown::Unknown,
+                runtime_use: Unknown::Unknown,
+                component_identity: Unknown::Unknown,
+            }),
+            issue: None,
+        },
+    });
+    let ac_assessed = assess(&ac, false).unwrap();
+    let wow = find_rule(&ac_assessed, "proton.wow64_and_laa").unwrap();
+    assert_eq!(
+        wow.action.as_ref().unwrap().operation,
+        Operation::RemoveDeclaration
+    );
+
+    // 2. Multiple DXVK/debug issues all emit without early-return masking
+    let mut multi = ReportBuilder::windows_steam(506)
+        .with_graphics_env("DXVK_ASYNC", "1", "steam.launch_options")
+        .with_graphics_env("DXVK_STATE_CACHE", "0", "steam.launch_options")
+        .with_proton_env("PROTON_DLSS_INDICATOR", "1", "steam.launch_options")
+        .build();
+    multi.runner.components.push(Metadata {
+        component: Component::Dxvk,
+        revision: Revision::try_from("b".repeat(40)).unwrap(),
+        tag: Some(Tag {
+            major: 2,
+            minor: 4,
+            patch: None,
+            commits_after_tag: None,
+        }),
+        checkout: Checkout::Recorded,
+    });
+    let multi_assessed = assess(&multi, false).unwrap();
+    let dxvk_findings: Vec<_> = multi_assessed
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "graphics.obsolete_dxvk")
+        .collect();
+    assert_eq!(dxvk_findings.len(), 3);
+
+    // 3. Native Linux game on Lutris gets generalized Windows/Proton variable cleanup
+    let mut lutris_native = ReportBuilder::native_launcher(Launcher::Lutris, "native-hero")
+        .with_graphics_env("DXVK_HUD", "fps", "lutris.game")
+        .build();
+    lutris_native
+        .assessment
+        .advice_context
+        .as_mut()
+        .unwrap()
+        .environment
+        .insert(
+            "DXVK_HUD".into(),
+            Declaration {
+                value: Value::Tokens(vec!["fps".into()]),
+                source: "lutris.game".into(),
+                kind: FactKind::Configured,
+            },
+        );
+    let lutris_assessed = assess(&lutris_native, false).unwrap();
+    let cleanup = find_rule(&lutris_assessed, "cs2.native_proton_declarations").unwrap();
+    assert_eq!(
+        cleanup.action.as_ref().unwrap().value,
+        Some(Value::Tokens(vec!["DXVK_HUD".into()]))
+    );
+    assert!(
+        cleanup
+            .action
+            .as_ref()
+            .unwrap()
+            .instruction
+            .contains("Lutris")
+    );
+}
