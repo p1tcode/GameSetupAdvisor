@@ -221,47 +221,34 @@ pub(super) fn eval_wayland(report: &AutomaticReport, finding: &mut Finding) -> O
     }
 
     if session == "wayland" && supported == Some(true) && !in_gamescope {
-        finding.basis.push(
-            "Wayland desktop session detected and the selected Proton script supports PROTON_ENABLE_WAYLAND."
-                .into(),
-        );
         if effective_wayland {
             let keep_target = if enable_on {
                 "PROTON_ENABLE_WAYLAND"
             } else {
                 "PROTON_USE_WAYLAND"
             };
+            finding.basis.push(
+                "Wayland desktop session detected and native Wine Wayland is enabled; note that PROTON_ENABLE_WAYLAND disables Steam Overlay."
+                    .into(),
+            );
             return Some(action(
                 Operation::Keep,
                 keep_target,
                 None,
                 &format!(
-                    "Keep {keep_target}=1 for native Wayland display and lower input latency."
+                    "Keep {keep_target}=1 for native Wayland display. Disables Steam Overlay."
                 ),
-                &[],
+                &[
+                    "Disables Steam Overlay while Proton runs directly on Wayland.",
+                    "Remove this flag if you need Steam Overlay or notice cursor/launcher compatibility issues.",
+                ],
                 None,
             ));
         }
-        // When PROTON_ENABLE_HDR=1 is configured without Wayland, `proton.hdr_prerequisites`
-        // emits the single Set PROTON_ENABLE_WAYLAND=1 action with HDR prerequisite context.
-        if proton_enabled(report, PKey::EnableHdr) {
-            return None;
-        }
-        let mut conditions = vec![
-            "Native Wine Wayland avoids XWayland overhead and is required for native Wayland HDR.",
-            "Some older games, third-party launchers or Steam Overlay features may behave better under XWayland; revert if you notice cursor or overlay issues.",
-        ];
-        if is_flatpak(report) {
-            conditions
-                .push("Flatpak installation: requires Wayland socket permission in the sandbox.");
-        }
-        return Some(set_env_action(
-            report,
-            "PROTON_ENABLE_WAYLAND",
-            1,
-            location,
-            &conditions,
-        ));
+        // Do not push PROTON_ENABLE_WAYLAND=1 onto non-HDR Wayland games by default:
+        // it disables Steam Overlay and has per-game compatibility trade-offs.
+        // HDR games are handled explicitly by `proton.hdr_prerequisites` (`eval_hdr`).
+        return None;
     }
     None
 }
@@ -286,6 +273,7 @@ pub(super) fn eval_hdr(report: &AutomaticReport, finding: &mut Finding) -> Optio
         );
         let mut conditions = vec![
             "Proton's native Wayland HDR path requires PROTON_ENABLE_WAYLAND=1 (or launching inside Gamescope with --hdr-enabled).",
+            "Disables Steam Overlay when running directly on Wine Wayland; use Gamescope if Steam Overlay is required with HDR.",
         ];
         if is_flatpak(report) {
             conditions
@@ -602,6 +590,7 @@ pub(super) fn eval_nvapi_policy(report: &AutomaticReport, finding: &mut Finding)
     let has_nvidia = has_vendor(report, GpuVendor::Nvidia);
     let nvapi_needed = has_game_role(report, "dlss_component")
         || has_game_role(report, "streamline_component")
+        || has_game_role(report, "streamline_reflex_component")
         || has_game_role(report, "nvapi_component")
         || report.binaries.iter().any(|b| {
             b.area == Area::Game

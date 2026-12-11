@@ -37,9 +37,18 @@ pub(super) struct WorkspaceAdvice {
     pub root: gtk::Box,
     selected: Rc<RefCell<Option<String>>>,
     lists: Vec<(gtk::ListBox, Vec<String>, Option<gtk::Expander>)>,
+    tweaks_pending_bar: gtk::Box,
 }
 
 impl WorkspaceAdvice {
+    pub(super) fn has_unsaved_edits(&self) -> bool {
+        self.tweaks_pending_bar.get_visible()
+    }
+
+    pub(super) fn discard_unsaved_edits(&self) {
+        super::discard_pending_bar(&self.tweaks_pending_bar);
+    }
+
     pub(super) fn selected_id(&self) -> Option<String> {
         self.selected.borrow().clone()
     }
@@ -71,6 +80,7 @@ pub(super) fn build(
     launcher_target: Option<crate::launcher_setup::LauncherTarget>,
     quick_apply_modes: super::QuickApplyModes,
     on_remediate: Option<RemediateAction>,
+    remediation_inventory: Option<crate::remediation::RemediationInventory>,
     online: &Rc<crate::desktop::online_panel::OnlineController>,
 ) -> WorkspaceAdvice {
     let left_content = gtk::Box::new(gtk::Orientation::Vertical, 14);
@@ -298,9 +308,22 @@ pub(super) fn build(
         ));
     }
 
+    let restorable_inventory = remediation_inventory
+        .filter(|inv| !inv.quarantined_files.is_empty() || !inv.disabled_files.is_empty());
+    let has_restorable_mods = restorable_inventory.is_some();
+
     if let Some(hygiene) = view.mod_hygiene() {
         left_content.append(&build_mod_hygiene_card(
             hygiene,
+            is_live,
+            on_remediate.clone(),
+            on_reassess.clone(),
+        ));
+    }
+
+    if let Some(inv) = &restorable_inventory {
+        left_content.append(&build_mod_restore_card(
+            inv,
             is_live,
             on_remediate,
             on_reassess.clone(),
@@ -724,8 +747,8 @@ pub(super) fn build(
         let game_title_narrow = view.installation.title.clone();
         let main_tweaks_narrow = tweaks.clone();
         let refresh_quick_narrow = refresh_quick_slot.clone();
-        let launcher_narrow: NarrowModalOpener =
-            Rc::new(move |btn: &gtk::Button, initial_tab: &'static str| {
+        let launcher_narrow: NarrowModalOpener = Rc::new(
+            move |btn: &gtk::Button, initial_tab: &'static str| {
                 let dlg = adw::Dialog::builder()
                     .title(format!("Tweaks & Gamescope · {game_title_narrow}"))
                     .content_width(540)
@@ -733,6 +756,7 @@ pub(super) fn build(
                     .build();
                 let tb = adw::ToolbarView::new();
                 tb.add_top_bar(&adw::HeaderBar::builder().show_title(true).build());
+                dlg.set_can_close(false);
                 let open_cb = open_narrow.clone();
                 let reassess_cb = reassess_narrow.clone();
                 let main_tw = main_tweaks_narrow.clone();
@@ -807,9 +831,53 @@ pub(super) fn build(
                     .build();
                 tb.set_content(Some(&sc));
                 tb.add_bottom_bar(&modal_tweaks.pending_bar);
-                dlg.set_child(Some(&tb));
+                let toast_overlay = adw::ToastOverlay::new();
+                toast_overlay.set_child(Some(&tb));
+                dlg.set_child(Some(&toast_overlay));
+                let pending_w = modal_tweaks.pending_bar.downgrade();
+                let confirm_open = Rc::new(Cell::new(false));
+                dlg.connect_close_attempt(move |d| {
+                    let has_pending = pending_w
+                        .upgrade()
+                        .is_some_and(|bar| bar.get_visible());
+                    if !has_pending {
+                        d.force_close();
+                        return;
+                    }
+                    if confirm_open.get() {
+                        return;
+                    }
+                    confirm_open.set(true);
+                    let alert = adw::AlertDialog::builder()
+                        .heading("Discard unsaved changes?")
+                        .body("You have unsaved staged Tweaks or Gamescope edits. Closing now will discard them.")
+                        .build();
+                    alert.add_responses(&[("keep", "Keep editing"), ("discard", "Discard & Close")]);
+                    alert.set_default_response(Some("keep"));
+                    alert.set_close_response("keep");
+                    alert.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+                    let dlg_w = d.downgrade();
+                    let bar_w = pending_w.clone();
+                    alert.connect_response(Some("discard"), move |_, _| {
+                        if let Some(bar) = bar_w.upgrade() {
+                            super::discard_pending_bar(&bar);
+                        }
+                        let dlg_close = dlg_w.clone();
+                        gtk::glib::idle_add_local_once(move || {
+                            if let Some(parent_dlg) = dlg_close.upgrade() {
+                                parent_dlg.force_close();
+                            }
+                        });
+                    });
+                    let flag = confirm_open.clone();
+                    alert.connect_closed(move |_| {
+                        flag.set(false);
+                    });
+                    alert.present(Some(d));
+                });
                 dlg.present(Some(btn));
-            });
+            },
+        );
 
         // Narrow-viewport fallback button (hidden on wide screens; opens Tweaks & Gamescope sheet at <= 820sp)
         let compact_tweaks_btn = gtk::Button::with_label("Browse Tweaks & Gamescope…");
@@ -891,6 +959,7 @@ pub(super) fn build(
 
     let left_is_empty = !is_live
         && view.mod_hygiene().is_none()
+        && !has_restorable_mods
         && view.suggested_launch.is_none()
         && recommended.is_empty()
         && overlaps.is_empty()
@@ -1053,6 +1122,7 @@ pub(super) fn build(
         root: outer_root,
         selected,
         lists,
+        tweaks_pending_bar: tweaks.pending_bar,
     }
 }
 
@@ -2619,10 +2689,7 @@ fn build_mod_hygiene_card(
     let engines: Vec<&'static str> = hygiene
         .anti_cheat_engines
         .iter()
-        .map(|h| match h {
-            crate::collection::AntiCheatHint::EasyAntiCheat => "Easy Anti-Cheat",
-            crate::collection::AntiCheatHint::BattlEye => "BattlEye",
-        })
+        .map(crate::collection::AntiCheatHint::label)
         .collect();
     let engine_text = if engines.is_empty() {
         "Anti-Cheat".to_owned()
@@ -2749,6 +2816,100 @@ fn build_mod_hygiene_card(
         super::flow_item(&actions_row, &quarantine_btn);
         super::flow_item(&actions_row, &disable_btn);
         card.append(&actions_row);
+    }
+
+    card
+}
+
+fn build_mod_restore_card(
+    inventory: &crate::remediation::RemediationInventory,
+    is_live: bool,
+    on_remediate: Option<RemediateAction>,
+    on_reassess: Option<Rc<dyn Fn()>>,
+) -> gtk::Box {
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    card.add_css_class("gsa-status-strip");
+    card.set_widget_name("gsa-mod-restore-card");
+
+    let total = inventory.quarantined_files.len() + inventory.disabled_files.len();
+    let head_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let title = label("Quarantined & Disabled Mods", "heading");
+    title.set_hexpand(true);
+    head_row.append(&title);
+    let badge = label(&format!("{total} restorable"), "gsa-scope-pill");
+    badge.add_css_class("gsa-neutral");
+    badge.set_wrap(false);
+    badge.set_valign(gtk::Align::Center);
+    head_row.append(&badge);
+    card.append(&head_row);
+
+    card.append(&label(
+        "Previously quarantined (.gsa-quarantine/) or disabled (.disabled) mod files exist in this game folder. Restore them to return them to their original locations.",
+        "metadata",
+    ));
+
+    let mut preview_items = Vec::new();
+    for rel in &inventory.quarantined_files {
+        preview_items.push(format!("{rel} (quarantined)"));
+    }
+    for rel in &inventory.disabled_files {
+        preview_items.push(rel.clone());
+    }
+    let shown: Vec<String> = preview_items.iter().take(6).cloned().collect();
+    let mut summary = shown.join(", ");
+    if preview_items.len() > 6 {
+        summary.push_str(&format!(" (+{} more)", preview_items.len() - 6));
+    }
+    if !summary.is_empty() {
+        let files_lbl = label(&summary, "gsa-tweak-key");
+        files_lbl.set_selectable(true);
+        card.append(&files_lbl);
+    }
+
+    if is_live && let Some(remediate_cb) = on_remediate {
+        let restore_btn = gtk::Button::with_label("Restore mods…");
+        restore_btn.set_halign(gtk::Align::Start);
+        restore_btn.set_widget_name("gsa-mod-restore-btn");
+        restore_btn.set_margin_top(2);
+
+        let all_files = preview_items;
+        restore_btn.connect_clicked(move |button| {
+            let host = button.clone();
+            let list_preview = all_files.join("\n");
+            let prompt = adw::AlertDialog::builder()
+                .heading("Restore quarantined or disabled mods?")
+                .body(format!(
+                    "Moves quarantined files back from .gsa-quarantine/ (after SHA-256 verification) and renames .disabled files back to their original names. Existing destination files are never overwritten.\n\n{list_preview}"
+                ))
+                .build();
+            prompt.add_responses(&[("cancel", "Cancel"), ("confirm", "Restore")]);
+            prompt.set_default_response(Some("cancel"));
+            prompt.set_close_response("cancel");
+            let cb_exec = remediate_cb.clone();
+            let reassess_exec = on_reassess.clone();
+            prompt.connect_response(Some("confirm"), move |_, _| {
+                match cb_exec(crate::remediation::RemediationAction::Restore, Vec::new()) {
+                    Ok(outcome) => {
+                        let count = outcome.processed.len();
+                        let skipped = outcome.skipped.len();
+                        let msg = if skipped > 0 {
+                            format!("Restored {count} file(s); {skipped} skipped.")
+                        } else {
+                            format!("Restored {count} file(s).")
+                        };
+                        show_toast(&host, &msg);
+                        if let Some(reassess) = &reassess_exec {
+                            reassess();
+                        }
+                    }
+                    Err(err) => {
+                        show_toast(&host, &format!("Restore failed: {err}"));
+                    }
+                }
+            });
+            prompt.present(Some(button));
+        });
+        card.append(&restore_btn);
     }
 
     card

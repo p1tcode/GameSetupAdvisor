@@ -232,6 +232,29 @@ impl WorkspaceService {
         self.lookup_slot.lock().ok()?.get(key)?.launcher.clone()
     }
 
+    fn mod_remediation_target(&self, key: &str) -> Result<ModRemediationTarget, String> {
+        let guard = self
+            .lookup_slot
+            .lock()
+            .map_err(|_| "Workspace service state unavailable.".to_owned())?;
+        guard
+            .get(key)
+            .and_then(|targets| targets.mod_remediation.clone())
+            .ok_or_else(|| {
+                "Installation unavailable. Refresh the library and try again.".to_owned()
+            })
+    }
+
+    /// Inspect quarantined and `.disabled` mod artifacts in `key`'s installation read-only.
+    pub fn remediation_inventory(
+        &self,
+        key: &str,
+    ) -> Result<crate::remediation::RemediationInventory, String> {
+        let target = self.mod_remediation_target(key)?;
+        crate::remediation::inspect_remediation_state(&target.install_root)
+            .map_err(|e| e.to_string())
+    }
+
     /// Perform user-triggered remediation on conflicting mod/proxy files in `key`'s installation.
     pub fn remediate_mods(
         &self,
@@ -239,24 +262,24 @@ impl WorkspaceService {
         action: crate::remediation::RemediationAction,
         files: Option<Vec<String>>,
     ) -> Result<crate::remediation::RemediationOutcome, String> {
-        let target = {
-            let guard = self
-                .lookup_slot
-                .lock()
-                .map_err(|_| "Workspace service state unavailable.".to_owned())?;
-            guard
-                .get(key)
-                .and_then(|targets| targets.mod_remediation.clone())
-                .ok_or_else(|| {
-                    "Installation unavailable. Refresh the library and try again.".to_owned()
-                })?
-        };
+        self.remediate_mods_with_preview(key, action, files, false)
+    }
+
+    /// Perform user-triggered remediation (or dry-run preview) on conflicting mod/proxy files.
+    pub fn remediate_mods_with_preview(
+        &self,
+        key: &str,
+        action: crate::remediation::RemediationAction,
+        files: Option<Vec<String>>,
+        dry_run: bool,
+    ) -> Result<crate::remediation::RemediationOutcome, String> {
+        let target = self.mod_remediation_target(key)?;
         crate::remediation::remediate(
             &target.install_root,
             target.executable.as_deref(),
             action,
             files.as_deref(),
-            false,
+            dry_run,
         )
         .map_err(|e| e.to_string())
     }
@@ -397,5 +420,67 @@ impl WorkspaceService {
     pub fn take_progress(&self) -> Option<JobProgress> {
         let progress = self.progress.take();
         if self.busy { progress } else { None }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remediation::{RemediationAction, remediate_with_test_guard};
+
+    #[test]
+    fn remediation_inventory_reads_quarantined_and_disabled_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("EasyAntiCheat")).unwrap();
+        std::fs::create_dir_all(root.join("Binaries/Win64")).unwrap();
+        std::fs::write(root.join("Binaries/Win64/Game.exe"), b"MZ").unwrap();
+        std::fs::write(root.join("Binaries/Win64/dxgi.dll"), b"proxy").unwrap();
+        std::fs::write(root.join("Binaries/Win64/ReShade.ini"), b"[GENERAL]").unwrap();
+
+        remediate_with_test_guard(
+            root,
+            None,
+            RemediationAction::Quarantine,
+            Some(&["Binaries/Win64/dxgi.dll".into()]),
+            false,
+        )
+        .unwrap();
+        remediate_with_test_guard(
+            root,
+            None,
+            RemediationAction::Disable,
+            Some(&["Binaries/Win64/ReShade.ini".into()]),
+            false,
+        )
+        .unwrap();
+
+        let service = WorkspaceService::with_backend(ProductionBackend::default()).unwrap();
+        let key = "steam-native-2183900-0123456789ab";
+        service.lookup_slot.lock().unwrap().insert(
+            key.into(),
+            PrivateGameTargets {
+                lookup: None,
+                launcher: None,
+                mod_remediation: Some(ModRemediationTarget {
+                    install_root: root.to_path_buf(),
+                    executable: None,
+                }),
+            },
+        );
+
+        let inv = service.remediation_inventory(key).unwrap();
+        assert_eq!(inv.quarantined_files, vec!["Binaries/Win64/dxgi.dll"]);
+        assert_eq!(
+            inv.disabled_files,
+            vec!["Binaries/Win64/ReShade.ini.disabled"]
+        );
+
+        let missing_err = service.remediation_inventory("missing-key").unwrap_err();
+        assert!(missing_err.contains("Installation unavailable"));
+        let preview_err = service
+            .remediate_mods_with_preview("missing-key", RemediationAction::Restore, None, true)
+            .unwrap_err();
+        assert!(preview_err.contains("Installation unavailable"));
     }
 }

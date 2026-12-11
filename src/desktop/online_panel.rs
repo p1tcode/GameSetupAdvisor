@@ -14,7 +14,7 @@ use gtk::{accessible::Property, glib};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::mpsc,
     time::Duration,
 };
@@ -37,14 +37,29 @@ struct ActiveWidgets {
 }
 
 pub(super) struct OnlineController {
+    self_weak: Weak<Self>,
     opted_in: Cell<bool>,
     active_game_key: RefCell<Option<String>>,
     in_flight: RefCell<Option<(String, Option<u32>)>>,
     cache: RefCell<BTreeMap<(String, Option<u32>), OnlineResult>>,
+    last_failures: RefCell<BTreeMap<(String, Option<u32>), OnlineResult>>,
     sender: mpsc::Sender<LookupMsg>,
     receiver: RefCell<mpsc::Receiver<LookupMsg>>,
     active_widgets: RefCell<Option<ActiveWidgets>>,
     poller_active: Cell<bool>,
+}
+
+fn has_transient_error(result: &OnlineResult) -> bool {
+    match result {
+        Err(_) => true,
+        Ok(res) => {
+            matches!(res.protondb, Some(ProtonDbResult::Error(_)))
+                || matches!(
+                    res.upstream_protonfix,
+                    Some(UpstreamProtonfixResult::Error(_))
+                )
+        }
+    }
 }
 
 impl OnlineController {
@@ -55,11 +70,13 @@ impl OnlineController {
 
     pub fn with_opted_in(enabled: bool) -> Rc<Self> {
         let (sender, receiver) = mpsc::channel();
-        Rc::new(Self {
+        Rc::new_cyclic(|weak| Self {
+            self_weak: weak.clone(),
             opted_in: Cell::new(enabled),
             active_game_key: RefCell::new(None),
             in_flight: RefCell::new(None),
             cache: RefCell::new(BTreeMap::new()),
+            last_failures: RefCell::new(BTreeMap::new()),
             sender,
             receiver: RefCell::new(receiver),
             active_widgets: RefCell::new(None),
@@ -109,9 +126,15 @@ impl OnlineController {
             {
                 *self.in_flight.borrow_mut() = None;
             }
-            self.cache
-                .borrow_mut()
-                .insert((msg.game_key.clone(), msg.app_id), msg.result.clone());
+            let cache_key = (msg.game_key.clone(), msg.app_id);
+            if has_transient_error(&msg.result) {
+                self.last_failures
+                    .borrow_mut()
+                    .insert(cache_key, msg.result);
+            } else {
+                self.last_failures.borrow_mut().remove(&cache_key);
+                self.cache.borrow_mut().insert(cache_key, msg.result);
+            }
             // Stale-key guard: only mutate GTK widgets when active_game_key still matches.
             if self.active_game_key.borrow().as_deref() == Some(msg.game_key.as_str()) {
                 updated = true;
@@ -161,6 +184,9 @@ impl OnlineController {
         }
 
         *self.in_flight.borrow_mut() = Some((game_key.clone(), app_id));
+        self.last_failures
+            .borrow_mut()
+            .remove(&(game_key.clone(), app_id));
         self.refresh_active_widgets();
 
         let tx = self.sender.clone();
@@ -243,6 +269,26 @@ impl OnlineController {
                 .get(&(widgets.game_key.clone(), widgets.app_id))
             {
                 render_online_result(&results_box, cached);
+            } else if opted_in
+                && let Some(failure) = self
+                    .last_failures
+                    .borrow()
+                    .get(&(widgets.game_key.clone(), widgets.app_id))
+            {
+                render_online_result(&results_box, failure);
+                let retry_btn = gtk::Button::with_label("Retry");
+                retry_btn.set_widget_name("gsa-online-retry-btn");
+                retry_btn.set_halign(gtk::Align::Start);
+                retry_btn.add_css_class("suggested-action");
+                let weak_ctrl = self.self_weak.clone();
+                let req_key = widgets.game_key.clone();
+                let req_app_id = widgets.app_id;
+                retry_btn.connect_clicked(move |_| {
+                    if let Some(ctrl) = weak_ctrl.upgrade() {
+                        ctrl.start_lookup(req_key.clone(), req_app_id);
+                    }
+                });
+                results_box.append(&retry_btn);
             } else if !opted_in {
                 results_box.append(&label(
                     "Offline by default. Enable online lookups above to fetch ProtonDB ratings and upstream umu-protonfixes.",
@@ -623,5 +669,72 @@ mod tests {
         let mut texts = Vec::new();
         collect_text(card_b.upcast_ref(), &mut texts);
         assert!(!texts.iter().any(|t| t.contains("GOLD")));
+    }
+
+    #[test]
+    fn failed_lookup_is_never_cached_and_renders_retry_button() {
+        if gtk::init().is_err() {
+            return;
+        }
+        let ctrl = OnlineController::with_opted_in(true);
+        let key = "steam-native-2183900-0123456789ab";
+        let links = build_links(Some(2183900), "Space Marine 2");
+        let card = build_panel(&ctrl, key, Some(2183900), &links, &[], true);
+
+        fn find_retry_btn(w: &gtk::Widget) -> Option<gtk::Button> {
+            if let Ok(btn) = w.clone().downcast::<gtk::Button>()
+                && btn.widget_name() == "gsa-online-retry-btn"
+            {
+                return Some(btn);
+            }
+            let mut c = w.first_child();
+            while let Some(child) = c {
+                if let Some(found) = find_retry_btn(&child) {
+                    return Some(found);
+                }
+                c = child.next_sibling();
+            }
+            None
+        }
+
+        // 1. Top-level Err must NOT be inserted into self.cache and must display Retry.
+        ctrl.deliver_test_message(key, Some(2183900), Err("Network request timed out".into()));
+        assert!(ctrl.cache_entry(key, Some(2183900)).is_none());
+        assert!(find_retry_btn(card.upcast_ref()).is_some());
+
+        // 2. Partial/transient Error inside OnlineLookupResult must NOT be cached either.
+        ctrl.deliver_test_message(
+            key,
+            Some(2183900),
+            Ok(OnlineLookupResult {
+                app_id: Some(2183900),
+                note: None,
+                protondb: Some(ProtonDbResult::Error("Transport error: offline".into())),
+                upstream_protonfix: Some(UpstreamProtonfixResult::NotFound),
+            }),
+        );
+        assert!(ctrl.cache_entry(key, Some(2183900)).is_none());
+        assert!(find_retry_btn(card.upcast_ref()).is_some());
+
+        // 3. Subsequent successful retry caches cleanly and clears Retry button.
+        ctrl.deliver_test_message(
+            key,
+            Some(2183900),
+            Ok(OnlineLookupResult {
+                app_id: Some(2183900),
+                note: None,
+                protondb: Some(ProtonDbResult::Found(ProtonDbSummary {
+                    tier: "gold".into(),
+                    score: Some(0.85),
+                    confidence: Some("strong".into()),
+                    trending_tier: None,
+                    best_reported_tier: None,
+                    total: Some(25),
+                })),
+                upstream_protonfix: Some(UpstreamProtonfixResult::NotFound),
+            }),
+        );
+        assert!(ctrl.cache_entry(key, Some(2183900)).is_some());
+        assert!(find_retry_btn(card.upcast_ref()).is_none());
     }
 }

@@ -431,3 +431,36 @@ fn snapshot_show_redacts_crafted_runner_selection_name_and_system_kernel() {
     assert!(txt.contains("Runner selection: This detail is unavailable."));
     assert!(txt.contains("System: kernel unknown; session unknown"));
 }
+
+#[test]
+fn clap_parse_errors_print_specific_diagnostics_and_exit_code() {
+    let sandbox = TempDir::new().unwrap();
+    for binary in BINARIES {
+        let unknown_flag = run(binary, &sandbox, &["discover", "--bogus-flag"]);
+        assert_eq!(unknown_flag.status.code(), Some(2));
+        assert!(unknown_flag.stdout.is_empty());
+        let stderr = String::from_utf8(unknown_flag.stderr).unwrap();
+        assert!(
+            stderr.contains("--bogus-flag"),
+            "Expected Clap diagnostic mentioning --bogus-flag, got:\n{stderr}"
+        );
+
+        let invalid_fps = run(
+            binary,
+            &sandbox,
+            &["analyze", "some-game", "--target-fps", "9999"],
+        );
+        assert_eq!(invalid_fps.status.code(), Some(2));
+        assert!(invalid_fps.stdout.is_empty());
+        let fps_stderr = String::from_utf8(invalid_fps.stderr).unwrap();
+        assert!(
+            fps_stderr.contains("--target-fps") || fps_stderr.contains("9999"),
+            "Expected Clap diagnostic for out-of-range --target-fps, got:\n{fps_stderr}"
+        );
+
+        let help = run(binary, &sandbox, &["--help"]);
+        assert_eq!(help.status.code(), Some(0));
+        assert!(help.stderr.is_empty());
+        assert!(!help.stdout.is_empty());
+    }
+}

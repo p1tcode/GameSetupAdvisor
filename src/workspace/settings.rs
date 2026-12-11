@@ -793,7 +793,7 @@ pub(super) fn project(
                     Some(d) => d
                         .value
                         .as_deref()
-                        .and_then(collection::proton_config::literal)
+                        .and_then(|v| collection::proton_config::literal_for(d.key, v))
                         .unwrap_or("Unrecognized value")
                         .into(),
                     None => "Unset in launch settings".into(),
@@ -1482,10 +1482,7 @@ pub(super) fn project(
         let engines: Vec<&'static str> = hygiene
             .anti_cheat_engines
             .iter()
-            .map(|h| match h {
-                collection::AntiCheatHint::EasyAntiCheat => "Easy Anti-Cheat",
-                collection::AntiCheatHint::BattlEye => "BattlEye",
-            })
+            .map(collection::AntiCheatHint::label)
             .collect();
         let engine_label = if engines.is_empty() {
             "Anti-Cheat".to_owned()
@@ -2123,7 +2120,7 @@ fn multi_target_current(
             if let Some(decl) = active {
                 decl.value
                     .as_deref()
-                    .and_then(collection::proton_config::literal)
+                    .and_then(|v| collection::proton_config::literal_for(decl.key, v))
                     .map(|v| {
                         if v.is_empty() {
                             key.clone()

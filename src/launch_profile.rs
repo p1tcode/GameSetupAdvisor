@@ -5,12 +5,12 @@ use crate::{
     collection::{graphics_config, nvapi, proton_config},
     gamescope_profile::{GsaGamescopeConfig, ResolvedGamescope},
     guard::physical_syntax,
-    storage::atomic,
+    storage::{atomic, dir_entry_kind, open_user_dir_pinned},
 };
 use rustix::{
     fd::OwnedFd,
     fs::{
-        AtFlags, CWD, Dir, FileType, FlockOperation, Mode, OFlags, flock, fstat, mkdirat, openat,
+        Access, AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, access, flock, fstat, openat,
         statat, unlinkat,
     },
     io::Errno,
@@ -21,7 +21,6 @@ use std::{
     ffi::OsStr,
     fs::File,
     io::Read,
-    os::unix::fs::PermissionsExt,
     path::{Component, Path, PathBuf},
 };
 
@@ -394,6 +393,155 @@ pub fn parse_profile_bytes(bytes: &[u8]) -> Result<GsaLaunchProfile, String> {
     Ok(profile)
 }
 
+const KNOWN_PROFILE_FIELDS: &[&str] = &[
+    "schema_version",
+    "enabled",
+    "show_launch_splash",
+    "env",
+    "unset",
+    "wrappers",
+    "disable_wrappers",
+    "gamescope",
+];
+
+const KNOWN_GAMESCOPE_FIELDS: &[&str] = &[
+    "enabled",
+    "output_width",
+    "output_height",
+    "nested_width",
+    "nested_height",
+    "window_mode",
+    "refresh_rate",
+    "upscaler_filter",
+    "sharpness",
+    "hdr_enabled",
+    "adaptive_sync",
+    "mangoapp",
+    "scaler",
+    "max_scale",
+    "force_orientation",
+    "force_windows_fullscreen",
+    "display_index",
+    "prefer_vk_device",
+    "generate_drm_mode",
+    "unfocused_refresh_rate",
+    "framerate_limit",
+    "immediate_flips",
+    "rt_scheduling",
+    "hdr_itm_enabled",
+    "hdr_sdr_content_nits",
+    "hdr_itm_sdr_nits",
+    "hdr_itm_target_nits",
+    "sdr_gamut_wideness",
+    "hdr_debug_force_support",
+    "hdr_debug_force_output",
+    "disable_color_management",
+    "force_grab_cursor",
+    "cursor_scale_height",
+    "grab_keyboard",
+    "mouse_sensitivity",
+    "hide_cursor_delay",
+    "expose_wayland",
+    "steam_integration",
+    "backend",
+    "xwayland_count",
+    "force_composition",
+    "disable_layers",
+    "keep_alive",
+];
+
+const KNOWN_INDEX_FIELDS: &[&str] = &["schema_version", "entries"];
+const KNOWN_LOOKUP_ENTRY_FIELDS: &[&str] = &[
+    "launcher",
+    "local_id",
+    "install_dir",
+    "executable",
+    "prefix_dir",
+];
+
+fn retain_known_fields(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    allowed: &[&str],
+    context: &str,
+    warnings: &mut Vec<String>,
+) {
+    let unknown: Vec<String> = obj
+        .keys()
+        .filter(|k| !allowed.contains(&k.as_str()))
+        .cloned()
+        .collect();
+    for key in unknown {
+        obj.remove(&key);
+        warnings.push(format!("ignoring unknown {context} field '{key}'"));
+    }
+}
+
+/// Parse profile JSON bytes while tolerating unknown additive fields (e.g. forward version skew),
+/// still strictly enforcing `schema_version`, size limits, and the environment allowlist.
+pub fn parse_profile_bytes_lenient(
+    bytes: &[u8],
+) -> Result<(GsaLaunchProfile, Vec<String>), String> {
+    if bytes.len() as u64 > MAX_PROFILE_BYTES {
+        return Err(format!(
+            "GSA launch profile exceeds {MAX_PROFILE_BYTES}-byte safety limit."
+        ));
+    }
+    if let Ok(profile) = parse_profile_bytes(bytes) {
+        return Ok((profile, Vec::new()));
+    }
+    let mut val: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|err| format!("Malformed GSA launch profile JSON: {err}"))?;
+    let Some(obj) = val.as_object_mut() else {
+        return Err("GSA launch profile JSON root must be an object.".into());
+    };
+    let mut warnings = Vec::new();
+    retain_known_fields(obj, KNOWN_PROFILE_FIELDS, "profile", &mut warnings);
+    if let Some(serde_json::Value::Object(gs_obj)) = obj.get_mut("gamescope") {
+        retain_known_fields(gs_obj, KNOWN_GAMESCOPE_FIELDS, "gamescope", &mut warnings);
+    }
+    let profile: GsaLaunchProfile = serde_json::from_value(val)
+        .map_err(|err| format!("Malformed GSA launch profile JSON: {err}"))?;
+    profile.validate()?;
+    Ok((profile, warnings))
+}
+
+/// Parse profile index JSON bytes while tolerating unknown additive fields.
+pub fn parse_index_bytes_lenient(bytes: &[u8]) -> Result<(GsaProfileIndex, Vec<String>), String> {
+    if bytes.len() as u64 > MAX_INDEX_BYTES {
+        return Err(format!(
+            "GSA profile index exceeds {MAX_INDEX_BYTES}-byte safety limit."
+        ));
+    }
+    if let Ok(index) = serde_json::from_slice::<GsaProfileIndex>(bytes)
+        && index.validate().is_ok()
+    {
+        return Ok((index, Vec::new()));
+    }
+    let mut val: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|err| format!("Malformed GSA profile index JSON: {err}"))?;
+    let Some(obj) = val.as_object_mut() else {
+        return Err("GSA profile index JSON root must be an object.".into());
+    };
+    let mut warnings = Vec::new();
+    retain_known_fields(obj, KNOWN_INDEX_FIELDS, "index", &mut warnings);
+    if let Some(serde_json::Value::Object(entries)) = obj.get_mut("entries") {
+        for entry_val in entries.values_mut() {
+            if let Some(entry_obj) = entry_val.as_object_mut() {
+                retain_known_fields(
+                    entry_obj,
+                    KNOWN_LOOKUP_ENTRY_FIELDS,
+                    "index entry",
+                    &mut warnings,
+                );
+            }
+        }
+    }
+    let index: GsaProfileIndex = serde_json::from_value(val)
+        .map_err(|err| format!("Malformed GSA profile index JSON: {err}"))?;
+    index.validate()?;
+    Ok((index, warnings))
+}
+
 /// Merge an optional Global profile and an optional Per-Game override profile with deterministic
 /// Global -> Per-Game inheritance and per-game `unset` / `disable_wrappers` opt-out.
 pub fn resolve(
@@ -732,14 +880,14 @@ fn is_safe_command_path(path: &Path) -> bool {
 }
 
 fn is_executable_file(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
-        .unwrap_or(false)
+    std::fs::metadata(path).is_ok_and(|m| m.is_file()) && access(path, Access::EXEC_OK).is_ok()
 }
 
 #[derive(Clone, Debug)]
 pub struct GsaProfileStore {
     root: PathBuf,
+    base: PathBuf,
+    tail: Vec<String>,
 }
 
 impl GsaProfileStore {
@@ -754,13 +902,41 @@ impl GsaProfileStore {
         if !physical_syntax(&base) {
             return Err("XDG_CONFIG_HOME/HOME must be an absolute path without traversal.".into());
         }
+        let tail = vec![crate::TOOL_ID.to_owned(), "launch".to_owned()];
         Ok(Self {
             root: base.join(crate::TOOL_ID).join("launch"),
+            base,
+            tail,
         })
     }
 
     pub fn with_root(root: PathBuf) -> Self {
-        Self { root }
+        let (base, tail) = if root.file_name() == Some(OsStr::new("launch"))
+            && root.parent().and_then(|p| p.file_name()) == Some(OsStr::new(crate::TOOL_ID))
+            && let Some(parent_base) = root.parent().and_then(|p| p.parent())
+            && !parent_base.as_os_str().is_empty()
+        {
+            (
+                parent_base.to_path_buf(),
+                vec![crate::TOOL_ID.to_owned(), "launch".to_owned()],
+            )
+        } else if let (Some(parent), Some(name)) =
+            (root.parent(), root.file_name().and_then(|n| n.to_str()))
+            && !parent.as_os_str().is_empty()
+        {
+            (parent.to_path_buf(), vec![name.to_owned()])
+        } else {
+            (root.clone(), Vec::new())
+        };
+        Self { root, base, tail }
+    }
+
+    fn tail_with<'a>(&'a self, extra: Option<&'a str>) -> Vec<&'a str> {
+        let mut out: Vec<&str> = self.tail.iter().map(String::as_str).collect();
+        if let Some(seg) = extra {
+            out.push(seg);
+        }
+        out
     }
 
     pub fn root(&self) -> &Path {
@@ -781,31 +957,53 @@ impl GsaProfileStore {
     }
 
     pub fn load_index(&self) -> Result<GsaProfileIndex, String> {
-        read_index_file(&self.root)
+        read_index_file(&self.base, &self.tail_with(None))
+    }
+
+    /// Load `index.json` for `gsa-run` fail-open mode, tolerating unknown additive fields
+    /// and returning an empty index plus warnings on corruption/schema errors.
+    pub fn load_index_resilient(&self) -> (GsaProfileIndex, Vec<String>) {
+        let mut warnings = Vec::new();
+        match read_index_file_lenient(&self.base, &self.tail_with(None)) {
+            Ok((index, w)) => {
+                warnings.extend(w);
+                (index, warnings)
+            }
+            Err(err) => {
+                warnings.push(format!(
+                    "ignoring invalid GSA profile index ({err}); falling back to global profile"
+                ));
+                (GsaProfileIndex::default(), warnings)
+            }
+        }
     }
 
     pub fn upsert_index_entry(&self, id: &str, entry: &GsaLookupEntry) -> Result<(), String> {
         validate_profile_id(id)?;
         entry.validate()?;
-        update_index_file(&self.root, |index| {
+        update_index_file(&self.base, &self.tail_with(None), |index| {
             index.entries.insert(id.to_owned(), entry.clone());
         })
     }
 
     pub fn remove_index_entry(&self, id: &str) -> Result<(), String> {
         validate_profile_id(id)?;
-        update_index_file_if_present(&self.root, |index| {
+        update_index_file_if_present(&self.base, &self.tail_with(None), |index| {
             index.entries.remove(id);
         })
     }
 
     pub fn load_global(&self) -> Result<Option<GsaLaunchProfile>, String> {
-        read_profile_file(&self.root, "global.json")
+        read_profile_file(&self.base, &self.tail_with(None), "global.json")
     }
 
     pub fn load_game(&self, id: &str) -> Result<Option<GsaLaunchProfile>, String> {
         validate_profile_id(id)?;
-        read_profile_file(&self.root.join("games"), &format!("{id}.json"))
+        read_profile_file(
+            &self.base,
+            &self.tail_with(Some("games")),
+            &format!("{id}.json"),
+        )
     }
 
     pub fn load_effective(&self, game_id: Option<&str>) -> Result<EffectiveGsaProfile, String> {
@@ -817,9 +1015,63 @@ impl GsaProfileStore {
         Ok(resolve(global.as_ref(), per_game.as_ref()))
     }
 
+    /// Load global and optional per-game profiles for `gsa-run` fail-open mode:
+    /// tolerates unknown additive fields and skips any invalid layer with a warning.
+    pub fn load_effective_resilient(
+        &self,
+        game_id: Option<&str>,
+    ) -> (EffectiveGsaProfile, Vec<String>) {
+        let mut warnings = Vec::new();
+        let global =
+            match read_profile_file_lenient(&self.base, &self.tail_with(None), "global.json") {
+                Ok((profile, w)) => {
+                    for msg in w {
+                        warnings.push(format!("global.json: {msg}"));
+                    }
+                    profile
+                }
+                Err(err) => {
+                    warnings.push(format!("skipping invalid global.json ({err})"));
+                    None
+                }
+            };
+        let per_game = match game_id {
+            Some(id) => match validate_profile_id(id) {
+                Ok(()) => match read_profile_file_lenient(
+                    &self.base,
+                    &self.tail_with(Some("games")),
+                    &format!("{id}.json"),
+                ) {
+                    Ok((profile, w)) => {
+                        for msg in w {
+                            warnings.push(format!("games/{id}.json: {msg}"));
+                        }
+                        profile
+                    }
+                    Err(err) => {
+                        warnings.push(format!("skipping invalid games/{id}.json ({err})"));
+                        None
+                    }
+                },
+                Err(err) => {
+                    warnings.push(format!("skipping invalid game profile ID '{id}' ({err})"));
+                    None
+                }
+            },
+            None => None,
+        };
+        (resolve(global.as_ref(), per_game.as_ref()), warnings)
+    }
+
     pub fn save_global(&self, profile: &GsaLaunchProfile) -> Result<Option<PathBuf>, String> {
         profile.validate()?;
-        write_profile_file(&self.root, "global.json", profile)
+        write_profile_file(
+            &self.root,
+            &self.base,
+            &self.tail_with(None),
+            "global.json",
+            profile,
+        )
     }
 
     pub fn save_game(
@@ -829,16 +1081,26 @@ impl GsaProfileStore {
     ) -> Result<Option<PathBuf>, String> {
         validate_profile_id(id)?;
         profile.validate()?;
-        write_profile_file(&self.root.join("games"), &format!("{id}.json"), profile)
+        write_profile_file(
+            &self.root.join("games"),
+            &self.base,
+            &self.tail_with(Some("games")),
+            &format!("{id}.json"),
+            profile,
+        )
     }
 
     pub fn delete_global(&self) -> Result<bool, String> {
-        delete_profile_file(&self.root, "global.json")
+        delete_profile_file(&self.base, &self.tail_with(None), "global.json")
     }
 
     pub fn delete_game(&self, id: &str) -> Result<bool, String> {
         validate_profile_id(id)?;
-        let removed = delete_profile_file(&self.root.join("games"), &format!("{id}.json"))?;
+        let removed = delete_profile_file(
+            &self.base,
+            &self.tail_with(Some("games")),
+            &format!("{id}.json"),
+        )?;
         let _ = self.remove_index_entry(id);
         Ok(removed)
     }
@@ -846,17 +1108,25 @@ impl GsaProfileStore {
     pub fn save_receipt(&self, key: &str, receipt: &GsaLaunchReceipt) -> Result<(), String> {
         validate_receipt_key(key)?;
         receipt.validate()?;
-        write_receipt_file(&self.root.join("receipts"), &format!("{key}.json"), receipt)
+        write_receipt_file(
+            &self.base,
+            &self.tail_with(Some("receipts")),
+            &format!("{key}.json"),
+            receipt,
+        )
     }
 
     pub fn load_receipt(&self, key: &str) -> Result<Option<GsaLaunchReceipt>, String> {
         validate_receipt_key(key)?;
-        read_receipt_file(&self.root.join("receipts"), &format!("{key}.json"))
+        read_receipt_file(
+            &self.base,
+            &self.tail_with(Some("receipts")),
+            &format!("{key}.json"),
+        )
     }
 
     pub fn list_games(&self) -> Result<Vec<String>, String> {
-        let games_dir = self.root.join("games");
-        let dir_fd = match open_dir_pinned(&games_dir, false) {
+        let dir_fd = match open_dir_pinned_at(&self.base, &self.tail_with(Some("games")), false) {
             Ok(fd) => fd,
             Err(OpenDirErr::Missing) => return Ok(Vec::new()),
             Err(OpenDirErr::Error(msg)) => return Err(msg),
@@ -867,7 +1137,7 @@ impl GsaProfileStore {
         for entry in entries {
             let entry =
                 entry.map_err(|e| format!("Could not read GSA game profile directory: {e}"))?;
-            if entry.file_type() != FileType::RegularFile {
+            if dir_entry_kind(&dir_fd, &entry) != Some(FileType::RegularFile) {
                 continue;
             }
             if let Some(stem) = entry
@@ -1550,67 +1820,23 @@ enum OpenDirErr {
     Error(String),
 }
 
-fn open_dir_pinned(path: &Path, create: bool) -> Result<OwnedFd, OpenDirErr> {
-    if !physical_syntax(path) {
-        return Err(OpenDirErr::Error(
-            "Invalid GSA launch profile directory path.".into(),
-        ));
-    }
-    let mut dir_fd = openat(
-        CWD,
-        "/",
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|e| OpenDirErr::Error(format!("Could not open filesystem root: {e}")))?;
-
-    for comp in path.components() {
-        let Component::Normal(segment) = comp else {
-            continue;
-        };
-        let open_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        match openat(&dir_fd, segment, open_flags, Mode::empty()) {
-            Ok(next) => dir_fd = next,
-            Err(Errno::NOENT) if !create => return Err(OpenDirErr::Missing),
-            Err(Errno::NOENT) => {
-                match mkdirat(&dir_fd, segment, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
-                    Ok(()) | Err(Errno::EXIST) => {}
-                    Err(err) => {
-                        return Err(OpenDirErr::Error(format!(
-                            "Could not create GSA launch profile folder: {err}"
-                        )));
-                    }
-                }
-                dir_fd = openat(&dir_fd, segment, open_flags, Mode::empty()).map_err(|err| {
-                    if matches!(err, Errno::LOOP | Errno::NOTDIR) {
-                        OpenDirErr::Error(
-                            "Refusing to follow symlink or non-directory in GSA profile path."
-                                .into(),
-                        )
-                    } else {
-                        OpenDirErr::Error(format!(
-                            "Could not open GSA launch profile folder: {err}"
-                        ))
-                    }
-                })?;
-            }
-            Err(Errno::LOOP | Errno::NOTDIR) => {
-                return Err(OpenDirErr::Error(
-                    "Refusing to follow symlink or non-directory in GSA profile path.".into(),
-                ));
-            }
-            Err(err) => {
-                return Err(OpenDirErr::Error(format!(
-                    "Could not open GSA launch profile folder: {err}"
-                )));
-            }
-        }
-    }
-    Ok(dir_fd)
+fn open_dir_pinned_at(base: &Path, tail: &[&str], create: bool) -> Result<OwnedFd, OpenDirErr> {
+    open_user_dir_pinned(base, tail, create).map_err(|err| match err {
+        Errno::NOENT if !create => OpenDirErr::Missing,
+        Errno::INVAL => OpenDirErr::Error("Invalid GSA launch profile directory path.".into()),
+        Errno::LOOP | Errno::NOTDIR => OpenDirErr::Error(
+            "Refusing to follow symlink or non-directory in GSA profile path.".into(),
+        ),
+        other => OpenDirErr::Error(format!("Could not open GSA launch profile folder: {other}")),
+    })
 }
 
-fn read_profile_file(dir: &Path, filename: &str) -> Result<Option<GsaLaunchProfile>, String> {
-    let dir_fd = match open_dir_pinned(dir, false) {
+fn read_raw_profile_bytes(
+    base: &Path,
+    tail: &[&str],
+    filename: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let dir_fd = match open_dir_pinned_at(base, tail, false) {
         Ok(fd) => fd,
         Err(OpenDirErr::Missing) => return Ok(None),
         Err(OpenDirErr::Error(msg)) => return Err(msg),
@@ -1651,15 +1877,40 @@ fn read_profile_file(dir: &Path, filename: &str) -> Result<Option<GsaLaunchProfi
             "GSA launch profile {filename} exceeds {MAX_PROFILE_BYTES}-byte safety limit."
         ));
     }
+    Ok(Some(buf))
+}
+
+fn read_profile_file(
+    base: &Path,
+    tail: &[&str],
+    filename: &str,
+) -> Result<Option<GsaLaunchProfile>, String> {
+    let Some(buf) = read_raw_profile_bytes(base, tail, filename)? else {
+        return Ok(None);
+    };
     Ok(Some(parse_profile_bytes(&buf)?))
 }
 
+fn read_profile_file_lenient(
+    base: &Path,
+    tail: &[&str],
+    filename: &str,
+) -> Result<(Option<GsaLaunchProfile>, Vec<String>), String> {
+    let Some(buf) = read_raw_profile_bytes(base, tail, filename)? else {
+        return Ok((None, Vec::new()));
+    };
+    let (profile, warnings) = parse_profile_bytes_lenient(&buf)?;
+    Ok((Some(profile), warnings))
+}
+
 fn write_profile_file(
-    dir: &Path,
+    display_dir: &Path,
+    base: &Path,
+    tail: &[&str],
     filename: &str,
     profile: &GsaLaunchProfile,
 ) -> Result<Option<PathBuf>, String> {
-    let dir_fd = open_dir_pinned(dir, true).map_err(|err| match err {
+    let dir_fd = open_dir_pinned_at(base, tail, true).map_err(|err| match err {
         OpenDirErr::Missing => "GSA profile directory missing.".into(),
         OpenDirErr::Error(msg) => msg,
     })?;
@@ -1712,7 +1963,7 @@ fn write_profile_file(
             }
         }
         atomic::publish(&dir_fd, &bak_name, &prev, true).map_err(str::to_owned)?;
-        Some(dir.join(bak_name))
+        Some(display_dir.join(bak_name))
     } else {
         None
     };
@@ -1721,8 +1972,12 @@ fn write_profile_file(
     Ok(backup)
 }
 
-fn read_receipt_file(dir: &Path, filename: &str) -> Result<Option<GsaLaunchReceipt>, String> {
-    let dir_fd = match open_dir_pinned(dir, false) {
+fn read_receipt_file(
+    base: &Path,
+    tail: &[&str],
+    filename: &str,
+) -> Result<Option<GsaLaunchReceipt>, String> {
+    let dir_fd = match open_dir_pinned_at(base, tail, false) {
         Ok(fd) => fd,
         Err(OpenDirErr::Missing) => return Ok(None),
         Err(OpenDirErr::Error(msg)) => return Err(msg),
@@ -1770,11 +2025,12 @@ fn read_receipt_file(dir: &Path, filename: &str) -> Result<Option<GsaLaunchRecei
 }
 
 fn write_receipt_file(
-    dir: &Path,
+    base: &Path,
+    tail: &[&str],
     filename: &str,
     receipt: &GsaLaunchReceipt,
 ) -> Result<(), String> {
-    let dir_fd = open_dir_pinned(dir, true).map_err(|err| match err {
+    let dir_fd = open_dir_pinned_at(base, tail, true).map_err(|err| match err {
         OpenDirErr::Missing => "GSA receipt directory missing.".into(),
         OpenDirErr::Error(msg) => msg,
     })?;
@@ -1797,7 +2053,7 @@ fn write_receipt_file(
     Ok(())
 }
 
-fn read_index_from_dir(dir_fd: &OwnedFd) -> Result<GsaProfileIndex, String> {
+fn read_raw_index_from_dir(dir_fd: &OwnedFd) -> Result<Option<Vec<u8>>, String> {
     let fd = match openat(
         dir_fd,
         "index.json",
@@ -1805,7 +2061,7 @@ fn read_index_from_dir(dir_fd: &OwnedFd) -> Result<GsaProfileIndex, String> {
         Mode::empty(),
     ) {
         Ok(fd) => fd,
-        Err(Errno::NOENT) => return Ok(GsaProfileIndex::default()),
+        Err(Errno::NOENT) => return Ok(None),
         Err(Errno::LOOP) => {
             return Err("Refusing to read symlinked GSA profile index.".into());
         }
@@ -1827,14 +2083,21 @@ fn read_index_from_dir(dir_fd: &OwnedFd) -> Result<GsaProfileIndex, String> {
             "GSA profile index exceeds {MAX_INDEX_BYTES}-byte safety limit."
         ));
     }
+    Ok(Some(buf))
+}
+
+fn read_index_from_dir(dir_fd: &OwnedFd) -> Result<GsaProfileIndex, String> {
+    let Some(buf) = read_raw_index_from_dir(dir_fd)? else {
+        return Ok(GsaProfileIndex::default());
+    };
     let index: GsaProfileIndex = serde_json::from_slice(&buf)
         .map_err(|err| format!("Malformed GSA profile index JSON: {err}"))?;
     index.validate()?;
     Ok(index)
 }
 
-fn read_index_file(dir: &Path) -> Result<GsaProfileIndex, String> {
-    let dir_fd = match open_dir_pinned(dir, false) {
+fn read_index_file(base: &Path, tail: &[&str]) -> Result<GsaProfileIndex, String> {
+    let dir_fd = match open_dir_pinned_at(base, tail, false) {
         Ok(fd) => fd,
         Err(OpenDirErr::Missing) => return Ok(GsaProfileIndex::default()),
         Err(OpenDirErr::Error(msg)) => return Err(msg),
@@ -1842,8 +2105,27 @@ fn read_index_file(dir: &Path) -> Result<GsaProfileIndex, String> {
     read_index_from_dir(&dir_fd)
 }
 
-fn update_index_file(dir: &Path, mutate: impl FnOnce(&mut GsaProfileIndex)) -> Result<(), String> {
-    let dir_fd = open_dir_pinned(dir, true).map_err(|err| match err {
+fn read_index_file_lenient(
+    base: &Path,
+    tail: &[&str],
+) -> Result<(GsaProfileIndex, Vec<String>), String> {
+    let dir_fd = match open_dir_pinned_at(base, tail, false) {
+        Ok(fd) => fd,
+        Err(OpenDirErr::Missing) => return Ok((GsaProfileIndex::default(), Vec::new())),
+        Err(OpenDirErr::Error(msg)) => return Err(msg),
+    };
+    let Some(buf) = read_raw_index_from_dir(&dir_fd)? else {
+        return Ok((GsaProfileIndex::default(), Vec::new()));
+    };
+    parse_index_bytes_lenient(&buf)
+}
+
+fn update_index_file(
+    base: &Path,
+    tail: &[&str],
+    mutate: impl FnOnce(&mut GsaProfileIndex),
+) -> Result<(), String> {
+    let dir_fd = open_dir_pinned_at(base, tail, true).map_err(|err| match err {
         OpenDirErr::Missing => "GSA profile directory missing.".into(),
         OpenDirErr::Error(msg) => msg,
     })?;
@@ -1863,10 +2145,11 @@ fn update_index_file(dir: &Path, mutate: impl FnOnce(&mut GsaProfileIndex)) -> R
 }
 
 fn update_index_file_if_present(
-    dir: &Path,
+    base: &Path,
+    tail: &[&str],
     mutate: impl FnOnce(&mut GsaProfileIndex),
 ) -> Result<(), String> {
-    let dir_fd = match open_dir_pinned(dir, false) {
+    let dir_fd = match open_dir_pinned_at(base, tail, false) {
         Ok(fd) => fd,
         Err(OpenDirErr::Missing) => return Ok(()),
         Err(OpenDirErr::Error(msg)) => return Err(msg),
@@ -1891,8 +2174,8 @@ fn update_index_file_if_present(
     Ok(())
 }
 
-fn delete_profile_file(dir: &Path, filename: &str) -> Result<bool, String> {
-    let dir_fd = match open_dir_pinned(dir, false) {
+fn delete_profile_file(base: &Path, tail: &[&str], filename: &str) -> Result<bool, String> {
+    let dir_fd = match open_dir_pinned_at(base, tail, false) {
         Ok(fd) => fd,
         Err(OpenDirErr::Missing) => return Ok(false),
         Err(OpenDirErr::Error(msg)) => return Err(msg),
@@ -1916,6 +2199,7 @@ fn delete_profile_file(dir: &Path, filename: &str) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn resolves_global_inheritance_per_game_overrides_and_unsets() {
@@ -2367,5 +2651,78 @@ mod tests {
         symlink(&decoy, &installed).unwrap();
         assert!(ensure_persistent_gsa_run_with(&appdir, &home).is_err());
         assert_eq!(std::fs::read(&decoy).unwrap(), b"original");
+    }
+
+    #[test]
+    fn symlinked_user_base_allows_profile_store_while_tail_symlinks_fail() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let real_home = tmp.path().join("var_home/deck");
+        std::fs::create_dir_all(&real_home).unwrap();
+        let sym_home = tmp.path().join("home");
+        symlink(tmp.path().join("var_home"), &sym_home).unwrap();
+        let real_cfg = tmp.path().join("real_cfg");
+        std::fs::create_dir_all(&real_cfg).unwrap();
+        let sym_cfg = sym_home.join("deck/.config");
+        symlink(&real_cfg, &sym_cfg).unwrap();
+
+        let store = GsaProfileStore::with_root(sym_cfg.join("gamesetupadvisor/launch"));
+        let mut p = GsaLaunchProfile::new_empty();
+        p.env.insert("PROTON_USE_NTSYNC".into(), "1".into());
+        store.save_global(&p).unwrap();
+        assert_eq!(store.load_global().unwrap(), Some(p.clone()));
+
+        // Symlink on app-owned tail (`gamesetupadvisor/launch`) is still rejected.
+        let decoy = tmp.path().join("decoy_dir");
+        std::fs::create_dir_all(&decoy).unwrap();
+        std::fs::remove_dir_all(real_cfg.join("gamesetupadvisor/launch")).unwrap();
+        symlink(&decoy, real_cfg.join("gamesetupadvisor/launch")).unwrap();
+        assert!(store.load_global().is_err());
+        assert!(store.save_global(&p).is_err());
+    }
+
+    #[test]
+    fn lenient_parsers_tolerate_unknown_fields_but_reject_disallowed_keys_and_bad_schema() {
+        let raw = br#"{
+            "schema_version": 1,
+            "enabled": true,
+            "future_flag": "v2",
+            "env": { "PROTON_USE_NTSYNC": "1" },
+            "gamescope": { "enabled": true, "future_gs_opt": 42 }
+        }"#;
+        // Strict rejects unknown fields.
+        assert!(parse_profile_bytes(raw).is_err());
+        // Lenient tolerates unknown fields and emits warnings while loading valid overrides.
+        let (parsed, warnings) = parse_profile_bytes_lenient(raw).unwrap();
+        assert_eq!(
+            parsed.env.get("PROTON_USE_NTSYNC").map(String::as_str),
+            Some("1")
+        );
+        assert!(parsed.gamescope.is_some());
+        assert_eq!(warnings.len(), 2);
+
+        // Disallowed env keys still fail even in lenient mode.
+        let bad_env = br#"{"schema_version":1,"future_flag":1,"env":{"LD_PRELOAD":"/tmp/x.so"}}"#;
+        assert!(parse_profile_bytes_lenient(bad_env).is_err());
+
+        // Unsupported schema version still fails even in lenient mode.
+        let bad_schema = br#"{"schema_version":99,"env":{"PROTON_USE_NTSYNC":"1"}}"#;
+        assert!(parse_profile_bytes_lenient(bad_schema).is_err());
+
+        // Resilient store skips corrupt per-game layer while preserving valid global layer.
+        let tmp = tempfile::tempdir().unwrap();
+        let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+        let mut global = GsaLaunchProfile::new_empty();
+        global.env.insert("PROTON_USE_NTSYNC".into(), "1".into());
+        store.save_global(&global).unwrap();
+        std::fs::create_dir_all(store.root().join("games")).unwrap();
+        std::fs::write(store.root().join("games/demo.json"), b"{corrupt").unwrap();
+        let (eff, layer_warnings) = store.load_effective_resilient(Some("demo"));
+        assert_eq!(
+            eff.env.get("PROTON_USE_NTSYNC").map(|e| e.value.as_str()),
+            Some("1")
+        );
+        assert!(!layer_warnings.is_empty());
     }
 }

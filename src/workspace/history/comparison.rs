@@ -81,9 +81,11 @@ fn binaries(report: &AutomaticReport) -> BTreeMap<String, String> {
             "low_latency_d3d12" | "low_latency_d3d12core" => "Low-latency DirectX 12",
             "nvapi_component" => "NVAPI",
             "dlss_component" => "DLSS",
+            "fsr31_component" => "FSR 3.1+",
             "fsr_component" => "FSR",
             "xess_component" => "XeSS",
             "streamline_component" => "Streamline",
+            "streamline_reflex_component" => "Streamline (Reflex)",
             "executable" => "Game executable",
             _ => continue,
         };

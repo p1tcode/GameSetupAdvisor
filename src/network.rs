@@ -26,6 +26,13 @@ use std::{
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_PREFS_BYTES: u64 = 4096;
 pub const MAX_REMOTE_BYTES: usize = 64 * 1024;
+const MAX_REDIRECTS: usize = 3;
+const ALLOWED_REDIRECT_HOSTS: &[&str] = &[
+    "www.protondb.com",
+    "protondb.com",
+    "raw.githubusercontent.com",
+    "objects.githubusercontent.com",
+];
 pub const TITLE_ONLY_NOTE: &str =
     "Steam AppID unavailable for automated lookup; use the search links below.";
 
@@ -254,6 +261,23 @@ pub trait HttpTransport: Send + Sync {
     ) -> Result<HttpResponse, NetworkError>;
 }
 
+struct ChildDropGuard(Option<std::process::Child>);
+
+impl ChildDropGuard {
+    fn disarm(&mut self) -> Option<std::process::Child> {
+        self.0.take()
+    }
+}
+
+impl Drop for ChildDropGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CurlTransport;
 
@@ -270,6 +294,25 @@ impl CurlTransport {
         }
     }
 
+    fn extract_https_host(url: &str) -> Option<&str> {
+        let rest = url.strip_prefix("https://")?;
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.is_empty() || authority.contains('@') {
+            return None;
+        }
+        let host = if let Some(bracketed) = authority.strip_prefix('[') {
+            let end = bracketed.find(']')?;
+            let after = &bracketed[end + 1..];
+            if !after.is_empty() && !after.starts_with(':') {
+                return None;
+            }
+            &bracketed[..end]
+        } else {
+            authority.split(':').next().unwrap_or("")
+        };
+        (!host.is_empty()).then_some(host)
+    }
+
     fn validate_https_url(url: &str) -> Result<(), NetworkError> {
         if url.is_empty()
             || url.len() > 2048
@@ -277,6 +320,7 @@ impl CurlTransport {
             || url
                 .bytes()
                 .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+            || Self::extract_https_host(url).is_none()
         {
             return Err(NetworkError::InvalidUrl(
                 "URL must be a valid non-whitespace https:// URL".into(),
@@ -284,58 +328,148 @@ impl CurlTransport {
         }
         Ok(())
     }
-}
 
-impl HttpTransport for CurlTransport {
-    fn get(
+    fn is_allowed_redirect_host(host: &str) -> bool {
+        let lower = host.to_ascii_lowercase();
+        ALLOWED_REDIRECT_HOSTS
+            .iter()
+            .any(|allowed| *allowed == lower)
+    }
+
+    fn validate_redirect_url(url: &str) -> Result<(), NetworkError> {
+        Self::validate_https_url(url)?;
+        let host = Self::extract_https_host(url).ok_or_else(|| {
+            NetworkError::InvalidUrl("Redirect URL missing valid HTTPS host".into())
+        })?;
+        if !Self::is_allowed_redirect_host(host) {
+            return Err(NetworkError::InvalidUrl(format!(
+                "Redirect target host '{host}' is not in HTTPS allowlist"
+            )));
+        }
+        Ok(())
+    }
+
+    fn build_curl_args(url: &str, timeout_secs: u64, max_bytes: usize) -> Vec<String> {
+        vec![
+            "-q".into(),
+            "--proto".into(),
+            "=https".into(),
+            "--proto-redir".into(),
+            "=https".into(),
+            "--tlsv1.2".into(),
+            "--max-redirs".into(),
+            "0".into(),
+            "--silent".into(),
+            "--show-error".into(),
+            "--max-time".into(),
+            timeout_secs.to_string(),
+            "--max-filesize".into(),
+            max_bytes.to_string(),
+            "--write-out".into(),
+            "\n%{http_code}\n%{redirect_url}".into(),
+            "--".into(),
+            url.to_owned(),
+        ]
+    }
+
+    fn parse_curl_write_out(stdout_buf: &[u8]) -> Result<(&[u8], u16, String), NetworkError> {
+        let Some(pos2) = stdout_buf.iter().rposition(|&b| b == b'\n') else {
+            return Err(NetworkError::Parse(
+                "Missing trailing redirect metadata from curl".into(),
+            ));
+        };
+        let Some(pos1) = stdout_buf[..pos2].iter().rposition(|&b| b == b'\n') else {
+            return Err(NetworkError::Parse(
+                "Missing trailing HTTP status code from curl".into(),
+            ));
+        };
+        let body = &stdout_buf[..pos1];
+        let code_str = std::str::from_utf8(&stdout_buf[pos1 + 1..pos2])
+            .map_err(|_| NetworkError::Parse("Invalid UTF-8 in HTTP status code".into()))?
+            .trim();
+        let http_code: u16 = code_str
+            .parse()
+            .map_err(|_| NetworkError::Parse(format!("Invalid HTTP status code: {code_str}")))?;
+        let redirect_url = std::str::from_utf8(&stdout_buf[pos2 + 1..])
+            .map_err(|_| NetworkError::Parse("Invalid UTF-8 in redirect URL".into()))?
+            .trim()
+            .to_owned();
+        Ok((body, http_code, redirect_url))
+    }
+
+    fn execute_single(
         &self,
         url: &str,
         max_bytes: usize,
         timeout: Duration,
-    ) -> Result<HttpResponse, NetworkError> {
-        Self::validate_https_url(url)?;
+    ) -> Result<(u16, String, Vec<u8>), NetworkError> {
         let secs = timeout.as_secs().max(1);
-        let mut child = Command::new(Self::resolve_curl())
-            .args([
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--tlsv1.2",
-                "--max-redirs",
-                "3",
-                "--silent",
-                "--show-error",
-                "--location",
-                "--max-time",
-                &secs.to_string(),
-                "--max-filesize",
-                &max_bytes.to_string(),
-                "--write-out",
-                "\n%{http_code}",
-                "--",
-                url,
-            ])
+        let args = Self::build_curl_args(url, secs, max_bytes);
+        let child = Command::new(Self::resolve_curl())
+            .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| NetworkError::Transport(format!("Failed to start curl: {e}")))?;
 
+        let mut child_guard = ChildDropGuard(Some(child));
+        let child_ref = child_guard.0.as_mut().expect("child present");
+        let stdout = child_ref.stdout.take();
+        let stderr = child_ref.stderr.take();
+
+        let stderr_thread = std::thread::spawn(move || -> Vec<u8> {
+            let mut buf = Vec::new();
+            if let Some(mut err_pipe) = stderr {
+                let mut chunk = [0u8; 1024];
+                loop {
+                    match err_pipe.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if buf.len() < 1024 {
+                                let keep = (1024 - buf.len()).min(n);
+                                buf.extend_from_slice(&chunk[..keep]);
+                            }
+                        }
+                    }
+                }
+            }
+            buf
+        });
+
         let mut stdout_buf = Vec::new();
-        if let Some(stdout) = child.stdout.take() {
-            stdout
-                .take(max_bytes as u64 + 128)
-                .read_to_end(&mut stdout_buf)
-                .map_err(|e| NetworkError::Transport(format!("Failed reading curl output: {e}")))?;
+        let read_cap = max_bytes as u64 + 2560;
+        let stdout_res = if let Some(out_pipe) = stdout {
+            out_pipe.take(read_cap).read_to_end(&mut stdout_buf)
+        } else {
+            Ok(0)
+        };
+        if let Err(e) = stdout_res {
+            drop(child_guard);
+            let _ = stderr_thread.join();
+            return Err(NetworkError::Transport(format!(
+                "Failed reading curl output: {e}"
+            )));
         }
-        let mut stderr_buf = Vec::new();
-        if let Some(stderr) = child.stderr.take() {
-            let _ = stderr.take(1024).read_to_end(&mut stderr_buf);
+        if stdout_buf.len() as u64 >= read_cap {
+            drop(child_guard);
+            let _ = stderr_thread.join();
+            return Err(NetworkError::TooLarge);
         }
-        let status = child
-            .wait()
-            .map_err(|e| NetworkError::Transport(format!("Failed waiting for curl: {e}")))?;
+
+        let mut child = child_guard.disarm().expect("child present");
+        let status = match child.wait() {
+            Ok(status) => status,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stderr_thread.join();
+                return Err(NetworkError::Transport(format!(
+                    "Failed waiting for curl: {e}"
+                )));
+            }
+        };
+        let stderr_buf = stderr_thread.join().unwrap_or_default();
 
         if !status.success() {
             return match status.code() {
@@ -352,36 +486,53 @@ impl HttpTransport for CurlTransport {
             };
         }
 
-        if stdout_buf.len() >= max_bytes + 128 {
+        let (body_slice, http_code, redirect_url) = Self::parse_curl_write_out(&stdout_buf)?;
+        if body_slice.len() > max_bytes {
             return Err(NetworkError::TooLarge);
         }
-        let Some(split_pos) = stdout_buf.iter().rposition(|&b| b == b'\n') else {
-            return Err(NetworkError::Parse(
-                "Missing trailing HTTP status code from curl".into(),
-            ));
-        };
-        let body = stdout_buf[..split_pos].to_vec();
-        if body.len() > max_bytes {
-            return Err(NetworkError::TooLarge);
-        }
-        let code_str = std::str::from_utf8(&stdout_buf[split_pos + 1..])
-            .map_err(|_| NetworkError::Parse("Invalid UTF-8 in HTTP status code".into()))?
-            .trim();
-        let http_code: u16 = code_str
-            .parse()
-            .map_err(|_| NetworkError::Parse(format!("Invalid HTTP status code: {code_str}")))?;
+        Ok((http_code, redirect_url, body_slice.to_vec()))
+    }
+}
 
-        if http_code == 404 {
-            return Err(NetworkError::NotFound);
+impl HttpTransport for CurlTransport {
+    fn get(
+        &self,
+        url: &str,
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> Result<HttpResponse, NetworkError> {
+        Self::validate_https_url(url)?;
+        let mut current_url = url.to_owned();
+        for hop in 0..=MAX_REDIRECTS {
+            let (http_code, redirect_target, body) =
+                self.execute_single(&current_url, max_bytes, timeout)?;
+            if (300..400).contains(&http_code) {
+                if hop == MAX_REDIRECTS {
+                    return Err(NetworkError::Transport(
+                        "Exceeded maximum HTTPS redirects".into(),
+                    ));
+                }
+                if redirect_target.is_empty() {
+                    return Err(NetworkError::HttpStatus(http_code));
+                }
+                Self::validate_redirect_url(&redirect_target)?;
+                current_url = redirect_target;
+                continue;
+            }
+            if http_code == 404 {
+                return Err(NetworkError::NotFound);
+            }
+            if !(200..300).contains(&http_code) {
+                return Err(NetworkError::HttpStatus(http_code));
+            }
+            return Ok(HttpResponse {
+                status: http_code,
+                body,
+            });
         }
-        if !(200..300).contains(&http_code) {
-            return Err(NetworkError::HttpStatus(http_code));
-        }
-
-        Ok(HttpResponse {
-            status: http_code,
-            body,
-        })
+        Err(NetworkError::Transport(
+            "Exceeded maximum HTTPS redirects".into(),
+        ))
     }
 }
 
@@ -709,5 +860,68 @@ mod tests {
             transport.get("file:///etc/passwd", 1024, Duration::from_secs(2)),
             Err(NetworkError::InvalidUrl(_))
         ));
+        assert!(matches!(
+            transport.get(
+                "https://user@example.com/path",
+                1024,
+                Duration::from_secs(2)
+            ),
+            Err(NetworkError::InvalidUrl(_))
+        ));
+    }
+
+    #[test]
+    fn curl_args_pass_q_first_and_redirect_allowlist_enforces_https_hosts() {
+        let args = CurlTransport::build_curl_args("https://www.protondb.com/api/x", 10, 65536);
+        assert_eq!(args.first().map(String::as_str), Some("-q"));
+        assert!(args.windows(2).any(|w| w == ["--proto", "=https"]));
+        assert!(args.windows(2).any(|w| w == ["--proto-redir", "=https"]));
+        assert!(args.windows(2).any(|w| w == ["--max-redirs", "0"]));
+
+        assert!(
+            CurlTransport::validate_redirect_url("https://objects.githubusercontent.com/a/b")
+                .is_ok()
+        );
+        assert!(CurlTransport::validate_redirect_url("https://protondb.com/app/730").is_ok());
+        assert!(matches!(
+            CurlTransport::validate_redirect_url("https://evil.example.com/payload"),
+            Err(NetworkError::InvalidUrl(_))
+        ));
+        assert!(matches!(
+            CurlTransport::validate_redirect_url("http://www.protondb.com/app/730"),
+            Err(NetworkError::InvalidUrl(_))
+        ));
+        assert!(matches!(
+            CurlTransport::validate_redirect_url("https://www.protondb.com@evil.com/x"),
+            Err(NetworkError::InvalidUrl(_))
+        ));
+
+        let (body, code, redir) = CurlTransport::parse_curl_write_out(
+            b"{\"tier\":\"gold\"}\n200\nhttps://www.protondb.com/next",
+        )
+        .unwrap();
+        assert_eq!(body, br#"{"tier":"gold"}"#);
+        assert_eq!(code, 200);
+        assert_eq!(redir, "https://www.protondb.com/next");
+    }
+
+    #[test]
+    fn child_drop_guard_kills_and_reaps_child_on_drop() {
+        let child = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let guard = ChildDropGuard(Some(child));
+        drop(guard);
+        // After ChildDropGuard::drop, the process must be reaped (not a zombie or running).
+        let proc_dir = format!("/proc/{pid}");
+        assert!(
+            !Path::new(&proc_dir).exists(),
+            "child {pid} should be reaped on guard drop"
+        );
     }
 }

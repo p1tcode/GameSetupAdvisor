@@ -116,7 +116,7 @@ fn synthesizes_combined_steam_and_goverlay_launch_options_from_proactive_advice(
     let built = build(&r).expect("should synthesize combined launch options");
     let cmd = built.steam_command.as_deref().unwrap();
     assert!(cmd.contains("PROTON_USE_NTSYNC=1"));
-    assert!(cmd.contains("PROTON_ENABLE_WAYLAND=1"));
+    assert!(!cmd.contains("PROTON_ENABLE_WAYLAND=1"));
     assert!(cmd.contains("PROTON_DLSS_UPGRADE=1"));
     assert!(cmd.contains("PROTON_LOCAL_SHADER_CACHE=1"));
     assert!(cmd.contains("PROTON_USE_PIPEWIRE=1"));

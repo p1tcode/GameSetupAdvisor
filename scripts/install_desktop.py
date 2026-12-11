@@ -136,14 +136,60 @@ def wrapper_destination(binary):
     return binary.parent / "gsa-run"
 
 
-def check_owned(binary, entry, wrapper=None):
-    paths = (binary, entry) if wrapper is None else (binary, entry, wrapper)
+def cli_destination(binary):
+    return binary.parent / "gsadvisor"
+
+
+def is_plasma_present(env_dropin=None):
+    for var in ("XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"):
+        value = os.environ.get(var, "").lower()
+        if "kde" in value or "plasma" in value:
+            return True
+    if os.environ.get("KDE_FULL_SESSION") or os.environ.get("KDE_SESSION_VERSION"):
+        return True
+    if any(shutil.which(cmd) for cmd in ("plasmashell", "startplasma-wayland", "startplasma-x11")):
+        return True
+    if env_dropin is not None:
+        plasma_dir = plasma_env_destination(env_dropin).parent.parent
+        if plasma_dir.is_dir() and not plasma_dir.is_symlink():
+            return True
+    return False
+
+
+def is_gsa_run_binary(path, wrapper_source=None):
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        if path.stat().st_size > 64 * 1024 * 1024:
+            return False
+        data = path.read_bytes()
+    except OSError:
+        return False
+    if wrapper_source is not None:
+        try:
+            if data == wrapper_source.read_bytes():
+                return True
+        except OSError:
+            pass
+    if data.startswith(b"\x7fELF") and (
+        b"gsa-run" in data or b"GSA_DISABLE" in data or b"gamesetupadvisor" in data
+    ):
+        return True
+    return MARKER.encode("utf-8") in data
+
+
+def check_owned(binary, entry, wrapper=None, cli=None, *, allow_existing_wrapper=False):
+    paths = [p for p in (binary, entry, wrapper, cli) if p is not None]
     for path in paths:
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError(f"Refusing to replace or remove a non-regular file: {path}")
-    if any(path.exists() for path in paths):
-        if not entry.exists() or MARKER not in entry.read_text().splitlines():
+    if entry.exists():
+        if MARKER not in entry.read_text().splitlines():
             raise ValueError(f"An existing install is not managed by this script: {entry}")
+        return
+    unmanaged_core = [p for p in (binary, cli) if p is not None and p.exists()]
+    if unmanaged_core or (not allow_existing_wrapper and wrapper is not None and wrapper.exists()):
+        raise ValueError(f"An existing install is not managed by this script: {entry}")
 
 
 def replace_file(source, destination, mode):
@@ -167,8 +213,15 @@ def asset_receipt(entry):
     return entry.parent.parent / APP_ID / "install.json"
 
 
+def is_safe_relative_asset(name):
+    if not isinstance(name, str) or not name:
+        return False
+    path = Path(name)
+    return not path.is_absolute() and ".." not in path.parts and "." not in path.parts
+
+
 def check_assets(entry):
-    """Only the closed asset list in our receipt can be replaced or removed."""
+    """Only known assets recorded in our receipt can be replaced or removed."""
     data = entry.parent.parent
     receipt = asset_receipt(entry)
     for path in [receipt, *(data / name for name in ASSETS)]:
@@ -178,11 +231,15 @@ def check_assets(entry):
     if receipt.exists():
         if receipt.stat().st_size > 16384:
             raise ValueError("Install receipt is too large")
-        document = json.loads(receipt.read_text())
+        try:
+            document = json.loads(receipt.read_text())
+        except json.JSONDecodeError as error:
+            raise ValueError("Unrecognized install receipt; existing assets were preserved") from error
         if (not isinstance(document, dict) or set(document) != {"schema", "app_id", "files"}
                 or document["schema"] != 1 or document["app_id"] != APP_ID
                 or not isinstance(document["files"], dict)
-                or set(document["files"]) != set(ASSETS)):
+                or not all(is_safe_relative_asset(k) and isinstance(v, str) for k, v in document["files"].items())
+                or not set(document["files"]).issubset(ASSETS)):
             raise ValueError("Unrecognized install receipt; existing assets were preserved")
         saved = document["files"]
     for name in ASSETS:
@@ -221,12 +278,46 @@ def transaction(updates, removals=()):
             raise
 
 
+def refresh_icon_cache(entry):
+    icon_theme_dir = entry.parent.parent / "icons/hicolor"
+    tool = shutil.which("gtk-update-icon-cache") or shutil.which("gtk4-update-icon-cache")
+    if tool and icon_theme_dir.is_dir() and not icon_theme_dir.is_symlink():
+        try:
+            result = subprocess.run([tool, "-f", "-t", "-q", str(icon_theme_dir)], check=False)
+        except OSError:
+            print("Icon cache refresh failed; the application files are in place.", file=sys.stderr)
+            return
+        if result.returncode:
+            print("Icon cache refresh failed; the application files are in place.", file=sys.stderr)
+
+
 def refresh_menu(entry):
     tool = shutil.which("update-desktop-database")
     if tool and entry.parent.exists():
         result = subprocess.run([tool, str(entry.parent)], check=False)
         if result.returncode:
             print("Menu cache refresh failed; the application files are in place.", file=sys.stderr)
+    refresh_icon_cache(entry)
+
+
+def prune_empty_parents(paths, stop_dirs):
+    stops = {p.resolve() if p.exists() else p for p in stop_dirs}
+    candidates = []
+    for path in paths:
+        current = path.parent
+        while current != current.parent:
+            resolved = current.resolve() if current.exists() else current
+            if resolved in stops or current in stop_dirs:
+                break
+            candidates.append(current)
+            current = current.parent
+    for directory in sorted(set(candidates), key=lambda p: len(p.parts), reverse=True):
+        if directory.is_symlink() or not directory.is_dir():
+            continue
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
 
 
 def refresh_session_path(bin_dir):
@@ -299,7 +390,15 @@ def refresh_session_path(bin_dir):
     return "updated" if updated else "persisted_only"
 
 
-def install(source, binary, entry, wrapper_source=None, env_dropin=None, update_live_session=False):
+def install(
+    source,
+    binary,
+    entry,
+    wrapper_source=None,
+    env_dropin=None,
+    update_live_session=False,
+    cli_source=None,
+):
     source = Path(source).resolve(strict=True)
     if not source.is_file() or not os.access(source, os.X_OK):
         raise ValueError(f"Desktop binary is not an executable file: {source}")
@@ -311,10 +410,21 @@ def install(source, binary, entry, wrapper_source=None, env_dropin=None, update_
         wrapper_source = Path(wrapper_source).resolve(strict=True)
         if not wrapper_source.is_file() or not os.access(wrapper_source, os.X_OK):
             raise ValueError(f"Launch wrapper binary is not an executable file: {wrapper_source}")
+    if cli_source is None:
+        sibling_cli = source.parent / "gsadvisor"
+        if sibling_cli.is_file() and not sibling_cli.is_symlink() and os.access(sibling_cli, os.X_OK):
+            cli_source = sibling_cli
+    else:
+        cli_source = Path(cli_source).resolve(strict=True)
+        if not cli_source.is_file() or not os.access(cli_source, os.X_OK):
+            raise ValueError(f"CLI binary is not an executable file: {cli_source}")
     wrapper = wrapper_destination(binary)
-    check_owned(binary, entry, wrapper)
+    cli = cli_destination(binary)
+    check_owned(binary, entry, wrapper, cli, allow_existing_wrapper=True)
     check_owned_env_dropin(env_dropin)
     check_assets(entry)
+    install_plasma_env = env_dropin is not None and is_plasma_present(env_dropin)
+    wrapper_backup = None
     with tempfile.TemporaryDirectory(prefix="gsa-desktop-") as staging:
         staged_entry = Path(staging) / entry.name
         staged_entry.write_text(desktop_entry(binary))
@@ -326,7 +436,16 @@ def install(source, binary, entry, wrapper_source=None, env_dropin=None, update_
         staged_receipt.write_text(json.dumps({"schema": 1, "app_id": APP_ID, "files": files},
                                              sort_keys=True, indent=2) + "\n")
         updates = {binary: (source, 0o755)}
+        if cli_source is not None:
+            updates[cli] = (cli_source, 0o755)
         if wrapper_source is not None:
+            if wrapper.exists() and not entry.exists() and not is_gsa_run_binary(wrapper, wrapper_source):
+                wrapper_backup = wrapper.with_name(f"{wrapper.name}.bak")
+                if wrapper_backup.is_symlink() or (wrapper_backup.exists() and not wrapper_backup.is_file()):
+                    raise ValueError(f"Refusing to overwrite non-regular backup file: {wrapper_backup}")
+                staged_backup = Path(staging) / f"{wrapper.name}.bak"
+                shutil.copyfile(wrapper, staged_backup)
+                updates[wrapper_backup] = (staged_backup, wrapper.stat().st_mode & 0o777)
             updates[wrapper] = (wrapper_source, 0o755)
         updates.update({entry.parent.parent / name: (path, 0o644) for name, path in ASSETS.items()})
         updates[entry] = (staged_entry, 0o644)
@@ -335,49 +454,68 @@ def install(source, binary, entry, wrapper_source=None, env_dropin=None, update_
             staged_dropin = Path(staging) / ENV_DROPIN_NAME
             staged_dropin.write_text(env_dropin_content(binary.parent))
             updates[env_dropin] = (staged_dropin, 0o644)
-            plasma_env = plasma_env_destination(env_dropin)
-            staged_plasma = Path(staging) / PLASMA_ENV_NAME
-            staged_plasma.write_text(plasma_env_content(binary.parent))
-            updates[plasma_env] = (staged_plasma, 0o755)
+            if install_plasma_env:
+                plasma_env = plasma_env_destination(env_dropin)
+                staged_plasma = Path(staging) / PLASMA_ENV_NAME
+                staged_plasma.write_text(plasma_env_content(binary.parent))
+                updates[plasma_env] = (staged_plasma, 0o755)
         transaction(updates)
     refresh_menu(entry)
     path_status = None
     if env_dropin is not None and update_live_session:
         path_status = refresh_session_path(binary.parent)
     message = f"Installed executable: {binary}\nInstalled menu entry: {entry}"
+    if cli_source is not None:
+        message += f"\nInstalled CLI executable: {cli}"
     if wrapper_source is not None:
         message += f"\nInstalled launch wrapper: {wrapper}"
+    if wrapper_backup is not None:
+        message += f"\nBacked up existing gsa-run to: {wrapper_backup}"
     if env_dropin is not None:
         plasma_env = plasma_env_destination(env_dropin)
+        configured = f"{env_dropin} and {plasma_env}" if install_plasma_env else str(env_dropin)
+        config_label = "configs" if install_plasma_env else "config"
         if path_status == "updated":
-            message += (
-                f"\nInstalled session PATH configs: {env_dropin} and {plasma_env}"
-                "\nUpdated systemd --user / D-Bus PATH. Note: on KDE Plasma, log out and back in once "
-                "so the plasma-workspace env script loads into Steam and desktop launchers; until then GSA automatically uses the full path to gsa-run."
-            )
+            message += f"\nInstalled session PATH {config_label}: {configured}"
+            if install_plasma_env:
+                message += (
+                    "\nUpdated systemd --user / D-Bus PATH. Note: on KDE Plasma, log out and back in once "
+                    "so the plasma-workspace env script loads into Steam and desktop launchers; until then GSA automatically uses the full path to gsa-run."
+                )
         elif path_status == "already_set":
-            message += f"\nInstalled session PATH configs: {env_dropin} and {plasma_env} (already in live session PATH)"
+            message += f"\nInstalled session PATH {config_label}: {configured} (already in live session PATH)"
         else:
-            message += f"\nInstalled session PATH configs: {env_dropin} and {plasma_env} (takes effect on next graphical login)"
+            message += f"\nInstalled session PATH {config_label}: {configured} (takes effect on next graphical login)"
     print(message)
 
 
 def uninstall(binary, entry, env_dropin=None):
     wrapper = wrapper_destination(binary)
-    check_owned(binary, entry, wrapper)
+    cli = cli_destination(binary)
+    check_owned(binary, entry, wrapper, cli)
     check_owned_env_dropin(env_dropin)
     owned_assets = check_assets(entry)
-    removals = [binary, wrapper, entry, *(entry.parent.parent / name for name in owned_assets), asset_receipt(entry)]
+    removals = [
+        binary,
+        wrapper,
+        cli,
+        entry,
+        *(entry.parent.parent / name for name in owned_assets),
+        asset_receipt(entry),
+    ]
+    stop_dirs = {binary.parent.parent, entry.parent.parent}
     if env_dropin is not None:
         removals.extend([env_dropin, plasma_env_destination(env_dropin)])
+        stop_dirs.add(env_dropin.parent.parent)
     transaction({}, removals)
+    prune_empty_parents(removals, stop_dirs)
     refresh_menu(entry)
     print("Removed the local desktop install. Saved app data is unchanged.")
 
 
 def build(debug=False):
     command = ["cargo", "build", "--locked", "--features", "desktop",
-               "--bin", "gsadvisor-desktop", "--bin", "gsa-run",
+               "--bin", "gsadvisor-desktop", "--bin", "gsa-run", "--bin", "gsadvisor",
                "--message-format=json-render-diagnostics"]
     if not debug:
         command.append("--release")
@@ -395,6 +533,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", type=Path, help="Install into PREFIX/bin and PREFIX/share/applications")
     parser.add_argument("--wrapper-binary", type=Path, help="Optional path to gsa-run wrapper executable")
+    parser.add_argument("--cli-binary", type=Path, help="Optional path to gsadvisor CLI executable")
     parser.add_argument(
         "--no-path",
         action="store_true",
@@ -408,7 +547,13 @@ def main():
     try:
         binary, entry = destinations(args.prefix)
         env_dropin = None if (args.prefix is not None or args.no_path) else env_dropin_destination()
-        check_owned(binary, entry, wrapper_destination(binary))
+        check_owned(
+            binary,
+            entry,
+            wrapper_destination(binary),
+            cli_destination(binary),
+            allow_existing_wrapper=(not args.uninstall),
+        )
         check_owned_env_dropin(env_dropin)
         if args.uninstall:
             uninstall(binary, entry, env_dropin=env_dropin)
@@ -421,6 +566,7 @@ def main():
                 wrapper_source=args.wrapper_binary,
                 env_dropin=env_dropin,
                 update_live_session=(env_dropin is not None),
+                cli_source=args.cli_binary,
             )
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"Desktop installation failed: {error}", file=sys.stderr)

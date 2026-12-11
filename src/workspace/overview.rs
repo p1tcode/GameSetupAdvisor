@@ -233,6 +233,8 @@ pub(super) fn diagnostics(
         let kind = match b.role.as_str() {
             "dlss_component" => "DLSS",
             "streamline_component" => "Streamline",
+            "streamline_reflex_component" => "Streamline (Reflex)",
+            "fsr31_component" => "FSR 3.1+",
             "fsr_component" => "FSR",
             "xess_component" => "XeSS",
             "d3d12_component" => "Direct3D 12",
@@ -262,10 +264,7 @@ pub(super) fn diagnostics(
     let anti_cheat_hints: Vec<_> = report
         .anti_cheat_hints
         .iter()
-        .map(|h| match h {
-            collection::AntiCheatHint::EasyAntiCheat => "Easy Anti-Cheat",
-            collection::AntiCheatHint::BattlEye => "BattlEye",
-        })
+        .map(collection::AntiCheatHint::label)
         .collect();
 
     let binary_scan_complete = !usable_game_binaries.is_empty()

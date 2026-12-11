@@ -10,20 +10,18 @@ use crate::{
     guard::physical_syntax,
     launch,
     launch_profile::{display_compact_path, ensure_persistent_gsa_run, resolve_gsa_run_command},
-    storage::atomic,
+    storage::{atomic, open_user_dir_pinned},
 };
 use rustix::{
     fd::OwnedFd,
-    fs::{
-        AtFlags, CWD, FileType, FlockOperation, Mode, OFlags, flock, fstat, mkdirat, openat, statat,
-    },
+    fs::{AtFlags, FileType, FlockOperation, Mode, OFlags, flock, fstat, openat, statat},
     io::Errno,
 };
 use serde_json::{Map, Value, json};
 use std::{
     fs::File,
     io::Read,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 const MAX_LAUNCHER_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
@@ -1044,59 +1042,14 @@ enum OpenDirErr {
 }
 
 fn open_dir_pinned(path: &Path, create: bool) -> Result<OwnedFd, OpenDirErr> {
-    if !physical_syntax(path) {
-        return Err(OpenDirErr::Error(
-            "Invalid launcher config directory path.".into(),
-        ));
-    }
-    let mut dir_fd = openat(
-        CWD,
-        "/",
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|e| OpenDirErr::Error(format!("Could not open filesystem root: {e}")))?;
-
-    for comp in path.components() {
-        let Component::Normal(segment) = comp else {
-            continue;
-        };
-        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        match openat(&dir_fd, segment, flags, Mode::empty()) {
-            Ok(next) => dir_fd = next,
-            Err(Errno::NOENT) if !create => return Err(OpenDirErr::Missing),
-            Err(Errno::NOENT) => {
-                match mkdirat(&dir_fd, segment, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
-                    Ok(()) | Err(Errno::EXIST) => {}
-                    Err(err) => {
-                        return Err(OpenDirErr::Error(format!(
-                            "Could not create launcher config folder: {err}"
-                        )));
-                    }
-                }
-                dir_fd = openat(&dir_fd, segment, flags, Mode::empty()).map_err(|err| {
-                    if matches!(err, Errno::LOOP | Errno::NOTDIR) {
-                        OpenDirErr::Error(
-                            "Refusing to follow symlink in launcher config path.".into(),
-                        )
-                    } else {
-                        OpenDirErr::Error(format!("Could not open launcher config folder: {err}"))
-                    }
-                })?;
-            }
-            Err(Errno::LOOP | Errno::NOTDIR) => {
-                return Err(OpenDirErr::Error(
-                    "Refusing to follow symlink in launcher config path.".into(),
-                ));
-            }
-            Err(err) => {
-                return Err(OpenDirErr::Error(format!(
-                    "Could not open launcher config folder: {err}"
-                )));
-            }
+    open_user_dir_pinned(path, &[], create).map_err(|err| match err {
+        Errno::NOENT if !create => OpenDirErr::Missing,
+        Errno::INVAL => OpenDirErr::Error("Invalid launcher config directory path.".into()),
+        Errno::LOOP | Errno::NOTDIR => {
+            OpenDirErr::Error("Refusing to follow symlink in launcher config path.".into())
         }
-    }
-    Ok(dir_fd)
+        other => OpenDirErr::Error(format!("Could not open launcher config folder: {other}")),
+    })
 }
 
 fn read_optional_bytes_pinned(path: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -1725,6 +1678,32 @@ mod tests {
         assert_eq!(
             disabled[1]["launch_arguments"],
             "PROTON_LOG_DIR=\"/tmp/My Logs\" -dx11"
+        );
+    }
+
+    #[test]
+    fn launcher_setup_allows_symlinked_user_base_such_as_var_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real_home = tmp.path().join("var_home/deck");
+        std::fs::create_dir_all(real_home.join(".config/lutris/games")).unwrap();
+        let sym_home = tmp.path().join("home");
+        symlink(tmp.path().join("var_home"), &sym_home).unwrap();
+
+        let game_yaml = sym_home.join("deck/.config/lutris/games/demo.yml");
+        let system_yaml = sym_home.join("deck/.config/lutris/system.yml");
+        std::fs::write(&game_yaml, "game:\n  exe: /games/demo/game.exe\n").unwrap();
+
+        let target = LauncherTarget::Lutris {
+            game_yaml: game_yaml.clone(),
+            system_yaml,
+        };
+        let out =
+            enable_gsa_run_with_command(&target, LauncherWriteScope::PerGame, "gsa-run").unwrap();
+        assert!(!out.already_enabled);
+        assert!(
+            std::fs::read_to_string(&game_yaml)
+                .unwrap()
+                .contains("prefix_command: gsa-run")
         );
     }
 }

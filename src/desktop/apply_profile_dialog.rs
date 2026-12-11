@@ -339,7 +339,9 @@ pub(super) fn open_with_store(
     action_bar.append(&cancel_btn);
     action_bar.append(&apply_btn);
     toolbar.add_bottom_bar(&action_bar);
-    dialog.set_child(Some(&toolbar));
+    let toast_overlay = adw::ToastOverlay::new();
+    toast_overlay.set_child(Some(&toolbar));
+    dialog.set_child(Some(&toast_overlay));
 
     // Shared state for live preview & apply button
     let store_rc = Rc::new(store);
@@ -715,7 +717,9 @@ pub(super) fn open_manager_with_store_and_titles(
         .child(&body)
         .build();
     toolbar.set_content(Some(&scroller));
-    dialog.set_child(Some(&toolbar));
+    let toast_overlay = adw::ToastOverlay::new();
+    toast_overlay.set_child(Some(&toolbar));
+    dialog.set_child(Some(&toast_overlay));
 
     let ctx = ManagerCtx {
         store: Rc::new(store),
@@ -753,12 +757,15 @@ fn rebuild_manager_body(body: &gtk::Box, ctx: &ManagerCtx) {
             let del = delete_button("Delete corrupt global profile");
             let ctx_c = ctx.clone();
             let body_w = body.downgrade();
-            del.connect_clicked(move |_| {
-                if ctx_c.store.delete_global().is_ok() {
+            del.connect_clicked(move |btn| match ctx_c.store.delete_global() {
+                Ok(_) => {
                     (ctx_c.on_changed)();
                     if let Some(b) = body_w.upgrade() {
                         rebuild_manager_body(&b, &ctx_c);
                     }
+                }
+                Err(err) => {
+                    show_toast(btn, &format!("Could not delete global profile: {err}"));
                 }
             });
             row.add_suffix(&del);
@@ -801,12 +808,15 @@ fn rebuild_manager_body(body: &gtk::Box, ctx: &ManagerCtx) {
                         let ctx_c = ctx.clone();
                         let body_w = body.downgrade();
                         let id_c = id.clone();
-                        del.connect_clicked(move |_| {
-                            if ctx_c.store.delete_game(&id_c).is_ok() {
+                        del.connect_clicked(move |btn| match ctx_c.store.delete_game(&id_c) {
+                            Ok(_) => {
                                 (ctx_c.on_changed)();
                                 if let Some(b) = body_w.upgrade() {
                                     rebuild_manager_body(&b, &ctx_c);
                                 }
+                            }
+                            Err(err) => {
+                                show_toast(btn, &format!("Could not delete profile: {err}"));
                             }
                         });
                         row.add_suffix(&del);
@@ -1022,12 +1032,15 @@ fn populate_profile_group(
     del_btn.set_widget_name("gsa-delete-global-profile");
     let ctx_c = ctx.clone();
     let body_w = body.downgrade();
-    del_btn.connect_clicked(move |_| {
-        if ctx_c.store.delete_global().is_ok() {
+    del_btn.connect_clicked(move |btn| match ctx_c.store.delete_global() {
+        Ok(_) => {
             (ctx_c.on_changed)();
             if let Some(b) = body_w.upgrade() {
                 rebuild_manager_body(&b, &ctx_c);
             }
+        }
+        Err(err) => {
+            show_toast(btn, &format!("Could not delete global profile: {err}"));
         }
     });
     del_row.add_suffix(&del_btn);
@@ -1204,12 +1217,15 @@ fn populate_profile_expander(
     let ctx_c = ctx.clone();
     let id_c = game_id.to_owned();
     let body_w = body.downgrade();
-    del_btn.connect_clicked(move |_| {
-        if ctx_c.store.delete_game(&id_c).is_ok() {
+    del_btn.connect_clicked(move |btn| match ctx_c.store.delete_game(&id_c) {
+        Ok(_) => {
             (ctx_c.on_changed)();
             if let Some(b) = body_w.upgrade() {
                 rebuild_manager_body(&b, &ctx_c);
             }
+        }
+        Err(err) => {
+            show_toast(btn, &format!("Could not delete profile: {err}"));
         }
     });
     del_row.add_suffix(&del_btn);
@@ -1547,7 +1563,9 @@ pub(super) fn open_staged_with_store(
     action_bar.append(&cancel_btn);
     action_bar.append(&confirm_btn);
     toolbar.add_bottom_bar(&action_bar);
-    dialog.set_child(Some(&toolbar));
+    let toast_overlay = adw::ToastOverlay::new();
+    toast_overlay.set_child(Some(&toolbar));
+    dialog.set_child(Some(&toast_overlay));
 
     let store_rc = Rc::new(store);
     let ctx_rc = Rc::new(ctx);
@@ -1869,6 +1887,123 @@ mod tests {
 
             mgr.close();
             until(|| !mgr.is_mapped());
+            window.close();
+            settle();
+        });
+    }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn apply_and_manager_dialogs_wrap_in_toast_overlay_and_display_copy_toasts() {
+        use crate::desktop::tests::{all_labels, descendants, on_gtk_thread, settle, until};
+
+        on_gtk_thread(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+
+            let window = adw::Window::builder()
+                .default_width(800)
+                .default_height(700)
+                .build();
+            window.add_css_class("gsa-workspace");
+            window.present();
+            until(|| window.is_mapped());
+            settle();
+
+            // 1. open_with_store wraps in ToastOverlay & shows toast on copy
+            let apply_dlg = open_with_store(
+                store.clone(),
+                "Steam",
+                "Demo Game",
+                "steam-native-100-0123456789ab",
+                None,
+                None,
+                false,
+                Some("Steam Launch Options"),
+                Some("gsa-run %command%"),
+                Some("Paste once."),
+                vec![],
+                |_| {},
+            );
+            apply_dlg.present(Some(&window));
+            until(|| apply_dlg.is_mapped());
+            settle();
+            let overlay1 = descendants(&apply_dlg)
+                .into_iter()
+                .find_map(|w| w.downcast::<adw::ToastOverlay>().ok())
+                .expect("apply_profile_dialog must have ToastOverlay");
+            let copy1 = descendants(&apply_dlg)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-copy-setup-command")
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .expect("copy setup command button");
+            copy1.emit_clicked();
+            until(|| {
+                all_labels(&overlay1)
+                    .iter()
+                    .any(|t| t == "Copied gsa-run setup command")
+            });
+            apply_dlg.close();
+            until(|| !apply_dlg.is_mapped());
+
+            // 2. open_manager_with_store_and_titles wraps in ToastOverlay
+            let mgr = open_manager_with_store_and_titles(
+                store.clone(),
+                None,
+                None,
+                BTreeMap::new(),
+                || {},
+            );
+            mgr.present(Some(&window));
+            until(|| mgr.is_mapped());
+            settle();
+            assert!(
+                descendants(&mgr)
+                    .into_iter()
+                    .any(|w| w.is::<adw::ToastOverlay>()),
+                "manage_profiles_dialog must have ToastOverlay"
+            );
+            mgr.close();
+            until(|| !mgr.is_mapped());
+
+            // 3. open_staged_with_store wraps in ToastOverlay & shows toast on copy
+            let staged_dlg = open_staged_with_store(
+                store,
+                StagedReviewContext {
+                    launcher: "Steam".into(),
+                    game_title: Some("Demo Game".into()),
+                    game_key: Some("steam-native-100-0123456789ab".into()),
+                    lookup: None,
+                    launcher_target: None,
+                    gsa_wrapper_active: false,
+                    setup_label: Some("Steam".into()),
+                    setup_command: Some("gsa-run %command%".into()),
+                    setup_note: None,
+                },
+                StagedProfileDraft::default(),
+                |_| {},
+            );
+            staged_dlg.present(Some(&window));
+            until(|| staged_dlg.is_mapped());
+            settle();
+            let overlay3 = descendants(&staged_dlg)
+                .into_iter()
+                .find_map(|w| w.downcast::<adw::ToastOverlay>().ok())
+                .expect("staged_apply_dialog must have ToastOverlay");
+            let copy3 = descendants(&staged_dlg)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-dialog-copy-setup")
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .expect("staged copy setup command button");
+            copy3.emit_clicked();
+            until(|| {
+                all_labels(&overlay3)
+                    .iter()
+                    .any(|t| t == "Copied gsa-run setup command")
+            });
+            staged_dlg.close();
+            until(|| !staged_dlg.is_mapped());
+
             window.close();
             settle();
         });

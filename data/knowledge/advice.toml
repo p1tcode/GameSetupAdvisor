@@ -697,9 +697,9 @@ K033 = "cachyos-gaming-wiki-checked-2026-12-02"
 id = "proton.wayland"
 version = 1
 evaluator = "proactive"
-title = "Use Proton's native Wayland driver on Wayland sessions"
-rationale = "PROTON_ENABLE_WAYLAND=1 runs compatible Proton builds directly on Wayland instead of XWayland, lowering display overhead and enabling native Wayland HDR."
-limitations = ["Requires a Wayland session and a supporting Proton script. Excluded inside Gamescope; revert if cursor grab, overlays or third-party launchers behave better under XWayland."]
+title = "Opt in to Proton's native Wayland driver when needed"
+rationale = "PROTON_ENABLE_WAYLAND=1 runs compatible Proton builds directly on Wayland instead of XWayland (required for native Wayland HDR), but disables Steam Overlay."
+limitations = ["Disables Steam Overlay. Recommended proactively only for HDR; excluded inside Gamescope and on X11."]
 sources = ["K003", "K033"]
 [rules.review]
 reviewer = "Project owner (conversation approval)"
@@ -727,8 +727,8 @@ id = "proton.dlss_upgrade"
 version = 1
 evaluator = "proactive"
 title = "Upgrade bundled DLSS libraries when supported"
-rationale = "PROTON_DLSS_UPGRADE=1 lets a supporting Proton build supply newer DLSS libraries for games shipping NVIDIA DLSS or Streamline DLLs on NVIDIA hardware."
-limitations = ["Withheld and warned against when Easy Anti-Cheat or BattlEye files are detected. Revert if visual artifacts occur."]
+rationale = "PROTON_DLSS_UPGRADE=1 lets a supporting Proton build supply newer DLSS libraries for games shipping NVIDIA DLSS super-resolution or frame-generation DLLs on NVIDIA RTX 20+ hardware."
+limitations = ["Withheld and warned against when anti-cheat files are detected. Requires NVIDIA RTX 20+ and DLSS DLLs. Revert if visual artifacts occur."]
 sources = ["K003", "K033"]
 [rules.review]
 reviewer = "Project owner (conversation approval)"
@@ -742,8 +742,8 @@ id = "proton.fsr4_upgrade"
 version = 1
 evaluator = "proactive"
 title = "Upgrade bundled AMD FSR libraries to FSR 4 when supported"
-rationale = "PROTON_FSR4_UPGRADE=1 enables Proton's FSR 4 library upgrade path for games bundling AMD FidelityFX FSR on compatible AMD RDNA hardware."
-limitations = ["Requires compatible AMD RDNA hardware and FSR 3.1+ game support; withheld when anti-cheat markers are detected."]
+rationale = "PROTON_FSR4_UPGRADE=1 (RDNA 4) or PROTON_FSR4_RDNA3_UPGRADE=1 (RDNA 3) enables Proton's FSR 4 library upgrade path for games bundling AMD FidelityFX FSR 3.1+ DLLs."
+limitations = ["Requires compatible AMD RDNA 3/4 hardware and FSR 3.1+ game support; withheld when anti-cheat markers are detected."]
 sources = ["K003", "K033"]
 [rules.review]
 reviewer = "Project owner (conversation approval)"
@@ -758,7 +758,7 @@ version = 1
 evaluator = "proactive"
 title = "Upgrade bundled Intel XeSS libraries when supported"
 rationale = "PROTON_XESS_UPGRADE=1 lets a supporting Proton build supply newer XeSS libraries for games shipping libxess.dll."
-limitations = ["Withheld when anti-cheat markers are detected; revert if XeSS artifacts occur."]
+limitations = ["Withheld and warned against when anti-cheat markers are detected; revert if XeSS artifacts occur."]
 sources = ["K003", "K033"]
 [rules.review]
 reviewer = "Project owner (conversation approval)"

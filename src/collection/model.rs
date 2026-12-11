@@ -277,8 +277,25 @@ vocabulary!(DistroFamily {
 
 vocabulary!(AntiCheatHint {
     EasyAntiCheat,
-    BattlEye
+    BattlEye,
+    GameGuard,
+    Ace,
+    Vac,
+    DenuvoAntiCheat
 });
+
+impl AntiCheatHint {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::EasyAntiCheat => "Easy Anti-Cheat",
+            Self::BattlEye => "BattlEye",
+            Self::GameGuard => "nProtect GameGuard",
+            Self::Ace => "Anti-Cheat Expert (ACE)",
+            Self::Vac => "Valve Anti-Cheat (VAC)",
+            Self::DenuvoAntiCheat => "Denuvo Anti-Cheat",
+        }
+    }
+}
 
 #[derive(
     Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord,
@@ -474,7 +491,7 @@ pub struct AutomaticReport {
     pub runner_capabilities: Option<RunnerCapabilities>,
     /// Read-only anti-cheat presence hints observed during game directory inspection.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(length(max = 4))]
+    #[schemars(length(max = 8))]
     pub anti_cheat_hints: Vec<AntiCheatHint>,
     /// Leftover mod/proxy DLL or injector artifacts alongside anti-cheat markers; absent when clean.
     #[serde(default, skip_serializing_if = "Option::is_none")]

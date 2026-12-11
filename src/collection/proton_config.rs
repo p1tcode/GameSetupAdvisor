@@ -82,6 +82,35 @@ pub fn literal(value: &str) -> Option<&str> {
     .then_some(value)
 }
 
+/// Closed set of literal spellings for one Proton option, including version pins
+/// (such as `310.2.1` or `latest`) for upscaler-upgrade switches.
+pub fn literal_for(key: Key, value: &str) -> Option<&str> {
+    if let Some(simple) = literal(value) {
+        return Some(simple);
+    }
+    if matches!(
+        key,
+        Key::DlssUpgrade | Key::Fsr4Upgrade | Key::Fsr4Rdna3Upgrade | Key::XessUpgrade
+    ) && is_upscaler_version_pin(value)
+    {
+        return Some(value);
+    }
+    None
+}
+
+fn is_upscaler_version_pin(value: &str) -> bool {
+    if value.eq_ignore_ascii_case("latest") {
+        return true;
+    }
+    let trimmed = value.strip_prefix('v').unwrap_or(value);
+    !trimmed.is_empty()
+        && trimmed.len() <= 24
+        && trimmed != "00"
+        && trimmed
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
 pub(crate) fn record(
     layers: &mut Vec<Declaration>,
     key: &str,
@@ -106,7 +135,7 @@ pub(crate) fn record(
     }
     layers.push(Declaration {
         key,
-        value: literal(value).map(str::to_owned),
+        value: literal_for(key, value).map(str::to_owned),
         origin: Origin::parse(source),
         selection,
         issue: None,

@@ -150,6 +150,13 @@ pub fn literal(key: Key, raw: &str) -> Option<String> {
     if raw.len() > 32 {
         return None;
     }
+    if matches!(key, Key::MesaCache | Key::Software) {
+        return match raw.to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" => Some("true".into()),
+            "0" | "false" | "no" => Some("false".into()),
+            _ => None,
+        };
+    }
     let index = |text: &str| {
         !text.is_empty()
             && text.bytes().all(|b| b.is_ascii_digit())
@@ -164,7 +171,7 @@ pub fn literal(key: Key, raw: &str) -> Option<String> {
         Key::Vkd3dCache | Key::Vkd3dConfig | Key::MesaCacheMaxSize | Key::NvidiaCacheSize => {
             unreachable!("handled before scalar validation")
         }
-        Key::MesaCache | Key::Software => matches!(raw, "true" | "false"),
+        Key::MesaCache | Key::Software => unreachable!("handled above"),
         Key::MesaOnly
         | Key::NvidiaOffload
         | Key::NvidiaCacheSkipCleanup
@@ -185,6 +192,7 @@ pub fn literal(key: Key, raw: &str) -> Option<String> {
                             | "video_decode"
                             | "video_encode"
                             | "transfer_queue"
+                            | "hic"
                             | "aco"
                     )
                 })

@@ -1,4 +1,4 @@
-use clap::{Arg, ArgAction, ArgMatches, Command, error::ErrorKind};
+use clap::{Arg, ArgAction, ArgMatches, Command};
 mod network;
 mod profile;
 mod remediate;
@@ -35,17 +35,9 @@ pub fn run() {
     }
     let matches = match command().try_get_matches() {
         Ok(matches) => matches,
-        Err(error)
-            if matches!(
-                error.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
-            ) =>
-        {
-            error.exit()
-        }
-        Err(_) => {
-            eprintln!("Invalid command or arguments. Use --help (or <command> --help).");
-            std::process::exit(2);
+        Err(error) => {
+            let _ = error.print();
+            std::process::exit(error.exit_code());
         }
     };
     match execute(&matches) {

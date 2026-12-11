@@ -102,7 +102,13 @@ fn proactive_rules_cover_ntsync_wayland_upscalers_anticheat_dead_flags_dxvk_and_
         })
     };
     assert!(has_set("proton.ntsync", "PROTON_USE_NTSYNC"));
-    assert!(has_set("proton.wayland", "PROTON_ENABLE_WAYLAND"));
+    assert!(
+        !assessed
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "proton.wayland"),
+        "non-HDR Wayland must not proactively push PROTON_ENABLE_WAYLAND=1"
+    );
     assert!(has_set("proton.dlss_upgrade", "PROTON_DLSS_UPGRADE"));
     assert!(has_set(
         "proton.local_shader_cache",
@@ -327,7 +333,7 @@ fn m1_expanded_proactive_rules_flatpak_hybrid_gpu_and_redaction_invariants() {
         make_exe(PeFormat::Pe32, &[Library::D3d8]),
         Binary {
             area: Area::Game,
-            role: "fsr_component".into(),
+            role: "fsr31_component".into(),
             result: FileReport {
                 slot: 2,
                 identity: None,
@@ -383,18 +389,16 @@ fn m1_expanded_proactive_rules_flatpak_hybrid_gpu_and_redaction_invariants() {
         Selection::Configured,
     );
     let assessed = assess(&r1, false).unwrap();
-    assert_eq!(
-        assessed
-            .findings
-            .iter()
-            .find(|f| f.rule_id == "proton.fsr4_upgrade")
-            .unwrap()
-            .action
-            .as_ref()
-            .unwrap()
-            .operation,
-        Operation::Set
-    );
+    let fsr_action = assessed
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "proton.fsr4_upgrade")
+        .unwrap()
+        .action
+        .as_ref()
+        .unwrap();
+    assert_eq!(fsr_action.operation, Operation::Set);
+    assert_eq!(fsr_action.target, "PROTON_FSR4_RDNA3_UPGRADE");
 
     // 2. RADV_DEBUG, DXVK_HUD (with MangoHud overlap), AMD_VULKAN_ICD=AMDVLK,
     //    NTSync vs FSync/ESync conflict, SDL alias, NVAPI conflicts, OptiScaler + Anti-Cheat High priority
@@ -1397,5 +1401,304 @@ fn cross_launcher_proactive_guards_gamescope_wined3d_faugus_envar_and_goverlay_f
             .conditions
             .iter()
             .any(|c| c.contains("shared/global profile"))
+    );
+}
+
+#[test]
+fn c8_c9_gpu_generations_fsr31_streamline_reflex_xess_ac_pinned_upscalers_and_wayland_opt_in() {
+    use crate::{
+        collection::{
+            AntiCheatHint, Area, Binary, ChainStatus, Gpu, HostCapabilities, Method, Observation,
+            RunnerCapabilities, pacing::Selection, proton_config,
+        },
+        inspection::{
+            Architecture, EvidenceKind, FileReport, Library, PeEvidence, PeFormat, Unknown,
+        },
+        model::GpuVendor,
+    };
+    use std::collections::BTreeSet;
+
+    let make_exe = |format: PeFormat, libs: &[Library]| Binary {
+        area: Area::Game,
+        role: "executable".into(),
+        result: FileReport {
+            slot: 1,
+            identity: None,
+            sha256: None,
+            evidence: Some(PeEvidence {
+                format,
+                architecture: if format == PeFormat::Pe32 {
+                    Architecture::X86
+                } else {
+                    Architecture::X86_64
+                },
+                kind: EvidenceKind::Included,
+                import_count: libs.len() as u32,
+                export_count: 0,
+                imported_libraries: libs.iter().copied().collect::<BTreeSet<_>>(),
+                imported_symbols: BTreeSet::new(),
+                exported_symbols: BTreeSet::new(),
+                fixed_version: None,
+                configured_use: Unknown::Unknown,
+                runtime_use: Unknown::Unknown,
+                component_identity: Unknown::Unknown,
+            }),
+            issue: None,
+        },
+    };
+
+    let base_amd = |pci: &str, fsr_role: &str| {
+        let mut r = report(999_999, false);
+        r.launch_chain.status = ChainStatus::Supported;
+        r.observations.push(Observation {
+            source: "steam.launch_options".into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some("0".repeat(64)),
+        });
+        r.system.gpus = vec![Gpu {
+            vendor: GpuVendor::Amd,
+            pci_device: pci.into(),
+            name: None,
+            driver: Some("amdgpu".into()),
+            driver_version: None,
+        }];
+        r.runner_capabilities = Some(RunnerCapabilities {
+            script_scanned: true,
+            supported_vars: vec![
+                "PROTON_FSR4_UPGRADE".into(),
+                "PROTON_FSR4_RDNA3_UPGRADE".into(),
+                "PROTON_DLSS_UPGRADE".into(),
+                "PROTON_XESS_UPGRADE".into(),
+                "PROTON_ENABLE_WAYLAND".into(),
+            ],
+        });
+        r.binaries = vec![
+            make_exe(PeFormat::Pe32Plus, &[Library::D3d12]),
+            Binary {
+                area: Area::Game,
+                role: fsr_role.into(),
+                result: FileReport {
+                    slot: 2,
+                    identity: None,
+                    sha256: None,
+                    evidence: None,
+                    issue: None,
+                },
+            },
+        ];
+        r
+    };
+
+    // 1. RDNA 4 (7550) + fsr31_component -> Set PROTON_FSR4_UPGRADE=1
+    let rdna4 = assess(&base_amd("7550", "fsr31_component"), false).unwrap();
+    let f_rdna4 = rdna4
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "proton.fsr4_upgrade")
+        .unwrap()
+        .action
+        .as_ref()
+        .unwrap();
+    assert_eq!(f_rdna4.operation, Operation::Set);
+    assert_eq!(f_rdna4.target, "PROTON_FSR4_UPGRADE");
+
+    // 2. RDNA 3 (744c) with PROTON_FSR4_UPGRADE=1 -> RemoveDeclaration advising RDNA3 var
+    let mut rdna3_wrong = base_amd("744c", "fsr31_component");
+    proton_config::record(
+        &mut rdna3_wrong.proton_configuration,
+        "PROTON_FSR4_UPGRADE",
+        "1",
+        "steam.launch_options",
+        Selection::Configured,
+    );
+    let f_rdna3 = assess(&rdna3_wrong, false)
+        .unwrap()
+        .findings
+        .into_iter()
+        .find(|f| f.rule_id == "proton.fsr4_upgrade")
+        .unwrap()
+        .action
+        .unwrap();
+    assert_eq!(f_rdna3.operation, Operation::RemoveDeclaration);
+    assert_eq!(f_rdna3.target, "PROTON_FSR4_UPGRADE");
+
+    // 3. Steam Deck (163f) / RDNA 2 (73bf) / Polaris (67df) -> never recommend FSR4, remove if set
+    for legacy_pci in ["163f", "73bf", "67df"] {
+        let legacy_unset = assess(&base_amd(legacy_pci, "fsr31_component"), false).unwrap();
+        assert!(
+            !legacy_unset
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "proton.fsr4_upgrade"),
+            "legacy GPU {legacy_pci} must not be offered FSR4"
+        );
+        let mut legacy_set = base_amd(legacy_pci, "fsr31_component");
+        proton_config::record(
+            &mut legacy_set.proton_configuration,
+            "PROTON_FSR4_UPGRADE",
+            "1",
+            "steam.launch_options",
+            Selection::Configured,
+        );
+        let rm = assess(&legacy_set, false)
+            .unwrap()
+            .findings
+            .into_iter()
+            .find(|f| f.rule_id == "proton.fsr4_upgrade")
+            .unwrap()
+            .action
+            .unwrap();
+        assert_eq!(rm.operation, Operation::RemoveDeclaration);
+    }
+
+    // 4. Legacy FSR 2.x/3.0 (fsr_component) on RDNA 4 -> never recommend FSR4, remove if set
+    let legacy_fsr_unset = assess(&base_amd("7550", "fsr_component"), false).unwrap();
+    assert!(
+        !legacy_fsr_unset
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "proton.fsr4_upgrade")
+    );
+    let mut legacy_fsr_set = base_amd("7550", "fsr_component");
+    proton_config::record(
+        &mut legacy_fsr_set.proton_configuration,
+        "PROTON_FSR4_UPGRADE",
+        "1",
+        "steam.launch_options",
+        Selection::Configured,
+    );
+    let rm_legacy_fsr = assess(&legacy_fsr_set, false)
+        .unwrap()
+        .findings
+        .into_iter()
+        .find(|f| f.rule_id == "proton.fsr4_upgrade")
+        .unwrap()
+        .action
+        .unwrap();
+    assert_eq!(rm_legacy_fsr.operation, Operation::RemoveDeclaration);
+
+    // 5. NVIDIA GTX 10/16 (1b80 / 2184 / 1f82) -> never recommend DLSS upgrade, remove if set
+    for gtx_pci in ["1b80", "2184", "1f82"] {
+        let mut r = base_amd(gtx_pci, "dlss_component");
+        r.system.gpus[0].vendor = GpuVendor::Nvidia;
+        assert!(
+            !assess(&r, false)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "proton.dlss_upgrade")
+        );
+        proton_config::record(
+            &mut r.proton_configuration,
+            "PROTON_DLSS_UPGRADE",
+            "1",
+            "steam.launch_options",
+            Selection::Configured,
+        );
+        let rm = assess(&r, false)
+            .unwrap()
+            .findings
+            .into_iter()
+            .find(|f| f.rule_id == "proton.dlss_upgrade")
+            .unwrap()
+            .action
+            .unwrap();
+        assert_eq!(rm.operation, Operation::RemoveDeclaration);
+    }
+
+    // 6. Streamline Reflex-only (streamline_reflex_component) on RTX 20+ -> no DLSS upgrade
+    let mut reflex_only = base_amd("2c02", "streamline_reflex_component");
+    reflex_only.system.gpus[0].vendor = GpuVendor::Nvidia;
+    assert!(
+        !assess(&reflex_only, false)
+            .unwrap()
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "proton.dlss_upgrade")
+    );
+
+    // 7. XeSS anti-cheat removal + new AntiCheatHint variants + version-pinned DLSS upgrade
+    for ac in [
+        AntiCheatHint::GameGuard,
+        AntiCheatHint::Ace,
+        AntiCheatHint::Vac,
+        AntiCheatHint::DenuvoAntiCheat,
+    ] {
+        let mut r = base_amd("2c02", "xess_component");
+        r.system.gpus[0].vendor = GpuVendor::Nvidia;
+        r.binaries.push(Binary {
+            area: Area::Game,
+            role: "dlss_component".into(),
+            result: FileReport {
+                slot: 3,
+                identity: None,
+                sha256: None,
+                evidence: None,
+                issue: None,
+            },
+        });
+        r.anti_cheat_hints = vec![ac];
+        proton_config::record(
+            &mut r.proton_configuration,
+            "PROTON_XESS_UPGRADE",
+            "1",
+            "steam.launch_options",
+            Selection::Configured,
+        );
+        proton_config::record(
+            &mut r.proton_configuration,
+            "PROTON_DLSS_UPGRADE",
+            "310.2.1",
+            "steam.launch_options",
+            Selection::Configured,
+        );
+        let out = assess(&r, false).unwrap();
+        let xess_rm = out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "proton.xess_upgrade")
+            .unwrap()
+            .action
+            .as_ref()
+            .unwrap();
+        assert_eq!(xess_rm.operation, Operation::RemoveDeclaration);
+        let dlss_rm = out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "proton.dlss_upgrade")
+            .unwrap()
+            .action
+            .as_ref()
+            .unwrap();
+        assert_eq!(dlss_rm.operation, Operation::RemoveDeclaration);
+    }
+
+    // 8. Wayland Keep warns "Disables Steam Overlay" when user explicitly enabled it
+    let mut wl_keep = base_amd("7550", "fsr31_component");
+    wl_keep.system.session = Some("wayland".into());
+    wl_keep.system.host_capabilities = Some(HostCapabilities::default());
+    proton_config::record(
+        &mut wl_keep.proton_configuration,
+        "PROTON_ENABLE_WAYLAND",
+        "1",
+        "steam.launch_options",
+        Selection::Configured,
+    );
+    let keep_action = assess(&wl_keep, false)
+        .unwrap()
+        .findings
+        .into_iter()
+        .find(|f| f.rule_id == "proton.wayland")
+        .unwrap()
+        .action
+        .unwrap();
+    assert_eq!(keep_action.operation, Operation::Keep);
+    assert!(
+        keep_action.instruction.contains("Disables Steam Overlay")
+            || keep_action
+                .conditions
+                .iter()
+                .any(|c| c.contains("Disables Steam Overlay"))
     );
 }

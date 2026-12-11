@@ -33,6 +33,7 @@ mod attempts;
 mod library_states;
 mod navigation;
 mod profiles_and_appearance;
+mod unsaved_guards;
 mod workspace_history;
 
 static GTK_DISPATCH: OnceLock<mpsc::Sender<Box<dyn FnOnce() + Send>>> = OnceLock::new();

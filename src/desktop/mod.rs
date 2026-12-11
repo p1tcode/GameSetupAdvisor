@@ -466,6 +466,8 @@ pub struct DesktopController {
     theme: Rc<ThemeState>,
     source: RefCell<Option<glib::SourceId>>,
     quit_dialog: RefCell<Option<adw::AlertDialog>>,
+    discard_dialog: RefCell<Option<adw::AlertDialog>>,
+    force_close: Cell<bool>,
     popping_workspace: Cell<bool>,
     pending_workspace_push: Cell<bool>,
 }
@@ -813,7 +815,7 @@ impl DesktopController {
         window.add_breakpoint(narrow_header);
 
         let nav = adw::NavigationView::new();
-        nav.set_pop_on_escape(true);
+        nav.set_pop_on_escape(false);
         nav.add(&library_page);
 
         let controller_slot: Rc<RefCell<Option<std::rc::Weak<Self>>>> = Rc::new(RefCell::new(None));
@@ -828,7 +830,7 @@ impl DesktopController {
                     .as_ref()
                     .and_then(std::rc::Weak::upgrade)
                 {
-                    c.nav.pop();
+                    c.request_pop_page();
                 }
             },
             move |content| {
@@ -899,6 +901,8 @@ impl DesktopController {
             theme,
             source: RefCell::new(None),
             quit_dialog: RefCell::new(None),
+            discard_dialog: RefCell::new(None),
+            force_close: Cell::new(false),
             popping_workspace: Cell::new(false),
             pending_workspace_push: Cell::new(false),
         });
@@ -1072,12 +1076,32 @@ impl DesktopController {
                 c.submit(true);
             }
         });
-        let nav_back = controller.nav.downgrade();
+        let weak = Rc::downgrade(&controller);
         back.connect_clicked(move |_| {
-            if let Some(nav) = nav_back.upgrade() {
-                nav.pop();
+            if let Some(c) = weak.upgrade() {
+                c.request_pop_page();
             }
         });
+        let escape_ctrl = gtk::EventControllerKey::new();
+        escape_ctrl.set_propagation_phase(gtk::PropagationPhase::Bubble);
+        let weak = Rc::downgrade(&controller);
+        escape_ctrl.connect_key_pressed(move |_, key, _, state| {
+            let no_mods = !state.intersects(
+                gtk::gdk::ModifierType::CONTROL_MASK
+                    | gtk::gdk::ModifierType::ALT_MASK
+                    | gtk::gdk::ModifierType::SUPER_MASK,
+            );
+            if key == gtk::gdk::Key::Escape
+                && no_mods
+                && let Some(c) = weak.upgrade()
+                && c.nav.navigation_stack().n_items() > 1
+            {
+                c.request_pop_page();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        controller.nav.add_controller(escape_ctrl);
         let weak = Rc::downgrade(&controller);
         controller.workspace_page.connect_hiding(move |_| {
             if let Some(c) = weak.upgrade() {
@@ -1147,30 +1171,140 @@ impl DesktopController {
             source.remove();
         }
     }
+    fn has_any_unsaved_edits(&self) -> bool {
+        self.settings.has_unsaved_edits() || self.global_profile.tweaks.pending_bar.get_visible()
+    }
+    fn discard_all_unsaved_edits(&self) {
+        self.settings.discard_unsaved_edits();
+        settings_view::discard_pending_bar(&self.global_profile.tweaks.pending_bar);
+    }
+    fn request_pop_page(self: &Rc<Self>) {
+        let tag = self
+            .nav
+            .visible_page()
+            .and_then(|page| page.tag())
+            .map(|t| t.to_string());
+        let has_unsaved = match tag.as_deref() {
+            Some("workspace") => self.settings.has_unsaved_edits(),
+            Some("global-profile") => self.global_profile.tweaks.pending_bar.get_visible(),
+            _ => false,
+        };
+        if !has_unsaved {
+            self.nav.pop();
+            return;
+        }
+        if self.discard_dialog.borrow().is_some() || self.quit_dialog.borrow().is_some() {
+            return;
+        }
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window).map(|w| w.downgrade());
+        let dialog = adw::AlertDialog::builder()
+            .heading("Discard unsaved changes?")
+            .body(
+                "You have unsaved staged Tweaks or Gamescope edits. Going back will discard them.",
+            )
+            .build();
+        dialog.add_responses(&[("keep", "Keep editing"), ("discard", "Discard & Leave")]);
+        dialog.set_default_response(Some("keep"));
+        dialog.set_close_response("keep");
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        let weak = Rc::downgrade(self);
+        let tag_for_discard = tag;
+        dialog.connect_response(Some("discard"), move |_, _| {
+            if let Some(c) = weak.upgrade() {
+                match tag_for_discard.as_deref() {
+                    Some("workspace") => c.settings.discard_unsaved_edits(),
+                    Some("global-profile") => {
+                        settings_view::discard_pending_bar(&c.global_profile.tweaks.pending_bar);
+                    }
+                    _ => {}
+                }
+                c.nav.pop();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        dialog.connect_closed(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.discard_dialog.take();
+                if let Some(focus) = focus.as_ref().and_then(glib::WeakRef::upgrade)
+                    && focus.is_visible()
+                    && focus.is_sensitive()
+                    && focus.is_ancestor(&c.window)
+                {
+                    focus.grab_focus();
+                }
+            }
+        });
+        self.discard_dialog.replace(Some(dialog.clone()));
+        dialog.present(Some(&self.window));
+    }
     fn request_close(self: &Rc<Self>) -> glib::Propagation {
-        if self.quit_dialog.borrow().is_some() {
+        if self.force_close.get() {
+            self.remove_source();
+            return glib::Propagation::Proceed;
+        }
+        if self.quit_dialog.borrow().is_some() || self.discard_dialog.borrow().is_some() {
             // Repeated close/Ctrl+Q cannot stack confirmations or bypass the first.
             return glib::Propagation::Stop;
         }
         let active = self.session.borrow().active().cloned();
-        let Some(active) = active else {
+        let has_unsaved = self.has_any_unsaved_edits();
+        if active.is_none() && !has_unsaved {
             self.remove_source();
             return glib::Propagation::Proceed;
-        };
+        }
         let focus = gtk::prelude::GtkWindowExt::focus(&self.window).map(|w| w.downgrade());
-        let dialog = attempt_view::quit_confirmation(matches!(active, JobRequest::Discover { .. }));
-        let weak = Rc::downgrade(self);
-        dialog.connect_response(None, move |_, response| {
-            if response == "quit" {
-                if let Some(c) = weak.upgrade() {
-                    c.remove_source();
+        if let Some(active) = active {
+            let dialog =
+                attempt_view::quit_confirmation(matches!(active, JobRequest::Discover { .. }));
+            let weak = Rc::downgrade(self);
+            dialog.connect_response(None, move |_, response| {
+                if response == "quit" {
+                    if let Some(c) = weak.upgrade() {
+                        c.remove_source();
+                    }
+                    // End the PROCESS, not just GTK or a receiver. Rust Drop does not
+                    // run here. The existing child PDEATHSIG/parent-identity boundary
+                    // terminates inspection; the exiting parent does not reap it.
+                    std::process::exit(0);
                 }
-                // End the PROCESS, not just GTK or a receiver. Rust Drop does not
-                // run here. The existing child PDEATHSIG/parent-identity boundary
-                // terminates inspection; the exiting parent does not reap it.
-                std::process::exit(0);
+                // Safe dismissal deliberately leaves service, guard and receiver intact.
+            });
+            let weak = Rc::downgrade(self);
+            dialog.connect_closed(move |_| {
+                if let Some(c) = weak.upgrade() {
+                    c.quit_dialog.take();
+                    if let Some(focus) = focus.as_ref().and_then(glib::WeakRef::upgrade)
+                        && focus.is_visible()
+                        && focus.is_sensitive()
+                        && focus.is_ancestor(&c.window)
+                    {
+                        focus.grab_focus();
+                    }
+                }
+            });
+            self.quit_dialog.replace(Some(dialog.clone()));
+            dialog.present(Some(&self.window));
+            return glib::Propagation::Stop;
+        }
+        let dialog = adw::AlertDialog::builder()
+            .heading("Discard unsaved changes?")
+            .body("You have unsaved staged Tweaks or Gamescope edits. Closing the window will discard them.")
+            .build();
+        dialog.add_responses(&[("keep", "Keep editing"), ("discard", "Discard & Quit")]);
+        dialog.set_default_response(Some("keep"));
+        dialog.set_close_response("keep");
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        let weak = Rc::downgrade(self);
+        dialog.connect_response(Some("discard"), move |_, _| {
+            if let Some(c) = weak.upgrade() {
+                c.discard_all_unsaved_edits();
+                c.force_close.set(true);
+                c.remove_source();
+                let c_close = c.clone();
+                glib::idle_add_local_once(move || {
+                    c_close.window.close();
+                });
             }
-            // Safe dismissal deliberately leaves service, guard and receiver intact.
         });
         let weak = Rc::downgrade(self);
         dialog.connect_closed(move |_| {
@@ -1761,6 +1895,12 @@ impl DesktopController {
             .borrow()
             .as_ref()
             .and_then(|svc| svc.launcher_target(&view.installation.key));
+        let remediation_inventory = self
+            .service
+            .borrow()
+            .as_ref()
+            .and_then(|svc| svc.remediation_inventory(&view.installation.key).ok())
+            .filter(|inv| !inv.quarantined_files.is_empty() || !inv.disabled_files.is_empty());
         let remediate_ctrl = Rc::downgrade(self);
         let remediate_key = view.installation.key.clone();
         let on_remediate: Option<settings_view::RemediateAction> =
@@ -1775,7 +1915,7 @@ impl DesktopController {
                 let files_opt = (!files.is_empty()).then_some(files);
                 svc.remediate_mods(&remediate_key, action, files_opt)
             }));
-        self.settings.render_with_recheck(
+        self.settings.render_with_recheck_and_inventory(
             view,
             move |evidence| {
                 if let Some(controller) = weak.upgrade() {
@@ -1803,6 +1943,7 @@ impl DesktopController {
             lookup,
             launcher_target,
             on_remediate,
+            remediation_inventory,
         );
     }
     fn discovered_titles_map(&self) -> std::collections::BTreeMap<String, String> {

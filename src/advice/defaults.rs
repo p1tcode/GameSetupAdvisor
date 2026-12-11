@@ -184,14 +184,12 @@ impl Check {
         };
         let condition = match self {
             Self::Renderer => {
-                if report.facts.features.graphics_api.value == Some(GraphicsApi::D3d12)
-                    || super::graphics::d3d12_requirement(context).is_some()
-                    || report.system.gpus.is_empty()
+                if report.system.gpus.is_empty()
                     || report.system.vulkan_manifest_api_versions.is_empty()
                 {
                     return None;
                 }
-                "Use this for a Direct3D 9–11 game when the intended GPU and driver support its DXVK version. Keep WineD3D if the game needs OpenGL for compatibility."
+                "Use DXVK (Direct3D 9–11) or VKD3D-Proton (Direct3D 12) when the intended GPU and driver support them. Keep WineD3D only if the game specifically needs OpenGL fallback for compatibility."
             }
             Self::Fsync => {
                 "Remove this only when the synchronization workaround is no longer needed. Keep it if this game needs FSync disabled to start or run reliably."
@@ -233,7 +231,7 @@ fn lutris_renderer(
         || report.execution.as_ref()?.platform != LaunchPlatform::Windows
         || matches!(
             report.facts.features.graphics_api.value,
-            Some(GraphicsApi::Vulkan | GraphicsApi::D3d12)
+            Some(GraphicsApi::Vulkan)
         )
         || report.system.gpus.is_empty()
         || report.system.vulkan_manifest_api_versions.is_empty()

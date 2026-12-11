@@ -102,8 +102,13 @@ pub(super) fn stale_selector(
 ) -> Option<Action> {
     use crate::collection::{InstallationKind, graphics_config};
     let per_game_source = if report.integration.launcher == crate::collection::Launcher::Lutris {
-        setting.origin == Some(Origin::LutrisGame)
-            && crate::collection::launcher_config::indexed_lutris_profile(report)
+        if setting.origin == Some(Origin::GsaGame) {
+            finding.sources.retain(|id| id != "K024");
+            per_game(report, setting)
+        } else {
+            setting.origin == Some(Origin::LutrisGame)
+                && crate::collection::launcher_config::indexed_lutris_profile(report)
+        }
     } else {
         finding.sources.retain(|id| id != "K024");
         per_game(report, setting)
@@ -1530,5 +1535,48 @@ mod tests {
             f_conflict.action.as_ref().unwrap().value,
             Some(Value::Tokens(vec!["no_descriptor_heap".into()]))
         );
+    }
+
+    #[test]
+    fn stale_selector_recognizes_gsa_game_origin_on_lutris() {
+        use crate::collection::{
+            Launcher, Method, Observation,
+            launcher_config::{EnvironmentOrder, LauncherConfiguration},
+            pacing::Origin,
+        };
+        use crate::model::FactKind;
+
+        let mut r = crate::collection::graphics_config::tests::stale_selector_example();
+        r.graphics_configuration[0].origin = Some(Origin::GsaGame);
+        r.integration.launcher = Launcher::Lutris;
+        r.execution.as_mut().unwrap().source = Some("lutris.library.runner".into());
+        r.launcher_configuration = Some(LauncherConfiguration {
+            wine: None,
+            complete: true,
+            launch_unresolved: false,
+            controls: vec![],
+            environment_order: EnvironmentOrder::LutrisCascade,
+        });
+        r.observations.push(Observation {
+            source: "lutris.library_index".into(),
+            method: Method::Index,
+            kind: FactKind::Included,
+            sha256: Some("4".repeat(64)),
+        });
+        r.observations.push(Observation {
+            source: "lutris.game".into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some("5".repeat(64)),
+        });
+        let findings = crate::advice::assess(&r, false).unwrap().findings;
+        let stale = findings
+            .iter()
+            .find(|f| f.rule_id == "graphics.stale_dri_prime")
+            .expect("stale DRI_PRIME finding for Origin::GsaGame on Lutris");
+        let action = stale.action.as_ref().expect("RemoveDeclaration action");
+        assert_eq!(action.operation, Operation::RemoveDeclaration);
+        assert_eq!(action.target, "DRI_PRIME");
+        assert!(action.instruction.contains(Origin::GsaGame.label()));
     }
 }

@@ -15,12 +15,9 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const RADV_PERFTEST_TOKENS: &[&str] = &[
-    "aco",
     "emulate_rt",
-    "gpl",
-    "nggc",
+    "hic",
     "rt",
-    "sam",
     "transfer_queue",
     "video_decode",
     "video_encode",
@@ -652,7 +649,7 @@ pub const CATALOG: &[TweakSpec] = &[
         "fps",
         VendorRelevance::Any,
         ApiRelevance::D3d11,
-        false,
+        true,
         false,
         &["DXVK", "HUD"],
     ),
@@ -831,11 +828,11 @@ pub const CATALOG: &[TweakSpec] = &[
         "Mesa Vulkan device selection",
         "Chooses the preferred Vulkan GPU by PCI ID (VVVV:DDDD, optional trailing !) or 'list'.",
         TweakControl::GpuSelector {
-            allow_pci: false,
+            allow_pci: true,
             allow_index: false,
             allow_list: true,
         },
-        "list",
+        "0000:0000",
         VendorRelevance::Mesa,
         ApiRelevance::Any,
         true,
@@ -1094,7 +1091,7 @@ pub const CATALOG: &[TweakSpec] = &[
         "120",
         VendorRelevance::Any,
         ApiRelevance::D3d11,
-        false,
+        true,
         false,
         &["DXVK", "Pacing"],
     ),
@@ -1104,11 +1101,11 @@ pub const CATALOG: &[TweakSpec] = &[
         "VKD3D low-latency offset (microseconds)",
         "Fine-tunes the frame-pacing offset when using a low-latency VKD3D build.",
         TweakControl::IntRange {
-            min: -1,
-            max: 65536,
-            presets: &["0", "500", "1000"],
+            min: 0,
+            max: 500,
+            presets: &["0", "50", "100", "250", "500"],
         },
-        "0",
+        "100",
         VendorRelevance::Any,
         ApiRelevance::D3d12,
         true,
@@ -1332,9 +1329,9 @@ pub const CATALOG: &[TweakSpec] = &[
         "RADV_PERFTEST",
         TweakCategory::ControllersCompat,
         "Mesa RADV performance flags",
-        "Enables optional Mesa RADV performance features (gpl, nggc, sam, rt, emulate_rt, etc.).",
+        "Enables optional Mesa RADV opt-in flags (transfer_queue, video_decode, emulate_rt, hic, rt, video_encode).",
         TweakControl::MultiToken(RADV_PERFTEST_TOKENS),
-        "gpl",
+        "transfer_queue",
         VendorRelevance::Amd,
         ApiRelevance::Any,
         true,
@@ -1468,7 +1465,20 @@ pub fn validate_control_value(spec: &TweakSpec, raw: &str) -> Result<String, Str
             if allow_list && trimmed == "list" {
                 return Ok("list".into());
             }
-            let _ = (allow_pci, allow_index);
+            let base = trimmed.strip_suffix('!').unwrap_or(trimmed);
+            let is_index = !base.is_empty() && base.bytes().all(|b| b.is_ascii_digit());
+            if is_index && !allow_index {
+                return Err(format!(
+                    "Numeric device index '{trimmed}' is not supported for {}.",
+                    spec.id
+                ));
+            }
+            if !is_index && !allow_pci {
+                return Err(format!(
+                    "PCI selector '{trimmed}' is not enabled for {}.",
+                    spec.id
+                ));
+            }
             graphics_config::literal(key, trimmed)
                 .ok_or_else(|| format!("Invalid GPU selector '{trimmed}' for {}.", spec.id))
         }
@@ -2096,7 +2106,52 @@ mod tests {
         assert!(!amd_d3d11.is_primary_visible(find_spec("PROTON_DLSS_UPGRADE").unwrap()));
         assert!(amd_d3d11.is_primary_visible(find_spec("PROTON_FSR4_UPGRADE").unwrap()));
         assert!(!amd_d3d11.is_primary_visible(find_spec("VKD3D_CONFIG").unwrap()));
-        assert!(amd_d3d11.is_primary_visible(find_spec("DXVK_HUD").unwrap()));
+        assert!(!amd_d3d11.is_primary_visible(find_spec("DXVK_HUD").unwrap()));
+        assert!(!amd_d3d11.is_primary_visible(find_spec("DXVK_FRAME_RATE").unwrap()));
         assert!(!amd_d3d11.is_primary_visible(find_spec("RADV_DEBUG").unwrap()));
+    }
+
+    #[test]
+    fn catalog_hardening_fixes_device_select_latency_offset_debug_and_radv_defaults() {
+        let mesa_sel = find_spec("MESA_VK_DEVICE_SELECT").unwrap();
+        assert_ne!(mesa_sel.default_on, "list");
+        assert!(matches!(
+            mesa_sel.control,
+            TweakControl::GpuSelector {
+                allow_pci: true,
+                allow_index: false,
+                allow_list: true,
+            }
+        ));
+        assert!(validate_control_value(mesa_sel, "1002:744c!").is_ok());
+        assert!(validate_control_value(mesa_sel, "0").is_err());
+
+        let ll_offset = find_spec("VKD3D_LOW_LATENCY_OFFSET").unwrap();
+        assert_eq!(ll_offset.default_on, "100");
+        assert!(matches!(
+            ll_offset.control,
+            TweakControl::IntRange {
+                min: 0,
+                max: 500,
+                ..
+            }
+        ));
+        assert!(validate_control_value(ll_offset, "100").is_ok());
+        assert!(validate_control_value(ll_offset, "-1").is_err());
+        assert!(validate_control_value(ll_offset, "1000").is_err());
+
+        assert!(find_spec("DXVK_FRAME_RATE").unwrap().debug_or_caution);
+        assert!(find_spec("DXVK_HUD").unwrap().debug_or_caution);
+
+        let radv = find_spec("RADV_PERFTEST").unwrap();
+        assert_eq!(radv.default_on, "transfer_queue");
+        for obsolete in ["aco", "gpl", "nggc", "sam"] {
+            assert!(
+                !RADV_PERFTEST_TOKENS.contains(&obsolete),
+                "obsolete token {obsolete} should not be in RADV_PERFTEST_TOKENS"
+            );
+        }
+        assert!(RADV_PERFTEST_TOKENS.contains(&"hic"));
+        assert!(validate_control_value(radv, "transfer_queue,hic").is_ok());
     }
 }

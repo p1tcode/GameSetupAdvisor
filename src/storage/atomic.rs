@@ -69,3 +69,43 @@ pub(crate) fn publish(
     }
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::open_user_dir_pinned;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn publish_handles_create_only_replace_and_temp_cleanup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir_fd = open_user_dir_pinned(tmp.path(), &[], false).unwrap();
+
+        assert!(publish(&dir_fd, "item.json", b"v1", false).unwrap());
+        assert_eq!(fs::read(tmp.path().join("item.json")).unwrap(), b"v1");
+        assert_eq!(
+            fs::metadata(tmp.path().join("item.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        // Create-only refuses overwrite and cleans up temporary file.
+        assert!(!publish(&dir_fd, "item.json", b"v2", false).unwrap());
+        assert_eq!(fs::read(tmp.path().join("item.json")).unwrap(), b"v1");
+
+        // Replace=true atomically replaces existing file.
+        assert!(publish(&dir_fd, "item.json", b"v2", true).unwrap());
+        assert_eq!(fs::read(tmp.path().join("item.json")).unwrap(), b"v2");
+
+        let leftovers: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".pending-"))
+            .collect();
+        assert!(leftovers.is_empty());
+    }
+}

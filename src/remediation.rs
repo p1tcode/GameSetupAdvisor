@@ -5,13 +5,13 @@ use crate::{
         selection::{is_disabled_name, is_gsa_internal_dir},
     },
     guard::{Guard, GuardReason, physical_syntax},
-    storage::atomic,
+    storage::{atomic, dir_entry_kind, open_user_dir_pinned},
 };
 use rustix::{
     fd::OwnedFd,
     fs::{
-        AtFlags, CWD, Dir, FileType, FlockOperation, Mode, OFlags, RenameFlags, flock, fstat,
-        mkdirat, openat, renameat, renameat_with, statat,
+        AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, RenameFlags, flock, fstat, mkdirat,
+        openat, renameat, renameat_with, statat,
     },
     io::Errno,
 };
@@ -28,7 +28,15 @@ use std::{
 
 const QUARANTINE_DIR: &str = ".gsa-quarantine";
 const MANIFEST_FILE: &str = "manifest.json";
+const MANIFEST_SCHEMA_VERSION: u32 = 1;
 const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_HASH_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RemediationInventory {
+    pub quarantined_files: Vec<String>,
+    pub disabled_files: Vec<String>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -159,30 +167,15 @@ fn open_dir_pinned(path: &Path) -> Result<OwnedFd, RemediationError> {
             "Invalid game installation directory.".into(),
         ));
     }
-    let mut dir_fd = openat(
-        CWD,
-        "/",
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|e| RemediationError::Io(format!("Could not open filesystem root: {e}")))?;
-
-    for comp in path.components() {
-        let Component::Normal(segment) = comp else {
-            continue;
-        };
-        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        dir_fd = openat(&dir_fd, segment, flags, Mode::empty()).map_err(|err| match err {
-            Errno::NOENT => {
-                RemediationError::InvalidTarget("Game installation directory not found.".into())
-            }
-            Errno::LOOP | Errno::NOTDIR => RemediationError::InvalidPath(
-                "Refusing to follow symlink in game directory path.".into(),
-            ),
-            other => RemediationError::Io(format!("Could not open game directory: {other}")),
-        })?;
-    }
-    Ok(dir_fd)
+    open_user_dir_pinned(path, &[], false).map_err(|err| match err {
+        Errno::NOENT | Errno::INVAL => {
+            RemediationError::InvalidTarget("Game installation directory not found.".into())
+        }
+        Errno::LOOP | Errno::NOTDIR => RemediationError::InvalidPath(
+            "Refusing to follow symlink in game directory path.".into(),
+        ),
+        other => RemediationError::Io(format!("Could not open game directory: {other}")),
+    })
 }
 
 fn open_rel_dir(
@@ -249,15 +242,27 @@ fn hash_regular_file(parent_fd: &OwnedFd, name: &str) -> Result<String, Remediat
             "Refusing to remediate non-regular file `{name}`."
         )));
     }
+    if st.st_size < 0 || st.st_size as u64 > MAX_HASH_FILE_BYTES {
+        return Err(RemediationError::Io(format!(
+            "`{name}` exceeds {MAX_HASH_FILE_BYTES}-byte hashing limit."
+        )));
+    }
     let mut file = File::from(fd);
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 65_536];
+    let mut total: u64 = 0;
     loop {
         let count = file
             .read(&mut buf)
             .map_err(|e| RemediationError::Io(format!("Could not read `{name}`: {e}")))?;
         if count == 0 {
             break;
+        }
+        total = total.saturating_add(count as u64);
+        if total > MAX_HASH_FILE_BYTES {
+            return Err(RemediationError::Io(format!(
+                "`{name}` exceeds {MAX_HASH_FILE_BYTES}-byte hashing limit."
+            )));
         }
         hasher.update(&buf[..count]);
     }
@@ -339,8 +344,15 @@ fn read_manifest(quarantine_fd: &OwnedFd) -> Result<QuarantineManifest, Remediat
             "Quarantine manifest exceeds size limit.".into(),
         ));
     }
-    serde_json::from_slice(&bytes)
-        .map_err(|e| RemediationError::Io(format!("Invalid quarantine manifest JSON: {e}")))
+    let manifest: QuarantineManifest = serde_json::from_slice(&bytes)
+        .map_err(|e| RemediationError::Io(format!("Invalid quarantine manifest JSON: {e}")))?;
+    if manifest.schema_version != MANIFEST_SCHEMA_VERSION {
+        return Err(RemediationError::Io(format!(
+            "Unsupported quarantine manifest schema_version {} (expected {MANIFEST_SCHEMA_VERSION}).",
+            manifest.schema_version
+        )));
+    }
+    Ok(manifest)
 }
 
 fn write_manifest(
@@ -355,16 +367,57 @@ fn write_manifest(
         .map_err(|e| RemediationError::Io(e.to_owned()))
 }
 
-fn check_guard_preflight(game_root: &Path) -> Result<(), RemediationError> {
-    let guard = Guard::start(game_root);
-    let summary = guard.finish(false);
-    match summary.reason {
-        Some(GuardReason::TargetRunning) => Err(RemediationError::TargetRunning),
-        Some(GuardReason::InvalidTarget) => Err(RemediationError::InvalidTarget(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GuardPolicy {
+    Strict,
+    TestAllowHostVisibility,
+}
+
+struct ActiveGuard {
+    guard: Guard,
+    policy: GuardPolicy,
+}
+
+impl ActiveGuard {
+    fn start(game_root: &Path, policy: GuardPolicy) -> Result<Self, RemediationError> {
+        let guard = Guard::start(game_root);
+        let session = Self { guard, policy };
+        session.check()?;
+        Ok(session)
+    }
+
+    fn check(&self) -> Result<(), RemediationError> {
+        if let Some(reason) = self.guard.reason() {
+            return map_guard_reason(reason, self.policy);
+        }
+        Ok(())
+    }
+
+    fn finish(self, failed: bool) -> Result<(), RemediationError> {
+        let summary = self.guard.finish(failed);
+        if let Some(reason) = summary.reason {
+            return map_guard_reason(reason, self.policy);
+        }
+        Ok(())
+    }
+}
+
+fn map_guard_reason(reason: GuardReason, policy: GuardPolicy) -> Result<(), RemediationError> {
+    match reason {
+        GuardReason::TargetRunning => Err(RemediationError::TargetRunning),
+        GuardReason::InvalidTarget => Err(RemediationError::InvalidTarget(
             "Invalid or unavailable game installation directory.".into(),
         )),
-        Some(GuardReason::HostVisibility) | None => Ok(()),
-        Some(GuardReason::MissingInsight | GuardReason::MonitorStale) => {
+        GuardReason::HostVisibility => {
+            if policy == GuardPolicy::TestAllowHostVisibility {
+                Ok(())
+            } else {
+                Err(RemediationError::GuardBlocked(
+                    "Process guard cannot verify host processes inside a restricted namespace or container; refusing remediation.".into(),
+                ))
+            }
+        }
+        GuardReason::MissingInsight | GuardReason::MonitorStale => {
             Err(RemediationError::GuardBlocked(
                 "Process guard could not verify that the target game is stopped.".into(),
             ))
@@ -392,7 +445,6 @@ fn find_disabled_files(root_fd: &OwnedFd) -> Result<Vec<String>, RemediationErro
     let mut found = Vec::new();
     let mut queue = VecDeque::from([(String::new(), 0usize)]);
     let mut dirs_seen = 0usize;
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
 
     while let Some((rel_dir, depth)) = queue.pop_front() {
         dirs_seen += 1;
@@ -419,7 +471,10 @@ fn find_disabled_files(root_fd: &OwnedFd) -> Result<Vec<String>, RemediationErro
             let Ok(name) = std::str::from_utf8(raw) else {
                 continue;
             };
-            children.push((name.to_owned(), entry.file_type()));
+            let Some(ftype) = dir_entry_kind(&dir_fd, &entry) else {
+                continue;
+            };
+            children.push((name.to_owned(), ftype));
         }
         children.sort_by(|a, b| a.0.cmp(&b.0));
         for (name, ftype) in children {
@@ -447,9 +502,35 @@ fn find_disabled_files(root_fd: &OwnedFd) -> Result<Vec<String>, RemediationErro
                 }
             }
         }
-        let _ = flags;
     }
     Ok(found)
+}
+
+/// Inspect existing quarantined and disabled mod artifacts inside `game_root` read-only.
+pub fn inspect_remediation_state(
+    game_root: &Path,
+) -> Result<RemediationInventory, RemediationError> {
+    let root_fd = open_dir_pinned(game_root)?;
+    let mut quarantined_files = Vec::new();
+    if let Some(qfd) = open_rel_dir(&root_fd, &[QUARANTINE_DIR.to_owned()], false)? {
+        let manifest = read_manifest(&qfd)?;
+        for entry in manifest.entries {
+            if validate_rel_path(&entry.original_relative_path, false).is_ok() {
+                quarantined_files.push(entry.original_relative_path);
+            }
+        }
+    }
+    quarantined_files.sort();
+    quarantined_files.dedup();
+
+    let mut disabled_files = find_disabled_files(&root_fd)?;
+    disabled_files.sort();
+    disabled_files.dedup();
+
+    Ok(RemediationInventory {
+        quarantined_files,
+        disabled_files,
+    })
 }
 
 /// Perform user-triggered remediation on `game_root`.
@@ -469,6 +550,28 @@ pub fn remediate(
     remediate_with_indicator(game_root, executable, false, action, files, dry_run)
 }
 
+/// Test-only seam allowing unit and integration tests inside restricted container
+/// namespaces to verify quarantine/disable/restore/SHA-256 roundtrips without
+/// disabling `HostVisibility` fail-closed enforcement in `remediate()`.
+#[doc(hidden)]
+pub fn remediate_with_test_guard(
+    game_root: &Path,
+    executable: Option<&Path>,
+    action: RemediationAction,
+    files: Option<&[String]>,
+    dry_run: bool,
+) -> Result<RemediationOutcome, RemediationError> {
+    remediate_internal(
+        game_root,
+        executable,
+        false,
+        action,
+        files,
+        dry_run,
+        GuardPolicy::TestAllowHostVisibility,
+    )
+}
+
 /// Perform user-triggered remediation for a discovered [`crate::collection::Game`].
 pub fn remediate_game(
     game: &crate::collection::Game,
@@ -476,13 +579,14 @@ pub fn remediate_game(
     files: Option<&[String]>,
     dry_run: bool,
 ) -> Result<RemediationOutcome, RemediationError> {
-    check_guard_preflight(&game.installation)?;
+    let guard = ActiveGuard::start(&game.installation, GuardPolicy::Strict)?;
     let indicator = if files.is_none() && action != RemediationAction::Restore {
         crate::collection::launcher_mod_indicator_for_game(game)
     } else {
         false
     };
-    remediate_with_indicator(
+    remediate_with_active_guard(
+        guard,
         &game.installation,
         game.executable.as_deref(),
         indicator,
@@ -500,32 +604,83 @@ pub(crate) fn remediate_with_indicator(
     files: Option<&[String]>,
     dry_run: bool,
 ) -> Result<RemediationOutcome, RemediationError> {
-    check_guard_preflight(game_root)?;
+    remediate_internal(
+        game_root,
+        executable,
+        launcher_mod_indicator,
+        action,
+        files,
+        dry_run,
+        GuardPolicy::Strict,
+    )
+}
 
-    let root_fd = open_dir_pinned(game_root)?;
-    flock(&root_fd, FlockOperation::LockExclusive)
-        .map_err(|e| RemediationError::Io(format!("Could not lock game directory: {e}")))?;
+fn remediate_internal(
+    game_root: &Path,
+    executable: Option<&Path>,
+    launcher_mod_indicator: bool,
+    action: RemediationAction,
+    files: Option<&[String]>,
+    dry_run: bool,
+    policy: GuardPolicy,
+) -> Result<RemediationOutcome, RemediationError> {
+    let guard = ActiveGuard::start(game_root, policy)?;
+    remediate_with_active_guard(
+        guard,
+        game_root,
+        executable,
+        launcher_mod_indicator,
+        action,
+        files,
+        dry_run,
+    )
+}
 
-    match action {
-        RemediationAction::Disable => {
-            let targets = match files {
-                Some(list) => list.to_vec(),
-                None => scan_for_remediation(game_root, executable, launcher_mod_indicator)
-                    .map(|r| r.artifacts.into_iter().map(|a| a.relative_path).collect())
-                    .unwrap_or_default(),
-            };
-            disable_targets(&root_fd, &targets, dry_run)
+fn remediate_with_active_guard(
+    guard: ActiveGuard,
+    game_root: &Path,
+    executable: Option<&Path>,
+    launcher_mod_indicator: bool,
+    action: RemediationAction,
+    files: Option<&[String]>,
+    dry_run: bool,
+) -> Result<RemediationOutcome, RemediationError> {
+    let outcome = (|| {
+        guard.check()?;
+        let root_fd = open_dir_pinned(game_root)?;
+        flock(&root_fd, FlockOperation::LockExclusive)
+            .map_err(|e| RemediationError::Io(format!("Could not lock game directory: {e}")))?;
+
+        match action {
+            RemediationAction::Disable => {
+                let targets = match files {
+                    Some(list) => list.to_vec(),
+                    None => scan_for_remediation(game_root, executable, launcher_mod_indicator)
+                        .map(|r| r.artifacts.into_iter().map(|a| a.relative_path).collect())
+                        .unwrap_or_default(),
+                };
+                disable_targets(&guard, &root_fd, &targets, dry_run)
+            }
+            RemediationAction::Quarantine => {
+                let targets = match files {
+                    Some(list) => list.to_vec(),
+                    None => scan_for_remediation(game_root, executable, launcher_mod_indicator)
+                        .map(|r| r.artifacts.into_iter().map(|a| a.relative_path).collect())
+                        .unwrap_or_default(),
+                };
+                quarantine_targets(&guard, &root_fd, &targets, dry_run)
+            }
+            RemediationAction::Restore => restore_targets(&guard, &root_fd, files, dry_run),
         }
-        RemediationAction::Quarantine => {
-            let targets = match files {
-                Some(list) => list.to_vec(),
-                None => scan_for_remediation(game_root, executable, launcher_mod_indicator)
-                    .map(|r| r.artifacts.into_iter().map(|a| a.relative_path).collect())
-                    .unwrap_or_default(),
-            };
-            quarantine_targets(&root_fd, &targets, dry_run)
+    })();
+
+    let finish_res = guard.finish(outcome.is_err());
+    match outcome {
+        Ok(res) => {
+            finish_res?;
+            Ok(res)
         }
-        RemediationAction::Restore => restore_targets(&root_fd, files, dry_run),
+        Err(err) => Err(err),
     }
 }
 
@@ -539,6 +694,7 @@ struct PreparedDisableTarget {
 }
 
 fn disable_targets(
+    guard: &ActiveGuard,
     root_fd: &OwnedFd,
     targets: &[String],
     dry_run: bool,
@@ -612,6 +768,7 @@ fn disable_targets(
     let mut processed = Vec::with_capacity(prepared.len());
     for item in prepared {
         if !dry_run {
+            guard.check()?;
             renameat_with(
                 &item.parent_fd,
                 &item.file_name,
@@ -649,6 +806,7 @@ struct PreparedQuarantineTarget {
 }
 
 fn quarantine_targets(
+    guard: &ActiveGuard,
     root_fd: &OwnedFd,
     targets: &[String],
     dry_run: bool,
@@ -740,6 +898,7 @@ fn quarantine_targets(
     let mut moved_any = false;
 
     for item in prepared {
+        let mut recorded_this_item = false;
         let step: Result<String, RemediationError> = (|| {
             let dst_rel_in_q = if let Some(qfd) = &quarantine_fd {
                 let dst_parent = open_rel_dir(qfd, &item.parent_segs, !dry_run)?;
@@ -753,6 +912,7 @@ fn quarantine_targets(
                     format!("{}/{dest_name}", item.parent_segs.join("/"))
                 };
                 if !dry_run {
+                    guard.check()?;
                     let dp = dst_parent.expect("created quarantine parent");
                     if item.is_directory {
                         renameat(&item.src_parent_fd, &item.file_name, &dp, &dest_name).map_err(
@@ -779,6 +939,14 @@ fn quarantine_targets(
                         })?;
                     }
                     moved_any = true;
+                    manifest.entries.push(ManifestEntry {
+                        original_relative_path: item.rel.clone(),
+                        quarantined_relative_path: q_rel.clone(),
+                        sha256: item.sha256.clone(),
+                        is_directory: item.is_directory,
+                        timestamp_unix_s: timestamp,
+                    });
+                    recorded_this_item = true;
                     atomic::sync_directory(&dp).map_err(|e| RemediationError::Io(e.to_owned()))?;
                     atomic::sync_directory(&item.src_parent_fd)
                         .map_err(|e| RemediationError::Io(e.to_owned()))?;
@@ -804,15 +972,7 @@ fn quarantine_targets(
         };
 
         let full_quarantine_rel = format!("{QUARANTINE_DIR}/{dst_rel_in_q}");
-        if !dry_run {
-            manifest.entries.push(ManifestEntry {
-                original_relative_path: item.rel.clone(),
-                quarantined_relative_path: dst_rel_in_q,
-                sha256: item.sha256.clone(),
-                is_directory: item.is_directory,
-                timestamp_unix_s: timestamp,
-            });
-        }
+        let _ = recorded_this_item;
         processed.push(RemediatedFile {
             relative_path: item.rel,
             destination_path: Some(full_quarantine_rel),
@@ -835,6 +995,7 @@ fn quarantine_targets(
 }
 
 fn restore_targets(
+    guard: &ActiveGuard,
     root_fd: &OwnedFd,
     files: Option<&[String]>,
     dry_run: bool,
@@ -852,10 +1013,12 @@ fn restore_targets(
     // 1. Restore from .gsa-quarantine/manifest.json if present.
     if let Some(qfd) = open_rel_dir(root_fd, &[QUARANTINE_DIR.to_owned()], false)? {
         let manifest = read_manifest(&qfd)?;
+        let schema_version = manifest.schema_version;
         let mut remaining_entries = Vec::with_capacity(manifest.entries.len());
         let mut manifest_changed = false;
+        let mut iter = manifest.entries.into_iter();
 
-        for entry in manifest.entries {
+        while let Some(entry) = iter.next() {
             let matches_filter = files.is_none_or(|list| {
                 list.iter().any(|f| {
                     f == &entry.original_relative_path
@@ -878,114 +1041,155 @@ fn restore_targets(
                 }
             }
 
-            let orig_segs = validate_rel_path(&entry.original_relative_path, false)?;
-            let q_segs = validate_rel_path(&entry.quarantined_relative_path, false)?;
-            let (q_parent_segs, q_name) = q_segs.split_at(q_segs.len() - 1);
-            let q_name = &q_name[0];
-            let (orig_parent_segs, orig_name) = orig_segs.split_at(orig_segs.len() - 1);
-            let orig_name = &orig_name[0];
+            let mut moved_this_entry = false;
+            let step: Result<Option<RemediatedFile>, RemediationError> = (|| {
+                let orig_segs = validate_rel_path(&entry.original_relative_path, false)?;
+                let q_segs = validate_rel_path(&entry.quarantined_relative_path, false)?;
+                let (q_parent_segs, q_name) = q_segs.split_at(q_segs.len() - 1);
+                let q_name = &q_name[0];
+                let (orig_parent_segs, orig_name) = orig_segs.split_at(orig_segs.len() - 1);
+                let orig_name = &orig_name[0];
 
-            let Some(q_parent_fd) = open_rel_dir(&qfd, q_parent_segs, false)? else {
-                skipped.push(format!(
-                    "{}: quarantined source directory missing",
-                    entry.original_relative_path
-                ));
-                remaining_entries.push(entry);
-                continue;
-            };
-            let q_st = match statat(&q_parent_fd, q_name, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(st) => st,
-                Err(Errno::NOENT) => {
+                let Some(q_parent_fd) = open_rel_dir(&qfd, q_parent_segs, false)? else {
                     skipped.push(format!(
-                        "{}: quarantined file missing",
+                        "{}: quarantined source directory missing",
                         entry.original_relative_path
                     ));
-                    remaining_entries.push(entry);
-                    continue;
-                }
-                Err(e) => {
-                    skipped.push(format!(
-                        "{}: could not stat quarantined file ({e})",
-                        entry.original_relative_path
-                    ));
-                    remaining_entries.push(entry);
-                    continue;
-                }
-            };
-            let q_type = FileType::from_raw_mode(q_st.st_mode);
-            let valid_type = if entry.is_directory {
-                q_type == FileType::Directory
-            } else {
-                q_type == FileType::RegularFile
-            };
-            if !valid_type {
-                skipped.push(format!(
-                    "{}: quarantined entry has unexpected file type (refusing symlink/non-regular)",
-                    entry.original_relative_path
-                ));
-                remaining_entries.push(entry);
-                continue;
-            }
-
-            // Check destination collision with SYMLINK_NOFOLLOW before moving!
-            let dst_parent_fd = open_rel_dir(root_fd, orig_parent_segs, !dry_run)?;
-            let collision = if let Some(dp) = &dst_parent_fd {
-                match statat(dp, orig_name, AtFlags::SYMLINK_NOFOLLOW) {
-                    Ok(_) => Some(format!(
-                        "{}: destination already exists (refusing to overwrite)",
-                        entry.original_relative_path
-                    )),
-                    Err(Errno::NOENT) => None,
-                    Err(e) => Some(format!(
-                        "{}: could not inspect destination ({e})",
-                        entry.original_relative_path
-                    )),
-                }
-            } else {
-                None
-            };
-
-            if let Some(reason) = collision {
-                skipped.push(reason);
-                remaining_entries.push(entry);
-                continue;
-            }
-
-            if !dry_run {
-                let dp = dst_parent_fd.expect("destination parent created");
-                if entry.is_directory {
-                    renameat(&q_parent_fd, q_name, &dp, orig_name).map_err(|e| {
-                        RemediationError::Io(format!(
-                            "Could not restore directory `{}`: {e}",
+                    return Ok(None);
+                };
+                let q_st = match statat(&q_parent_fd, q_name, AtFlags::SYMLINK_NOFOLLOW) {
+                    Ok(st) => st,
+                    Err(Errno::NOENT) => {
+                        skipped.push(format!(
+                            "{}: quarantined file missing",
                             entry.original_relative_path
-                        ))
-                    })?;
+                        ));
+                        return Ok(None);
+                    }
+                    Err(e) => {
+                        skipped.push(format!(
+                            "{}: could not stat quarantined file ({e})",
+                            entry.original_relative_path
+                        ));
+                        return Ok(None);
+                    }
+                };
+                let q_type = FileType::from_raw_mode(q_st.st_mode);
+                let valid_type = if entry.is_directory {
+                    q_type == FileType::Directory
                 } else {
-                    renameat_with(&q_parent_fd, q_name, &dp, orig_name, RenameFlags::NOREPLACE)
-                        .map_err(|e| {
+                    q_type == FileType::RegularFile
+                };
+                if !valid_type {
+                    skipped.push(format!(
+                        "{}: quarantined entry has unexpected file type (refusing symlink/non-regular)",
+                        entry.original_relative_path
+                    ));
+                    return Ok(None);
+                }
+
+                if !entry.is_directory {
+                    let Some(expected_sha) = entry.sha256.as_deref() else {
+                        skipped.push(format!(
+                            "{}: missing SHA-256 digest in quarantine manifest (refusing to restore)",
+                            entry.original_relative_path
+                        ));
+                        return Ok(None);
+                    };
+                    let actual_sha = hash_regular_file(&q_parent_fd, q_name)?;
+                    if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+                        skipped.push(format!(
+                            "{}: SHA-256 mismatch (refusing to restore modified quarantine file)",
+                            entry.original_relative_path
+                        ));
+                        return Ok(None);
+                    }
+                }
+
+                // Check destination collision with SYMLINK_NOFOLLOW before moving!
+                let dst_parent_fd = open_rel_dir(root_fd, orig_parent_segs, !dry_run)?;
+                let collision = if let Some(dp) = &dst_parent_fd {
+                    match statat(dp, orig_name, AtFlags::SYMLINK_NOFOLLOW) {
+                        Ok(_) => Some(format!(
+                            "{}: destination already exists (refusing to overwrite)",
+                            entry.original_relative_path
+                        )),
+                        Err(Errno::NOENT) => None,
+                        Err(e) => Some(format!(
+                            "{}: could not inspect destination ({e})",
+                            entry.original_relative_path
+                        )),
+                    }
+                } else {
+                    None
+                };
+
+                if let Some(reason) = collision {
+                    skipped.push(reason);
+                    return Ok(None);
+                }
+
+                if !dry_run {
+                    guard.check()?;
+                    let dp = dst_parent_fd.expect("destination parent created");
+                    if entry.is_directory {
+                        renameat(&q_parent_fd, q_name, &dp, orig_name).map_err(|e| {
                             RemediationError::Io(format!(
-                                "Could not restore `{}`: {e}",
+                                "Could not restore directory `{}`: {e}",
                                 entry.original_relative_path
                             ))
                         })?;
+                    } else {
+                        renameat_with(&q_parent_fd, q_name, &dp, orig_name, RenameFlags::NOREPLACE)
+                            .map_err(|e| {
+                                RemediationError::Io(format!(
+                                    "Could not restore `{}`: {e}",
+                                    entry.original_relative_path
+                                ))
+                            })?;
+                    }
+                    moved_this_entry = true;
+                    manifest_changed = true;
+                    atomic::sync_directory(&dp).map_err(|e| RemediationError::Io(e.to_owned()))?;
+                    atomic::sync_directory(&q_parent_fd)
+                        .map_err(|e| RemediationError::Io(e.to_owned()))?;
                 }
-                atomic::sync_directory(&dp).map_err(|e| RemediationError::Io(e.to_owned()))?;
-                atomic::sync_directory(&q_parent_fd)
-                    .map_err(|e| RemediationError::Io(e.to_owned()))?;
-                manifest_changed = true;
-            }
 
-            processed.push(RemediatedFile {
-                relative_path: format!("{QUARANTINE_DIR}/{}", entry.quarantined_relative_path),
-                destination_path: Some(entry.original_relative_path),
-                sha256: entry.sha256,
-                is_directory: entry.is_directory,
-            });
+                Ok(Some(RemediatedFile {
+                    relative_path: format!("{QUARANTINE_DIR}/{}", entry.quarantined_relative_path),
+                    destination_path: Some(entry.original_relative_path.clone()),
+                    sha256: entry.sha256.clone(),
+                    is_directory: entry.is_directory,
+                }))
+            })();
+
+            match step {
+                Ok(Some(remediated)) => {
+                    processed.push(remediated);
+                }
+                Ok(None) => {
+                    remaining_entries.push(entry);
+                }
+                Err(err) => {
+                    if !dry_run && manifest_changed {
+                        if !moved_this_entry {
+                            remaining_entries.push(entry);
+                        }
+                        remaining_entries.extend(iter);
+                        let updated = QuarantineManifest {
+                            schema_version,
+                            entries: remaining_entries,
+                        };
+                        let _ = write_manifest(&qfd, &updated);
+                    }
+                    return Err(err);
+                }
+            }
         }
 
         if !dry_run && manifest_changed {
             let updated = QuarantineManifest {
-                schema_version: manifest.schema_version,
+                schema_version,
                 entries: remaining_entries,
             };
             write_manifest(&qfd, &updated)?;
@@ -1038,6 +1242,7 @@ fn restore_targets(
         }
         let sha256 = hash_regular_file(&parent_fd, disabled_name)?;
         if !dry_run {
+            guard.check()?;
             renameat_with(
                 &parent_fd,
                 disabled_name,
@@ -1093,14 +1298,16 @@ mod tests {
         std::fs::write(root.join("Binaries/Win64/reshade-shaders/fx.fx"), b"shader").unwrap();
 
         // Dry-run quarantine leaves filesystem untouched (no .gsa-quarantine created).
-        let dry = remediate(root, None, RemediationAction::Quarantine, None, true).unwrap();
+        let dry = remediate_with_test_guard(root, None, RemediationAction::Quarantine, None, true)
+            .unwrap();
         assert!(dry.dry_run);
         assert_eq!(dry.processed.len(), 4);
         assert!(!root.join(".gsa-quarantine").exists());
         assert!(root.join("Binaries/Win64/dxgi.dll").exists());
 
         // Real quarantine moves all 4 (including companion reshade-shaders dir) & writes manifest.json.
-        let q = remediate(root, None, RemediationAction::Quarantine, None, false).unwrap();
+        let q = remediate_with_test_guard(root, None, RemediationAction::Quarantine, None, false)
+            .unwrap();
         assert!(!q.dry_run);
         assert_eq!(q.processed.len(), 4);
         assert!(!root.join("Binaries/Win64/dxgi.dll").exists());
@@ -1124,12 +1331,25 @@ mod tests {
                 .is_file()
         );
 
+        let inv = inspect_remediation_state(root).unwrap();
+        assert_eq!(
+            inv.quarantined_files,
+            vec![
+                "Binaries/Win64/ReShade.ini",
+                "Binaries/Win64/dxgi.dll",
+                "Binaries/Win64/plugins/mod.asi",
+                "Binaries/Win64/reshade-shaders",
+            ]
+        );
+        assert!(inv.disabled_files.is_empty());
+
         // Subsequent scan sees clean installation.
         assert!(scan_for_remediation(root, None, false).is_none());
 
         // Create a collision at dxgi.dll before restore -> restore must refuse/skip dxgi.dll!
         std::fs::write(root.join("Binaries/Win64/dxgi.dll"), b"new-dxgi").unwrap();
-        let restored = remediate(root, None, RemediationAction::Restore, None, false).unwrap();
+        let restored =
+            remediate_with_test_guard(root, None, RemediationAction::Restore, None, false).unwrap();
         assert_eq!(restored.skipped.len(), 1);
         assert!(restored.skipped[0].contains("Binaries/Win64/dxgi.dll"));
         assert_eq!(
@@ -1141,8 +1361,8 @@ mod tests {
         assert!(root.join("Binaries/Win64/plugins/mod.asi").is_file());
         assert!(root.join("Binaries/Win64/reshade-shaders/fx.fx").is_file());
 
-        // Test Disable + Restore on plugins/mod.asi.
-        let dis = remediate(
+        // Test Disable + inspect_remediation_state + Restore on plugins/mod.asi.
+        let dis = remediate_with_test_guard(
             root,
             None,
             RemediationAction::Disable,
@@ -1160,11 +1380,17 @@ mod tests {
                 .is_file()
         );
         assert!(!root.join("Binaries/Win64/plugins/mod.asi").exists());
+        let inv2 = inspect_remediation_state(root).unwrap();
+        assert_eq!(inv2.quarantined_files, vec!["Binaries/Win64/dxgi.dll"]);
+        assert_eq!(
+            inv2.disabled_files,
+            vec!["Binaries/Win64/plugins/mod.asi.disabled"]
+        );
 
         // Reject symlink targets and traversal paths.
         symlink("/etc/passwd", root.join("Binaries/Win64/evil.dll")).unwrap();
         assert!(matches!(
-            remediate(
+            remediate_with_test_guard(
                 root,
                 None,
                 RemediationAction::Disable,
@@ -1174,7 +1400,7 @@ mod tests {
             Err(RemediationError::InvalidPath(_))
         ));
         assert!(matches!(
-            remediate(
+            remediate_with_test_guard(
                 root,
                 None,
                 RemediationAction::Disable,
@@ -1183,5 +1409,117 @@ mod tests {
             ),
             Err(RemediationError::InvalidPath(_))
         ));
+    }
+
+    #[test]
+    fn host_visibility_fails_closed_in_strict_mode_and_live_remediate_matches() {
+        assert!(matches!(
+            map_guard_reason(GuardReason::HostVisibility, GuardPolicy::Strict),
+            Err(RemediationError::GuardBlocked(_))
+        ));
+        assert!(
+            map_guard_reason(
+                GuardReason::HostVisibility,
+                GuardPolicy::TestAllowHostVisibility
+            )
+            .is_ok()
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("Game.exe"), b"MZ").unwrap();
+        std::fs::write(root.join("dxgi.dll"), b"proxy").unwrap();
+        let live_res = remediate(
+            root,
+            None,
+            RemediationAction::Quarantine,
+            Some(&["dxgi.dll".into()]),
+            true,
+        );
+        let guard = Guard::start(root);
+        let summary = guard.finish(false);
+        if summary.reason == Some(GuardReason::HostVisibility) {
+            assert!(matches!(live_res, Err(RemediationError::GuardBlocked(_))));
+        } else if summary.reason.is_none() {
+            assert!(live_res.is_ok());
+        }
+    }
+
+    #[test]
+    fn restore_verifies_sha256_and_manifest_schema_version_and_flushes_on_partial_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("Game.exe"), b"MZ").unwrap();
+        std::fs::write(root.join("dxgi.dll"), b"original-dxgi").unwrap();
+        std::fs::write(root.join("winmm.dll"), b"original-winmm").unwrap();
+
+        remediate_with_test_guard(
+            root,
+            None,
+            RemediationAction::Quarantine,
+            Some(&["dxgi.dll".into(), "winmm.dll".into()]),
+            false,
+        )
+        .unwrap();
+
+        // Tamper with quarantined dxgi.dll -> restore must refuse dxgi.dll while restoring winmm.dll.
+        std::fs::write(root.join(".gsa-quarantine/dxgi.dll"), b"tampered-dxgi").unwrap();
+        let res =
+            remediate_with_test_guard(root, None, RemediationAction::Restore, None, false).unwrap();
+        assert!(!root.join("dxgi.dll").exists());
+        assert_eq!(
+            std::fs::read(root.join("winmm.dll")).unwrap(),
+            b"original-winmm"
+        );
+        assert_eq!(res.processed.len(), 1);
+        assert_eq!(res.skipped.len(), 1);
+        assert!(res.skipped[0].contains("SHA-256"), "{:?}", res.skipped);
+
+        // Manifest must retain only dxgi.dll.
+        let inv = inspect_remediation_state(root).unwrap();
+        assert_eq!(inv.quarantined_files, vec!["dxgi.dll"]);
+
+        // Invalid manifest schema_version must be rejected.
+        std::fs::write(
+            root.join(".gsa-quarantine/manifest.json"),
+            r#"{"schema_version":2,"entries":[]}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            remediate_with_test_guard(root, None, RemediationAction::Restore, None, false),
+            Err(RemediationError::Io(msg)) if msg.contains("schema_version")
+        ));
+        assert!(matches!(
+            inspect_remediation_state(root),
+            Err(RemediationError::Io(msg)) if msg.contains("schema_version")
+        ));
+    }
+
+    #[test]
+    fn remediation_and_inspect_support_symlinked_game_drive_ancestors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real_drive = tmp.path().join("mnt/nvme/Games/MyGame");
+        std::fs::create_dir_all(&real_drive).unwrap();
+        let sym_drive = tmp.path().join("game_drive");
+        symlink(tmp.path().join("mnt/nvme/Games"), &sym_drive).unwrap();
+
+        let game_root = sym_drive.join("MyGame");
+        std::fs::write(game_root.join("Game.exe"), b"MZ").unwrap();
+        std::fs::write(game_root.join("dxgi.dll"), b"proxy").unwrap();
+
+        remediate_with_test_guard(
+            &game_root,
+            None,
+            RemediationAction::Quarantine,
+            Some(&["dxgi.dll".into()]),
+            false,
+        )
+        .unwrap();
+        let inv = inspect_remediation_state(&game_root).unwrap();
+        assert_eq!(inv.quarantined_files, vec!["dxgi.dll"]);
+
+        remediate_with_test_guard(&game_root, None, RemediationAction::Restore, None, false)
+            .unwrap();
+        assert!(game_root.join("dxgi.dll").is_file());
     }
 }

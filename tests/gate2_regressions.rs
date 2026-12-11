@@ -11,7 +11,10 @@ use gamesetupadvisor::{
         save_preferences_to_config_dir, upstream_protonfix_fallback_url,
         upstream_protonfix_steam_url,
     },
-    remediation::{RemediationAction, RemediationError, remediate},
+    remediation::{
+        RemediationAction, RemediationError, inspect_remediation_state, remediate,
+        remediate_with_test_guard,
+    },
     workspace::build_links,
 };
 use serde_json::Value;
@@ -103,8 +106,22 @@ fn r1_mixed_case_filenames_nested_unreal_subdir_and_case_preserving_remediation(
         ModArtifactKind::ReShade
     )));
 
+    // Live remediate fails closed on HostVisibility in containers, or succeeds on live hosts.
+    let live_probe = remediate(
+        &game_dir,
+        None,
+        RemediationAction::Disable,
+        Some(&["Game/Binaries/Win64/DXGI.DLL".into()]),
+        true,
+    );
+    if matches!(live_probe, Err(RemediationError::GuardBlocked(_))) {
+        assert!(!require_live_host());
+    } else {
+        live_probe.unwrap();
+    }
+
     // Multiple disables on DXGI.DLL -> .disabled, then .disabled.1; restore restores only DXGI.DLL
-    let dis1 = remediate(
+    let dis1 = remediate_with_test_guard(
         &game_dir,
         None,
         RemediationAction::Disable,
@@ -117,7 +134,7 @@ fn r1_mixed_case_filenames_nested_unreal_subdir_and_case_preserving_remediation(
         Some("Game/Binaries/Win64/DXGI.DLL.disabled")
     );
     write_file(&bin_dir.join("DXGI.DLL"), b"second-dxgi");
-    let dis2 = remediate(
+    let dis2 = remediate_with_test_guard(
         &game_dir,
         None,
         RemediationAction::Disable,
@@ -131,13 +148,16 @@ fn r1_mixed_case_filenames_nested_unreal_subdir_and_case_preserving_remediation(
     );
 
     // Quarantine remaining items, verify clean re-assessment, then restore.
-    let q = remediate(&game_dir, None, RemediationAction::Quarantine, None, false).unwrap();
+    let q = remediate_with_test_guard(&game_dir, None, RemediationAction::Quarantine, None, false)
+        .unwrap();
     assert_eq!(q.processed.len(), 3);
     if let Some(clean) = run_analyze_json(&sb, &key) {
         assert!(clean.get("mod_hygiene").is_none());
     }
 
-    let restored = remediate(&game_dir, None, RemediationAction::Restore, None, false).unwrap();
+    let restored =
+        remediate_with_test_guard(&game_dir, None, RemediationAction::Restore, None, false)
+            .unwrap();
     // DXGI.DLL restored from .disabled; .disabled.1 skipped due to collision; 3 quarantined restored.
     assert_eq!(restored.processed.len(), 4);
     assert_eq!(restored.skipped.len(), 1);
@@ -177,7 +197,7 @@ fn r1_symlink_traversal_nul_and_dangling_restore_collision_hazards() {
     ] {
         assert!(
             matches!(
-                remediate(
+                remediate_with_test_guard(
                     root,
                     None,
                     RemediationAction::Disable,
@@ -190,7 +210,7 @@ fn r1_symlink_traversal_nul_and_dangling_restore_collision_hazards() {
         );
         assert!(
             matches!(
-                remediate(
+                remediate_with_test_guard(
                     root,
                     None,
                     RemediationAction::Quarantine,
@@ -205,7 +225,7 @@ fn r1_symlink_traversal_nul_and_dangling_restore_collision_hazards() {
 
     // Quarantine dxgi.dll legitimately, then test symlink collision at restore destination
     // (including a dangling symlink).
-    let q = remediate(
+    let q = remediate_with_test_guard(
         root,
         None,
         RemediationAction::Quarantine,
@@ -215,7 +235,8 @@ fn r1_symlink_traversal_nul_and_dangling_restore_collision_hazards() {
     .unwrap();
     assert_eq!(q.processed.len(), 1);
     symlink(outside.path().join("nonexistent"), root.join("dxgi.dll")).unwrap();
-    let res = remediate(root, None, RemediationAction::Restore, None, false).unwrap();
+    let res =
+        remediate_with_test_guard(root, None, RemediationAction::Restore, None, false).unwrap();
     assert!(res.processed.is_empty());
     assert_eq!(res.skipped.len(), 1);
     assert!(
@@ -233,7 +254,7 @@ fn r1_symlink_traversal_nul_and_dangling_restore_collision_hazards() {
     fs::write(root2.join("dxgi.dll"), b"proxy").unwrap();
     symlink(outside.path(), root2.join(".gsa-quarantine")).unwrap();
     assert!(matches!(
-        remediate(
+        remediate_with_test_guard(
             root2,
             None,
             RemediationAction::Quarantine,
@@ -243,7 +264,7 @@ fn r1_symlink_traversal_nul_and_dangling_restore_collision_hazards() {
         Err(RemediationError::InvalidPath(_))
     ));
     assert!(matches!(
-        remediate(root2, None, RemediationAction::Restore, None, false),
+        remediate_with_test_guard(root2, None, RemediationAction::Restore, None, false),
         Err(RemediationError::InvalidPath(_))
     ));
 }
@@ -294,7 +315,7 @@ fn r1_bug_disable_with_reshade_shaders_in_target_list_fails_and_partially_mutate
 
     // Exact call made by Desktop UI (`build_mod_hygiene_card` in workspace_view.rs:2633-2709 ->
     // WorkspaceService::remediate_mods(..., RemediationAction::Disable, Some(files))).
-    let outcome = remediate(
+    let outcome = remediate_with_test_guard(
         &game_dir,
         None,
         RemediationAction::Disable,
@@ -327,7 +348,7 @@ fn r1_bug_disable_with_reshade_shaders_in_target_list_fails_and_partially_mutate
     fs::create_dir_all(root_pre.join("reshade-shaders")).unwrap();
     symlink("/etc/passwd", root_pre.join("evil.dll")).unwrap();
     assert!(matches!(
-        remediate(
+        remediate_with_test_guard(
             root_pre,
             None,
             RemediationAction::Disable,
@@ -352,7 +373,7 @@ fn r1_bug_quarantine_error_on_second_target_orphans_first_without_manifest() {
     fs::write(root.join("dxgi.dll"), b"proxy").unwrap();
     symlink("/etc/passwd", root.join("evil.dll")).unwrap();
 
-    let err = remediate(
+    let err = remediate_with_test_guard(
         root,
         None,
         RemediationAction::Quarantine,
@@ -377,11 +398,50 @@ fn r1_bug_restore_crashes_on_dot_disabled_filename() {
     fs::write(root.join(".disabled"), b"marker").unwrap();
     fs::write(root.join("dxgi.dll.disabled"), b"proxy").unwrap();
 
-    let res = remediate(root, None, RemediationAction::Restore, None, false)
+    let res = remediate_with_test_guard(root, None, RemediationAction::Restore, None, false)
         .expect("restore should ignore literal `.disabled` dotfile with empty base name");
     assert_eq!(res.processed.len(), 1);
     assert!(root.join("dxgi.dll").is_file());
     assert!(root.join(".disabled").is_file());
+}
+
+#[test]
+fn r1_remediation_verifies_sha256_and_inspect_inventory_and_checks_live_guard() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("Game.exe"), b"MZ").unwrap();
+    fs::write(root.join("dxgi.dll"), b"proxy-payload").unwrap();
+    fs::write(root.join("winmm.dll"), b"winmm-payload").unwrap();
+
+    remediate_with_test_guard(
+        root,
+        None,
+        RemediationAction::Quarantine,
+        Some(&["dxgi.dll".into()]),
+        false,
+    )
+    .unwrap();
+    remediate_with_test_guard(
+        root,
+        None,
+        RemediationAction::Disable,
+        Some(&["winmm.dll".into()]),
+        false,
+    )
+    .unwrap();
+
+    let inv = inspect_remediation_state(root).unwrap();
+    assert_eq!(inv.quarantined_files, vec!["dxgi.dll"]);
+    assert_eq!(inv.disabled_files, vec!["winmm.dll.disabled"]);
+
+    // Tampered quarantined file must be refused on restore.
+    fs::write(root.join(".gsa-quarantine/dxgi.dll"), b"tampered").unwrap();
+    let restored =
+        remediate_with_test_guard(root, None, RemediationAction::Restore, None, false).unwrap();
+    assert!(!root.join("dxgi.dll").exists());
+    assert_eq!(fs::read(root.join("winmm.dll")).unwrap(), b"winmm-payload");
+    assert_eq!(restored.skipped.len(), 1);
+    assert!(restored.skipped[0].contains("SHA-256"));
 }
 
 #[test]

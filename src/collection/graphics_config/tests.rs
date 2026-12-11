@@ -354,7 +354,21 @@ fn literals_are_closed_and_do_not_retain_paths_commands_or_private_names() {
             assert!(literal(*key, value).is_none(), "{key:?}: {value}");
         }
     }
-    assert!(literal(Key::MesaCache, "1").is_none());
+    for (raw, expected) in [
+        ("1", "true"),
+        ("true", "true"),
+        ("TRUE", "true"),
+        ("yes", "true"),
+        ("Yes", "true"),
+        ("0", "false"),
+        ("false", "false"),
+        ("FALSE", "false"),
+        ("no", "false"),
+        ("No", "false"),
+    ] {
+        assert_eq!(literal(Key::MesaCache, raw).as_deref(), Some(expected));
+        assert_eq!(literal(Key::Software, raw).as_deref(), Some(expected));
+    }
     assert!(literal(Key::NvidiaOffload, "true").is_none());
     assert!(literal(Key::MesaDevice, "list!").is_none());
     let mut layers = vec![];

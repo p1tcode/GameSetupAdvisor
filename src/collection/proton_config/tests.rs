@@ -247,3 +247,38 @@ fn declaration_budget_never_retains_a_plausible_winner_after_truncation() {
     );
     assert!(!settings(&report)[0].resolved);
 }
+
+#[test]
+fn version_pinned_upscaler_values_are_retained_for_upscaler_keys_only() {
+    let mut report = example();
+    report.proton_configuration.clear();
+    for (key, value, expected) in [
+        ("PROTON_DLSS_UPGRADE", "310.2.1", Some("310.2.1")),
+        ("PROTON_DLSS_UPGRADE", "latest", Some("latest")),
+        ("PROTON_FSR4_UPGRADE", "4.0.1", Some("4.0.1")),
+        ("PROTON_FSR4_RDNA3_UPGRADE", "latest", Some("latest")),
+        ("PROTON_XESS_UPGRADE", "2.1.0", Some("2.1.0")),
+        ("PROTON_NO_FSYNC", "310.2.1", None),
+        ("PROTON_NO_FSYNC", "latest", None),
+        ("PROTON_DLSS_UPGRADE", "/home/PRIVATE", None),
+        ("PROTON_DLSS_UPGRADE", "00", None),
+    ] {
+        let k = Key::from_name(key).unwrap();
+        assert_eq!(literal_for(k, value), expected, "{key}={value}");
+        if expected.is_some() {
+            record(
+                &mut report.proton_configuration,
+                key,
+                value,
+                "steam.launch_options",
+                Selection::Configured,
+            );
+        }
+    }
+    let dlss = settings(&report)
+        .into_iter()
+        .find(|s| s.key == Key::DlssUpgrade)
+        .unwrap();
+    assert_eq!(dlss.value.as_deref(), Some("latest"));
+    assert_eq!(dlss.request, Some(true));
+}

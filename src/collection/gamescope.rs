@@ -295,6 +295,59 @@ pub(crate) fn safe_flags(raw: &[String]) -> (Vec<String>, bool) {
     (out, omitted)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GamescopeSource {
+    SteamLaunchOptions,
+    GsaGlobal,
+    GsaGame,
+    LutrisGame,
+    LutrisSystem,
+    LutrisRunner,
+    HeroicGame,
+    HeroicGlobal,
+    FaugusLaunchArguments,
+    FaugusGame,
+    FaugusGlobal,
+    FaugusEnvironment,
+}
+
+impl GamescopeSource {
+    pub fn parse(source: &str) -> Option<Self> {
+        match source {
+            "steam.launch_options" => Some(Self::SteamLaunchOptions),
+            "gsa.global" => Some(Self::GsaGlobal),
+            "gsa.game" => Some(Self::GsaGame),
+            "lutris.game" => Some(Self::LutrisGame),
+            "lutris.system" => Some(Self::LutrisSystem),
+            "lutris.runner" => Some(Self::LutrisRunner),
+            "heroic.game" => Some(Self::HeroicGame),
+            "heroic.global" => Some(Self::HeroicGlobal),
+            "faugus.launch_arguments" => Some(Self::FaugusLaunchArguments),
+            "faugus.game" => Some(Self::FaugusGame),
+            "faugus.global" => Some(Self::FaugusGlobal),
+            "faugus.environment" => Some(Self::FaugusEnvironment),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SteamLaunchOptions => "Steam launch options",
+            Self::GsaGlobal => "GSA global launch profile",
+            Self::GsaGame => "GSA per-game launch profile",
+            Self::LutrisGame => "Lutris per-game launch options",
+            Self::LutrisSystem => "Lutris system launch options",
+            Self::LutrisRunner => "Lutris runner launch options",
+            Self::HeroicGame => "Heroic per-game wrapper options",
+            Self::HeroicGlobal => "Heroic global wrapper options",
+            Self::FaugusLaunchArguments => "Faugus launch arguments",
+            Self::FaugusGame => "Faugus per-game launch options",
+            Self::FaugusGlobal => "Faugus global launch options",
+            Self::FaugusEnvironment => "Faugus environment",
+        }
+    }
+}
+
 impl GamescopeInvocation {
     /// Latest literal argument for one option in one invocation, not effective game FPS.
     pub fn last_limit(&self, kind: GamescopeLimitKind) -> Option<u32> {
@@ -332,12 +385,10 @@ impl GamescopeInvocation {
     }
 
     pub fn source_label(&self) -> &'static str {
-        match self.source.as_str() {
-            "steam.launch_options" => "Steam launch options",
-            "gsa.global" => "GSA global launch profile",
-            "gsa.game" => "GSA per-game launch profile",
-            _ => "Unmapped source (private label withheld)",
-        }
+        GamescopeSource::parse(&self.source).map_or(
+            "Unmapped source (private label withheld)",
+            GamescopeSource::label,
+        )
     }
 }
 
@@ -382,5 +433,49 @@ impl GamescopeLimitKind {
                 "This limiter uses divisors of the refresh rate. Its argument is not an exact FPS result; zero disables this limiter only."
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gamescope_source_label_covers_all_launchers_and_withholds_unmapped() {
+        for (source, expected) in [
+            ("steam.launch_options", "Steam launch options"),
+            ("gsa.global", "GSA global launch profile"),
+            ("gsa.game", "GSA per-game launch profile"),
+            ("lutris.game", "Lutris per-game launch options"),
+            ("lutris.system", "Lutris system launch options"),
+            ("lutris.runner", "Lutris runner launch options"),
+            ("heroic.game", "Heroic per-game wrapper options"),
+            ("heroic.global", "Heroic global wrapper options"),
+            ("faugus.launch_arguments", "Faugus launch arguments"),
+            ("faugus.game", "Faugus per-game launch options"),
+            ("faugus.global", "Faugus global launch options"),
+            ("faugus.environment", "Faugus environment"),
+        ] {
+            let inv = GamescopeInvocation {
+                wrapper_index: 0,
+                source: source.into(),
+                limits: Vec::new(),
+                mangoapp_requested: false,
+                flags: Vec::new(),
+            };
+            assert_eq!(inv.source_label(), expected);
+        }
+
+        let unmapped = GamescopeInvocation {
+            wrapper_index: 0,
+            source: "/home/secret/custom_wrapper".into(),
+            limits: Vec::new(),
+            mangoapp_requested: false,
+            flags: Vec::new(),
+        };
+        assert_eq!(
+            unmapped.source_label(),
+            "Unmapped source (private label withheld)"
+        );
     }
 }

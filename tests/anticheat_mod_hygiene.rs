@@ -7,7 +7,10 @@ mod e2e_common;
 use e2e_common::*;
 use gamesetupadvisor::{
     collection::AutomaticReport,
-    remediation::{RemediationAction, RemediationOutcome},
+    remediation::{
+        RemediationAction, RemediationError, RemediationOutcome, inspect_remediation_state,
+        remediate, remediate_with_test_guard,
+    },
     workspace::{
         AttemptToken, FindingPriority, FindingState, JobEvent, JobRequest, ReportView, SetupArea,
         WorkspaceService,
@@ -392,11 +395,55 @@ fn cli_remediate_disable_quarantine_restore_and_safety_checks() {
     let key = discover_key_for_prefix(&sb, "steam-native-900100003-");
     let before_dry = fingerprint_tree_with_mtimes(&game_dir);
 
-    // 1. Dry-run quarantine must not touch filesystem.
+    // 1. Dry-run quarantine must not touch filesystem (and fails closed with exit 4 in containers).
     let dry = sb.run(
         BIN_ALIAS,
         &["remediate", &key, "--quarantine", "--dry-run", "--json"],
     );
+    if dry.status.code() == Some(4) && !require_live_host() {
+        assert_eq!(fingerprint_tree_with_mtimes(&game_dir), before_dry);
+        assert!(!game_dir.join(".gsa-quarantine").exists());
+        let live_err =
+            remediate(&game_dir, None, RemediationAction::Quarantine, None, true).unwrap_err();
+        assert!(matches!(live_err, RemediationError::GuardBlocked(_)));
+
+        // Still verify full quarantine/disable/restore/inventory roundtrip via test guard seam.
+        let dry_res =
+            remediate_with_test_guard(&game_dir, None, RemediationAction::Quarantine, None, true)
+                .unwrap();
+        assert!(dry_res.dry_run);
+        assert_eq!(dry_res.processed.len(), 5);
+        assert_eq!(fingerprint_tree_with_mtimes(&game_dir), before_dry);
+
+        let dis_outcome = remediate_with_test_guard(
+            &game_dir,
+            None,
+            RemediationAction::Disable,
+            Some(&["Binaries/dxgi.dll".into()]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(dis_outcome.processed.len(), 1);
+        assert!(bin_dir.join("dxgi.dll.disabled").is_file());
+
+        let quar_outcome =
+            remediate_with_test_guard(&game_dir, None, RemediationAction::Quarantine, None, false)
+                .unwrap();
+        assert_eq!(quar_outcome.processed.len(), 4);
+        let inv = inspect_remediation_state(&game_dir).unwrap();
+        assert_eq!(inv.quarantined_files.len(), 4);
+        assert_eq!(inv.disabled_files, vec!["Binaries/dxgi.dll.disabled"]);
+
+        write_file(&bin_dir.join("ReShade.ini"), b"fresh-user-ini");
+        let res_outcome =
+            remediate_with_test_guard(&game_dir, None, RemediationAction::Restore, None, false)
+                .unwrap();
+        assert_eq!(res_outcome.skipped.len(), 1);
+        assert_eq!(res_outcome.processed.len(), 4);
+        assert_eq!(fs::read(bin_dir.join("dxgi.dll")).unwrap(), b"dxgi-payload");
+        return;
+    }
+
     assert_eq!(dry.status.code(), Some(0), "{}", stderr_str(&dry));
     let dry_outcome: RemediationOutcome = serde_json::from_slice(&dry.stdout).unwrap();
     assert!(dry_outcome.dry_run);

@@ -143,7 +143,7 @@ fn dry_run_prints_resolved_profile_without_executing_command() {
 }
 
 #[test]
-fn fails_closed_on_corrupt_disallowed_oversized_symlink_and_invalid_game_id() {
+fn fails_open_by_default_and_fails_closed_with_strict_or_dry_run() {
     let tmp = TempDir::new().unwrap();
     let launch_dir = tmp.path().join("gamesetupadvisor/launch");
     let games_dir = launch_dir.join("games");
@@ -152,85 +152,234 @@ fn fails_closed_on_corrupt_disallowed_oversized_symlink_and_invalid_game_id() {
     let marker = tmp.path().join("executed");
     let touch_cmd = format!("touch {}", marker.display());
 
-    // 1. Malformed JSON
+    // 1. Malformed JSON: --strict and --dry-run fail closed; default fails open & warns.
     fs::write(launch_dir.join("global.json"), b"{bad json").unwrap();
-    let out = run_gsa(
+    for flag in ["--strict", "--dry-run"] {
+        let out = run_gsa(
+            tmp.path(),
+            &[flag, "--global-only", "--", "/bin/sh", "-c", &touch_cmd],
+            &[],
+        );
+        assert!(!out.status.success(), "{flag} must fail closed");
+        assert!(
+            !marker.exists(),
+            "{flag} must not execute game on malformed profile"
+        );
+    }
+    let open = run_gsa(
         tmp.path(),
-        &["--global-only", "--", "/bin/sh", "-c", &touch_cmd],
+        &["--global-only", "--", "/bin/sh", "-c", "printf ran"],
         &[],
     );
-    assert!(!out.status.success());
-    assert!(
-        !marker.exists(),
-        "must not execute game on malformed profile"
-    );
+    assert!(open.status.success());
+    assert_eq!(String::from_utf8_lossy(&open.stdout), "ran");
+    assert!(String::from_utf8_lossy(&open.stderr).contains("warning"));
     fs::remove_file(launch_dir.join("global.json")).unwrap();
 
-    // 2. Disallowed env key (LD_PRELOAD)
+    // 2. Disallowed env key (LD_PRELOAD): --strict fails closed; default skips layer & warns.
     fs::write(
         launch_dir.join("global.json"),
         br#"{"schema_version":1,"enabled":true,"env":{"LD_PRELOAD":"/tmp/evil.so"}}"#,
     )
     .unwrap();
-    let out = run_gsa(
+    let strict_out = run_gsa(
         tmp.path(),
-        &["--global-only", "--", "/bin/sh", "-c", &touch_cmd],
+        &[
+            "--strict",
+            "--global-only",
+            "--",
+            "/bin/sh",
+            "-c",
+            &touch_cmd,
+        ],
         &[],
     );
-    assert!(!out.status.success());
-    assert!(!marker.exists(), "must not execute game on disallowed key");
+    assert!(!strict_out.status.success());
+    assert!(
+        !marker.exists(),
+        "--strict must not execute game on disallowed key"
+    );
+    let open = run_gsa(
+        tmp.path(),
+        &[
+            "--global-only",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s' \"${LD_PRELOAD:-CLEAN}\"",
+        ],
+        &[],
+    );
+    assert!(open.status.success());
+    assert_eq!(String::from_utf8_lossy(&open.stdout), "CLEAN");
+    assert!(String::from_utf8_lossy(&open.stderr).contains("warning"));
     fs::remove_file(launch_dir.join("global.json")).unwrap();
 
-    // 3. Oversized profile (> 64 KiB)
+    // 3. Oversized profile (> 64 KiB): --strict fails closed; default fails open & warns.
     let huge = vec![b' '; 70 * 1024];
     fs::write(launch_dir.join("global.json"), &huge).unwrap();
-    let out = run_gsa(
+    let strict_out = run_gsa(
         tmp.path(),
-        &["--global-only", "--", "/bin/sh", "-c", &touch_cmd],
+        &[
+            "--strict",
+            "--global-only",
+            "--",
+            "/bin/sh",
+            "-c",
+            &touch_cmd,
+        ],
         &[],
     );
-    assert!(!out.status.success());
+    assert!(!strict_out.status.success());
     assert!(
         !marker.exists(),
-        "must not execute game on oversized profile"
+        "--strict must not execute game on oversized profile"
     );
+    let open = run_gsa(
+        tmp.path(),
+        &["--global-only", "--", "/bin/sh", "-c", "printf ran"],
+        &[],
+    );
+    assert!(open.status.success());
+    assert_eq!(String::from_utf8_lossy(&open.stdout), "ran");
+    assert!(String::from_utf8_lossy(&open.stderr).contains("warning"));
     fs::remove_file(launch_dir.join("global.json")).unwrap();
 
-    // 4. Symlinked game profile
+    // 4. Symlinked game profile: --strict fails closed; default skips symlinked layer without following it.
     let decoy = tmp.path().join("decoy.json");
-    fs::write(&decoy, br#"{"schema_version":1,"enabled":true}"#).unwrap();
+    fs::write(
+        &decoy,
+        br#"{"schema_version":1,"enabled":true,"env":{"PROTON_USE_NTSYNC":"1"}}"#,
+    )
+    .unwrap();
     symlink(&decoy, games_dir.join("sym-game.json")).unwrap();
-    let out = run_gsa(
+    let strict_out = run_gsa(
         tmp.path(),
-        &["--game", "sym-game", "--", "/bin/sh", "-c", &touch_cmd],
+        &[
+            "--strict", "--game", "sym-game", "--", "/bin/sh", "-c", &touch_cmd,
+        ],
         &[],
     );
-    assert!(!out.status.success());
+    assert!(!strict_out.status.success());
     assert!(
         !marker.exists(),
-        "must not execute game on symlinked profile"
+        "--strict must not execute game on symlinked profile"
     );
+    let open = run_gsa(
+        tmp.path(),
+        &[
+            "--game",
+            "sym-game",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s' \"${PROTON_USE_NTSYNC:-UNSET}\"",
+        ],
+        &[],
+    );
+    assert!(open.status.success());
+    assert_eq!(String::from_utf8_lossy(&open.stdout), "UNSET");
+    assert!(String::from_utf8_lossy(&open.stderr).contains("warning"));
 
-    // 5. Path traversal --game id
+    // 5. Path traversal --game id in CLI arguments still fails closed (exit 2).
     let out = run_gsa(
         tmp.path(),
         &["--game", "../escape", "--", "/bin/sh", "-c", &touch_cmd],
         &[],
     );
-    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(2));
     assert!(
         !marker.exists(),
         "must not execute game on invalid profile id"
     );
 
-    // 6. Corrupt index.json fails closed in auto-detect mode
+    // 6. Corrupt index.json: --strict fails closed; default fails open to global fallback.
     fs::write(launch_dir.join("index.json"), b"{corrupt").unwrap();
-    let out = run_gsa(tmp.path(), &["/bin/sh", "-c", &touch_cmd], &[]);
-    assert!(!out.status.success());
+    let strict_out = run_gsa(
+        tmp.path(),
+        &["--strict", "--", "/bin/sh", "-c", &touch_cmd],
+        &[],
+    );
+    assert!(!strict_out.status.success());
     assert!(
         !marker.exists(),
-        "must not execute game on corrupt index.json"
+        "--strict must not execute game on corrupt index.json"
     );
+    let open = run_gsa(tmp.path(), &["/bin/sh", "-c", "printf ran"], &[]);
+    assert!(open.status.success());
+    assert_eq!(String::from_utf8_lossy(&open.stdout), "ran");
+    assert!(String::from_utf8_lossy(&open.stderr).contains("warning"));
+}
+
+#[test]
+fn version_skew_unknown_fields_corrupt_game_layer_fallback_and_gsa_disable_bypass() {
+    let tmp = TempDir::new().unwrap();
+    let launch_dir = tmp.path().join("gamesetupadvisor/launch");
+    let games_dir = launch_dir.join("games");
+    fs::create_dir_all(&games_dir).unwrap();
+
+    // Unknown additive fields on global.json are tolerated in default launch mode,
+    // while corrupt per-game layer is skipped without dropping valid global overrides.
+    fs::write(
+        launch_dir.join("global.json"),
+        br#"{"schema_version":1,"enabled":true,"future_field":"v2","env":{"PROTON_USE_NTSYNC":"1"}}"#,
+    )
+    .unwrap();
+    fs::write(games_dir.join("demo-game.json"), b"{corrupt json").unwrap();
+
+    let out = run_gsa(
+        tmp.path(),
+        &[
+            "--game",
+            "demo-game",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s' \"${PROTON_USE_NTSYNC:-UNSET}\"",
+        ],
+        &[],
+    );
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "1");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("future_field"), "stderr:\n{stderr}");
+    assert!(stderr.contains("demo-game.json"), "stderr:\n{stderr}");
+
+    // --strict rejects unknown fields.
+    let strict_out = run_gsa(
+        tmp.path(),
+        &[
+            "--strict",
+            "--global-only",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf should_not_run",
+        ],
+        &[],
+    );
+    assert!(!strict_out.status.success());
+    assert!(strict_out.stdout.is_empty());
+
+    // GSA_DISABLE=1 bypasses all profiles and executes target directly.
+    let disabled = run_gsa(
+        tmp.path(),
+        &[
+            "--global-only",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s' \"${PROTON_USE_NTSYNC:-UNSET}\"",
+        ],
+        &[("GSA_DISABLE", "1")],
+    );
+    assert!(disabled.status.success());
+    assert_eq!(String::from_utf8_lossy(&disabled.stdout), "UNSET");
+    assert!(String::from_utf8_lossy(&disabled.stderr).contains("GSA_DISABLE=1"));
 }
 
 #[test]

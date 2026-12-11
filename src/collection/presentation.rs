@@ -488,10 +488,7 @@ pub fn text(report: &AutomaticReport) -> String {
         let engines: Vec<_> = hygiene
             .anti_cheat_engines
             .iter()
-            .map(|h| match h {
-                AntiCheatHint::EasyAntiCheat => "Easy Anti-Cheat",
-                AntiCheatHint::BattlEye => "BattlEye",
-            })
+            .map(AntiCheatHint::label)
             .collect();
         let _ = writeln!(
             out,

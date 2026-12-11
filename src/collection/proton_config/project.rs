@@ -72,7 +72,11 @@ fn setting(report: &AutomaticReport, key: Key, script: Option<&str>) -> Option<S
         .filter(|d| !matches!(d.selection, Selection::Disabled | Selection::Bypassed))
         .collect();
     let shown = active.last().copied().or_else(|| entries.last().copied())?;
-    let value = shown.value.as_deref().and_then(literal).map(str::to_owned);
+    let value = shown
+        .value
+        .as_deref()
+        .and_then(|v| super::literal_for(key, v))
+        .map(str::to_owned);
     let disabled = active.is_empty();
     let resolved = super::super::launcher_config::saved_order_known(report)
         && !disabled
@@ -80,7 +84,10 @@ fn setting(report: &AutomaticReport, key: Key, script: Option<&str>) -> Option<S
             d.origin.is_some()
                 && d.issue.is_none()
                 && d.selection == Selection::Configured
-                && d.value.as_deref().and_then(literal).is_some()
+                && d.value
+                    .as_deref()
+                    .and_then(|v| super::literal_for(key, v))
+                    .is_some()
         });
     let repeated = active.len() > 1;
     let different = repeated && active.iter().any(|d| d.value != shown.value);
@@ -145,7 +152,7 @@ fn setting(report: &AutomaticReport, key: Key, script: Option<&str>) -> Option<S
             entry
                 .value
                 .as_deref()
-                .and_then(literal)
+                .and_then(|v| super::literal_for(key, v))
                 .unwrap_or("unrecognized value (withheld)"),
             entry.selection.label(),
             if entry.issue.is_some() {

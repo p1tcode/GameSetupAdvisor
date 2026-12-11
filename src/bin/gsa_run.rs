@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Thin, fail-closed launch wrapper for GameSetupAdvisor cascading profiles.
+//! Launch wrapper for GameSetupAdvisor cascading profiles.
 //!
 //! Reads `$XDG_CONFIG_HOME/gamesetupadvisor/launch/global.json` and optionally
 //! `$XDG_CONFIG_HOME/gamesetupadvisor/launch/games/<profile-id>.json`, applies
@@ -7,35 +7,37 @@
 //! prepends allowlisted system wrappers when present, and replaces itself with
 //! the target command via `execvp`.
 //!
-//! When invoked without `--game` or `--global-only` (e.g. `gsa-run %command%`),
-//! automatically resolves the launched game via `index.json` using launcher
-//! environment variables (`SteamAppId`, `HEROIC_APP_NAME`, `GAMEID`,
-//! `LUTRIS_GAME_UUID`), executable path, prefix, or install directory, falling
-//! back cleanly to `global.json` when no per-game override matches.
+//! By default, launches fail open on config/index/JSON/schema errors (warning to
+//! stderr, skipping any invalid layer, and still executing the target command) so
+//! broken config never bricks a game launch. Pass `--strict` or `--dry-run` for
+//! fail-closed validation, or set `GSA_DISABLE=1` to bypass all profile logic.
 
 use gamesetupadvisor::launch_profile::{
     EffectiveGsaProfile, GsaLaunchContext, GsaLaunchReceipt, GsaProfileStore, GsaWrapper,
     LookupResolution, RECEIPT_SCHEMA_VERSION, ResolvedWrapper, resolve_game_id,
     validate_profile_id,
 };
+use rustix::fs::{Access, access};
 use std::{
     ffi::{OsStr, OsString},
     io::ErrorKind,
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    os::unix::process::CommandExt,
     path::{Component, Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 const USAGE: &str = "\
-Usage: gsa-run [--dry-run] [--game <profile-id> | --global-only] [--] <command> [args...]
+Usage: gsa-run [--dry-run] [--strict] [--game <profile-id> | --global-only] [--] <command> [args...]
        gsa-run --version
        gsa-run --help
 
 Apply GameSetupAdvisor launch profiles from $XDG_CONFIG_HOME/gamesetupadvisor/launch/
 (default ~/.config/gamesetupadvisor/launch/) and exec <command>.
 Without --game or --global-only, gsa-run automatically matches the launched game.
-Use --dry-run to preview the resolved environment, wrappers, and command without launching.";
+Use --dry-run to preview the resolved environment, wrappers, and command without launching.
+Use --strict to abort on config/index/schema errors instead of failing open.
+Set GSA_DISABLE=1 to bypass GSA profile loading and launch <command> directly.";
 
 const HOST_BIN_FALLBACK_DIRS: &[&str] = &[
     "/usr/bin",
@@ -58,6 +60,7 @@ enum Action {
     Run {
         mode: ProfileMode,
         dry_run: bool,
+        strict: bool,
         command: Vec<OsString>,
     },
 }
@@ -86,38 +89,81 @@ fn run() -> Result<ExitCode, (u8, String)> {
         Action::Run {
             mode,
             dry_run,
+            strict,
             command,
         } => {
-            let store = GsaProfileStore::from_environment().map_err(|e| (1, e))?;
-            let (game_id, mode_label) = match mode {
-                ProfileMode::Explicit(id) => {
-                    let label = format!("explicit ({id})");
-                    (Some(id), label)
+            if gsa_disabled() {
+                if dry_run {
+                    print_dry_run(
+                        "disabled (GSA_DISABLE=1)",
+                        &EffectiveGsaProfile::default(),
+                        &command,
+                    );
+                    return Ok(ExitCode::SUCCESS);
                 }
-                ProfileMode::GlobalOnly => (None, "global-only".to_owned()),
-                ProfileMode::Auto => {
-                    let index = store.load_index().map_err(|e| (1, e))?;
-                    let ctx = GsaLaunchContext::from_process(&command);
-                    match resolve_game_id(&index, &ctx) {
-                        LookupResolution::Matched(id) => {
-                            let label = format!("auto (matched {id})");
-                            (Some(id), label)
+                eprintln!(
+                    "gsa-run: GSA_DISABLE=1 is set; bypassing GSA launch profiles and launching target command directly"
+                );
+                return exec_target(&command, &EffectiveGsaProfile::default());
+            }
+
+            let fail_closed = dry_run || strict;
+            let (store, game_id, mode_label, eff) = if fail_closed {
+                let store = GsaProfileStore::from_environment().map_err(|e| (1, e))?;
+                let (game_id, mode_label) = match mode {
+                    ProfileMode::Explicit(id) => {
+                        let label = format!("explicit ({id})");
+                        (Some(id), label)
+                    }
+                    ProfileMode::GlobalOnly => (None, "global-only".to_owned()),
+                    ProfileMode::Auto => {
+                        let index = store.load_index().map_err(|e| (1, e))?;
+                        let ctx = GsaLaunchContext::from_process(&command);
+                        resolve_auto_mode(&index, &ctx)
+                    }
+                };
+                let eff = store
+                    .load_effective(game_id.as_deref())
+                    .map_err(|e| (1, e))?;
+                (Some(store), game_id, mode_label, eff)
+            } else {
+                match GsaProfileStore::from_environment() {
+                    Ok(store) => {
+                        let (game_id, mode_label) = match mode {
+                            ProfileMode::Explicit(id) => {
+                                let label = format!("explicit ({id})");
+                                (Some(id), label)
+                            }
+                            ProfileMode::GlobalOnly => (None, "global-only".to_owned()),
+                            ProfileMode::Auto => {
+                                let (index, idx_warnings) = store.load_index_resilient();
+                                for warning in idx_warnings {
+                                    eprintln!("gsa-run: warning: {warning}");
+                                }
+                                let ctx = GsaLaunchContext::from_process(&command);
+                                resolve_auto_mode(&index, &ctx)
+                            }
+                        };
+                        let (eff, prof_warnings) =
+                            store.load_effective_resilient(game_id.as_deref());
+                        for warning in prof_warnings {
+                            eprintln!("gsa-run: warning: {warning}");
                         }
-                        LookupResolution::NotFound => (None, "auto (global fallback)".to_owned()),
-                        LookupResolution::Ambiguous(keys) => {
-                            eprintln!(
-                                "gsa-run: warning: ambiguous game lookup ({}); falling back to global profile",
-                                keys.join(", ")
-                            );
-                            (None, "auto (ambiguous; global fallback)".to_owned())
-                        }
+                        (Some(store), game_id, mode_label, eff)
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "gsa-run: warning: {err}; launching target command without GSA overrides"
+                        );
+                        (
+                            None,
+                            None,
+                            "fail-open (store unavailable)".to_owned(),
+                            EffectiveGsaProfile::default(),
+                        )
                     }
                 }
             };
-
-            let eff = store
-                .load_effective(game_id.as_deref())
-                .map_err(|e| (1, e))?;
 
             let mut exec_argv: Vec<OsString> = Vec::new();
             let mut applied_wrappers: Vec<ResolvedWrapper> = Vec::new();
@@ -165,13 +211,6 @@ fn run() -> Result<ExitCode, (u8, String)> {
                 return Ok(ExitCode::SUCCESS);
             }
 
-            let Some((program, rest)) = exec_argv.split_first() else {
-                return Err((
-                    2,
-                    "missing target command (pass --help for usage or --dry-run to preview)".into(),
-                ));
-            };
-
             let receipt_key = game_id.as_deref().unwrap_or("global");
             let receipt = GsaLaunchReceipt {
                 schema_version: RECEIPT_SCHEMA_VERSION,
@@ -186,30 +225,14 @@ fn run() -> Result<ExitCode, (u8, String)> {
                 gamescope_scope: applied_gamescope_scope,
             };
             log_applied_summary(&receipt);
-            let receipt_saved = store.save_receipt(receipt_key, &receipt).is_ok();
+            let receipt_saved = store
+                .as_ref()
+                .is_some_and(|s| s.save_receipt(receipt_key, &receipt).is_ok());
             if eff.show_launch_splash && receipt_saved && receipt.total_overrides() > 0 {
                 spawn_launch_splash(receipt_key);
             }
 
-            let mut cmd = Command::new(program);
-            cmd.args(rest);
-            for key in &eff.unset {
-                cmd.env_remove(key);
-            }
-            for (key, entry) in &eff.env {
-                cmd.env(key, &entry.value);
-            }
-
-            let err = cmd.exec();
-            let exit_code = if err.kind() == ErrorKind::NotFound {
-                127
-            } else {
-                126
-            };
-            Err((
-                exit_code,
-                format!("failed to exec '{}': {err}", program.to_string_lossy()),
-            ))
+            exec_target(&exec_argv, &eff)
         }
     }
 }
@@ -227,6 +250,7 @@ fn parse_args(args: &[OsString]) -> Result<Action, (u8, String)> {
     let mut game_id: Option<String> = None;
     let mut global_only = false;
     let mut dry_run = false;
+    let mut strict = false;
     let mut index = 0usize;
 
     while index < args.len() {
@@ -242,6 +266,10 @@ fn parse_args(args: &[OsString]) -> Result<Action, (u8, String)> {
             "-V" | "--version" => return Ok(Action::Version),
             "--dry-run" => {
                 dry_run = true;
+                index += 1;
+            }
+            "--strict" => {
+                strict = true;
                 index += 1;
             }
             "--global-only" => {
@@ -294,8 +322,68 @@ fn parse_args(args: &[OsString]) -> Result<Action, (u8, String)> {
     Ok(Action::Run {
         mode,
         dry_run,
+        strict,
         command,
     })
+}
+
+fn gsa_disabled() -> bool {
+    std::env::var("GSA_DISABLE").ok().is_some_and(|v| {
+        let t = v.trim();
+        t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes")
+    })
+}
+
+fn resolve_auto_mode(
+    index: &gamesetupadvisor::launch_profile::GsaProfileIndex,
+    ctx: &GsaLaunchContext,
+) -> (Option<String>, String) {
+    match resolve_game_id(index, ctx) {
+        LookupResolution::Matched(id) => {
+            let label = format!("auto (matched {id})");
+            (Some(id), label)
+        }
+        LookupResolution::NotFound => (None, "auto (global fallback)".to_owned()),
+        LookupResolution::Ambiguous(keys) => {
+            eprintln!(
+                "gsa-run: warning: ambiguous game lookup ({}); falling back to global profile",
+                keys.join(", ")
+            );
+            (None, "auto (ambiguous; global fallback)".to_owned())
+        }
+    }
+}
+
+fn exec_target(
+    exec_argv: &[OsString],
+    eff: &EffectiveGsaProfile,
+) -> Result<ExitCode, (u8, String)> {
+    let Some((program, rest)) = exec_argv.split_first() else {
+        return Err((
+            2,
+            "missing target command (pass --help for usage or --dry-run to preview)".into(),
+        ));
+    };
+
+    let mut cmd = Command::new(program);
+    cmd.args(rest);
+    for key in &eff.unset {
+        cmd.env_remove(key);
+    }
+    for (key, entry) in &eff.env {
+        cmd.env(key, &entry.value);
+    }
+
+    let err = cmd.exec();
+    let exit_code = if err.kind() == ErrorKind::NotFound {
+        127
+    } else {
+        126
+    };
+    Err((
+        exit_code,
+        format!("failed to exec '{}': {err}", program.to_string_lossy()),
+    ))
 }
 
 fn resolve_system_wrapper(wrapper: GsaWrapper) -> Option<PathBuf> {
@@ -389,7 +477,7 @@ fn is_safe_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    if !meta.is_file() || (meta.permissions().mode() & 0o111 == 0) {
+    if !meta.is_file() || access(path, Access::EXEC_OK).is_err() {
         return false;
     }
     let Ok(resolved) = std::fs::canonicalize(path) else {
@@ -463,7 +551,7 @@ fn spawn_launch_splash(receipt_key: &str) {
     let Ok(meta) = std::fs::symlink_metadata(&desktop) else {
         return;
     };
-    if !meta.file_type().is_file() || (meta.permissions().mode() & 0o111 == 0) {
+    if !meta.file_type().is_file() || access(&desktop, Access::EXEC_OK).is_err() {
         return;
     }
     // Strip Steam's LD_PRELOAD / LD_LIBRARY_PATH so host GTK4 never loads steam-runtime libs.
@@ -518,7 +606,7 @@ fn print_dry_run(mode_label: &str, eff: &EffectiveGsaProfile, exec_argv: &[OsStr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[test]
     fn resolve_host_binary_with_follows_path_symlinks_and_rejects_invalid_targets() {

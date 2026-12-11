@@ -330,3 +330,19 @@ fn goverlay_edits_match_the_selected_profile_and_preserve_shared_settings() {
     r.goverlay_profiles[0].scope = collection::environment::GoverlayScope::Global;
     assert!(logging(&r).is_none());
 }
+
+#[test]
+fn wined3d_also_warns_on_d3d12_games() {
+    let mut r = clean();
+    r.facts.features.graphics_api.value = Some(crate::model::GraphicsApi::D3d12);
+    r.system = collection::graphics_config::tests::example().system;
+    r.system.vulkan_manifest_api_versions = vec!["1.3.0".into()];
+    proton_config::record(
+        &mut r.proton_configuration,
+        "PROTON_USE_WINED3D",
+        "1",
+        "steam.launch_options",
+        Selection::Configured,
+    );
+    assert!(actions(&r).contains(&("PROTON_USE_WINED3D".into(), Operation::RemoveDeclaration)));
+}

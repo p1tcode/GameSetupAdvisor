@@ -90,12 +90,12 @@ pub(crate) fn rule_summary(
             "The host kernel lacks ntsync support or a conflicting PROTON_NO_NTSYNC override is also set.",
         ),
         ("proton.wayland", Operation::Set, _) => (
-            "Enable Proton's native Wayland driver",
-            "Bypasses XWayland for lower display latency, cleaner scaling, and native Wayland HDR support.",
+            "Opt in to Proton's native Wayland driver",
+            "Bypasses XWayland for native Wayland display and HDR, but disables Steam Overlay.",
         ),
         ("proton.wayland", Operation::Keep, _) => (
             "Keep Proton's native Wayland driver",
-            "Your Wayland session and Proton build support running directly on Wayland without XWayland.",
+            "Native Wine Wayland is enabled on your Wayland session. Note: Disables Steam Overlay.",
         ),
         ("proton.wayland", Operation::RemoveDeclaration, _) => (
             "Remove conflicting Wayland flag",
@@ -119,19 +119,19 @@ pub(crate) fn rule_summary(
         ),
         ("proton.dlss_upgrade", Operation::RemoveDeclaration, _) => (
             "Remove PROTON_DLSS_UPGRADE",
-            "Unused on non-NVIDIA or non-DLSS games, or risky on titles with Easy Anti-Cheat or BattlEye.",
+            "Unused on non-RTX or non-DLSS games, or risky on anti-cheat titles.",
         ),
         ("proton.fsr4_upgrade", Operation::Set, _) => (
             "Upgrade AMD FSR to FSR 4",
-            "Replaces compatible AMD FidelityFX FSR DLLs with FSR 4 for higher upscaling quality on supported AMD RDNA hardware.",
+            "Replaces compatible AMD FidelityFX FSR 3.1+ DLLs with FSR 4 for higher upscaling quality on supported AMD RDNA 3/4 hardware.",
         ),
         ("proton.fsr4_upgrade", Operation::Keep, _) => (
             "Keep Proton FSR 4 upgrade enabled",
-            "Your AMD GPU, game FSR files, and Proton build support FSR 4 upgrades.",
+            "Your AMD RDNA 3/4 GPU, game FSR 3.1+ files, and Proton build support FSR 4 upgrades.",
         ),
         ("proton.fsr4_upgrade", Operation::RemoveDeclaration, _) => (
             "Remove FSR 4 upgrade flag",
-            "Applies only to supported AMD GPUs with FSR DLLs and should be avoided on anti-cheat titles.",
+            "Requires AMD RDNA 3/4 GPUs with FSR 3.1+ DLLs and should be avoided on anti-cheat titles.",
         ),
         ("proton.xess_upgrade", Operation::Set, _) => (
             "Upgrade the game's bundled Intel XeSS library",
@@ -142,8 +142,8 @@ pub(crate) fn rule_summary(
             "Your game ships XeSS and your Proton build supports upgrading it.",
         ),
         ("proton.xess_upgrade", Operation::RemoveDeclaration, _) => (
-            "Remove unused PROTON_XESS_UPGRADE",
-            "No Intel XeSS libraries were found in this game's installation.",
+            "Remove PROTON_XESS_UPGRADE",
+            "Unused when no Intel XeSS libraries are present, or risky on anti-cheat titles.",
         ),
         ("proton.local_shader_cache", Operation::Set, _) => (
             "Enable per-game local shader caching",
@@ -636,10 +636,7 @@ fn game_binary_scan_complete(report: &AutomaticReport) -> bool {
 fn anti_cheat_label(hints: &[AntiCheatHint]) -> String {
     hints
         .iter()
-        .map(|h| match h {
-            AntiCheatHint::EasyAntiCheat => "Easy Anti-Cheat",
-            AntiCheatHint::BattlEye => "BattlEye",
-        })
+        .map(AntiCheatHint::label)
         .collect::<Vec<_>>()
         .join(" and ")
 }

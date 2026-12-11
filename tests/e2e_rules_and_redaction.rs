@@ -148,16 +148,12 @@ fn tier1_f1_ntsync_vs_no_fsync_esync_conflict_m1() {
 fn tier1_f1_wayland_and_hdr_prerequisites() {
     let sb = Sandbox::new();
 
-    // Wayland session without Gamescope -> Set PROTON_ENABLE_WAYLAND=1
+    // Non-HDR Wayland session without Gamescope -> do not proactively push PROTON_ENABLE_WAYLAND=1
     let b_wl = SnapshotBuilder::windows_steam("steam-native-900000001-aa0000000006", 900_000_001);
-    let f_wl = find_finding(&reassess(&sb, &b_wl), "proton.wayland");
-    assert_eq!(f_wl["action"]["operation"], "set");
-    assert_eq!(f_wl["action"]["target"], "PROTON_ENABLE_WAYLAND");
-    assert_eq!(
-        f_wl["action"]["value"],
-        json!({ "kind": "integer", "value": 1 })
+    assert!(
+        maybe_finding(&reassess(&sb, &b_wl), "proton.wayland").is_none(),
+        "non-HDR Wayland must not proactively push PROTON_ENABLE_WAYLAND=1"
     );
-    assert_goal_and_undo(&f_wl);
 
     // HDR=1 on Wayland without PROTON_ENABLE_WAYLAND -> proton.hdr_prerequisites sets Wayland
     let b_hdr_wl =
@@ -304,13 +300,13 @@ fn tier1_f2_fsr4_upgrade_set_amd_only() {
     let b = SnapshotBuilder::windows_steam("steam-native-900000001-bb0000000002", 900_000_001)
         .with_gpu(
             "amd",
-            "744c",
+            "7550",
             "amdgpu",
             Some("mesa_radv"),
             &["ext_descriptor_heap"],
         )
         .with_binary(1, "executable", "pe32_plus", "x86_64", &["d3d12"])
-        .with_role_marker(2, "fsr_component");
+        .with_role_marker(2, "fsr31_component");
     let f = find_finding(&reassess(&sb, &b), "proton.fsr4_upgrade");
     assert_eq!(f["action"]["operation"], "set");
     assert_eq!(f["action"]["target"], "PROTON_FSR4_UPGRADE");
@@ -319,24 +315,41 @@ fn tier1_f2_fsr4_upgrade_set_amd_only() {
         json!({ "kind": "integer", "value": 1 })
     );
     assert_goal_and_undo(&f);
+
+    // RDNA 3 (744c) + fsr31_component -> Set PROTON_FSR4_RDNA3_UPGRADE=1
+    let b_rdna3 =
+        SnapshotBuilder::windows_steam("steam-native-900000001-bb0000000022", 900_000_001)
+            .with_gpu(
+                "amd",
+                "744c",
+                "amdgpu",
+                Some("mesa_radv"),
+                &["ext_descriptor_heap"],
+            )
+            .with_binary(1, "executable", "pe32_plus", "x86_64", &["d3d12"])
+            .with_role_marker(2, "fsr31_component");
+    let f_rdna3 = find_finding(&reassess(&sb, &b_rdna3), "proton.fsr4_upgrade");
+    assert_eq!(f_rdna3["action"]["operation"], "set");
+    assert_eq!(f_rdna3["action"]["target"], "PROTON_FSR4_RDNA3_UPGRADE");
+    assert_goal_and_undo(&f_rdna3);
 }
 
 #[test]
 fn tier1_f2_fsr4_upgrade_hybrid_gpu_m1() {
     let sb = Sandbox::new();
-    // Hybrid Intel iGPU + AMD dGPU with DRI_PRIME selecting AMD -> M1 F2 enables PROTON_FSR4_UPGRADE
+    // Hybrid Intel iGPU + AMD RDNA 4 dGPU with DRI_PRIME selecting AMD -> M1 F2 enables PROTON_FSR4_UPGRADE
     let b = SnapshotBuilder::windows_steam("steam-native-900000001-bb0000000003", 900_000_001)
         .with_gpu("intel", "a7a0", "i915", Some("mesa_anv"), &[])
         .with_gpu(
             "amd",
-            "744c",
+            "7550",
             "amdgpu",
             Some("mesa_radv"),
             &["ext_descriptor_heap"],
         )
-        .with_graphics_var("DRI_PRIME", "1002:744c!", "steam.launch_options")
+        .with_graphics_var("DRI_PRIME", "1002:7550!", "steam.launch_options")
         .with_binary(1, "executable", "pe32_plus", "x86_64", &["d3d12"])
-        .with_role_marker(2, "fsr_component");
+        .with_role_marker(2, "fsr31_component");
     let f = find_finding(&reassess(&sb, &b), "proton.fsr4_upgrade");
     assert_eq!(f["action"]["operation"], "set");
     assert_eq!(f["action"]["target"], "PROTON_FSR4_UPGRADE");
@@ -1222,7 +1235,7 @@ fn tier2_f2_anti_cheat_eac_and_battleye_remove_dlss_fsr4_suppress_xess() {
                 .with_gpu("nvidia", "2c02", "nvidia", Some("nvidia_proprietary"), &[])
                 .with_binary(1, "executable", "pe32_plus", "x86_64", &["d3d12"])
                 .with_role_marker(2, "dlss_component")
-                .with_role_marker(3, "fsr_component")
+                .with_role_marker(3, "fsr31_component")
                 .with_role_marker(4, "xess_component")
                 .with_proton_var("PROTON_DLSS_UPGRADE", "1", "steam.launch_options")
                 .with_proton_var("PROTON_FSR4_UPGRADE", "1", "steam.launch_options");
@@ -1401,7 +1414,7 @@ fn tier2_f2_fsr4_hybrid_gpu_suppressed_without_pci_selector_m1() {
             &["ext_descriptor_heap"],
         )
         .with_binary(1, "executable", "pe32_plus", "x86_64", &["d3d12"])
-        .with_role_marker(2, "fsr_component");
+        .with_role_marker(2, "fsr31_component");
     let r = reassess(&sb, &b);
     let f = find_finding(&r, "proton.fsr4_upgrade");
     assert!(
@@ -1871,7 +1884,6 @@ fn tier3_f1_f2_ntsync_dlss_nvidia_cache_and_obsolete_dxvk_cleanup() {
     let r = reassess(&sb, &b);
     for (rule_id, op) in [
         ("proton.ntsync", "set"),
-        ("proton.wayland", "set"),
         ("proton.dlss_upgrade", "set"),
         ("proton.local_shader_cache", "set"),
         ("proton.pipewire", "set"),
@@ -1884,6 +1896,7 @@ fn tier3_f1_f2_ntsync_dlss_nvidia_cache_and_obsolete_dxvk_cleanup() {
         assert_eq!(f["action"]["operation"], op, "rule `{rule_id}`");
         assert_goal_and_undo(&f);
     }
+    assert!(maybe_finding(&r, "proton.wayland").is_none());
 }
 
 #[test]
@@ -1907,7 +1920,7 @@ fn tier3_f1_f4_proactive_rules_synthesize_complete_steam_and_goverlay_launch() {
         .find(|l| l.trim_start().starts_with("Steam:"))
         .expect("Steam line");
     assert!(steam_line.contains("PROTON_USE_NTSYNC=1"));
-    assert!(steam_line.contains("PROTON_ENABLE_WAYLAND=1"));
+    assert!(!steam_line.contains("PROTON_ENABLE_WAYLAND=1"));
     assert!(steam_line.contains("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1"));
     assert!(!steam_line.contains("PROTON_FORCE_LARGE_ADDRESS_AWARE"));
     assert!(!steam_line.contains("DXVK_STATE_CACHE"));
@@ -1934,7 +1947,7 @@ fn tier3_f2_f6_eac_plus_dlss_fsr4_xess_and_secret_redaction() {
         .with_gpu("nvidia", "2c02", "nvidia", Some("nvidia_proprietary"), &[])
         .with_binary(1, "executable", "pe32_plus", "x86_64", &["d3d12"])
         .with_role_marker(2, "dlss_component")
-        .with_role_marker(3, "fsr_component")
+        .with_role_marker(3, "fsr31_component")
         .with_role_marker(4, "xess_component")
         .with_proton_var("PROTON_DLSS_UPGRADE", "1", "steam.launch_options")
         .with_proton_var("PROTON_FSR4_UPGRADE", "1", "steam.launch_options")
@@ -2148,4 +2161,49 @@ fn tier3_f2_f5_hybrid_gpu_vulkan_extensions_and_shader_cache_diagnostics() {
     assert!(txt.contains("Vulkan probe: nvidia PCI 2c02 | NVIDIA proprietary"));
     assert!(txt.contains("VK_EXT_descriptor_buffer"));
     assert!(txt.contains("VK_NV_low_latency2"));
+}
+
+#[test]
+fn sprint1_m2_c8_c9_gpu_gen_xess_ac_pinned_upscalers_and_mesa_booleans() {
+    let sb = Sandbox::new();
+
+    // 1. Steam Deck (163f) + fsr31_component -> no FSR4 Set, removes PROTON_FSR4_UPGRADE if set
+    let b_deck = SnapshotBuilder::windows_steam("steam-native-900000001-550000000001", 900_000_001)
+        .with_gpu("amd", "163f", "amdgpu", Some("mesa_radv"), &[])
+        .with_binary(1, "executable", "pe32_plus", "x86_64", &["d3d12"])
+        .with_role_marker(2, "fsr31_component")
+        .with_proton_var("PROTON_FSR4_UPGRADE", "1", "steam.launch_options");
+    let f_deck = find_finding(&reassess(&sb, &b_deck), "proton.fsr4_upgrade");
+    assert_eq!(f_deck["action"]["operation"], "remove_declaration");
+    assert_goal_and_undo(&f_deck);
+
+    // 2. GTX 1660 (2184) + dlss_component -> removes PROTON_DLSS_UPGRADE=1
+    let b_gtx = SnapshotBuilder::windows_steam("steam-native-900000001-550000000002", 900_000_001)
+        .with_gpu("nvidia", "2184", "nvidia", Some("nvidia_proprietary"), &[])
+        .with_binary(1, "executable", "pe32_plus", "x86_64", &["d3d12"])
+        .with_role_marker(2, "dlss_component")
+        .with_proton_var("PROTON_DLSS_UPGRADE", "1", "steam.launch_options");
+    let f_gtx = find_finding(&reassess(&sb, &b_gtx), "proton.dlss_upgrade");
+    assert_eq!(f_gtx["action"]["operation"], "remove_declaration");
+    assert_goal_and_undo(&f_gtx);
+
+    // 3. Expanded AntiCheatHint (game_guard, ace, vac, denuvo_anti_cheat) removes XESS & version-pinned DLSS
+    for ac in ["game_guard", "ace", "vac", "denuvo_anti_cheat"] {
+        let mut b =
+            SnapshotBuilder::windows_steam("steam-native-900000001-550000000003", 900_000_001)
+                .with_gpu("nvidia", "2c02", "nvidia", Some("nvidia_proprietary"), &[])
+                .with_binary(1, "executable", "pe32_plus", "x86_64", &["d3d12"])
+                .with_role_marker(2, "dlss_component")
+                .with_role_marker(3, "xess_component")
+                .with_proton_var("PROTON_DLSS_UPGRADE", "310.2.1", "steam.launch_options")
+                .with_proton_var("PROTON_XESS_UPGRADE", "1", "steam.launch_options");
+        b.report["anti_cheat_hints"] = json!([ac]);
+        let r = reassess(&sb, &b);
+        let f_xess = find_finding(&r, "proton.xess_upgrade");
+        assert_eq!(f_xess["action"]["operation"], "remove_declaration");
+        assert_goal_and_undo(&f_xess);
+        let f_dlss = find_finding(&r, "proton.dlss_upgrade");
+        assert_eq!(f_dlss["action"]["operation"], "remove_declaration");
+        assert_goal_and_undo(&f_dlss);
+    }
 }

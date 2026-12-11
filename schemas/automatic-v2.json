@@ -31,7 +31,7 @@
       "items": {
         "$ref": "#/$defs/AntiCheatHint"
       },
-      "maxItems": 4
+      "maxItems": 8
     },
     "binaries": {
       "type": "array",
@@ -451,7 +451,11 @@
       "type": "string",
       "enum": [
         "easy_anti_cheat",
-        "battl_eye"
+        "battl_eye",
+        "game_guard",
+        "ace",
+        "vac",
+        "denuvo_anti_cheat"
       ]
     },
     "Architecture": {

@@ -19,14 +19,13 @@ fn role(name: &str) -> Option<&'static str> {
         "amd_fidelityfx_dx12.dll"
         | "amd_fidelityfx_vk.dll"
         | "amd_fidelityfx_upscaler_dx12.dll"
-        | "amd_fidelityfx_framegeneration_dx12.dll"
-        | "amd_fidelityfx_dx12_x64.dll"
+        | "amd_fidelityfx_framegeneration_dx12.dll" => "fsr31_component",
+        "amd_fidelityfx_dx12_x64.dll"
         | "ffx_fsr2_api_dx12_x64.dll"
         | "ffx_fsr3upscaler_x64.dll"
         | "ffx_fsr3_x64.dll" => "fsr_component",
-        "sl.interposer.dll" | "sl.reflex.dll" | "sl.dlss.dll" | "sl.dlss_g.dll" => {
-            "streamline_component"
-        }
+        "sl.dlss.dll" | "sl.dlss_g.dll" => "streamline_component",
+        "sl.interposer.dll" | "sl.reflex.dll" => "streamline_reflex_component",
         "nvapi64.dll" | "nvapi.dll" => "nvapi_component",
         _ if name.ends_with(".exe") => "executable",
         _ => return None,
@@ -61,6 +60,38 @@ pub(crate) fn anti_cheat_hint(lower_name: &str) -> Option<AntiCheatHint> {
         || lower_name.starts_with("beservice")
     {
         Some(AntiCheatHint::BattlEye)
+    } else if lower_name == "gameguard"
+        || lower_name.starts_with("gameguard.")
+        || lower_name == "gamemon.des"
+        || lower_name == "gamemon64.des"
+        || lower_name.starts_with("npgg")
+    {
+        Some(AntiCheatHint::GameGuard)
+    } else if lower_name == "anti-cheatexpert"
+        || lower_name == "anticheatexpert"
+        || lower_name.starts_with("ace-base")
+        || lower_name.starts_with("ace-game")
+        || lower_name.starts_with("ace-drv")
+        || lower_name == "sguard64.exe"
+        || lower_name == "sguardsvc64.exe"
+        || lower_name == "ace_loader.dll"
+    {
+        Some(AntiCheatHint::Ace)
+    } else if lower_name == "vac"
+        || lower_name.starts_with("vac_")
+        || lower_name == "vac.dll"
+        || lower_name == "vac64.dll"
+    {
+        Some(AntiCheatHint::Vac)
+    } else if lower_name == "denuvo-anti-cheat"
+        || lower_name == "denuvo_anti_cheat"
+        || lower_name == "denuvo_anticheat"
+        || lower_name.starts_with("denuvo-anti-cheat.")
+        || lower_name.starts_with("denuvo_anti_cheat.")
+        || lower_name.starts_with("denuvo_anticheat.")
+        || lower_name.starts_with("denuvo-anticheat")
+    {
+        Some(AntiCheatHint::DenuvoAntiCheat)
     } else {
         None
     }
@@ -74,7 +105,12 @@ fn prioritize(candidates: &mut [Candidate], executable: Option<&Path>) {
                 "nvapi_component" => 0,
                 "executable" => 1,
                 "d3d12_component" => 2,
-                "dlss_component" | "fsr_component" | "xess_component" | "streamline_component" => 3,
+                "dlss_component"
+                | "fsr31_component"
+                | "fsr_component"
+                | "xess_component"
+                | "streamline_component"
+                | "streamline_reflex_component" => 3,
                 _ => 4,
             },
             path.clone(),
@@ -496,5 +532,39 @@ mod tests {
             4
         );
         assert!(prefix.iter().any(|c| c.2.starts_with("/prefix/syswow64")));
+    }
+
+    #[test]
+    fn roles_split_fsr31_vs_legacy_and_streamline_dlss_vs_reflex_plus_expanded_anticheat() {
+        assert_eq!(role("amd_fidelityfx_dx12.dll"), Some("fsr31_component"));
+        assert_eq!(role("amd_fidelityfx_vk.dll"), Some("fsr31_component"));
+        assert_eq!(
+            role("amd_fidelityfx_upscaler_dx12.dll"),
+            Some("fsr31_component")
+        );
+        assert_eq!(role("ffx_fsr2_api_dx12_x64.dll"), Some("fsr_component"));
+        assert_eq!(role("ffx_fsr3upscaler_x64.dll"), Some("fsr_component"));
+        assert_eq!(role("sl.dlss.dll"), Some("streamline_component"));
+        assert_eq!(role("sl.dlss_g.dll"), Some("streamline_component"));
+        assert_eq!(
+            role("sl.interposer.dll"),
+            Some("streamline_reflex_component")
+        );
+        assert_eq!(role("sl.reflex.dll"), Some("streamline_reflex_component"));
+
+        assert_eq!(anti_cheat_hint("gameguard"), Some(AntiCheatHint::GameGuard));
+        assert_eq!(
+            anti_cheat_hint("gamemon64.des"),
+            Some(AntiCheatHint::GameGuard)
+        );
+        assert_eq!(anti_cheat_hint("sguard64.exe"), Some(AntiCheatHint::Ace));
+        assert_eq!(anti_cheat_hint("vac"), Some(AntiCheatHint::Vac));
+        assert_eq!(
+            anti_cheat_hint("denuvo-anti-cheat.sys"),
+            Some(AntiCheatHint::DenuvoAntiCheat)
+        );
+        // Plain DRM/Steam DLLs must never trigger false positives.
+        assert_eq!(anti_cheat_hint("steam_api64.dll"), None);
+        assert_eq!(anti_cheat_hint("denuvo.dll"), None);
     }
 }

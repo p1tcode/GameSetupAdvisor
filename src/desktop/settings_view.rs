@@ -72,6 +72,19 @@ pub(super) fn flow_item(flow: &gtk::FlowBox, widget: &impl IsA<gtk::Widget>) {
     flow.insert(&child, -1);
 }
 
+pub(super) fn discard_pending_bar(pending_bar: &gtk::Box) {
+    let mut child = pending_bar.first_child();
+    while let Some(w) = child {
+        if w.widget_name() == "gsa-pending-discard"
+            && let Ok(btn) = w.clone().downcast::<gtk::Button>()
+        {
+            btn.emit_clicked();
+            return;
+        }
+        child = w.next_sibling();
+    }
+}
+
 const TAB_NAMES: [&str; 3] = ["diagnostics", "settings", "evidence"];
 
 fn collect_toggle_buttons(root: &gtk::Widget, out: &mut Vec<gtk::ToggleButton>) {
@@ -349,6 +362,19 @@ impl SettingsView {
             .is_some_and(|view| view.select_id(id))
     }
 
+    pub fn has_unsaved_edits(&self) -> bool {
+        self.advice_view
+            .borrow()
+            .as_ref()
+            .is_some_and(workspace_view::WorkspaceAdvice::has_unsaved_edits)
+    }
+
+    pub fn discard_unsaved_edits(&self) {
+        if let Some(view) = self.advice_view.borrow().as_ref() {
+            view.discard_unsaved_edits();
+        }
+    }
+
     pub fn poll_online(&self) {
         self.online.poll();
     }
@@ -481,6 +507,29 @@ impl SettingsView {
         launcher_target: Option<crate::launcher_setup::LauncherTarget>,
         on_remediate: Option<RemediateAction>,
     ) {
+        self.render_with_recheck_and_inventory(
+            view,
+            open,
+            recheck,
+            on_reassess,
+            lookup,
+            launcher_target,
+            on_remediate,
+            None,
+        );
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with_recheck_and_inventory(
+        &self,
+        view: &ReportView,
+        open: impl Fn(DetailContent) + 'static,
+        recheck: Option<(RecheckAction, &gtk::Button)>,
+        on_reassess: Option<Rc<dyn Fn()>>,
+        lookup: Option<crate::launch_profile::GsaLookupEntry>,
+        launcher_target: Option<crate::launcher_setup::LauncherTarget>,
+        on_remediate: Option<RemediateAction>,
+        remediation_inventory: Option<crate::remediation::RemediationInventory>,
+    ) {
         clear(&self.advice_page);
         clear(&self.settings_page);
         clear(&self.evidence_page);
@@ -506,6 +555,7 @@ impl SettingsView {
             launcher_target,
             self.quick_apply_goverlay.clone(),
             on_remediate,
+            remediation_inventory,
             &self.online,
         );
         self.advice_page.append(&advice.root);

@@ -792,7 +792,8 @@ impl ReportView {
             .collect();
         let mut report_wide = Vec::new();
         for (index, gap) in report.coverage.iter().enumerate() {
-            let source = known_source(&gap.source);
+            let parsed = GapSource::parse(&gap.source);
+            let source = parsed.map(GapSource::id);
             let projected = GapView {
                 index,
                 area: gap.area,
@@ -801,7 +802,7 @@ impl ReportView {
                     .into(),
                 issue: gap.issue,
             };
-            let owner = source.and_then(|source| gap_owner(gap.area, source));
+            let owner = parsed.and_then(|source| gap_owner(gap.area, source));
             if let Some(owner) = owner {
                 groups[owner as usize].gaps.push(projected);
             } else {
@@ -1208,108 +1209,660 @@ fn declaration_name(key: &str) -> &'static str {
         .find(|name| *name == key)
         .unwrap_or("Unmapped declaration (private label withheld)")
 }
-fn known_source(source: &str) -> Option<&'static str> {
-    const KNOWN: &[&str] = &[
-        "game_settings",
-        "runtime_use",
-        "delayed_imports_and_dynamic_loading",
-        "partial_process_insight",
-        "installation.identity",
-        "native_elf_and_script_inspection",
-        "real_launch_chains",
-        "launch.assignment_after_wrapper",
-        "launch.literal_syntax",
-        "launch.unsupported_wrapper_or_arguments",
-        "goverlay.selected_config",
-        "goverlay.global_comparison",
-        "manual_path_only_saved_facts_not_imported",
-        "manual.registry",
-        "manual.registration",
-        "runner.version",
-        "runner.dxvk_version",
-        "runner.vkd3d_version",
-        "runner.nvapi_version",
-        "runner.entry_script",
-        "runner.helper_script",
-        "runner.protonfixes",
-        "runner.compatibilitytool",
-        "lutris.wine.installation",
-        "prefix",
-        "binary_search",
-        "mod_hygiene",
-        "component_root",
-        "component_directory",
-        "runtime_display",
-        "pci.devices",
-        "pci.class",
-        "gpu.device",
-        "gpu.vendor",
-        "gpu.device_id",
-        "gpu.driver_version",
-        "gpu.model_name",
-        "gpu.names.hwdata",
-        "gpu.names.misc",
-        "gpu.names.share",
-        "gpu_user_space_driver_and_runtime_selection",
-        "kernel.release",
-        "controllers.gamemode_distribution",
-        "controllers.gamemode_system",
-        "controllers.gamemode_user",
-        "controllers.process_scan",
-        "XDG_SESSION_TYPE",
-        "vulkan.icd_manifest",
-        "dxvk",
-        "goverlay",
-        "mangohud.explicit_config",
-        "gamescope.version_and_runtime_limits",
-        "mangohud.environment",
-        "mangohud.fps_environment",
-        "mangohud.user_candidate",
-        "mangohud.system_candidate",
-        "mangohud.application_candidate",
-        "mangohud.executable_directory_candidate",
-        "mangohud.explicit_presets",
-        "mangohud.user_presets_candidate",
-        "dxvk.environment",
-        "dxvk.explicit_config",
-        "dxvk.installation_candidate",
-        "pacing.versions_renderer_presets_and_runtime",
-        "pacing.versions_renderer_and_runtime",
-        "pacing.container_file_visibility",
-        "unreal.default",
-        "unreal.saved_windows",
-        "unreal.saved_windows_no_editor",
-        "unreal.saved_linux",
-        "selected_configuration",
-        "steam.manifest",
-        "steam.accounts",
-        "steam.launch_options",
-        "steam.account_selection",
-        "steam.compatibility_mapping",
-        "faugus.game",
-        "faugus.global",
-        "faugus.environment",
-        "faugus.launch_arguments",
-        "faugus.named_runner_choice",
-        "lutris.library_index",
-        "lutris.library_membership",
-        "lutris.game",
-        "lutris.system",
-        "lutris.runner",
-    ];
-    KNOWN.iter().copied().find(|known| *known == source)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LauncherToolSource {
+    SteamLaunchOptions,
+    LutrisGame,
+    LutrisSystem,
+    LutrisRunner,
+    HeroicGame,
+    HeroicGlobal,
+    FaugusLaunchArguments,
+    FaugusEnvironment,
+    FaugusGlobalSettings,
+    FaugusGameSettings,
+    GoverlaySelectedConfig,
+    Launch,
 }
-fn gap_owner(area: Area, source: &str) -> Option<SetupArea> {
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToolPathKey {
+    WinePrefix,
+    ProtonPath,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FixedGapSource {
+    GameSettings,
+    GameSpecificRendererAndFrameGenerationSettings,
+    RuntimeUse,
+    DelayedImportsAndDynamicLoading,
+    PartialProcessInsight,
+    InstallationIdentity,
+    NativeElfAndScriptInspection,
+    RealLaunchChains,
+    LaunchChain,
+    LaunchAssignmentAfterWrapper,
+    LaunchLiteralSyntax,
+    LaunchUnsupportedWrapperOrArguments,
+    InheritedProcessEnvironment,
+    InstalledLauncherBuild,
+    GsaLaunchProfile,
+    GoverlaySelectedConfig,
+    GoverlayGlobalComparison,
+    GoverlayFgmodScript,
+    GoverlayFgmodControlFlowAndRuntimeEffects,
+    GoverlayFgmodDynamicExportsOmitted,
+    GoverlayWrapperBuildAndRuntimeRewrites,
+    DlssSwapperCommandResolutionAndEffects,
+    GamePerformanceCommandResolutionAndEffects,
+    WrapperParticipationConfigPrecedenceAndVersions,
+    ManualPathOnlySavedFactsNotImported,
+    ManualRegistry,
+    ManualRegistration,
+    RunnerVersion,
+    RunnerDxvkVersion,
+    RunnerVkd3dVersion,
+    RunnerNvapiVersion,
+    RunnerEntryScript,
+    RunnerHelperScript,
+    RunnerProtonfixes,
+    RunnerCompatibilitytool,
+    RunnerRoot,
+    RunnerRuntimeDependency,
+    RunnerWholeBuildAndEffectivePrefixCopies,
+    SelectedRunner,
+    LutrisWineInstallation,
+    LutrisRunnerDefaults,
+    Prefix,
+    BinarySearch,
+    BinaryCandidates,
+    BinaryCollectionDeadline,
+    BinaryRevisionAndEffectiveCopy,
+    BinarySearchDepth,
+    ModHygiene,
+    ComponentRoot,
+    ComponentDirectory,
+    RuntimeDisplay,
+    PciDevices,
+    PciClass,
+    Gpu,
+    GpuDevice,
+    GpuVendor,
+    GpuDeviceId,
+    GpuDriverVersion,
+    GpuModelName,
+    GpuNamesHwdata,
+    GpuNamesMisc,
+    GpuNamesShare,
+    GpuRuntimeSelection,
+    GpuUserSpaceDriverAndRuntimeSelection,
+    KernelRelease,
+    ControllersAnanicyAlternative,
+    ControllersAnanicyConfig,
+    ControllersAnanicyGameFiles,
+    ControllersAnanicyRules,
+    ControllersFalcondConfig,
+    ControllersGamemodeDistribution,
+    ControllersGamemodeSystem,
+    ControllersGamemodeUser,
+    ControllersProcessScan,
+    XdgSessionType,
+    VulkanIcdManifest,
+    VulkanDevices,
+    Dxvk,
+    Goverlay,
+    MangohudExplicitConfig,
+    GamescopeVersionAndRuntimeLimits,
+    MangohudEnvironment,
+    MangohudFpsEnvironment,
+    MangohudUserCandidate,
+    MangohudSystemCandidate,
+    MangohudApplicationCandidate,
+    MangohudExecutableDirectoryCandidate,
+    MangohudExplicitPresets,
+    MangohudUserPresetsCandidate,
+    DxvkEnvironment,
+    DxvkFpsEnvironment,
+    DxvkExplicitConfig,
+    DxvkInstallationCandidate,
+    Vkd3dFpsEnvironment,
+    PacingVersionsRendererPresetsAndRuntime,
+    PacingVersionsRendererAndRuntime,
+    PacingContainerFileVisibility,
+    UnrealDefault,
+    UnrealSavedWindows,
+    UnrealSavedWindowsNoEditor,
+    UnrealSavedLinux,
+    Cs2SavedVideo,
+    CyberpunkUserSettings,
+    SpaceMarine2PlatformUserSettings,
+    SessionLogImport,
+    SelectedConfiguration,
+    SteamManifest,
+    SteamAccounts,
+    SteamLaunchOptions,
+    SteamAccountSelection,
+    SteamCompatibilityMapping,
+    SteamCompatibilityResolution,
+    FaugusGame,
+    FaugusGlobal,
+    FaugusEnvironment,
+    FaugusLaunchArguments,
+    FaugusNamedRunnerChoice,
+    LutrisLibraryIndex,
+    LutrisLibraryMembership,
+    LutrisGame,
+    LutrisSystem,
+    LutrisRunner,
+    HeroicGame,
+    HeroicGog,
+    HeroicGogLibrary,
+    HeroicLegendary,
+    HeroicNile,
+    HeroicNileLibrary,
+    HeroicRunnerDefaults,
+    HeroicSideload,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GapSource {
+    Fixed(FixedGapSource),
+    WrapperHostFile(crate::collection::Wrapper),
+    LauncherToolPath(LauncherToolSource, ToolPathKey),
+}
+
+impl FixedGapSource {
+    const fn id(self) -> &'static str {
+        match self {
+            Self::GameSettings => "game_settings",
+            Self::GameSpecificRendererAndFrameGenerationSettings => {
+                "game_specific_renderer_and_frame_generation_settings"
+            }
+            Self::RuntimeUse => "runtime_use",
+            Self::DelayedImportsAndDynamicLoading => "delayed_imports_and_dynamic_loading",
+            Self::PartialProcessInsight => "partial_process_insight",
+            Self::InstallationIdentity => "installation.identity",
+            Self::NativeElfAndScriptInspection => "native_elf_and_script_inspection",
+            Self::RealLaunchChains => "real_launch_chains",
+            Self::LaunchChain => "launch_chain",
+            Self::LaunchAssignmentAfterWrapper => "launch.assignment_after_wrapper",
+            Self::LaunchLiteralSyntax => "launch.literal_syntax",
+            Self::LaunchUnsupportedWrapperOrArguments => "launch.unsupported_wrapper_or_arguments",
+            Self::InheritedProcessEnvironment => "inherited_process_environment",
+            Self::InstalledLauncherBuild => "installed_launcher_build",
+            Self::GsaLaunchProfile => "gsa.launch_profile",
+            Self::GoverlaySelectedConfig => "goverlay.selected_config",
+            Self::GoverlayGlobalComparison => "goverlay.global_comparison",
+            Self::GoverlayFgmodScript => "goverlay.fgmod.script",
+            Self::GoverlayFgmodControlFlowAndRuntimeEffects => {
+                "goverlay.fgmod.control_flow_and_runtime_effects"
+            }
+            Self::GoverlayFgmodDynamicExportsOmitted => "goverlay.fgmod.dynamic_exports_omitted",
+            Self::GoverlayWrapperBuildAndRuntimeRewrites => {
+                "goverlay.wrapper_build_and_runtime_rewrites"
+            }
+            Self::DlssSwapperCommandResolutionAndEffects => {
+                "dlss_swapper.command_resolution_and_effects"
+            }
+            Self::GamePerformanceCommandResolutionAndEffects => {
+                "game_performance.command_resolution_and_effects"
+            }
+            Self::WrapperParticipationConfigPrecedenceAndVersions => {
+                "wrapper_participation_config_precedence_and_versions"
+            }
+            Self::ManualPathOnlySavedFactsNotImported => {
+                "manual_path_only_saved_facts_not_imported"
+            }
+            Self::ManualRegistry => "manual.registry",
+            Self::ManualRegistration => "manual.registration",
+            Self::RunnerVersion => "runner.version",
+            Self::RunnerDxvkVersion => "runner.dxvk_version",
+            Self::RunnerVkd3dVersion => "runner.vkd3d_version",
+            Self::RunnerNvapiVersion => "runner.nvapi_version",
+            Self::RunnerEntryScript => "runner.entry_script",
+            Self::RunnerHelperScript => "runner.helper_script",
+            Self::RunnerProtonfixes => "runner.protonfixes",
+            Self::RunnerCompatibilitytool => "runner.compatibilitytool",
+            Self::RunnerRoot => "runner.root",
+            Self::RunnerRuntimeDependency => "runner.runtime_dependency",
+            Self::RunnerWholeBuildAndEffectivePrefixCopies => {
+                "runner.whole_build_and_effective_prefix_copies"
+            }
+            Self::SelectedRunner => "selected_runner",
+            Self::LutrisWineInstallation => "lutris.wine.installation",
+            Self::LutrisRunnerDefaults => "lutris.runner_defaults",
+            Self::Prefix => "prefix",
+            Self::BinarySearch => "binary_search",
+            Self::BinaryCandidates => "binary_candidates",
+            Self::BinaryCollectionDeadline => "binary_collection_deadline",
+            Self::BinaryRevisionAndEffectiveCopy => "binary_revision_and_effective_copy",
+            Self::BinarySearchDepth => "binary_search_depth",
+            Self::ModHygiene => "mod_hygiene",
+            Self::ComponentRoot => "component_root",
+            Self::ComponentDirectory => "component_directory",
+            Self::RuntimeDisplay => "runtime_display",
+            Self::PciDevices => "pci.devices",
+            Self::PciClass => "pci.class",
+            Self::Gpu => "gpu",
+            Self::GpuDevice => "gpu.device",
+            Self::GpuVendor => "gpu.vendor",
+            Self::GpuDeviceId => "gpu.device_id",
+            Self::GpuDriverVersion => "gpu.driver_version",
+            Self::GpuModelName => "gpu.model_name",
+            Self::GpuNamesHwdata => "gpu.names.hwdata",
+            Self::GpuNamesMisc => "gpu.names.misc",
+            Self::GpuNamesShare => "gpu.names.share",
+            Self::GpuRuntimeSelection => "gpu_runtime_selection",
+            Self::GpuUserSpaceDriverAndRuntimeSelection => {
+                "gpu_user_space_driver_and_runtime_selection"
+            }
+            Self::KernelRelease => "kernel.release",
+            Self::ControllersAnanicyAlternative => "controllers.ananicy_alternative",
+            Self::ControllersAnanicyConfig => "controllers.ananicy_config",
+            Self::ControllersAnanicyGameFiles => "controllers.ananicy_game_files",
+            Self::ControllersAnanicyRules => "controllers.ananicy_rules",
+            Self::ControllersFalcondConfig => "controllers.falcond.config",
+            Self::ControllersGamemodeDistribution => "controllers.gamemode_distribution",
+            Self::ControllersGamemodeSystem => "controllers.gamemode_system",
+            Self::ControllersGamemodeUser => "controllers.gamemode_user",
+            Self::ControllersProcessScan => "controllers.process_scan",
+            Self::XdgSessionType => "XDG_SESSION_TYPE",
+            Self::VulkanIcdManifest => "vulkan.icd_manifest",
+            Self::VulkanDevices => "vulkan.devices",
+            Self::Dxvk => "dxvk",
+            Self::Goverlay => "goverlay",
+            Self::MangohudExplicitConfig => "mangohud.explicit_config",
+            Self::GamescopeVersionAndRuntimeLimits => "gamescope.version_and_runtime_limits",
+            Self::MangohudEnvironment => "mangohud.environment",
+            Self::MangohudFpsEnvironment => "mangohud.fps_environment",
+            Self::MangohudUserCandidate => "mangohud.user_candidate",
+            Self::MangohudSystemCandidate => "mangohud.system_candidate",
+            Self::MangohudApplicationCandidate => "mangohud.application_candidate",
+            Self::MangohudExecutableDirectoryCandidate => "mangohud.executable_directory_candidate",
+            Self::MangohudExplicitPresets => "mangohud.explicit_presets",
+            Self::MangohudUserPresetsCandidate => "mangohud.user_presets_candidate",
+            Self::DxvkEnvironment => "dxvk.environment",
+            Self::DxvkFpsEnvironment => "dxvk.fps_environment",
+            Self::DxvkExplicitConfig => "dxvk.explicit_config",
+            Self::DxvkInstallationCandidate => "dxvk.installation_candidate",
+            Self::Vkd3dFpsEnvironment => "vkd3d.fps_environment",
+            Self::PacingVersionsRendererPresetsAndRuntime => {
+                "pacing.versions_renderer_presets_and_runtime"
+            }
+            Self::PacingVersionsRendererAndRuntime => "pacing.versions_renderer_and_runtime",
+            Self::PacingContainerFileVisibility => "pacing.container_file_visibility",
+            Self::UnrealDefault => "unreal.default",
+            Self::UnrealSavedWindows => "unreal.saved_windows",
+            Self::UnrealSavedWindowsNoEditor => "unreal.saved_windows_no_editor",
+            Self::UnrealSavedLinux => "unreal.saved_linux",
+            Self::Cs2SavedVideo => "cs2.saved_video",
+            Self::CyberpunkUserSettings => "cyberpunk.user_settings",
+            Self::SpaceMarine2PlatformUserSettings => "space_marine_2.platform_user_settings",
+            Self::SessionLogImport => "session_log.import",
+            Self::SelectedConfiguration => "selected_configuration",
+            Self::SteamManifest => "steam.manifest",
+            Self::SteamAccounts => "steam.accounts",
+            Self::SteamLaunchOptions => "steam.launch_options",
+            Self::SteamAccountSelection => "steam.account_selection",
+            Self::SteamCompatibilityMapping => "steam.compatibility_mapping",
+            Self::SteamCompatibilityResolution => "steam.compatibility_resolution",
+            Self::FaugusGame => "faugus.game",
+            Self::FaugusGlobal => "faugus.global",
+            Self::FaugusEnvironment => "faugus.environment",
+            Self::FaugusLaunchArguments => "faugus.launch_arguments",
+            Self::FaugusNamedRunnerChoice => "faugus.named_runner_choice",
+            Self::LutrisLibraryIndex => "lutris.library_index",
+            Self::LutrisLibraryMembership => "lutris.library_membership",
+            Self::LutrisGame => "lutris.game",
+            Self::LutrisSystem => "lutris.system",
+            Self::LutrisRunner => "lutris.runner",
+            Self::HeroicGame => "heroic.game",
+            Self::HeroicGog => "heroic.gog",
+            Self::HeroicGogLibrary => "heroic.gog_library",
+            Self::HeroicLegendary => "heroic.legendary",
+            Self::HeroicNile => "heroic.nile",
+            Self::HeroicNileLibrary => "heroic.nile_library",
+            Self::HeroicRunnerDefaults => "heroic.runner_defaults",
+            Self::HeroicSideload => "heroic.sideload",
+        }
+    }
+
+    fn parse(source: &str) -> Option<Self> {
+        match source {
+            "game_settings" => Some(Self::GameSettings),
+            "game_specific_renderer_and_frame_generation_settings" => {
+                Some(Self::GameSpecificRendererAndFrameGenerationSettings)
+            }
+            "runtime_use" => Some(Self::RuntimeUse),
+            "delayed_imports_and_dynamic_loading" => Some(Self::DelayedImportsAndDynamicLoading),
+            "partial_process_insight" => Some(Self::PartialProcessInsight),
+            "installation.identity" => Some(Self::InstallationIdentity),
+            "native_elf_and_script_inspection" => Some(Self::NativeElfAndScriptInspection),
+            "real_launch_chains" => Some(Self::RealLaunchChains),
+            "launch_chain" => Some(Self::LaunchChain),
+            "launch.assignment_after_wrapper" => Some(Self::LaunchAssignmentAfterWrapper),
+            "launch.literal_syntax" => Some(Self::LaunchLiteralSyntax),
+            "launch.unsupported_wrapper_or_arguments" => {
+                Some(Self::LaunchUnsupportedWrapperOrArguments)
+            }
+            "inherited_process_environment" => Some(Self::InheritedProcessEnvironment),
+            "installed_launcher_build" => Some(Self::InstalledLauncherBuild),
+            "gsa.launch_profile" => Some(Self::GsaLaunchProfile),
+            "goverlay.selected_config" => Some(Self::GoverlaySelectedConfig),
+            "goverlay.global_comparison" => Some(Self::GoverlayGlobalComparison),
+            "goverlay.fgmod.script" => Some(Self::GoverlayFgmodScript),
+            "goverlay.fgmod.control_flow_and_runtime_effects" => {
+                Some(Self::GoverlayFgmodControlFlowAndRuntimeEffects)
+            }
+            "goverlay.fgmod.dynamic_exports_omitted" => {
+                Some(Self::GoverlayFgmodDynamicExportsOmitted)
+            }
+            "goverlay.wrapper_build_and_runtime_rewrites" => {
+                Some(Self::GoverlayWrapperBuildAndRuntimeRewrites)
+            }
+            "dlss_swapper.command_resolution_and_effects" => {
+                Some(Self::DlssSwapperCommandResolutionAndEffects)
+            }
+            "game_performance.command_resolution_and_effects" => {
+                Some(Self::GamePerformanceCommandResolutionAndEffects)
+            }
+            "wrapper_participation_config_precedence_and_versions" => {
+                Some(Self::WrapperParticipationConfigPrecedenceAndVersions)
+            }
+            "manual_path_only_saved_facts_not_imported" => {
+                Some(Self::ManualPathOnlySavedFactsNotImported)
+            }
+            "manual.registry" => Some(Self::ManualRegistry),
+            "manual.registration" => Some(Self::ManualRegistration),
+            "runner.version" => Some(Self::RunnerVersion),
+            "runner.dxvk_version" => Some(Self::RunnerDxvkVersion),
+            "runner.vkd3d_version" => Some(Self::RunnerVkd3dVersion),
+            "runner.nvapi_version" => Some(Self::RunnerNvapiVersion),
+            "runner.entry_script" => Some(Self::RunnerEntryScript),
+            "runner.helper_script" => Some(Self::RunnerHelperScript),
+            "runner.protonfixes" => Some(Self::RunnerProtonfixes),
+            "runner.compatibilitytool" => Some(Self::RunnerCompatibilitytool),
+            "runner.root" => Some(Self::RunnerRoot),
+            "runner.runtime_dependency" => Some(Self::RunnerRuntimeDependency),
+            "runner.whole_build_and_effective_prefix_copies" => {
+                Some(Self::RunnerWholeBuildAndEffectivePrefixCopies)
+            }
+            "selected_runner" => Some(Self::SelectedRunner),
+            "lutris.wine.installation" => Some(Self::LutrisWineInstallation),
+            "lutris.runner_defaults" => Some(Self::LutrisRunnerDefaults),
+            "prefix" => Some(Self::Prefix),
+            "binary_search" => Some(Self::BinarySearch),
+            "binary_candidates" => Some(Self::BinaryCandidates),
+            "binary_collection_deadline" => Some(Self::BinaryCollectionDeadline),
+            "binary_revision_and_effective_copy" => Some(Self::BinaryRevisionAndEffectiveCopy),
+            "binary_search_depth" => Some(Self::BinarySearchDepth),
+            "mod_hygiene" => Some(Self::ModHygiene),
+            "component_root" => Some(Self::ComponentRoot),
+            "component_directory" => Some(Self::ComponentDirectory),
+            "runtime_display" => Some(Self::RuntimeDisplay),
+            "pci.devices" => Some(Self::PciDevices),
+            "pci.class" => Some(Self::PciClass),
+            "gpu" => Some(Self::Gpu),
+            "gpu.device" => Some(Self::GpuDevice),
+            "gpu.vendor" => Some(Self::GpuVendor),
+            "gpu.device_id" => Some(Self::GpuDeviceId),
+            "gpu.driver_version" => Some(Self::GpuDriverVersion),
+            "gpu.model_name" => Some(Self::GpuModelName),
+            "gpu.names.hwdata" => Some(Self::GpuNamesHwdata),
+            "gpu.names.misc" => Some(Self::GpuNamesMisc),
+            "gpu.names.share" => Some(Self::GpuNamesShare),
+            "gpu_runtime_selection" => Some(Self::GpuRuntimeSelection),
+            "gpu_user_space_driver_and_runtime_selection" => {
+                Some(Self::GpuUserSpaceDriverAndRuntimeSelection)
+            }
+            "kernel.release" => Some(Self::KernelRelease),
+            "controllers.ananicy_alternative" => Some(Self::ControllersAnanicyAlternative),
+            "controllers.ananicy_config" => Some(Self::ControllersAnanicyConfig),
+            "controllers.ananicy_game_files" => Some(Self::ControllersAnanicyGameFiles),
+            "controllers.ananicy_rules" => Some(Self::ControllersAnanicyRules),
+            "controllers.falcond.config" => Some(Self::ControllersFalcondConfig),
+            "controllers.gamemode_distribution" => Some(Self::ControllersGamemodeDistribution),
+            "controllers.gamemode_system" => Some(Self::ControllersGamemodeSystem),
+            "controllers.gamemode_user" => Some(Self::ControllersGamemodeUser),
+            "controllers.process_scan" => Some(Self::ControllersProcessScan),
+            "XDG_SESSION_TYPE" => Some(Self::XdgSessionType),
+            "vulkan.icd_manifest" => Some(Self::VulkanIcdManifest),
+            "vulkan.devices" => Some(Self::VulkanDevices),
+            "dxvk" => Some(Self::Dxvk),
+            "goverlay" => Some(Self::Goverlay),
+            "mangohud.explicit_config" => Some(Self::MangohudExplicitConfig),
+            "gamescope.version_and_runtime_limits" => Some(Self::GamescopeVersionAndRuntimeLimits),
+            "mangohud.environment" => Some(Self::MangohudEnvironment),
+            "mangohud.fps_environment" => Some(Self::MangohudFpsEnvironment),
+            "mangohud.user_candidate" => Some(Self::MangohudUserCandidate),
+            "mangohud.system_candidate" => Some(Self::MangohudSystemCandidate),
+            "mangohud.application_candidate" => Some(Self::MangohudApplicationCandidate),
+            "mangohud.executable_directory_candidate" => {
+                Some(Self::MangohudExecutableDirectoryCandidate)
+            }
+            "mangohud.explicit_presets" => Some(Self::MangohudExplicitPresets),
+            "mangohud.user_presets_candidate" => Some(Self::MangohudUserPresetsCandidate),
+            "dxvk.environment" => Some(Self::DxvkEnvironment),
+            "dxvk.fps_environment" => Some(Self::DxvkFpsEnvironment),
+            "dxvk.explicit_config" => Some(Self::DxvkExplicitConfig),
+            "dxvk.installation_candidate" => Some(Self::DxvkInstallationCandidate),
+            "vkd3d.fps_environment" => Some(Self::Vkd3dFpsEnvironment),
+            "pacing.versions_renderer_presets_and_runtime" => {
+                Some(Self::PacingVersionsRendererPresetsAndRuntime)
+            }
+            "pacing.versions_renderer_and_runtime" => Some(Self::PacingVersionsRendererAndRuntime),
+            "pacing.container_file_visibility" => Some(Self::PacingContainerFileVisibility),
+            "unreal.default" => Some(Self::UnrealDefault),
+            "unreal.saved_windows" => Some(Self::UnrealSavedWindows),
+            "unreal.saved_windows_no_editor" => Some(Self::UnrealSavedWindowsNoEditor),
+            "unreal.saved_linux" => Some(Self::UnrealSavedLinux),
+            "cs2.saved_video" => Some(Self::Cs2SavedVideo),
+            "cyberpunk.user_settings" => Some(Self::CyberpunkUserSettings),
+            "space_marine_2.platform_user_settings" => Some(Self::SpaceMarine2PlatformUserSettings),
+            "session_log.import" => Some(Self::SessionLogImport),
+            "selected_configuration" => Some(Self::SelectedConfiguration),
+            "steam.manifest" => Some(Self::SteamManifest),
+            "steam.accounts" => Some(Self::SteamAccounts),
+            "steam.launch_options" => Some(Self::SteamLaunchOptions),
+            "steam.account_selection" => Some(Self::SteamAccountSelection),
+            "steam.compatibility_mapping" => Some(Self::SteamCompatibilityMapping),
+            "steam.compatibility_resolution" => Some(Self::SteamCompatibilityResolution),
+            "faugus.game" => Some(Self::FaugusGame),
+            "faugus.global" => Some(Self::FaugusGlobal),
+            "faugus.environment" => Some(Self::FaugusEnvironment),
+            "faugus.launch_arguments" => Some(Self::FaugusLaunchArguments),
+            "faugus.named_runner_choice" => Some(Self::FaugusNamedRunnerChoice),
+            "lutris.library_index" => Some(Self::LutrisLibraryIndex),
+            "lutris.library_membership" => Some(Self::LutrisLibraryMembership),
+            "lutris.game" => Some(Self::LutrisGame),
+            "lutris.system" => Some(Self::LutrisSystem),
+            "lutris.runner" => Some(Self::LutrisRunner),
+            "heroic.game" => Some(Self::HeroicGame),
+            "heroic.gog" => Some(Self::HeroicGog),
+            "heroic.gog_library" => Some(Self::HeroicGogLibrary),
+            "heroic.legendary" => Some(Self::HeroicLegendary),
+            "heroic.nile" => Some(Self::HeroicNile),
+            "heroic.nile_library" => Some(Self::HeroicNileLibrary),
+            "heroic.runner_defaults" => Some(Self::HeroicRunnerDefaults),
+            "heroic.sideload" => Some(Self::HeroicSideload),
+            _ => None,
+        }
+    }
+}
+
+impl GapSource {
+    const fn id(self) -> &'static str {
+        use crate::collection::Wrapper;
+        match self {
+            Self::Fixed(fixed) => fixed.id(),
+            Self::WrapperHostFile(Wrapper::Env) => "wrapper.env.host_file",
+            Self::WrapperHostFile(Wrapper::Gamemode) => "wrapper.gamemoderun.host_file",
+            Self::WrapperHostFile(Wrapper::Mangohud) => "wrapper.mangohud.host_file",
+            Self::WrapperHostFile(Wrapper::Gamescope) => "wrapper.gamescope.host_file",
+            Self::WrapperHostFile(Wrapper::Goverlay) => "wrapper.bgmod.host_file",
+            Self::WrapperHostFile(Wrapper::GoverlayFgmod) => "wrapper.fgmod.host_file",
+            Self::WrapperHostFile(Wrapper::DlssSwapper) => "wrapper.dlss-swapper.host_file",
+            Self::WrapperHostFile(Wrapper::GamePerformance) => "wrapper.game-performance.host_file",
+            Self::WrapperHostFile(Wrapper::GsaRun) => "wrapper.gsa-run.host_file",
+            Self::LauncherToolPath(
+                LauncherToolSource::SteamLaunchOptions,
+                ToolPathKey::WinePrefix,
+            ) => "steam.launch_options.WINEPREFIX",
+            Self::LauncherToolPath(
+                LauncherToolSource::SteamLaunchOptions,
+                ToolPathKey::ProtonPath,
+            ) => "steam.launch_options.PROTONPATH",
+            Self::LauncherToolPath(LauncherToolSource::LutrisGame, ToolPathKey::WinePrefix) => {
+                "lutris.game.WINEPREFIX"
+            }
+            Self::LauncherToolPath(LauncherToolSource::LutrisGame, ToolPathKey::ProtonPath) => {
+                "lutris.game.PROTONPATH"
+            }
+            Self::LauncherToolPath(LauncherToolSource::LutrisSystem, ToolPathKey::WinePrefix) => {
+                "lutris.system.WINEPREFIX"
+            }
+            Self::LauncherToolPath(LauncherToolSource::LutrisSystem, ToolPathKey::ProtonPath) => {
+                "lutris.system.PROTONPATH"
+            }
+            Self::LauncherToolPath(LauncherToolSource::LutrisRunner, ToolPathKey::WinePrefix) => {
+                "lutris.runner.WINEPREFIX"
+            }
+            Self::LauncherToolPath(LauncherToolSource::LutrisRunner, ToolPathKey::ProtonPath) => {
+                "lutris.runner.PROTONPATH"
+            }
+            Self::LauncherToolPath(LauncherToolSource::HeroicGame, ToolPathKey::WinePrefix) => {
+                "heroic.game.WINEPREFIX"
+            }
+            Self::LauncherToolPath(LauncherToolSource::HeroicGame, ToolPathKey::ProtonPath) => {
+                "heroic.game.PROTONPATH"
+            }
+            Self::LauncherToolPath(LauncherToolSource::HeroicGlobal, ToolPathKey::WinePrefix) => {
+                "heroic.global.WINEPREFIX"
+            }
+            Self::LauncherToolPath(LauncherToolSource::HeroicGlobal, ToolPathKey::ProtonPath) => {
+                "heroic.global.PROTONPATH"
+            }
+            Self::LauncherToolPath(
+                LauncherToolSource::FaugusLaunchArguments,
+                ToolPathKey::WinePrefix,
+            ) => "faugus.launch_arguments.WINEPREFIX",
+            Self::LauncherToolPath(
+                LauncherToolSource::FaugusLaunchArguments,
+                ToolPathKey::ProtonPath,
+            ) => "faugus.launch_arguments.PROTONPATH",
+            Self::LauncherToolPath(
+                LauncherToolSource::FaugusEnvironment,
+                ToolPathKey::WinePrefix,
+            ) => "faugus.environment.WINEPREFIX",
+            Self::LauncherToolPath(
+                LauncherToolSource::FaugusEnvironment,
+                ToolPathKey::ProtonPath,
+            ) => "faugus.environment.PROTONPATH",
+            Self::LauncherToolPath(
+                LauncherToolSource::FaugusGlobalSettings,
+                ToolPathKey::WinePrefix,
+            ) => "faugus.global_settings.WINEPREFIX",
+            Self::LauncherToolPath(
+                LauncherToolSource::FaugusGlobalSettings,
+                ToolPathKey::ProtonPath,
+            ) => "faugus.global_settings.PROTONPATH",
+            Self::LauncherToolPath(
+                LauncherToolSource::FaugusGameSettings,
+                ToolPathKey::WinePrefix,
+            ) => "faugus.game_settings.WINEPREFIX",
+            Self::LauncherToolPath(
+                LauncherToolSource::FaugusGameSettings,
+                ToolPathKey::ProtonPath,
+            ) => "faugus.game_settings.PROTONPATH",
+            Self::LauncherToolPath(
+                LauncherToolSource::GoverlaySelectedConfig,
+                ToolPathKey::WinePrefix,
+            ) => "goverlay.selected_config.WINEPREFIX",
+            Self::LauncherToolPath(
+                LauncherToolSource::GoverlaySelectedConfig,
+                ToolPathKey::ProtonPath,
+            ) => "goverlay.selected_config.PROTONPATH",
+            Self::LauncherToolPath(LauncherToolSource::Launch, ToolPathKey::WinePrefix) => {
+                "launch.WINEPREFIX"
+            }
+            Self::LauncherToolPath(LauncherToolSource::Launch, ToolPathKey::ProtonPath) => {
+                "launch.PROTONPATH"
+            }
+        }
+    }
+
+    fn parse(source: &str) -> Option<Self> {
+        use crate::collection::Wrapper;
+        if let Some(fixed) = FixedGapSource::parse(source) {
+            return Some(Self::Fixed(fixed));
+        }
+        if let Some(name) = source
+            .strip_prefix("wrapper.")
+            .and_then(|rest| rest.strip_suffix(".host_file"))
+        {
+            let wrapper = match name {
+                "env" => Wrapper::Env,
+                "gamemoderun" => Wrapper::Gamemode,
+                "mangohud" => Wrapper::Mangohud,
+                "gamescope" => Wrapper::Gamescope,
+                "bgmod" => Wrapper::Goverlay,
+                "fgmod" => Wrapper::GoverlayFgmod,
+                "dlss-swapper" => Wrapper::DlssSwapper,
+                "game-performance" => Wrapper::GamePerformance,
+                "gsa-run" => Wrapper::GsaRun,
+                _ => return None,
+            };
+            return Some(Self::WrapperHostFile(wrapper));
+        }
+        if let Some((prefix, key)) = source.rsplit_once('.') {
+            let key = match key {
+                "WINEPREFIX" => ToolPathKey::WinePrefix,
+                "PROTONPATH" => ToolPathKey::ProtonPath,
+                _ => return None,
+            };
+            let tool_source = match prefix {
+                "steam.launch_options" => LauncherToolSource::SteamLaunchOptions,
+                "lutris.game" => LauncherToolSource::LutrisGame,
+                "lutris.system" => LauncherToolSource::LutrisSystem,
+                "lutris.runner" => LauncherToolSource::LutrisRunner,
+                "heroic.game" => LauncherToolSource::HeroicGame,
+                "heroic.global" => LauncherToolSource::HeroicGlobal,
+                "faugus.launch_arguments" => LauncherToolSource::FaugusLaunchArguments,
+                "faugus.environment" => LauncherToolSource::FaugusEnvironment,
+                "faugus.global_settings" => LauncherToolSource::FaugusGlobalSettings,
+                "faugus.game_settings" => LauncherToolSource::FaugusGameSettings,
+                "goverlay.selected_config" => LauncherToolSource::GoverlaySelectedConfig,
+                "launch" => LauncherToolSource::Launch,
+                _ => return None,
+            };
+            return Some(Self::LauncherToolPath(tool_source, key));
+        }
+        None
+    }
+}
+
+fn known_source(source: &str) -> Option<&'static str> {
+    GapSource::parse(source).map(GapSource::id)
+}
+fn gap_owner(area: Area, source: GapSource) -> Option<SetupArea> {
     if matches!(
         source,
-        "binary_search"
-            | "runner.dxvk_version"
-            | "runner.vkd3d_version"
-            | "runner.nvapi_version"
-            | "component_root"
-            | "component_directory"
-            | "runtime_use"
-            | "delayed_imports_and_dynamic_loading"
+        GapSource::Fixed(
+            FixedGapSource::BinarySearch
+                | FixedGapSource::BinaryCandidates
+                | FixedGapSource::BinaryCollectionDeadline
+                | FixedGapSource::BinaryRevisionAndEffectiveCopy
+                | FixedGapSource::BinarySearchDepth
+                | FixedGapSource::RunnerDxvkVersion
+                | FixedGapSource::RunnerVkd3dVersion
+                | FixedGapSource::RunnerNvapiVersion
+                | FixedGapSource::ComponentRoot
+                | FixedGapSource::ComponentDirectory
+                | FixedGapSource::RuntimeUse
+                | FixedGapSource::DelayedImportsAndDynamicLoading
+                | FixedGapSource::GameSpecificRendererAndFrameGenerationSettings
+        )
     ) {
         return Some(SetupArea::Graphics);
     }
@@ -1764,5 +2317,66 @@ mod progress_tests {
             service.take_progress().is_none(),
             "terminal cannot be followed by a stale stage"
         );
+    }
+}
+
+#[cfg(test)]
+mod gap_source_tests {
+    use super::*;
+
+    #[test]
+    fn all_heroic_and_collection_gap_sources_map_without_withheld_fallback() {
+        for src in [
+            "heroic.game",
+            "heroic.gog",
+            "heroic.gog_library",
+            "heroic.legendary",
+            "heroic.nile",
+            "heroic.nile_library",
+            "heroic.runner_defaults",
+            "heroic.sideload",
+            "lutris.runner_defaults",
+            "steam.compatibility_resolution",
+            "selected_runner",
+            "launch_chain",
+            "inherited_process_environment",
+            "installed_launcher_build",
+            "gsa.launch_profile",
+            "goverlay.fgmod.script",
+            "goverlay.fgmod.control_flow_and_runtime_effects",
+            "goverlay.fgmod.dynamic_exports_omitted",
+            "goverlay.wrapper_build_and_runtime_rewrites",
+            "dlss_swapper.command_resolution_and_effects",
+            "game_performance.command_resolution_and_effects",
+            "wrapper_participation_config_precedence_and_versions",
+            "game_specific_renderer_and_frame_generation_settings",
+            "binary_candidates",
+            "binary_collection_deadline",
+            "binary_revision_and_effective_copy",
+            "binary_search_depth",
+            "gpu",
+            "gpu_runtime_selection",
+            "vulkan.devices",
+            "runner.root",
+            "runner.runtime_dependency",
+            "runner.whole_build_and_effective_prefix_copies",
+            "session_log.import",
+            "cs2.saved_video",
+            "cyberpunk.user_settings",
+            "space_marine_2.platform_user_settings",
+            "dxvk.fps_environment",
+            "vkd3d.fps_environment",
+            "controllers.ananicy_alternative",
+            "controllers.ananicy_config",
+            "controllers.ananicy_game_files",
+            "controllers.ananicy_rules",
+            "controllers.falcond.config",
+            "wrapper.gamescope.host_file",
+            "steam.launch_options.WINEPREFIX",
+            "heroic.game.PROTONPATH",
+        ] {
+            assert_eq!(known_source(src), Some(src), "missing source: {src}");
+        }
+        assert!(known_source("/home/private/secret.txt").is_none());
     }
 }

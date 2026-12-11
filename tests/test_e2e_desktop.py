@@ -368,7 +368,8 @@ class TestDesktopTier1Workspace(unittest.TestCase):
         text = _all_text(items)
         # M2 F7 requirement: SuggestedLaunch card renders `launch.changes` bullets directly.
         self.assertIn("Set PROTON_USE_NTSYNC=1", text)
-        self.assertIn("Set PROTON_ENABLE_WAYLAND=1", text)
+        self.assertIn("Set PROTON_USE_PIPEWIRE=1", text)
+        self.assertNotIn("Set PROTON_ENABLE_WAYLAND=1", text)
 
     def test_t1_f7_suggested_launch_copy_triggers_toast_and_launch_card(self) -> None:
         self._ensure_advice_tab()
@@ -981,7 +982,7 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
                 clip = _click_copy(self.bridge, pid, "Copy all")
                 self.assertIn("Earlier assessment", clip)
                 self.assertIn("Later assessment", clip)
-                self.assertIn("6 published actions", clip)
+                self.assertIn("5 published actions", clip)
                 self.bridge.click(pid, "Close details")
                 self.bridge.click(pid, "Close history")
                 self.bridge.click(pid, "Close")
@@ -2370,9 +2371,10 @@ class TestDesktopTier4Scenarios(unittest.TestCase):
                 self.bridge.click(pid, "Open saved assessment")
                 self.bridge.wait_name(pid, "Quick apply")
                 _ensure_quick_apply_mode(self.bridge, pid, "Lutris")
-                items = _ensure_expander_open(self.bridge, pid, "View environment variables", "PROTON_ENABLE_WAYLAND=1")
+                items = _ensure_expander_open(self.bridge, pid, "View environment variables", "PROTON_USE_PIPEWIRE=1")
                 text = _all_text(items)
-                self.assertIn("PROTON_ENABLE_WAYLAND=1", text)
+                self.assertIn("PROTON_USE_PIPEWIRE=1", text)
+                self.assertNotIn("PROTON_ENABLE_WAYLAND=1", text)
                 self.assertIn("Remove PROTON_NO_FSYNC", text)
                 clip = _click_copy(self.bridge, pid, "Copy Lutris environment variables")
                 self.assertIn("PROTON_USE_NTSYNC=1", clip)
@@ -2568,12 +2570,12 @@ class TestDesktopTier4Scenarios(unittest.TestCase):
                 _ensure_quick_apply_mode(self.bridge, pid, "Steam")
                 self.assertIn("%command%", _click_copy(self.bridge, pid, "Copy Steam launch options"))
 
-                self.bridge.activate(pid, "Enable Proton's native Wayland driver", roles=["ATSPI_ROLE_LIST_ITEM"])
+                self.bridge.activate(pid, "Enable Proton's native PipeWire audio driver", roles=["ATSPI_ROLE_LIST_ITEM"])
                 self.bridge.wait_name(pid, "Where to change")
                 _ensure_expander_open(self.bridge, pid, "Technical evidence & sources", "Copy all")
                 self.bridge.wait_name(pid, "Copy all")
                 detail_clip = _click_copy(self.bridge, pid, "Copy all")
-                self.assertIn("PROTON_ENABLE_WAYLAND", detail_clip)
+                self.assertIn("PROTON_USE_PIPEWIRE", detail_clip)
 
                 # 4. Wide Light screenshot
                 self.bridge.resize(1280, 900)

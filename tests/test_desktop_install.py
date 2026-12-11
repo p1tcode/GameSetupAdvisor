@@ -166,7 +166,9 @@ class DesktopInstall(unittest.TestCase):
     @mock.patch.object(installer, "refresh_menu")
     def test_install_manages_environment_d_dropin_ownership_and_uninstall(self, _refresh):
         dropin = self.root / "config/environment.d" / installer.ENV_DROPIN_NAME
-        with mock.patch.object(installer, "refresh_session_path", return_value="updated") as refresh_path:
+        with mock.patch.object(installer, "is_plasma_present", return_value=True), mock.patch.object(
+            installer, "refresh_session_path", return_value="updated"
+        ) as refresh_path:
             installer.install(
                 self.source,
                 self.binary,
@@ -205,12 +207,123 @@ class DesktopInstall(unittest.TestCase):
             installer.uninstall(self.binary, self.entry, env_dropin=dropin)
         self.assertEqual(target.read_text(), "keep")
 
-        # Restore managed drop-in and verify clean uninstall removes both PATH files.
+        # Restore managed drop-in and verify clean uninstall removes both PATH files and empty dirs.
         dropin.unlink()
-        installer.install(self.source, self.binary, self.entry, env_dropin=dropin)
+        with mock.patch.object(installer, "is_plasma_present", return_value=True):
+            installer.install(self.source, self.binary, self.entry, env_dropin=dropin)
         installer.uninstall(self.binary, self.entry, env_dropin=dropin)
         self.assertFalse(dropin.exists())
         self.assertFalse(plasma_env.exists())
+        self.assertFalse(dropin.parent.exists())
+        self.assertFalse(plasma_env.parent.parent.exists())
+
+    @mock.patch.object(installer, "refresh_menu")
+    def test_plasma_env_script_skipped_when_plasma_absent(self, _refresh):
+        dropin = self.root / "config/environment.d" / installer.ENV_DROPIN_NAME
+        plasma_env = installer.plasma_env_destination(dropin)
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
+            installer.shutil, "which", return_value=None
+        ):
+            self.assertFalse(installer.is_plasma_present(dropin))
+            installer.install(self.source, self.binary, self.entry, env_dropin=dropin)
+        self.assertTrue(dropin.is_file())
+        self.assertFalse(plasma_env.exists())
+        installer.uninstall(self.binary, self.entry, env_dropin=dropin)
+        self.assertFalse(dropin.exists())
+        self.assertFalse(dropin.parent.exists())
+
+    @mock.patch.object(installer, "refresh_menu")
+    def test_install_handles_existing_appimage_gsa_run_without_error(self, _refresh):
+        sibling_wrapper = self.source.parent / "gsa-run"
+        sibling_wrapper.write_bytes(b"\x7fELF" + b"\x00" * 60 + b"new-native-gsa-run")
+        sibling_wrapper.chmod(0o755)
+        installed_wrapper = installer.wrapper_destination(self.binary)
+        installed_wrapper.parent.mkdir(parents=True, exist_ok=True)
+        # Case 1: Existing AppImage ELF gsa-run is replaced cleanly without leaving a .bak file.
+        installed_wrapper.write_bytes(b"\x7fELF" + b"\x00" * 60 + b"gsa-run")
+        installed_wrapper.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "not managed"):
+            installer.uninstall(self.binary, self.entry)
+        installer.install(self.source, self.binary, self.entry)
+        self.assertEqual(installed_wrapper.read_bytes(), sibling_wrapper.read_bytes())
+        self.assertFalse(installed_wrapper.with_name("gsa-run.bak").exists())
+        installer.uninstall(self.binary, self.entry)
+
+        # Case 2: Unrecognized regular file at gsa-run is safely backed up before overwriting.
+        installed_wrapper.parent.mkdir(parents=True, exist_ok=True)
+        installed_wrapper.write_text("#!/bin/sh\necho custom\n")
+        installed_wrapper.chmod(0o755)
+        installer.install(self.source, self.binary, self.entry)
+        self.assertEqual(installed_wrapper.read_bytes(), sibling_wrapper.read_bytes())
+        backup = installed_wrapper.with_name("gsa-run.bak")
+        self.assertTrue(backup.is_file())
+        self.assertEqual(backup.read_text(), "#!/bin/sh\necho custom\n")
+
+    @mock.patch.object(installer, "refresh_menu")
+    def test_upgrade_accepts_subset_receipt_and_rejects_unknown_keys(self, _refresh):
+        installer.install(self.source, self.binary, self.entry)
+        receipt = installer.asset_receipt(self.entry)
+        doc = json.loads(receipt.read_text())
+        # Simulate an older install receipt missing a newly added asset (removed from disk).
+        assets = list(installer.ASSETS)
+        removed_asset = assets[1]
+        (self.entry.parent.parent / removed_asset).unlink()
+        doc["files"].pop(removed_asset)
+        receipt.write_text(json.dumps(doc))
+        installer.install(self.source, self.binary, self.entry)
+        self.assertTrue((self.entry.parent.parent / removed_asset).is_file())
+
+        # Unrecognized key in receipt (even non-traversal) must still be refused.
+        doc = json.loads(receipt.read_text())
+        doc["files"]["icons/unknown.svg"] = "0" * 64
+        receipt.write_text(json.dumps(doc))
+        with self.assertRaisesRegex(ValueError, "Unrecognized install receipt"):
+            installer.install(self.source, self.binary, self.entry)
+
+    @mock.patch.object(installer, "refresh_menu")
+    def test_install_auto_discovers_cli_and_uninstall_prunes_empty_dirs(self, _refresh):
+        sibling_cli = self.source.parent / "gsadvisor"
+        sibling_cli.write_text("#!/bin/sh\nexit 0\n")
+        sibling_cli.chmod(0o755)
+        installed_cli = installer.cli_destination(self.binary)
+        installer.install(self.source, self.binary, self.entry)
+        self.assertTrue(installed_cli.is_file())
+        self.assertEqual(installed_cli.stat().st_mode & 0o777, 0o755)
+        installer.uninstall(self.binary, self.entry)
+        self.assertFalse(installed_cli.exists())
+        self.assertFalse(self.binary.parent.exists())
+        self.assertFalse(self.entry.parent.exists())
+        self.assertFalse((self.entry.parent.parent / "icons").exists())
+        self.assertFalse((self.entry.parent.parent / "metainfo").exists())
+        self.assertFalse(installer.asset_receipt(self.entry).parent.exists())
+
+    def test_refresh_menu_invokes_update_desktop_database_and_gtk_update_icon_cache(self):
+        icon_dir = self.entry.parent.parent / "icons/hicolor"
+        icon_dir.mkdir(parents=True)
+        self.entry.parent.mkdir(parents=True)
+        calls = []
+
+        def fake_which(name):
+            if name in ("update-desktop-database", "gtk-update-icon-cache"):
+                return f"/usr/bin/{name}"
+            return None
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with mock.patch.object(installer.shutil, "which", side_effect=fake_which), mock.patch.object(
+            installer.subprocess, "run", side_effect=fake_run
+        ):
+            installer.refresh_menu(self.entry)
+
+        self.assertEqual(
+            calls,
+            [
+                ["/usr/bin/update-desktop-database", str(self.entry.parent)],
+                ["/usr/bin/gtk-update-icon-cache", "-f", "-t", "-q", str(icon_dir)],
+            ],
+        )
 
     def test_refresh_session_path_updates_live_systemd_and_dbus_without_duplicates(self):
         bin_dir = self.root / "local-bin"

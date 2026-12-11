@@ -581,9 +581,17 @@ fn lutris_renderer_advice_uses_saved_settings_and_a_reviewed_script_for_any_titl
             9 => wine.umu_found = false,
             _ => r.launcher_configuration.as_mut().unwrap().launch_unresolved = true,
         }
-        assert!(
-            matches(&r).is_none(),
-            "unexpected renderer edit for fixture {scenario}"
-        );
+        if scenario == 8 {
+            let action = matches(&r).expect("expected renderer edit for D3d12 fixture");
+            assert!(
+                action.instruction.contains("Lutris")
+                    && action.rollback.unwrap().contains("PROTON_USE_WINED3D=1")
+            );
+        } else {
+            assert!(
+                matches(&r).is_none(),
+                "unexpected renderer edit for fixture {scenario}"
+            );
+        }
     }
 }
