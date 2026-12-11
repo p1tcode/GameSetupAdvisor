@@ -39,11 +39,11 @@ class AppImagePackage(unittest.TestCase):
             '  test -x "AppDir/share/gamesetupadvisor/gsa-run"\n'
             '  test -f "AppDir/usr/share/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml"\n'
             '  test -f "AppDir/LICENSE"\n'
-            '  printf "fake-appimage" > "$OUTPATH/$OUTNAME"\n'
-            '  chmod +x "$OUTPATH/$OUTNAME"\n'
+            '  printf "fake-appimage" > "$OUTPATH/GameSetupAdvisor-anylinux-x86_64.AppImage"\n'
+            '  chmod +x "$OUTPATH/GameSetupAdvisor-anylinux-x86_64.AppImage"\n'
             'else\n'
             '  mkdir -p AppDir/bin\n'
-            '  printf "%s|%s|%s|%s|%s\\n" "$DEPLOY_GTK" "$GTK_DIR" "$DEPLOY_OPENGL" "$DEPLOY_VULKAN" "$MAIN_BIN" > "$RECORD"\n'
+            '  printf "%s|%s|%s|%s|%s|%s\\n" "$DEPLOY_GTK" "$GTK_DIR" "$USE_HOST_DRIVERS" "$DEPLOY_OPENGL" "$DEPLOY_VULKAN" "$MAIN_BIN" > "$RECORD"\n'
             'fi\n',
             encoding="utf-8",
         )
@@ -60,7 +60,7 @@ class AppImagePackage(unittest.TestCase):
         self.assertTrue(out_path.is_file())
         self.assertTrue(os.access(out_path, os.X_OK))
         self.assertEqual(checksum_path.read_text(encoding="utf-8"), f"{digest}  {out_path.name}\n")
-        self.assertEqual(record.read_text(encoding="utf-8").strip(), "1|gtk-4.0|1|0|gsadvisor-desktop")
+        self.assertEqual(record.read_text(encoding="utf-8").strip(), "1|gtk-4.0|1|0|0|gsadvisor-desktop")
 
     def test_rejects_invalid_version_and_mismatched_architectures(self):
         fake_sharun = self.root / "quick-sharun"

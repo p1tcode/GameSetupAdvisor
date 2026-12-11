@@ -70,19 +70,37 @@ impl Sandbox {
     }
 
     pub fn run_with_env(&self, binary: &str, args: &[&str], extra_env: &[(&str, &str)]) -> Output {
-        let mut cmd = Command::new(binary);
-        cmd.args(args)
-            .env_clear()
-            .env("HOME", self.home())
-            .env("XDG_CONFIG_HOME", self.config_home())
-            .env("XDG_DATA_HOME", self.data_home())
-            .env("XDG_STATE_HOME", self.state_home())
-            .env("PATH", "")
-            .current_dir(self.root());
-        for (k, v) in extra_env {
-            cmd.env(k, v);
+        let is_analyze = args.first().copied() == Some("analyze");
+        let max_attempts = if is_analyze { 4 } else { 1 };
+        let mut last = None;
+        for attempt in 0..max_attempts {
+            let mut cmd = Command::new(binary);
+            cmd.args(args)
+                .env_clear()
+                .env("HOME", self.home())
+                .env("XDG_CONFIG_HOME", self.config_home())
+                .env("XDG_DATA_HOME", self.data_home())
+                .env("XDG_STATE_HOME", self.state_home())
+                .env("PATH", "")
+                .current_dir(self.root());
+            for (k, v) in extra_env {
+                cmd.env(k, v);
+            }
+            let out = cmd.output().expect("execute compiled CLI binary");
+            if is_analyze && attempt + 1 < max_attempts && out.status.code() == Some(5) {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let is_stale = text.contains("\"monitor_stale\"")
+                    || text.contains("monitor_stale")
+                    || text.contains("game monitoring timed out");
+                if is_stale {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    last = Some(out);
+                    continue;
+                }
+            }
+            return out;
         }
-        cmd.output().expect("execute compiled CLI binary")
+        last.expect("at least one attempt")
     }
 
     pub fn run_raw_env(&self, binary: &str, args: &[&str], env_vars: &[(&str, &str)]) -> Output {

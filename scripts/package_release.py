@@ -209,7 +209,7 @@ def main():
         host = next(line.split(": ", 1)[1] for line in subprocess.check_output(["rustc", "-vV"], text=True).splitlines() if line.startswith("host: "))
         if "linux" not in host:
             raise ValueError("Release packaging currently supports Linux hosts")
-        metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--offline", "--all-features", "--filter-platform", host, "--format-version", "1"], cwd=ROOT))
+        metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--all-features", "--filter-platform", host, "--format-version", "1"], cwd=ROOT))
         version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
         prefix, files = package_files(args.binary_dir, metadata, version)
         output = args.output_dir / f"{prefix}.tar.gz"

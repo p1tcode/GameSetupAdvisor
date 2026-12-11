@@ -101,6 +101,8 @@ def build_appimage(binary_dir, output_dir, quick_sharun, version):
         if validator:
             subprocess.run([validator, str(desktop_file)], check=True)
 
+        staged_out = staging / "out"
+        staged_out.mkdir()
         env = {
             **os.environ,
             "ARCH": architecture,
@@ -110,13 +112,14 @@ def build_appimage(binary_dir, output_dir, quick_sharun, version):
             "MAIN_BIN": "gsadvisor-desktop",
             "DEPLOY_GTK": "1",
             "GTK_DIR": "gtk-4.0",
-            "DEPLOY_OPENGL": "1",
+            "USE_HOST_DRIVERS": "1",
+            "DEPLOY_OPENGL": "0",
             "DEPLOY_VULKAN": "0",
-            "OUTPATH": str(output_dir),
+            "OUTPATH": str(staged_out),
             "OUTNAME": out_name,
         }
 
-        # Step 1: Bundle GUI + CLI with GTK4/libadwaita/SVG/OpenGL runtime via quick-sharun.
+        # Step 1: Bundle GUI + CLI with GTK4/libadwaita/SVG runtime via quick-sharun.
         subprocess.run(
             [str(sharun_path), str(binaries["gsadvisor-desktop"]), str(binaries["gsadvisor"])],
             cwd=staging,
@@ -146,6 +149,13 @@ def build_appimage(binary_dir, output_dir, quick_sharun, version):
             env=env,
             check=True,
         )
+
+        produced = sorted(
+            p for p in staged_out.glob("*.AppImage") if p.is_file() and not p.is_symlink()
+        )
+        if len(produced) != 1:
+            raise ValueError(f"Expected exactly one AppImage in staging output, found {len(produced)}")
+        shutil.copyfile(produced[0], out_path)
 
     if out_path.is_symlink() or not out_path.is_file():
         raise ValueError(f"Expected AppImage artifact was not produced: {out_path}")

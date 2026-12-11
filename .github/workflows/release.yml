@@ -60,6 +60,8 @@ jobs:
             patchelf \
             squashfs-tools \
             zsync \
+            xvfb \
+            xauth \
             curl
 
       - name: Build release binaries and package tar.gz archive
