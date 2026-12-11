@@ -176,7 +176,7 @@ fn display_name(name: &str) -> String {
 }
 
 /// Resolve aliases only for fixed candidates. Never iterate games, binaries or arbitrary installations.
-fn file(host: &impl Host, path: &Path) -> Result<bool, CollectionIssue> {
+fn file(host: &(impl Host + ?Sized), path: &Path) -> Result<bool, CollectionIssue> {
     match host
         .resolve_root(path)
         .and_then(|p| match host.file_info(&p) {
@@ -196,7 +196,7 @@ fn file(host: &impl Host, path: &Path) -> Result<bool, CollectionIssue> {
 }
 
 fn extra_libraries(
-    host: &impl Host,
+    host: &(impl Host + ?Sized),
     steam: &Path,
     dirs: &mut BTreeSet<PathBuf>,
 ) -> Result<(), CollectionIssue> {
@@ -247,7 +247,7 @@ fn extra_libraries(
 }
 
 /// Candidate locations from get_umu_path. A positive host file check does not establish Lutris's PATH.
-fn umu_found(host: &impl Host, paths: &Paths, game: &Game) -> bool {
+fn umu_found(host: &(impl Host + ?Sized), paths: &Paths, game: &Game) -> bool {
     let data = game
         .library_index
         .as_ref()
@@ -287,7 +287,7 @@ fn umu_found(host: &impl Host, paths: &Paths, game: &Game) -> bool {
 }
 
 fn named(
-    host: &impl Host,
+    host: &(impl Host + ?Sized),
     paths: &Paths,
     game: &Game,
     name: &str,
@@ -314,9 +314,13 @@ fn named(
     .join("wine");
     let mut dirs = BTreeSet::new();
     let mut config_checked = false;
-    let roots = super::discovery::steam_roots(paths, false)
+    let roots = super::discovery::steam_roots(paths, InstallationKind::Native)
         .into_iter()
-        .chain(super::discovery::steam_roots(paths, true))
+        .chain(super::discovery::steam_roots(paths, InstallationKind::Snap))
+        .chain(super::discovery::steam_roots(
+            paths,
+            InstallationKind::Flatpak,
+        ))
         .chain([
             paths.share.join("steam"),
             PathBuf::from("/usr/local/share/steam"),
@@ -370,7 +374,7 @@ fn named(
     Err(CollectionIssue::Missing)
 }
 
-fn named_in_local_wine_dir<H: Host>(
+fn named_in_local_wine_dir<H: Host + ?Sized>(
     host: &H,
     paths: &Paths,
     game: &Game,
@@ -412,7 +416,11 @@ fn named_in_local_wine_dir<H: Host>(
     Err(CollectionIssue::NotCollected)
 }
 
-fn resolve_latest_ge_proton<H: Host>(host: &H, paths: &Paths, game: &Game) -> Option<PathBuf> {
+fn resolve_latest_ge_proton<H: Host + ?Sized>(
+    host: &H,
+    paths: &Paths,
+    game: &Game,
+) -> Option<PathBuf> {
     let data = game
         .library_index
         .as_ref()
@@ -426,8 +434,9 @@ fn resolve_latest_ge_proton<H: Host>(host: &H, paths: &Paths, game: &Game) -> Op
         search_dirs.push(runner_dir.join("wine"));
     }
     search_dirs.push(paths.data.join("Steam/compatibilitytools.d"));
-    for root in super::discovery::steam_roots(paths, false)
+    for root in super::discovery::steam_roots(paths, InstallationKind::Native)
         .into_iter()
+        .chain(super::discovery::steam_roots(paths, InstallationKind::Snap))
         .chain([paths.share.join("steam")])
     {
         search_dirs.push(root.join("compatibilitytools.d"));
@@ -460,7 +469,7 @@ fn resolve_latest_ge_proton<H: Host>(host: &H, paths: &Paths, game: &Game) -> Op
     best.map(|(_, p)| p)
 }
 
-pub(super) fn collect<H: Host>(
+pub(crate) fn collect<H: Host + ?Sized>(
     c: &mut Collector<'_, H>,
     paths: &Paths,
     game: &Game,

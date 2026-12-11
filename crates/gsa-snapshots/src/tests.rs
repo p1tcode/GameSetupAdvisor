@@ -632,13 +632,8 @@ fn offline_reassessment_uses_current_catalog_and_keeps_original_evidence_and_dra
         assessed.knowledge_version,
         Catalog::builtin().unwrap().version
     );
-    assert_eq!(assessed.settings.len(), 4);
-    assert!(
-        assessed
-            .settings
-            .iter()
-            .all(|s| s.recommendation == Recommendation::InsufficientBasis)
-    );
+    assert!(assessed.settings.is_empty());
+    assert!(assessed.advice.is_some());
     assert_eq!(canonical(&old).unwrap(), before);
 }
 
@@ -670,14 +665,17 @@ fn native_scope_is_preserved_in_text_comparison_and_offline_reassessment() {
             && !text.contains("adds Opacity Micromaps")
     );
     let assessed = reassess(&current).unwrap();
-    jsonschema::validator_for(&serde_json::to_value(schema()).unwrap())
-        .unwrap()
-        .validate(&serde_json::to_value(&current).unwrap())
-        .unwrap();
-    jsonschema::validator_for(&serde_json::to_value(reassessment_schema()).unwrap())
-        .unwrap()
-        .validate(&serde_json::to_value(&assessed).unwrap())
-        .unwrap();
+    #[cfg(feature = "schema")]
+    {
+        jsonschema::validator_for(&serde_json::to_value(schema()).unwrap())
+            .unwrap()
+            .validate(&serde_json::to_value(&current).unwrap())
+            .unwrap();
+        jsonschema::validator_for(&serde_json::to_value(reassessment_schema()).unwrap())
+            .unwrap()
+            .validate(&serde_json::to_value(&assessed).unwrap())
+            .unwrap();
+    }
     assert!(assessed.settings.is_empty() && assessed.nvapi.features.is_empty());
     assert_eq!(
         assessed.execution.unwrap().platform,
@@ -713,8 +711,10 @@ fn earlier_v2_captures_without_platform_metadata_keep_their_hash_and_unknown_sco
     assert!(loaded.capture.report.launch.environment_layers.is_empty());
     assert!(loaded.capture.report.launch.goverlay_profiles.is_empty());
     assert!(!String::from_utf8_lossy(&bytes).contains("\"goverlay_profiles\""));
-    assert_eq!(reassess(&loaded).unwrap().settings.len(), 4);
-    assert!(!reassess(&loaded).unwrap().nvapi.features.is_empty());
+    let reassessed = reassess(&loaded).unwrap();
+    assert!(reassessed.settings.is_empty());
+    assert!(reassessed.advice.is_some());
+    assert!(!reassessed.nvapi.features.is_empty());
 }
 
 #[test]
@@ -766,6 +766,7 @@ fn pacing_changes_are_configuration_changes_and_round_trip_without_mutation() {
     let loaded: Snapshot = serde_json::from_slice(&bytes).unwrap();
     loaded.validate().unwrap();
     assert_eq!(canonical(&loaded).unwrap(), bytes);
+    #[cfg(feature = "schema")]
     jsonschema::validator_for(&serde_json::to_value(schema()).unwrap())
         .unwrap()
         .validate(&serde_json::to_value(&loaded).unwrap())
@@ -805,6 +806,7 @@ fn rule_resolution_reassesses_legacy_evidence_without_rewriting_or_changing_setu
     assert_eq!(canonical(&legacy).unwrap(), bytes);
     let roundtrip: Snapshot = serde_json::from_slice(&canonical(&current).unwrap()).unwrap();
     assert_eq!(canonical(&roundtrip).unwrap(), canonical(&current).unwrap());
+    #[cfg(feature = "schema")]
     jsonschema::validator_for(&serde_json::to_value(schema()).unwrap())
         .unwrap()
         .validate(&serde_json::to_value(&current).unwrap())
@@ -879,34 +881,16 @@ fn withdrawn_advice_is_removed_by_reassessment_without_rewriting_historical_resu
     let stored = snapshot(capture.clone());
     let bytes = canonical(&stored).unwrap();
     let derived = reassess(&stored).unwrap();
-    assert_eq!(
-        derived
-            .settings
-            .iter()
-            .filter(|s| s.recommendation != Recommendation::InsufficientBasis)
-            .count(),
-        0
-    );
-    let current = derived
-        .settings
-        .iter()
-        .find(|s| s.rule_id.ends_with(".saved_frame_generation"))
-        .unwrap();
-    assert_eq!(current.review_status, ReviewStatus::Draft);
-    assert_eq!(current.rule_version, 2);
-    assert_eq!(current.reasons, [Reason::RuleUnreviewed]);
+    assert!(derived.settings.is_empty());
+    assert!(derived.advice.is_some());
     assert_eq!(canonical(&stored).unwrap(), bytes);
     let restored: Snapshot = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(canonical(&restored).unwrap(), bytes);
     capture.guard.state = GuardState::Aborted;
     capture.status = AnalysisStatus::Aborted;
     let stopped = reassess(&snapshot(capture)).unwrap();
-    assert!(
-        stopped
-            .settings
-            .iter()
-            .all(|s| s.recommendation == Recommendation::InsufficientBasis)
-    );
+    assert!(stopped.settings.is_empty());
+    assert!(stopped.advice.is_some());
 }
 
 #[test]
@@ -1048,6 +1032,7 @@ fn concurrent_saves_share_one_instance_id_and_publish_only_complete_snapshots() 
     }
 }
 
+#[cfg(feature = "schema")]
 #[test]
 fn snapshot_comparison_and_reassessment_validate_against_their_schemas() {
     let a = snapshot(report());

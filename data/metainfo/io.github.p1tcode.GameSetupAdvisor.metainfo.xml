@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
   <id>io.github.p1tcode.GameSetupAdvisor</id>
-  <metadata_license>MIT</metadata_license>
+  <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <name>GameSetupAdvisor</name>
-  <summary>Review Linux game settings and apply opt-in launch profiles</summary>
+  <summary>Inspect Linux game settings and apply launch profiles</summary>
   <description>
-    <p>Understand a game's saved settings, launcher profiles (Steam, Lutris, Heroic, and Faugus), and installed graphics components. Review exact variables, configuration overlaps, and conditional recommendations with their sources.</p>
-    <p>Assessments and inspection are read-only. When you choose to apply changes, GameSetupAdvisor saves allowlisted cascading launch profiles for the optional gsa-run wrapper—including Gamescope and system wrapper options—with reversible, backup-protected setup for Lutris, Heroic, and Faugus or manual launch options for Steam.</p>
-    <p>Local assessment history is saved only when requested. The application does not run benchmarks or upload private configuration.</p>
+    <p>Understand each game's saved configuration, launcher settings across Steam, Lutris, Heroic, Faugus, Bottles, and itch.io, and installed graphics or compatibility components. Review exact environment variables, configuration overlaps, and conditional recommendations with cited upstream sources.</p>
+    <p>Discovery and inspection are strictly read-only. When you choose to apply changes, GameSetupAdvisor saves allowlisted cascading launch profiles for the optional gsa-run wrapper—including Gamescope and system wrapper options—with reversible, backup-protected integration and unified Advice, Tweaks, Gamescope, and Diagnostics &amp; Evidence views.</p>
+    <p>Assessment history and diagnostic bundles are created only when explicitly requested. The application does not run benchmarks or upload private configuration.</p>
   </description>
   <developer id="io.github.p1tcode">
     <name>GameSetupAdvisor contributors</name>
@@ -16,15 +16,42 @@
   <launchable type="desktop-id">io.github.p1tcode.GameSetupAdvisor.desktop</launchable>
   <url type="homepage">https://github.com/p1tcode/GameSetupAdvisor</url>
   <url type="bugtracker">https://github.com/p1tcode/GameSetupAdvisor/issues</url>
+  <url type="vcs-browser">https://github.com/p1tcode/GameSetupAdvisor</url>
+  <url type="help">https://p1tcode.github.io/GameSetupAdvisor/</url>
   <provides>
     <binary>gsadvisor-desktop</binary>
     <binary>gsadvisor</binary>
     <binary>gsa-run</binary>
   </provides>
-  <categories><category>Game</category></categories>
-  <supports><control>keyboard</control><control>pointing</control></supports>
+  <categories>
+    <category>Game</category>
+  </categories>
+  <branding>
+    <color type="primary" scheme_preference="light">#edf5fa</color>
+    <color type="primary" scheme_preference="dark">#203b53</color>
+  </branding>
+  <recommends>
+    <display_length compare="ge">360</display_length>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </recommends>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Game library view across Steam, Lutris, Heroic, Bottles, and itch.io</caption>
+      <image type="source" width="1280" height="800">https://p1tcode.github.io/GameSetupAdvisor/images/library-light.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Four-tab workspace: Advice, Tweaks, Gamescope, and Diagnostics</caption>
+      <image type="source" width="1280" height="800">https://p1tcode.github.io/GameSetupAdvisor/images/workspace-dark.png</image>
+    </screenshot>
+  </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.1.0" type="stable" date="2026-12-05"/>
+    <release version="0.1.0" type="stable" date="2026-12-05">
+      <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.1.0</url>
+      <description>
+        <p>Initial release featuring read-only multi-launcher game discovery, Proton and graphics component inspection, declarative setup recommendations, and reversible gsa-run launch profiles.</p>
+      </description>
+    </release>
   </releases>
 </component>

@@ -6,6 +6,7 @@ mod gamescope_section;
 mod global_profile_view;
 mod history_view;
 mod launch_splash;
+mod launcher_actions;
 mod library_view;
 mod online_panel;
 mod session_log_dialog;
@@ -231,6 +232,33 @@ fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
 
 pub(super) fn show_toast(widget: &impl IsA<gtk::Widget>, message: &str) {
     show_toast_for(widget, message, 2);
+}
+
+pub(super) fn can_announce_on(
+    realized: bool,
+    dbus_addr: Option<&std::ffi::OsStr>,
+    gtk_a11y: Option<&std::ffi::OsStr>,
+) -> bool {
+    realized
+        && dbus_addr.is_some_and(|v| !v.is_empty())
+        && gtk_a11y != Some(std::ffi::OsStr::new("none"))
+}
+
+pub(super) fn safe_announce(
+    widget: &impl IsA<gtk::Widget>,
+    message: &str,
+    priority: gtk::AccessibleAnnouncementPriority,
+) {
+    let widget = widget.as_ref();
+    let dbus_addr = std::env::var_os("DBUS_SESSION_BUS_ADDRESS");
+    let gtk_a11y = std::env::var_os("GTK_A11Y");
+    if can_announce_on(
+        widget.is_realized(),
+        dbus_addr.as_deref(),
+        gtk_a11y.as_deref(),
+    ) {
+        widget.announce(message, priority);
+    }
 }
 
 pub(super) fn show_undo_toast(
@@ -1174,6 +1202,44 @@ impl DesktopController {
             .connect_clicked(move |_| {
                 if let Some(c) = weak.upgrade() {
                     c.open_global_profile(global_profile_view::GlobalProfileTab::Gamescope);
+                }
+            });
+        let weak = Rc::downgrade(&controller);
+        controller
+            .library
+            .steam_bulk_setup
+            .connect_clicked(move |_| {
+                if let Some(c) = weak.upgrade() {
+                    let titles = c.discovered_titles_map();
+                    let executor_for_load = c
+                        .service
+                        .borrow()
+                        .as_ref()
+                        .map(|svc| svc.steam_bulk_executor());
+                    let executor_for_apply = executor_for_load.clone();
+                    let owner = Rc::downgrade(&c);
+                    launcher_actions::present_steam_bulk_dialog(
+                        &c.window,
+                        Some(c.library.root.upcast_ref()),
+                        move || {
+                            let candidates = executor_for_load
+                                .as_ref()
+                                .map(SteamBulkExecutor::candidates)
+                                .unwrap_or_default();
+                            launcher_actions::collect_steam_bulk_state(candidates, &titles)
+                        },
+                        move |keys| {
+                            let executor = executor_for_apply
+                                .as_ref()
+                                .ok_or_else(|| "Workspace service is unavailable.".to_owned())?;
+                            executor.enable_bulk(&keys)
+                        },
+                        move || {
+                            if let Some(c) = owner.upgrade() {
+                                c.refresh_global_profile_badge();
+                            }
+                        },
+                    );
                 }
             });
         let weak = Rc::downgrade(&controller);
@@ -2160,9 +2226,11 @@ impl DesktopController {
         self.announce_operation(active.as_ref());
     }
     fn announce_message(&self, message: &str) {
-        self.window
-            .upcast_ref::<gtk::Widget>()
-            .announce(message, gtk::AccessibleAnnouncementPriority::Medium);
+        safe_announce(
+            &self.window,
+            message,
+            gtk::AccessibleAnnouncementPriority::Medium,
+        );
     }
     fn announce_operation(&self, request: Option<&JobRequest>) {
         let message = request.and_then(|request| {
@@ -2391,18 +2459,62 @@ impl DesktopController {
             .filter(|inv| !inv.quarantined_files.is_empty() || !inv.disabled_files.is_empty());
         let remediate_ctrl = Rc::downgrade(self);
         let remediate_key = view.installation.key.clone();
-        let on_remediate: Option<settings_view::RemediateAction> =
-            Some(Rc::new(move |action, files| {
+        let remediate_lookup = lookup.clone();
+        let on_remediate: Option<settings_view::RemediateAction> = Some(Rc::new(
+            move |action, files, on_done: settings_view::RemediateCallback| {
                 let Some(c) = remediate_ctrl.upgrade() else {
-                    return Err("Window closed.".to_owned());
-                };
-                let svc_guard = c.service.borrow();
-                let Some(svc) = svc_guard.as_ref() else {
-                    return Err("Workspace service unavailable.".to_owned());
+                    on_done(Err("Window closed.".to_owned()));
+                    return;
                 };
                 let files_opt = (!files.is_empty()).then_some(files);
-                svc.remediate_mods(&remediate_key, action, files_opt)
-            }));
+                if let Some(entry) = remediate_lookup.clone() {
+                    let has_service_entry = c
+                        .service
+                        .borrow()
+                        .as_ref()
+                        .map(|svc| svc.lookup_entry(&remediate_key).is_some());
+                    match has_service_entry {
+                        None => {
+                            on_done(Err("Workspace service unavailable.".to_owned()));
+                            return;
+                        }
+                        Some(false) => {
+                            on_done(Err(
+                                "Installation unavailable. Refresh the library and try again."
+                                    .to_owned(),
+                            ));
+                            return;
+                        }
+                        Some(true) => {}
+                    }
+                    glib::MainContext::default().spawn_local(async move {
+                        let res = gtk::gio::spawn_blocking(move || {
+                            let install_root = PathBuf::from(&entry.install_dir);
+                            let executable = entry.executable.as_deref().map(PathBuf::from);
+                            gsa_collect::remediation::remediate(
+                                &install_root,
+                                executable.as_deref(),
+                                action,
+                                files_opt.as_deref(),
+                                false,
+                            )
+                            .map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err("Remediation failed in background task.".to_owned())
+                        });
+                        on_done(res);
+                    });
+                    return;
+                }
+                let res = match c.service.borrow().as_ref() {
+                    Some(svc) => svc.remediate_mods(&remediate_key, action, files_opt),
+                    None => Err("Workspace service unavailable.".to_owned()),
+                };
+                on_done(res);
+            },
+        ));
         self.settings.render_with_full_context(
             view,
             move |evidence| {
@@ -2858,7 +2970,7 @@ impl DesktopController {
         });
     }
     fn open_global_profile(self: &Rc<Self>, tab: global_profile_view::GlobalProfileTab) {
-        let (host_rel, host_summary) = {
+        let (host_rel, host_summary, host_gpus) = {
             let session = self.session.borrow();
             let reports: Vec<&ReportView> = session
                 .installations()
@@ -2869,6 +2981,7 @@ impl DesktopController {
                 .map(std::sync::Arc::as_ref)
                 .collect();
             let rel = tweaks_view::aggregate_host_relevance(reports.iter().copied());
+            let gpus = tweaks_view::aggregate_host_gpus(reports.iter().copied());
             let summary = if rel.known_gpus {
                 let mut vendors = Vec::new();
                 if rel.has_nvidia {
@@ -2887,9 +3000,10 @@ impl DesktopController {
             } else {
                 None
             };
-            (rel, summary)
+            (rel, summary, gpus)
         };
-        self.global_profile.refresh(host_rel, host_summary);
+        self.global_profile
+            .refresh(host_rel, host_summary, host_gpus);
         self.global_profile.select_tab(tab);
         self.nav.push_by_tag("global-profile");
     }

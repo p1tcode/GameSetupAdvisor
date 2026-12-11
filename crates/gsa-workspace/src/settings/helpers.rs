@@ -207,6 +207,9 @@ pub(super) fn change_summary(
             collection::Launcher::Faugus => {
                 vec!["Faugus → Edit game → Launch arguments → game-performance".into()]
             }
+            collection::Launcher::Bottles => {
+                vec!["Bottles → Bottle Preferences → Performance".into()]
+            }
             _ if report
                 .launch
                 .chain

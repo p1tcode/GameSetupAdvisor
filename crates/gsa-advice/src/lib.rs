@@ -1,4 +1,5 @@
 //! Setup advice engine, rule evaluation, and compatibility adapters.
+#![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod advice;
 pub mod manual_check;

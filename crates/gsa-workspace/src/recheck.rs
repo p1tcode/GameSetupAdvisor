@@ -154,6 +154,8 @@ fn supported(name: &str) -> bool {
                 | "WINEFSYNC"
                 | "WINEESYNC"
                 | "VKD3D_LOW_LATENCY_OFFSET"
+                | "DXVK_ENABLE_NVAPI"
+                | "DISABLE_DXVK_NVAPI_VKREFLEX"
                 | "cs2.r_low_latency"
                 | "FrameGeneration"
                 | "DLSS_MultiFrameGeneration"
@@ -391,6 +393,12 @@ fn read(r: &AutomaticReport, name: &str, removal: bool) -> Option<Reading> {
         Launcher::Faugus if collection::launcher_config::saved_order_known(r) => {
             "the selected Faugus settings"
         }
+        Launcher::Bottles if collection::launcher_config::saved_order_known(r) => {
+            "the selected Bottles configuration"
+        }
+        Launcher::Itch if r.launch.chain.wrappers.contains(&Wrapper::GsaRun) => {
+            "your GSA launch profile"
+        }
         _ => return None,
     };
     let absent = || {
@@ -408,7 +416,8 @@ fn read(r: &AutomaticReport, name: &str, removal: bool) -> Option<Reading> {
             Launcher::Lutris => "Lutris prefix command",
             Launcher::Heroic => "Heroic wrapper options",
             Launcher::Faugus => "Faugus launch arguments",
-            Launcher::Manual => "launch options",
+            Launcher::Bottles => "Bottles bottle preferences",
+            Launcher::Itch | Launcher::Manual => "launch options",
         }
     };
     if name == "launcher.gamemode" {
@@ -456,6 +465,36 @@ fn read(r: &AutomaticReport, name: &str, removal: bool) -> Option<Reading> {
         let env = &r.assessment.advice_context.as_ref()?.environment;
         if let Some(decl) = env.get(name) {
             return observed(cards::advice_literal(&decl.value)?, scope);
+        }
+        return absent();
+    }
+    if matches!(name, "DXVK_ENABLE_NVAPI" | "DISABLE_DXVK_NVAPI_VKREFLEX") {
+        if let Some(decl) = r.configuration.nvapi.declarations.get(name) {
+            let source = collection::pacing::Origin::parse(&decl.source)
+                .map_or(scope, collection::pacing::Origin::label);
+            let value = match decl.value {
+                collection::NvapiValue::Integer(n) => n.to_string(),
+                collection::NvapiValue::Nonempty => r
+                    .assessment
+                    .advice_context
+                    .as_ref()
+                    .and_then(|c| c.environment.get(name))
+                    .and_then(|d| cards::advice_literal(&d.value))
+                    .unwrap_or_else(|| "set".into()),
+                collection::NvapiValue::Empty => String::new(),
+                collection::NvapiValue::Unknown => return None,
+            };
+            return observed(value, source);
+        }
+        if let Some(decl) = r
+            .assessment
+            .advice_context
+            .as_ref()
+            .and_then(|c| c.environment.get(name))
+        {
+            let source = collection::pacing::Origin::parse(&decl.source)
+                .map_or(scope, collection::pacing::Origin::label);
+            return observed(cards::advice_literal(&decl.value)?, source);
         }
         return absent();
     }
@@ -1151,5 +1190,70 @@ mod tests {
         );
         let (ov_status, ov_detail) = ntsync_recheck.verify(Some(&view(heroic_override, 2)));
         assert_eq!(ov_status, RecheckStatus::Confirmed, "detail: {ov_detail}");
+    }
+
+    #[test]
+    fn recheck_confirms_nvapi_capability_removals() {
+        use collection::{Binary, NvapiDeclaration, NvapiValue};
+        use gsa_collect::inspection::FileReport;
+
+        for (key, val) in [
+            ("DXVK_ENABLE_NVAPI", NvapiValue::Integer(0)),
+            ("DISABLE_DXVK_NVAPI_VKREFLEX", NvapiValue::Nonempty),
+        ] {
+            let mut before = gsa_advice::test_fixtures::defaults_clean();
+            before.configuration.proton.clear();
+            before.system.gpus = vec![collection::Gpu {
+                vendor: gsa_core::model::GpuVendor::Nvidia,
+                pci_device: "2c02".into(),
+                name: None,
+                driver: Some("nvidia".into()),
+                driver_version: None,
+            }];
+            before.inspection.binaries.push(Binary {
+                area: collection::Area::Game,
+                role: "dlss_component".into(),
+                result: FileReport {
+                    slot: 1,
+                    identity: None,
+                    sha256: None,
+                    evidence: None,
+                    issue: None,
+                },
+            });
+            before.configuration.nvapi.declarations.insert(
+                key.into(),
+                NvapiDeclaration {
+                    value: val,
+                    source: "steam.launch_options".into(),
+                    kind: FactKind::Configured,
+                    sources: vec!["N002".into()],
+                },
+            );
+
+            let original = view(before.clone(), 10);
+            let card_id = original
+                .settings
+                .iter()
+                .find(|row| {
+                    row.title == "NVAPI and NVIDIA Reflex support"
+                        && row.reviewed_change().is_some()
+                })
+                .unwrap_or_else(|| panic!("expected actionable advice card for {key}"))
+                .detail
+                .id
+                .clone();
+            let check = original
+                .recheck_for(&card_id)
+                .unwrap_or_else(|| panic!("{key} should be recheckable"));
+
+            let (still_set, _) = check.verify(Some(&view(before.clone(), 11)));
+            assert_eq!(still_set, RecheckStatus::Different, "{key}");
+
+            let mut after = before;
+            after.configuration.nvapi.declarations.remove(key);
+            let (removed, detail) = check.verify(Some(&view(after, 12)));
+            assert_eq!(removed, RecheckStatus::Confirmed, "{key}: {detail}");
+        }
     }
 }

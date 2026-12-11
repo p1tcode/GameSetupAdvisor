@@ -375,7 +375,11 @@ pub(super) fn append_text(root: &gtk::Box, content: &str, name: &str) {
         button.clipboard().set_text(&content);
         copied.set_text("Copied");
         super::show_toast(button, announcement);
-        button.announce(announcement, gtk::AccessibleAnnouncementPriority::Medium);
+        super::safe_announce(
+            button,
+            announcement,
+            gtk::AccessibleAnnouncementPriority::Medium,
+        );
     });
     root.append(&toolbar);
     root.append(&text);

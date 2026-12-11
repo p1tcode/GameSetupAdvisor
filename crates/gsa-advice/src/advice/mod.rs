@@ -205,37 +205,37 @@ fn evaluate(
                 f.missing
                     .push("Supported CS2 saved low-latency mode (video format 16).".into());
             }
-            if !f.missing.is_empty() {
-                None
-            } else {
-                let mode = mode.unwrap();
-                f.basis.push(format!("Native Linux CS2; saved r_low_latency={mode}; saved NVIDIA device matches installed PCI device."));
-                let instruction = match mode {
-                    0 => {
-                        "Set Low Latency = Enabled (1) in CS2's Advanced Video menu as the responsiveness baseline, if the conditions below match."
-                    }
-                    1 => {
-                        "Keep Low Latency = Enabled (1) as the baseline. Consider Boost only if lowest latency matters more than power and maximum FPS."
-                    }
-                    _ => {
-                        "Your saved mode is Enabled + Boost (2). For the balanced baseline, set Enabled (1); keep Boost if you deliberately prioritize lowest latency over power and maximum FPS."
-                    }
-                };
-                Some(action(
-                    if mode == 1 {
-                        Operation::Keep
-                    } else {
-                        Operation::Set
-                    },
-                    "cs2.r_low_latency",
-                    Some(Value::Integer(1)),
-                    instruction,
-                    &[
-                        "Use this only if the native Linux game's menu exposes Low Latency for the intended NVIDIA GPU.",
-                        "Check the setting in-game; a saved file alone does not establish that the driver honors it.",
-                    ],
-                    Some("Restore the previous in-game Low Latency mode to undo the change."),
-                ))
+            match mode {
+                Some(mode @ 0..=2) if f.missing.is_empty() => {
+                    f.basis.push(format!("Native Linux CS2; saved r_low_latency={mode}; saved NVIDIA device matches installed PCI device."));
+                    let instruction = match mode {
+                        0 => {
+                            "Set Low Latency = Enabled (1) in CS2's Advanced Video menu as the responsiveness baseline, if the conditions below match."
+                        }
+                        1 => {
+                            "Keep Low Latency = Enabled (1) as the baseline. Consider Boost only if lowest latency matters more than power and maximum FPS."
+                        }
+                        _ => {
+                            "Your saved mode is Enabled + Boost (2). For the balanced baseline, set Enabled (1); keep Boost if you deliberately prioritize lowest latency over power and maximum FPS."
+                        }
+                    };
+                    Some(action(
+                        if mode == 1 {
+                            Operation::Keep
+                        } else {
+                            Operation::Set
+                        },
+                        "cs2.r_low_latency",
+                        Some(Value::Integer(1)),
+                        instruction,
+                        &[
+                            "Use this only if the native Linux game's menu exposes Low Latency for the intended NVIDIA GPU.",
+                            "Check the setting in-game; a saved file alone does not establish that the driver honors it.",
+                        ],
+                        Some("Restore the previous in-game Low Latency mode to undo the change."),
+                    ))
+                }
+                _ => None,
             }
         }
         Evaluator::NativeProtonDeclarations => {
@@ -642,7 +642,8 @@ pub fn display_metadata(report: &AutomaticReport) -> (Vec<Source>, Vec<String>) 
     if let Some(context) = &report.assessment.advice_context {
         let facts = facts::FactView::build(report, context);
         for rule in &catalog.rules {
-            for (_, candidate) in evaluate_many(report, context, rule, &facts, catalog) {
+            for (finding, candidate) in evaluate_many(report, context, rule, &facts, catalog) {
+                prose.push(finding.rationale);
                 if let Some(action) = candidate {
                     prose.push(action.instruction);
                     prose.extend(action.conditions);

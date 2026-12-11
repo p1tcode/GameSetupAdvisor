@@ -8,7 +8,7 @@ use super::{
 };
 use serde_json::Value;
 
-pub(super) fn native(config: &mut Configuration, source: &str) {
+pub(crate) fn native(config: &mut Configuration, source: &str) {
     config.execution = Execution {
         platform: LaunchPlatform::NativeLinux,
         compatibility: CompatibilityKind::None,
@@ -30,7 +30,7 @@ pub(super) fn declared_platform(entry: &Value) -> LaunchPlatform {
         _ => LaunchPlatform::Unknown,
     }
 }
-pub(super) fn apply_platform(config: &mut Configuration, platform: LaunchPlatform, source: &str) {
+pub(crate) fn apply_platform(config: &mut Configuration, platform: LaunchPlatform, source: &str) {
     config.execution = Execution {
         platform,
         compatibility: match platform {
@@ -45,7 +45,7 @@ pub(super) fn apply_platform(config: &mut Configuration, platform: LaunchPlatfor
         config.prefix = None;
     }
 }
-pub(super) fn dependency<H: Host>(
+pub(super) fn dependency<H: Host + ?Sized>(
     c: &mut Collector<'_, H>,
     config: &mut Configuration,
     game: &Game,

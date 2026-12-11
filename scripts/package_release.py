@@ -19,7 +19,14 @@ import tomllib
 ROOT = Path(__file__).resolve().parent.parent
 APP_ID = "io.github.p1tcode.GameSetupAdvisor"
 BINARIES = ("gsadvisor", "gsadvisor-desktop", "gsa-run")
-ASSETS = (f"data/icons/{APP_ID}.svg", f"data/metainfo/{APP_ID}.metainfo.xml")
+ICON_SIZES = (64, 128, 256, 512)
+ASSETS = (
+    f"data/applications/{APP_ID}.desktop.in",
+    f"data/icons/{APP_ID}.svg",
+    f"data/icons/{APP_ID}-symbolic.svg",
+    *(f"data/icons/{size}x{size}/{APP_ID}.png" for size in ICON_SIZES),
+    f"data/metainfo/{APP_ID}.metainfo.xml",
+)
 
 
 def sha256(data):

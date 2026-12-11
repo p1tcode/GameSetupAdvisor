@@ -876,7 +876,7 @@ fn execute_legacy(name: &str, args: &ArgMatches) -> Result<i32, (i32, &'static s
             } else {
                 policies
                     .iter()
-                    .map(|(id, policy)| format!("{id}: {policy:?}\n"))
+                    .map(|(id, policy)| format!("{id}: {}\n", integration_policy_label(*policy)))
                     .collect()
             })?;
             Ok(0)
@@ -1062,6 +1062,13 @@ fn get<'a>(args: &'a ArgMatches, name: &str) -> &'a str {
 fn usage(message: &'static str) -> (i32, &'static str) {
     (2, message)
 }
+const fn integration_policy_label(policy: collection::IntegrationPolicy) -> &'static str {
+    match policy {
+        collection::IntegrationPolicy::Auto => "Auto",
+        collection::IntegrationPolicy::Enabled => "Enabled",
+        collection::IntegrationPolicy::Disabled => "Disabled",
+    }
+}
 fn emit(text: &str) -> Result<(), (i32, &'static str)> {
     io::stdout()
         .lock()
@@ -1097,12 +1104,17 @@ fn quick_apply_text(report: &collection::AutomaticReport) -> Option<String> {
         out.push_str("  gsa-run status: active in launch chain\n");
     } else {
         out.push_str("  gsa-run status: not detected in launch chain\n");
-        if matches!(
+        if (matches!(
             report.integration.launcher,
             collection::Launcher::Lutris
                 | collection::Launcher::Heroic
                 | collection::Launcher::Faugus
-        ) && report.integration.installation == collection::InstallationKind::Native
+        ) && report.integration.installation == collection::InstallationKind::Native)
+            || (report.integration.launcher == collection::Launcher::Steam
+                && matches!(
+                    report.integration.installation,
+                    collection::InstallationKind::Native | collection::InstallationKind::Snap
+                ))
         {
             let _ = writeln!(
                 out,
@@ -1204,6 +1216,8 @@ mod tests {
             Launcher::Lutris => "lutris-native-0123456789ab",
             Launcher::Heroic => "heroic-native-0123456789ab",
             Launcher::Faugus => "faugus-native-0123456789ab",
+            Launcher::Bottles => "bottles-native-0123456789ab",
+            Launcher::Itch => "itch-native-0123456789ab",
             Launcher::Manual => "manual-0123456789ab",
         };
         let instance_id = match launcher {
@@ -1211,6 +1225,8 @@ mod tests {
             Launcher::Lutris => "lutris-native",
             Launcher::Heroic => "heroic-native",
             Launcher::Faugus => "faugus-native",
+            Launcher::Bottles => "bottles-native",
+            Launcher::Itch => "itch-native",
             Launcher::Manual => "manual",
         };
         let source_name = match launcher {
@@ -1442,5 +1458,18 @@ mod tests {
         assert!(man_a.contains("gsadvisor debug\\-bundle"));
         assert!(man_a.contains("gsadvisor snapshot remove"));
         assert!(man_a.contains("gsadvisor profile list"));
+    }
+
+    #[test]
+    fn integration_policy_label_avoids_debug_and_preserves_display_names() {
+        assert_eq!(integration_policy_label(IntegrationPolicy::Auto), "Auto");
+        assert_eq!(
+            integration_policy_label(IntegrationPolicy::Enabled),
+            "Enabled"
+        );
+        assert_eq!(
+            integration_policy_label(IntegrationPolicy::Disabled),
+            "Disabled"
+        );
     }
 }

@@ -29,12 +29,10 @@ use workspace_view::suggested_launch_card;
 type Filters = Rc<RefCell<BTreeMap<String, ViewFilters>>>;
 type OpenDetail = Rc<dyn Fn(DetailContent)>;
 pub(super) type RecheckAction = Rc<dyn Fn(AttemptToken, String)>;
-pub(super) type RemediateAction = Rc<
-    dyn Fn(
-        gsa_collect::remediation::RemediationAction,
-        Vec<String>,
-    ) -> Result<gsa_collect::remediation::RemediationOutcome, String>,
->;
+pub(super) type RemediateCallback =
+    Box<dyn FnOnce(Result<gsa_collect::remediation::RemediationOutcome, String>)>;
+pub(super) type RemediateAction =
+    Rc<dyn Fn(gsa_collect::remediation::RemediationAction, Vec<String>, RemediateCallback)>;
 
 #[derive(Clone, Default)]
 struct ViewFilters {
@@ -600,6 +598,7 @@ impl SettingsView {
             setup_note,
             host_wrappers: None,
             relevance: RelevanceContext::default(),
+            gpus: Vec::new(),
             advice_by_id: BTreeMap::new(),
             external_by_id: BTreeMap::new(),
             external_gamescope: None,

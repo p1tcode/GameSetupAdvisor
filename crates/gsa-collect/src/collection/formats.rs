@@ -825,6 +825,145 @@ fn is_seq_item(trimmed: &str) -> bool {
     trimmed == "-" || trimmed.starts_with("- ")
 }
 
+fn scan_yaml_flow_segment(
+    segment: &str,
+    buf: &mut String,
+    stack: &mut Vec<u8>,
+    in_single: &mut bool,
+    in_double: &mut bool,
+    escaped: &mut bool,
+) -> Result<bool, Issue> {
+    let bytes = segment.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if *in_single {
+            if b == b'\'' {
+                if bytes.get(i + 1) == Some(&b'\'') {
+                    i += 2;
+                    continue;
+                }
+                *in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if *in_double {
+            if *escaped {
+                *escaped = false;
+            } else if b == b'\\' {
+                *escaped = true;
+            } else if b == b'"' {
+                *in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            buf.push_str(segment[..i].trim_end());
+            return Ok(false);
+        }
+        match b {
+            b'\'' => *in_single = true,
+            b'"' => *in_double = true,
+            b'{' | b'[' => {
+                if stack.len() >= MAX_YAML_DEPTH {
+                    return Err(Issue::Limit);
+                }
+                stack.push(b);
+            }
+            b'}' => {
+                if stack.pop() != Some(b'{') {
+                    return Err(Issue::UnsupportedFormat);
+                }
+                if stack.is_empty() {
+                    if !strip_yaml_inline_comment(&segment[i + 1..])
+                        .trim()
+                        .is_empty()
+                    {
+                        return Err(Issue::UnsupportedFormat);
+                    }
+                    buf.push_str(&segment[..=i]);
+                    return Ok(true);
+                }
+            }
+            b']' => {
+                if stack.pop() != Some(b'[') {
+                    return Err(Issue::UnsupportedFormat);
+                }
+                if stack.is_empty() {
+                    if !strip_yaml_inline_comment(&segment[i + 1..])
+                        .trim()
+                        .is_empty()
+                    {
+                        return Err(Issue::UnsupportedFormat);
+                    }
+                    buf.push_str(&segment[..=i]);
+                    return Ok(true);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if *in_single || *in_double {
+        buf.push_str(segment);
+    } else {
+        buf.push_str(segment.trim_end());
+    }
+    Ok(false)
+}
+
+fn collect_yaml_flow(
+    lines: &[YamlLine<'_>],
+    at: &mut usize,
+    first_raw: &str,
+) -> Result<String, Issue> {
+    let mut buf = String::new();
+    let mut stack = Vec::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    if scan_yaml_flow_segment(
+        first_raw.trim_start(),
+        &mut buf,
+        &mut stack,
+        &mut in_single,
+        &mut in_double,
+        &mut escaped,
+    )? {
+        return Ok(buf);
+    }
+
+    while let Some(line) = lines.get(*at) {
+        *at += 1;
+        if !in_single && !in_double && line.is_blank_or_comment {
+            continue;
+        }
+        if !buf.is_empty() {
+            buf.push(' ');
+        }
+        let seg = if in_single || in_double {
+            line.raw.trim_end()
+        } else {
+            line.trimmed
+        };
+        if scan_yaml_flow_segment(
+            seg,
+            &mut buf,
+            &mut stack,
+            &mut in_single,
+            &mut in_double,
+            &mut escaped,
+        )? {
+            return Ok(buf);
+        }
+    }
+
+    Err(Issue::UnsupportedFormat)
+}
+
 fn parse_yaml_node(
     lines: &[YamlLine<'_>],
     at: &mut usize,
@@ -844,6 +983,10 @@ fn parse_yaml_node(
     }
     if is_seq_item(next.trimmed) {
         parse_yaml_seq(lines, at, indent, depth, nodes)
+    } else if next.trimmed.starts_with(['{', '[']) {
+        *at = next_idx + 1;
+        let flow = collect_yaml_flow(lines, at, next.trimmed)?;
+        parse_yaml_flow(&flow, depth, nodes)
     } else {
         parse_yaml_map(lines, at, indent, depth, nodes)
     }
@@ -957,6 +1100,9 @@ fn parse_yaml_seq(
                 }
             }
             Value::Object(map)
+        } else if after_dash_clean.starts_with(['{', '[']) {
+            let flow = collect_yaml_flow(lines, at, after_dash)?;
+            parse_yaml_flow(&flow, depth + 1, nodes)?
         } else {
             parse_yaml_scalar(after_dash, nodes)?
         };
@@ -991,6 +1137,9 @@ fn parse_yaml_mapping_value(
     } else if clean.starts_with('|') || clean.starts_with('>') {
         let spec = strip_yaml_inline_comment(raw_val).trim();
         parse_block_scalar(lines, at, indent, spec)
+    } else if clean.starts_with(['{', '[']) {
+        let flow = collect_yaml_flow(lines, at, raw_val)?;
+        parse_yaml_flow(&flow, depth + 1, nodes)
     } else {
         parse_yaml_scalar(raw_val, nodes)
     }
@@ -1102,4 +1251,274 @@ pub(crate) fn at<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
 }
 pub(crate) fn string<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
     at(value, keys)?.as_str()
+}
+
+const MAX_BINARY_VDF_BYTES: usize = 4 * 1024 * 1024;
+const MAX_BINARY_VDF_NODES: usize = 65_536;
+const MAX_BINARY_VDF_DEPTH: usize = 16;
+
+fn read_cstr(bytes: &[u8], offset: &mut usize) -> Result<String, Issue> {
+    let tail = bytes.get(*offset..).ok_or(Issue::UnsupportedFormat)?;
+    let nul = tail
+        .iter()
+        .position(|&b| b == 0)
+        .ok_or(Issue::UnsupportedFormat)?;
+    let slice = &tail[..nul];
+    *offset += nul + 1;
+    Ok(String::from_utf8_lossy(slice).into_owned())
+}
+
+fn read_wide_cstr(bytes: &[u8], offset: &mut usize) -> Result<String, Issue> {
+    let mut units = Vec::new();
+    while let Some(pair) = bytes.get(*offset..*offset + 2) {
+        *offset += 2;
+        let code = u16::from_le_bytes([pair[0], pair[1]]);
+        if code == 0 {
+            return Ok(String::from_utf16_lossy(&units));
+        }
+        units.push(code);
+        if units.len() > 32_768 {
+            return Err(Issue::Limit);
+        }
+    }
+    Err(Issue::UnsupportedFormat)
+}
+
+fn parse_binary_vdf_map(
+    bytes: &[u8],
+    offset: &mut usize,
+    depth: usize,
+    nodes: &mut usize,
+) -> Result<Value, Issue> {
+    if depth > MAX_BINARY_VDF_DEPTH {
+        return Err(Issue::Limit);
+    }
+    let mut map = Map::new();
+    while let Some(&tag) = bytes.get(*offset) {
+        *offset += 1;
+        if tag == 0x08 {
+            return Ok(Value::Object(map));
+        }
+        *nodes = nodes.checked_add(1).ok_or(Issue::Limit)?;
+        if *nodes > MAX_BINARY_VDF_NODES {
+            return Err(Issue::Limit);
+        }
+        let key = read_cstr(bytes, offset)?.to_ascii_lowercase();
+        let value = match tag {
+            0x00 => parse_binary_vdf_map(bytes, offset, depth + 1, nodes)?,
+            0x01 => Value::String(read_cstr(bytes, offset)?),
+            0x02 => {
+                let raw = bytes
+                    .get(*offset..*offset + 4)
+                    .ok_or(Issue::UnsupportedFormat)?;
+                *offset += 4;
+                let v = i32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+                Value::Number(i64::from(v).into())
+            }
+            0x03 => {
+                let raw = bytes
+                    .get(*offset..*offset + 4)
+                    .ok_or(Issue::UnsupportedFormat)?;
+                *offset += 4;
+                let f = f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+                serde_json::Number::from_f64(f64::from(f))
+                    .map(Value::Number)
+                    .unwrap_or(Value::Null)
+            }
+            0x04 | 0x06 => {
+                let raw = bytes
+                    .get(*offset..*offset + 4)
+                    .ok_or(Issue::UnsupportedFormat)?;
+                *offset += 4;
+                let v = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+                Value::Number(u64::from(v).into())
+            }
+            0x05 => Value::String(read_wide_cstr(bytes, offset)?),
+            0x07 => {
+                let raw = bytes
+                    .get(*offset..*offset + 8)
+                    .ok_or(Issue::UnsupportedFormat)?;
+                *offset += 8;
+                let v = i64::from_le_bytes([
+                    raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+                ]);
+                Value::Number(v.into())
+            }
+            _ => return Err(Issue::UnsupportedFormat),
+        };
+        map.insert(key, value);
+    }
+    if depth == 0 {
+        Ok(Value::Object(map))
+    } else {
+        Err(Issue::UnsupportedFormat)
+    }
+}
+
+/// Bounded parser for Valve binary KeyValues (`shortcuts.vdf`).
+#[doc(hidden)]
+pub fn binary_vdf(bytes: &[u8]) -> Result<Value, Issue> {
+    if bytes.len() > MAX_BINARY_VDF_BYTES {
+        return Err(Issue::TooLarge);
+    }
+    if bytes.is_empty() {
+        return Ok(Value::Object(Map::new()));
+    }
+    let mut offset = 0usize;
+    let mut nodes = 0usize;
+    let val = parse_binary_vdf_map(bytes, &mut offset, 0, &mut nodes)?;
+    if offset < bytes.len() {
+        return Err(Issue::UnsupportedFormat);
+    }
+    Ok(val)
+}
+
+#[cfg(test)]
+mod binary_vdf_tests {
+    use super::*;
+
+    #[test]
+    fn parses_shortcuts_binary_vdf_and_rejects_truncation() {
+        let mut buf = Vec::new();
+        buf.push(0x00);
+        buf.extend_from_slice(b"shortcuts\0");
+        buf.push(0x00);
+        buf.extend_from_slice(b"0\0");
+        buf.push(0x02);
+        buf.extend_from_slice(b"appid\0");
+        buf.extend_from_slice(&(-12345i32).to_le_bytes());
+        buf.push(0x01);
+        buf.extend_from_slice(b"AppName\0");
+        buf.extend_from_slice(b"Non-Steam Demo\0");
+        buf.push(0x01);
+        buf.extend_from_slice(b"Exe\0");
+        buf.extend_from_slice(b"\"/games/demo/run.exe\"\0");
+        buf.push(0x01);
+        buf.extend_from_slice(b"StartDir\0");
+        buf.extend_from_slice(b"\"/games/demo\"\0");
+        buf.push(0x01);
+        buf.extend_from_slice(b"LaunchOptions\0");
+        buf.extend_from_slice(b"PROTON_USE_NTSYNC=1 %command%\0");
+        buf.push(0x08);
+        buf.push(0x08);
+        buf.push(0x08);
+
+        let val = binary_vdf(&buf).unwrap();
+        let entry = at(&val, &["shortcuts", "0"]).unwrap();
+        assert_eq!(string(entry, &["appname"]), Some("Non-Steam Demo"));
+        assert_eq!(
+            string(entry, &["launchoptions"]),
+            Some("PROTON_USE_NTSYNC=1 %command%")
+        );
+        assert_eq!(entry["appid"].as_i64(), Some(-12345));
+
+        // Truncated binary VDF fails cleanly
+        assert!(binary_vdf(&buf[..buf.len() - 4]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod yaml_flow_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_multiline_yaml_flow_mappings_and_sequences() {
+        let lutris_yaml = concat!(
+            "game:\n",
+            "  exe: /games/demo/game.exe\n",
+            "wine: { # opening comment\n",
+            "  # full line comment inside flow mapping\n",
+            "  esync: true,\n",
+            "  fsync: false, # inline comment\n",
+            "  note: \"{kept: # literal}\",\n",
+            "  single: 'it''s [ok] # literal',\n",
+            "  utf8: \"Café\"\n",
+            "} # closing comment\n",
+            "flags: [\n",
+            "  \"-novid\",\n",
+            "  # comment in seq\n",
+            "  '-fullscreen'\n",
+            "]\n",
+        );
+        let parsed_lutris = yaml(lutris_yaml.as_bytes()).unwrap();
+        assert_eq!(
+            parsed_lutris,
+            json!({
+                "game": { "exe": "/games/demo/game.exe" },
+                "wine": {
+                    "esync": true,
+                    "fsync": false,
+                    "note": "{kept: # literal}",
+                    "single": "it's [ok] # literal",
+                    "utf8": "Café"
+                },
+                "flags": ["-novid", "-fullscreen"]
+            })
+        );
+
+        let bottles_yaml = concat!(
+            "Name: Gaming\n",
+            "Parameters: {\n",
+            "  dxvk: true,\n",
+            "  sync: fsync,\n",
+            "  nested: {\n",
+            "    items: [\n",
+            "      one,\n",
+            "      two\n",
+            "    ]\n",
+            "  }\n",
+            "}\n",
+            "Runner: soda-9.0-1\n",
+        );
+        let parsed_bottles = yaml(bottles_yaml.as_bytes()).unwrap();
+        assert_eq!(
+            parsed_bottles,
+            json!({
+                "Name": "Gaming",
+                "Parameters": {
+                    "dxvk": true,
+                    "sync": "fsync",
+                    "nested": { "items": ["one", "two"] }
+                },
+                "Runner": "soda-9.0-1"
+            })
+        );
+
+        // Indented flow mapping on next line and sequence items with multiline flow values.
+        let seq_and_indented = concat!(
+            "indented:\n",
+            "  {\n",
+            "    a: true\n",
+            "  }\n",
+            "list:\n",
+            "  - {\n",
+            "      k: v\n",
+            "    }\n",
+            "  - [\n",
+            "      x,\n",
+            "      y\n",
+            "    ]\n",
+        );
+        assert_eq!(
+            yaml(seq_and_indented.as_bytes()).unwrap(),
+            json!({
+                "indented": { "a": true },
+                "list": [
+                    { "k": "v" },
+                    ["x", "y"]
+                ]
+            })
+        );
+
+        // Malformed multiline flow cases still fail cleanly.
+        for bad in [
+            "wine: {\n  esync: true\n",
+            "wine: {\n  esync: true\n]",
+            "wine: {\n  esync: true\n} trailing\n",
+            "wine: {\n  note: \"unclosed\n}\n",
+        ] {
+            assert!(yaml(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
 }

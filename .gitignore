@@ -6,3 +6,7 @@
 /fuzz/coverage/
 __pycache__/
 /.serena/
+/.planning/
+/book/
+*.orig
+*.rej

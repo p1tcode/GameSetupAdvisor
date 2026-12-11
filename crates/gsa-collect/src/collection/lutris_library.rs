@@ -41,7 +41,7 @@ pub struct Library {
 
 /// Only the requested path is read from this mixed launcher file.
 pub(super) fn configured_path(
-    host: &impl Host,
+    host: &(impl Host + ?Sized),
     config: &Path,
     field: &str,
     default: PathBuf,
@@ -83,14 +83,14 @@ pub(super) fn configured_path(
     })
 }
 
-pub fn location(host: &impl Host, config: &Path, data: &Path) -> Result<PathBuf, Issue> {
+pub fn location(host: &(impl Host + ?Sized), config: &Path, data: &Path) -> Result<PathBuf, Issue> {
     let path = configured_path(host, config, "pga_path", data.join("pga.db"))?;
     // Known index-directory aliases may be resolved; the database itself may not.
     let parent = host.resolve_root(path.parent().ok_or(Issue::UnsafePath)?)?;
     Ok(parent.join(path.file_name().ok_or(Issue::UnsafePath)?))
 }
 
-fn wal_sidecar_active(host: &impl Host, path: &Path) -> Result<bool, Issue> {
+fn wal_sidecar_active(host: &(impl Host + ?Sized), path: &Path) -> Result<bool, Issue> {
     let name = path.file_name().ok_or(Issue::UnsafePath)?;
     let parent = path.parent().ok_or(Issue::UnsafePath)?;
     for entry in host.list(parent)? {
@@ -115,7 +115,7 @@ fn wal_sidecar_active(host: &impl Host, path: &Path) -> Result<bool, Issue> {
     Ok(false)
 }
 
-pub fn read(host: &impl Host, path: &Path) -> Result<Library, Issue> {
+pub fn read(host: &(impl Host + ?Sized), path: &Path) -> Result<Library, Issue> {
     if wal_sidecar_active(host, path)? {
         return Err(Issue::Ambiguous);
     }

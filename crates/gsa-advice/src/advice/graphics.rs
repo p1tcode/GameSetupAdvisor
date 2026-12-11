@@ -34,8 +34,9 @@ pub(super) fn vulkan_driver_filter(
     {
         return None;
     }
-    finding.basis.push(format!("Saved VK_LOADER_DRIVERS_DISABLE=* from {} requests excluding every discovered driver. No select-filter exception was collected. This is a documented configuration request; the application's loader and actual Vulkan availability are not established.", setting.origin.unwrap().label()));
-    let (instruction, rollback) = if setting.origin == Some(Origin::GsaGame) {
+    let origin = setting.origin?;
+    finding.basis.push(format!("Saved VK_LOADER_DRIVERS_DISABLE=* from {} requests excluding every discovered driver. No select-filter exception was collected. This is a documented configuration request; the application's loader and actual Vulkan availability are not established.", origin.label()));
+    let (instruction, rollback) = if origin == Origin::GsaGame {
         (
             "Remove only VK_LOADER_DRIVERS_DISABLE='*' from this game's GSA launch profile if disabling every Vulkan driver was unintended. Preserve other launch options, driver lists and filters; do not delete driver files.",
             "Unset or remove VK_LOADER_DRIVERS_DISABLE from this game's GSA launch profile, or restore VK_LOADER_DRIVERS_DISABLE='*' to undo this change.",
@@ -91,6 +92,7 @@ pub(super) fn per_game(report: &AutomaticReport, setting: &Setting) -> bool {
                             d.key == setting.key && d.origin == Some(Origin::FaugusEnvironment)
                         })))
         }
+        Launcher::Bottles | Launcher::Itch => setting.origin == Some(Origin::GsaGame),
         Launcher::Manual => false,
     }
 }
@@ -136,13 +138,14 @@ pub(super) fn stale_selector(
     }) {
         return None;
     }
-    finding.basis.push(format!("Saved {}={value} has no matching vendor/device ID in the completed PCI inventory. Edit location: {}. This is a hardware/configuration mismatch, not proof of application failure.", setting.key.name(), setting.origin.unwrap().label()));
+    let origin = setting.origin?;
+    finding.basis.push(format!("Saved {}={value} has no matching vendor/device ID in the completed PCI inventory. Edit location: {}. This is a hardware/configuration mismatch, not proof of application failure.", setting.key.name(), origin.label()));
     let edit_location = if report.integration.launcher == gsa_collect::collection::Launcher::Lutris
-        && setting.origin == Some(Origin::LutrisGame)
+        && origin == Origin::LutrisGame
     {
         "Lutris → Configure this game → System options → Environment variables"
     } else {
-        setting.origin?.label()
+        origin.label()
     };
     Some(action(
         Operation::RemoveDeclaration,
@@ -220,7 +223,9 @@ pub(super) fn restore(
             "Restore LIBGL_ALWAYS_SOFTWARE=true in the same source to undo this change."
         }),
     );
-    proposed.conditions.insert(0, format!("Last collected assignment: {}. Change that per-game source; an earlier assignment may be overwritten.", setting.origin.unwrap().label()));
+    if let Some(origin) = setting.origin {
+        proposed.conditions.insert(0, format!("Last collected assignment: {}. Change that per-game source; an earlier assignment may be overwritten.", origin.label()));
+    }
     Some(proposed)
 }
 
@@ -309,7 +314,8 @@ pub(super) fn vkd3d_cache(
     {
         return None;
     }
-    finding.basis.push(format!("VKD3D_SHADER_CACHE_PATH=0 was collected from {}. The {} path is eligible and all four component DLLs match. Actual game use remains a condition.", setting.origin.unwrap().label(), if alternate { "enabled alternate-component" } else if standard { "explicit standard-component (PROTON_VKD3D_LOWLATENCY=0)" } else { "documented default" }));
+    let origin = setting.origin?;
+    finding.basis.push(format!("VKD3D_SHADER_CACHE_PATH=0 was collected from {}. The {} path is eligible and all four component DLLs match. Actual game use remains a condition.", origin.label(), if alternate { "enabled alternate-component" } else if standard { "explicit standard-component (PROTON_VKD3D_LOWLATENCY=0)" } else { "documented default" }));
     Some(action(
         Operation::RemoveDeclaration,
         "VKD3D_SHADER_CACHE_PATH",
@@ -511,7 +517,8 @@ fn edit_location_label(report: &AutomaticReport, origin: Option<Origin>) -> Opti
         }
         Launcher::Heroic => Some("Heroic → Game settings → Advanced → Environment variables"),
         Launcher::Faugus => Some("Faugus → Edit game → Launch arguments"),
-        Launcher::Manual => None,
+        Launcher::Bottles => Some("Bottles → Bottle Preferences → Environment Variables"),
+        Launcher::Itch | Launcher::Manual => None,
     }
 }
 
@@ -554,7 +561,7 @@ fn can_add_descriptor_heap(
                 None
             }
         }
-        Launcher::Heroic => {
+        Launcher::Heroic | Launcher::Bottles => {
             if launcher_config::saved_order_known(report) {
                 edit_location_label(report, None)
             } else {
@@ -572,7 +579,7 @@ fn can_add_descriptor_heap(
                 None
             }
         }
-        Launcher::Manual => None,
+        Launcher::Itch | Launcher::Manual => None,
     }
 }
 

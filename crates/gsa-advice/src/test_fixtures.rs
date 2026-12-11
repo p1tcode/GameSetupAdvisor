@@ -1,5 +1,9 @@
 //! Assessed `AutomaticReport` test fixtures shared by `gsa-advice`, `gsa-snapshots`,
 //! `gsa-workspace`, and `gsa-desktop`.
+#![cfg_attr(
+    any(test, feature = "test-fixtures"),
+    allow(clippy::unwrap_used, clippy::expect_used)
+)]
 
 use crate::{advice, rules};
 use gsa_collect::{

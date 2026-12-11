@@ -8,6 +8,7 @@ pub mod guard;
 pub mod inspection;
 pub mod launcher_setup;
 pub mod network;
+pub mod providers;
 pub mod remediation;
 
 pub use gsa_core::{DISPLAY_NAME, TOOL_ID, VERSION};

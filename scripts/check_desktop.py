@@ -1269,10 +1269,13 @@ def observe(args, *, diagnostics=None):
                 require(len(elapsed) == 1, 'One terminal elapsed readout required')
                 frozen_elapsed = elapsed[0]
                 terminal_observed_at = time.monotonic()
-                observer.activate(rows, 'Inspect', (observer.api.Role.TOGGLE_BUTTON,), ('click', 'activate', 'toggle'))
-                rows = observer.wait(lambda rs: any(name == 'Evidence' and role == observer.api.Role.PAGE_TAB for _, name, _, role in rs), 'Inspect Evidence tab')
-                observer.activate(rows, 'Evidence', (observer.api.Role.PAGE_TAB, observer.api.Role.TOGGLE_BUTTON, observer.api.Role.PUSH_BUTTON), ('click', 'activate', 'switch'))
-                rows = observer.wait(lambda rs: any(name == 'Evidence & coverage' for _, name, _, _ in rs), 'Evidence view')
+                observer.activate(
+                    rows,
+                    'Diagnostics & Evidence',
+                    (observer.api.Role.TOGGLE_BUTTON, observer.api.Role.RADIO_BUTTON, observer.api.Role.PAGE_TAB, observer.api.Role.PUSH_BUTTON),
+                    ('click', 'activate', 'switch', 'toggle'),
+                )
+                rows = observer.wait(lambda rs: any(name == 'Evidence & coverage' for _, name, _, _ in rs), 'Diagnostics & Evidence view')
                 names = [name for _, name, _, _ in rows]
                 for area in ('Game settings', 'Launcher', 'Runner / compatibility',
                              'Graphics components', 'System / display', 'Report-wide limits'):
@@ -1570,7 +1573,7 @@ def observe_keyboard(args):
             keys.wait_focus('Search game library')
             for letter in 'steam':
                 keys.press(letter)
-            observer.wait(lambda rs: any(name == '1 installation · 0 saved profiles' for _, name, _, _ in rs),
+            observer.wait(lambda rs: any(name == '1 installation' for _, name, _, _ in rs),
                           'launcher search')
             keys.tab_to('All launchers', exact=True)
             keys.press('Right')
@@ -1599,23 +1602,18 @@ def observe_keyboard(args):
                 rec_name = next(name for _, name, _, role in rows
                                 if role == observer.api.Role.HEADING and name.startswith('RECOMMENDED CHANGES ('))
                 accessible_heading(observer, rows, rec_name, 3)
-            keys.tab_to('Inspect')
+            focus_workspace_tab(keys, observer, 'Diagnostics & Evidence', reverse=True)
             keys.press('space')
-            rows = observer.wait(lambda rs: any(name == 'Back to Advice' for _, name, _, _ in rs)
-                                 and any(name == 'Diagnostics' and role == observer.api.Role.PAGE_TAB for _, name, _, role in rs),
-                                 'Inspect view')
+            rows = observer.wait(lambda rs: any(name == 'Collected settings' for _, name, _, _ in rs),
+                                 'Diagnostics & Evidence view')
             for section in ('Game & Binaries', 'Proton & Runner', 'GPU & Vulkan', 'Host Capabilities'):
-                require(any(name == section for _, name, _, _ in rows), 'Missing Inspect Diagnostics section: ' + section)
-            keys.tab_to('Back to Advice')
+                require(any(name == section for _, name, _, _ in rows), 'Missing Diagnostics & Evidence section: ' + section)
+            focus_workspace_tab(keys, observer, 'Advice', reverse=True)
             keys.press('space')
-            observer.wait(lambda rs: not any(name == 'Back to Advice' for _, name, _, _ in rs), 'return to Advice')
-            keys.tab_to('Inspect')
+            observer.wait(lambda rs: not any(name == 'Collected settings' for _, name, _, _ in rs), 'return to Advice')
+            focus_workspace_tab(keys, observer, 'Diagnostics & Evidence', reverse=True)
             keys.press('space')
-            observer.wait(lambda rs: any(name == 'Back to Advice' for _, name, _, _ in rs), 're-enter Inspect view')
-            keys.tab_to('Diagnostics')
-            keys.press('Right')
-            keys.press('space')
-            rows = observer.wait(lambda rs: any(name == 'Collected settings' for _, name, _, _ in rs), 'Settings view')
+            rows = observer.wait(lambda rs: any(name == 'Collected settings' for _, name, _, _ in rs), 're-enter Diagnostics & Evidence view')
             accessible_heading(observer, rows, 'Collected settings', 2)
             observer.wait(lambda _: announcements.completed(), 'polite assessment announcements')
             for caption in ('Category', 'Finding status'):
@@ -1646,13 +1644,27 @@ def observe_keyboard(args):
             keys.press('space')
             keys.press('End')
             keys.press('Return')
-            observer.wait(lambda rs: not any(name == 'Graphics components' for _, name, _, _ in rs),
-                          'keyboard category filter')
+            observer.wait(
+                lambda rs: not any(
+                    role == observer.api.Role.PUSH_BUTTON
+                    and description.startswith('Current: ')
+                    and 'VKD3D_FRAME_RATE=60' in name
+                    for _, name, description, role in rs
+                ),
+                'keyboard category filter',
+            )
             keys.press('space')
             keys.press('Home')
             keys.press('Return')
-            observer.wait(lambda rs: any(name == 'Graphics components' for _, name, _, _ in rs),
-                          'keyboard clear category filter')
+            observer.wait(
+                lambda rs: any(
+                    role == observer.api.Role.PUSH_BUTTON
+                    and description.startswith('Current: ')
+                    and 'VKD3D_FRAME_RATE=60' in name
+                    for _, name, description, role in rs
+                ),
+                'keyboard clear category filter',
+            )
             rows = keys.tab_to('High priority', reverse=True)
             require(any(name == 'High priority' and description.startswith('0 matching findings.')
                         for _, name, description, _ in rows), 'Priority count is missing or includes unranked findings')
@@ -1679,9 +1691,6 @@ def observe_keyboard(args):
             keys.tab_to('Close details')
             dismiss_details(observer, before_detail, rows, request=lambda: keys.press('Escape'))
             keys.wait_focus(cards[0])
-            keys.tab_to('Settings', exact=True)
-            keys.press('Right')
-            keys.press('space')
             rows = observer.wait(lambda rs: any(name == 'Evidence & coverage' for _, name, _, _ in rs), 'Evidence view')
             accessible_heading(observer, rows, 'Evidence & coverage', 2)
             keys.tab_to('Graphics components')
@@ -1726,9 +1735,6 @@ def observe_keyboard(args):
             keys.tab_to('Close details')
             dismiss_details(observer, before_detail, rows, request=lambda: keys.press('space'))
             keys.wait_focus(title)
-            keys.tab_to('Evidence', reverse=True, exact=True)
-            keys.press('Left')
-            keys.press('space')
             observer.wait(lambda rs: any(name == 'Collected settings' for _, name, _, _ in rs), 'return to Settings')
             keys.tab_to('High priority', reverse=True)
             keys.press('space')
@@ -1779,21 +1785,35 @@ def open_more_menu(keys, observer):
     )
 
 
+WORKSPACE_TABS = ('Advice', 'Tweaks', 'Gamescope', 'Diagnostics & Evidence')
+
+
+def focus_workspace_tab(keys, observer, target_tab, *, reverse=False):
+    for _ in range(60):
+        rows = observer.snapshot(time.monotonic() + STATE_SECONDS)
+        require(not any(node.get_role() == observer.api.Role.TABLE_CELL
+                        for node in keys.focused(rows)), 'Decorative layout cell became a Tab stop')
+        if keys.has_focus(rows, target_tab):
+            return rows
+        for idx, tab in enumerate(WORKSPACE_TABS):
+            if keys.has_focus(rows, tab):
+                target_idx = WORKSPACE_TABS.index(target_tab)
+                key = 'Right' if target_idx > idx else 'Left'
+                for _ in range(abs(target_idx - idx)):
+                    keys.press(key)
+                return keys.wait_focus(target_tab)
+        keys.press('Tab', shift=reverse)
+    raise AssertionError('Keyboard target unreachable: ' + target_tab)
+
+
 def ensure_setting_visible(keys, observer, value):
     rows = observer.snapshot(time.monotonic() + STATE_SECONDS)
     if any(f'MESA_SHADER_CACHE_DISABLE={value}' in name for _, name, _, _ in rows):
         return rows
-    if any(name == 'Inspect' for _, name, _, _ in rows):
-        keys.tab_to('Inspect')
+    if not any(name == 'Collected settings' for _, name, _, _ in rows):
+        focus_workspace_tab(keys, observer, 'Diagnostics & Evidence', reverse=True)
         keys.press('space')
-        observer.wait(lambda rs: any(name == 'Back to Advice' for _, name, _, _ in rs), 'Inspect mode')
-    elif any(name == 'Open Inspect' for _, name, _, _ in rows):
-        keys.tab_to('Open Inspect')
-        keys.press('space')
-        observer.wait(lambda rs: any(name == 'Back to Advice' for _, name, _, _ in rs), 'Open Inspect mode')
-    keys.tab_to('Diagnostics')
-    keys.press('Right')
-    keys.press('space')
+        observer.wait(lambda rs: any(name == 'Collected settings' for _, name, _, _ in rs), 'Diagnostics & Evidence mode')
     return observer.wait(
         lambda rs: any(f'MESA_SHADER_CACHE_DISABLE={value}' in name for _, name, _, _ in rs),
         f'MESA_SHADER_CACHE_DISABLE={value}',

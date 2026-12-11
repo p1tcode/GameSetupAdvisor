@@ -188,7 +188,11 @@ pub fn parse(bytes: &[u8], component: Component) -> Result<Metadata, CollectionI
 }
 
 #[doc(hidden)]
-pub fn collect<H: Host>(c: &mut Collector<'_, H>, root: &Path, config: &mut Configuration) {
+pub fn collect<H: Host + ?Sized>(
+    c: &mut Collector<'_, H>,
+    root: &Path,
+    config: &mut Configuration,
+) {
     config.runner_components.clear();
     if config.native_scope() {
         return;

@@ -110,7 +110,12 @@ def main():
                 "cargo", "test", "--locked", "--workspace", "--all-features", "--", "--ignored", "--test-threads=1",
             ], environment={**os.environ, "GTK_A11Y": "none"})
             run(["cargo", "build", "--locked", "--workspace", "--all-features", "--bins"])
-            run([sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"])
+            code_python_tests = sorted(
+                path.relative_to(ROOT).as_posix()
+                for path in (ROOT / "tests").glob("test_*.py")
+                if path.name != "test_rust_lsp.py"
+            )
+            run_unittest_files(code_python_tests)
             run(["appstreamcli", "validate", "--no-net", "data/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml"])
             environment = os.environ.copy()
             environment["RUSTDOCFLAGS"] = (
@@ -118,6 +123,7 @@ def main():
             ).strip()
             run(["cargo", "doc-check"], environment=environment)
             run([sys.executable, "-I", "-B", str(ROOT / "scripts/generate_pe_fixtures.py"), "--check"])
+            run([sys.executable, "-I", "-B", str(ROOT / "scripts/generate_docs.py"), "--check"])
 
         if arguments.group == "lsp" or arguments.lsp:
             run_unittest_files(["tests/test_rust_lsp.py"])

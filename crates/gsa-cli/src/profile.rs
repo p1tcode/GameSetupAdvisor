@@ -1520,10 +1520,10 @@ fn exec_launcher(args: &ArgMatches, verb: LauncherVerb) -> Result<i32, (i32, Str
         let msg = if info.is_native_steam {
             let gsa_cmd = resolve_gsa_run_command();
             format!(
-                "Steam launch options cannot be edited safely while Steam is running. Add `{gsa_cmd} %command%` manually in Steam -> Properties -> Launch Options."
+                "Steam launch options could not be matched to a unique userdata/<uid>/config/localconfig.vdf (or this is a non-Steam shortcut). Close Steam or add `{gsa_cmd} %command%` manually in Steam -> Properties -> Launch Options."
             )
         } else {
-            "Automated launcher setup is only supported for native Lutris, Heroic, and Faugus installations.".into()
+            "Automated launcher setup is only supported for native Lutris, Heroic, Faugus, and offline Steam installations.".into()
         };
         return Err((2, msg));
     };
@@ -1693,7 +1693,10 @@ fn discover_game_info(key: &str) -> Result<DiscoveredGameInfo, (i32, String)> {
     let (games, _) = collection::discover().map_err(|e| (2, e.to_owned()))?;
     if let Some(game) = games.into_iter().find(|g| g.key == key) {
         let is_native_steam = game.instance.launcher == Launcher::Steam
-            && game.instance.installation == InstallationKind::Native;
+            && matches!(
+                game.instance.installation,
+                InstallationKind::Native | InstallationKind::Snap
+            );
         let lookup = game.lookup_entry();
         let launcher_target = game.launcher_target();
         Ok(DiscoveredGameInfo {

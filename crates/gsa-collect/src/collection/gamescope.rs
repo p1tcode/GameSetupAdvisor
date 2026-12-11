@@ -98,7 +98,7 @@ fn is_valid_pci_device_id(value: &str) -> bool {
         && device.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-pub(super) fn parse(
+pub(crate) fn parse(
     words: &[gsa_core::launch::Token],
     at: &mut usize,
 ) -> Option<GamescopeInvocation> {

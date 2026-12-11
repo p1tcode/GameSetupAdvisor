@@ -388,6 +388,24 @@ class DesktopInstall(unittest.TestCase):
                                 env=env, capture_output=True, check=False)
         self.assertEqual(result.returncode, 2)
 
+    def test_desktop_entry_renders_from_shared_template_and_includes_all_icons(self):
+        template_text = (ROOT / "data/applications/io.github.p1tcode.GameSetupAdvisor.desktop.in").read_text(encoding="utf-8")
+        self.assertIn("Exec=@EXEC@", template_text)
+        rendered = installer.desktop_entry(self.binary)
+        self.assertNotIn("@EXEC@", rendered)
+        for key in ("Name=", "GenericName=", "Comment=", "Icon=", "Categories=", "Keywords=", "StartupWMClass="):
+            expected_line = next(line for line in template_text.splitlines() if line.startswith(key))
+            self.assertIn(expected_line, rendered.splitlines())
+        self.assertIn(installer.MARKER, rendered.splitlines())
+        expected_icons = {
+            f"icons/hicolor/scalable/apps/{installer.APP_ID}.svg",
+            f"icons/hicolor/symbolic/apps/{installer.APP_ID}-symbolic.svg",
+            *(f"icons/hicolor/{size}x{size}/apps/{installer.APP_ID}.png" for size in (64, 128, 256, 512)),
+        }
+        self.assertTrue(expected_icons.issubset(set(installer.ASSETS)))
+        for asset_path in installer.ASSETS.values():
+            self.assertTrue(asset_path.is_file(), f"Missing asset: {asset_path}")
+
 
 if __name__ == "__main__":
     unittest.main()

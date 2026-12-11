@@ -133,7 +133,7 @@ pub(super) fn project(
                             "Proactive rule guidance",
                             finding.action.as_ref().map_or("", |a| a.target.as_str()),
                         ));
-                    let area = if other.starts_with("graphics.") {
+                    let area = if other.starts_with("graphics.") || other.starts_with("pacing.") {
                         SetupArea::Graphics
                     } else if other.starts_with("cpu.") {
                         SetupArea::System
@@ -1016,5 +1016,51 @@ pub(super) fn project(
             },
             preview: None,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collection::pacing::{
+        Declaration as PacingDecl, Layer as PacingLayer, OptionKey, Scope as PacingScope,
+        Selection, Source as PacingSource, Value as PacingVal,
+    };
+    use gsa_launch::gamescope_types::{GamescopeInvocation, GamescopeLimit, GamescopeLimitKind};
+
+    #[test]
+    fn pacing_conflicting_fps_caps_maps_to_graphics_setup_area() {
+        let mut r = gsa_advice::test_fixtures::defaults_clean();
+        r.launch.chain.gamescope.push(GamescopeInvocation {
+            wrapper_index: 1,
+            source: "steam.launch_options".into(),
+            limits: vec![GamescopeLimit {
+                kind: GamescopeLimitKind::Foreground,
+                value: 120,
+            }],
+            mangoapp_requested: false,
+            flags: Vec::new(),
+        });
+        r.configuration.pacing.push(PacingLayer {
+            source: PacingSource::MangoExplicit,
+            origin: None,
+            preset: None,
+            selection: Selection::Configured,
+            declarations: vec![PacingDecl {
+                option: OptionKey::MangoFpsLimit,
+                value: PacingVal::Rates(vec![60.0]),
+                section: 1,
+                scope: PacingScope::MatchingExecutable,
+            }],
+            issue: None,
+        });
+        r.assessment.advice = Some(advice::assess(&r, false).expect("assess"));
+        let view = ReportView::project(r, AttemptToken(1)).expect("project");
+        let row = view
+            .settings
+            .iter()
+            .find(|s| s.title == "Conflicting FPS limiters")
+            .expect("pacing.conflicting_fps_caps card");
+        assert_eq!(row.area, SetupArea::Graphics);
     }
 }

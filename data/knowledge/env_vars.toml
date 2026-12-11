@@ -46,7 +46,7 @@ private_path = false
 advice_key = false
 conflict_group = "gpu_selector"
 grammar = "gpu_selector"
-default_value = "0000:0000"
+default_value = ""
 
 [[vars]]
 key = "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE"

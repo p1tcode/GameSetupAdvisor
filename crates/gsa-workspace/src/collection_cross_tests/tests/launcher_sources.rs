@@ -205,7 +205,7 @@ fn disabled_instances_are_never_touched() {
         .collect();
     let (games, report) = discovery::discover(&host, &paths(), &policies);
     assert!(games.is_empty());
-    assert_eq!(report.instances.len(), 8);
+    assert_eq!(report.instances.len(), INSTANCE_IDS.len());
     assert!(host.opened.borrow().is_empty());
 }
 

@@ -93,7 +93,7 @@ impl WrapperFile {
     }
 }
 #[doc(hidden)]
-pub fn collect<H: Host>(
+pub fn collect<H: Host + ?Sized>(
     collector: &mut Collector<'_, H>,
     config: &mut Configuration,
     wrapper: Wrapper,

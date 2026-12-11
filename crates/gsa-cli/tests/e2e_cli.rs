@@ -1459,10 +1459,52 @@ fn tier1_m4_profile_enable_disable_restore_launcher_lutris_heroic_faugus() {
     );
     assert_eq!(fs::read(&faugus_json).unwrap(), orig_faugus);
 
-    // Steam must exit 2 with manual setup guidance
+    // Steam offline localconfig.vdf automation works when closed and restores .gsa-orig.bak cleanly
+    let steam_vdf = steam.join("userdata/123456/config/localconfig.vdf");
+    let orig_steam_vdf = fs::read(&steam_vdf).unwrap();
     let steam_out = sb.run(BIN_ALIAS, &["profile", "enable-launcher", &steam_key]);
-    assert_eq!(steam_out.status.code(), Some(2));
-    assert!(stderr_str(&steam_out).contains("%command%"));
+    assert_eq!(steam_out.status.code(), Some(0));
+    let enabled_vdf = fs::read_to_string(&steam_vdf).unwrap();
+    assert!(enabled_vdf.contains("gsa-run %command%"));
+    assert_eq!(
+        fs::read(steam.join("userdata/123456/config/localconfig.vdf.gsa-orig.bak")).unwrap(),
+        orig_steam_vdf
+    );
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["profile", "disable-launcher", &steam_key])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert!(!fs::read_to_string(&steam_vdf).unwrap().contains("gsa-run"));
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["profile", "restore-launcher", &steam_key])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(fs::read_to_string(&steam_vdf).unwrap(), enabled_vdf);
+    fs::write(
+        steam.join("userdata/123456/config/localconfig.vdf.bak"),
+        &orig_steam_vdf,
+    )
+    .unwrap();
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["profile", "restore-launcher", &steam_key])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(fs::read(&steam_vdf).unwrap(), orig_steam_vdf);
+
+    // Ambiguous multiple Steam userdata accounts without loginusers.vdf must exit 2 with manual guidance
+    write_file(
+        &steam.join("userdata/654321/config/localconfig.vdf"),
+        &orig_steam_vdf,
+    );
+    let ambig_out = sb.run(BIN_ALIAS, &["profile", "enable-launcher", &steam_key]);
+    assert_eq!(ambig_out.status.code(), Some(2));
+    assert!(stderr_str(&ambig_out).contains("%command%"));
 }
 
 #[test]

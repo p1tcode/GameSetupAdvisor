@@ -563,6 +563,7 @@ pub struct LibraryView {
     global_profile_label: gtk::Label,
     pub(super) global_gamescope: gtk::Button,
     global_gamescope_label: gtk::Label,
+    pub(super) steam_bulk_setup: gtk::Button,
     pub(super) history: gtk::Button,
     pub(super) coverage: gtk::Box,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -703,6 +704,24 @@ impl LibraryView {
         ));
         global_bar.append(&global_gamescope);
 
+        let steam_bulk_setup = gtk::Button::new();
+        steam_bulk_setup.set_widget_name("library-steam-bulk-setup");
+        steam_bulk_setup.add_css_class("gsa-library-shortcut");
+        let sb_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        sb_row.append(&gtk::Image::from_icon_name("system-run-symbolic"));
+        let steam_bulk_label = label("Enable Steam gsa-run", "gsa-card-action");
+        steam_bulk_label.set_wrap(false);
+        steam_bulk_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        sb_row.append(&steam_bulk_label);
+        steam_bulk_setup.set_child(Some(&sb_row));
+        steam_bulk_setup
+            .update_property(&[Property::Label("Enable gsa-run for selected Steam games")]);
+        steam_bulk_setup.set_tooltip_text(Some(
+            "Configure gsa-run LaunchOptions offline in Steam localconfig.vdf when Steam is closed",
+        ));
+        steam_bulk_setup.set_visible(false);
+        global_bar.append(&steam_bulk_setup);
+
         page.append(&masthead);
         page.append(&global_bar);
 
@@ -723,7 +742,7 @@ impl LibraryView {
             "heading",
         ));
         onb_text.append(&label(
-            "Set shared defaults in Global Tweaks Profile or Global Gamescope Config above, open any game to Assess and customize per-game Tweaks, then enable gsa-run once per game (automatic for Lutris, Heroic, and Faugus; one-time Steam Launch Options setup).",
+            "Set shared defaults in Global Tweaks Profile or Global Gamescope Config above, open any game to Assess and customize per-game Tweaks, then enable gsa-run once per game (automatic for Lutris, Heroic, Faugus, or offline Steam).",
             "metadata",
         ));
         onboarding_card.append(&onb_text);
@@ -793,7 +812,7 @@ impl LibraryView {
         let empty_library = super::empty_state(
             "input-gaming-symbolic",
             "No games found",
-            "Installations discovered from Steam, Lutris, Heroic, or Faugus appear here.\nYou can still configure Global Tweaks Profile or Global Gamescope Config above — gsa-run will apply them automatically once games are installed.",
+            "Installations discovered from Steam, Lutris, Heroic, Faugus, Bottles, or itch.io appear here.\nYou can still configure Global Tweaks Profile or Global Gamescope Config above — gsa-run will apply them automatically once games are installed.",
             Some(&empty_global_btn),
         );
         empty_library.set_visible(false);
@@ -1039,6 +1058,7 @@ impl LibraryView {
             global_profile_label,
             global_gamescope,
             global_gamescope_label,
+            steam_bulk_setup,
             history,
             coverage,
             coverage_exp,
@@ -1287,6 +1307,11 @@ impl LibraryView {
         self.search.update();
         let no_games =
             session.discovery_state() == DiscoveryState::Ready && self.model.n_items() == 0;
+        let has_steam_games = session
+            .installations()
+            .iter()
+            .any(|row| row.launcher == "Steam" && !row.key.contains("-shortcut-"));
+        self.steam_bulk_setup.set_visible(has_steam_games);
         self.empty_library.set_visible(no_games);
         self.onboarding_card.set_visible(
             self.onboarding_available.get() && !self.onboarding_dismissed.get() && !no_games,

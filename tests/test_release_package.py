@@ -62,9 +62,22 @@ class ReleasePackage(unittest.TestCase):
             self.assertEqual(archive.getmember(prefix + "/bin/gsadvisor").mode, 0o755)
             self.assertEqual(archive.getmember(prefix + "/bin/gsa-run").mode, 0o755)
             self.assertIn(prefix + "/licenses/dependency-1.0.0/LICENSE", archive.getnames())
+            expected_assets = {
+                f"data/applications/{packager.APP_ID}.desktop.in",
+                f"data/icons/{packager.APP_ID}.svg",
+                f"data/icons/{packager.APP_ID}-symbolic.svg",
+                *(f"data/icons/{size}x{size}/{packager.APP_ID}.png" for size in (64, 128, 256, 512)),
+                f"data/metainfo/{packager.APP_ID}.metainfo.xml",
+            }
+            self.assertTrue(expected_assets.issubset(set(packager.ASSETS)))
+            for asset in expected_assets:
+                member = archive.getmember(f"{prefix}/{asset}")
+                self.assertEqual(member.mode, 0o644)
             extracted = self.root / "unpacked"
             archive.extractall(extracted, filter="data")
         self.assertEqual((extracted / prefix / "bin/gsadvisor").read_bytes(), (self.binaries / "gsadvisor").read_bytes())
+        for asset in expected_assets:
+            self.assertEqual((extracted / prefix / asset).read_bytes(), (ROOT / asset).read_bytes())
 
     def test_incomplete_license_payload_refuses_release(self):
         path = Path(self.metadata["packages"][1]["manifest_path"]).parent / "LICENSE"

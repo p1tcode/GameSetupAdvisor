@@ -697,7 +697,7 @@ fn non_steam_store_dir(game: &Game) -> &'static str {
                 "gamefixes-umu"
             }
         }
-        Launcher::Lutris | Launcher::Faugus => "gamefixes-umu",
+        Launcher::Lutris | Launcher::Faugus | Launcher::Bottles | Launcher::Itch => "gamefixes-umu",
         Launcher::Steam | Launcher::Manual => "gamefixes-steam",
     }
 }

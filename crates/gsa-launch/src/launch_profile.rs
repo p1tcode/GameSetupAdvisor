@@ -25,6 +25,7 @@ use std::{
 pub const SCHEMA_VERSION: u32 = 1;
 pub const INDEX_SCHEMA_VERSION: u32 = 1;
 pub const RECEIPT_SCHEMA_VERSION: u32 = 1;
+pub const FLATPAK_APP_ID: &str = "io.github.p1tcode.GameSetupAdvisor";
 pub const MAX_PROFILE_BYTES: u64 = 64 * 1024;
 pub const MAX_INDEX_BYTES: u64 = 256 * 1024;
 pub const MAX_RECEIPT_BYTES: u64 = 32 * 1024;
@@ -872,12 +873,45 @@ pub fn resolve_gsa_run_command() -> String {
         .flatten()
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
-    resolve_gsa_run_command_for_env(
+    let flatpak_id = running_in_flatpak().then(current_flatpak_id);
+    resolve_gsa_run_command_for_env_with_flatpak(
         path_env.as_deref(),
         home.as_deref(),
         exe_dir.as_deref(),
         appdir.as_deref(),
+        flatpak_id.as_deref(),
     )
+}
+
+pub fn flatpak_run_bridge_command() -> String {
+    flatpak_run_bridge_command_for(FLATPAK_APP_ID)
+}
+
+pub fn flatpak_run_bridge_command_for(app_id: &str) -> String {
+    let id = sanitize_flatpak_app_id(app_id).unwrap_or(FLATPAK_APP_ID);
+    format!("flatpak run --command=gsa-run {id}")
+}
+
+fn sanitize_flatpak_app_id(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()
+        && trimmed.len() <= 128
+        && trimmed.contains('.')
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
+    .then_some(trimmed)
+}
+
+fn running_in_flatpak() -> bool {
+    Path::new("/.flatpak-info").exists()
+}
+
+fn current_flatpak_id() -> String {
+    std::env::var("FLATPAK_ID")
+        .ok()
+        .and_then(|v| sanitize_flatpak_app_id(&v).map(str::to_owned))
+        .unwrap_or_else(|| FLATPAK_APP_ID.to_owned())
 }
 
 fn running_in_appimage() -> bool {
@@ -892,6 +926,11 @@ fn is_ephemeral_appimage_path(path: &Path, appdir: Option<&Path>) -> bool {
     }
     path.to_str()
         .is_some_and(|s| s.starts_with("/tmp/.mount_") || s.contains("/.mount_"))
+}
+
+fn is_sandbox_only_path(path: &Path, appdir: Option<&Path>, in_flatpak: bool) -> bool {
+    is_ephemeral_appimage_path(path, appdir)
+        || (in_flatpak && (path.starts_with("/app") || path.starts_with("/usr/bin")))
 }
 
 /// Deterministic, testable implementation of [`resolve_gsa_run_command`].
@@ -909,9 +948,20 @@ fn resolve_gsa_run_command_for_env(
     exe_dir: Option<&Path>,
     appdir: Option<&Path>,
 ) -> String {
+    resolve_gsa_run_command_for_env_with_flatpak(path_env, home, exe_dir, appdir, None)
+}
+
+fn resolve_gsa_run_command_for_env_with_flatpak(
+    path_env: Option<&OsStr>,
+    home: Option<&Path>,
+    exe_dir: Option<&Path>,
+    appdir: Option<&Path>,
+    flatpak_id: Option<&str>,
+) -> String {
+    let in_flatpak = flatpak_id.is_some();
     if let Some(path_env) = path_env {
         for dir in std::env::split_paths(path_env) {
-            if dir.as_os_str().is_empty() || is_ephemeral_appimage_path(&dir, appdir) {
+            if dir.as_os_str().is_empty() || is_sandbox_only_path(&dir, appdir, in_flatpak) {
                 continue;
             }
             let candidate = dir.join("gsa-run");
@@ -928,12 +978,15 @@ fn resolve_gsa_run_command_for_env(
         }
     }
     if let Some(dir) = exe_dir.filter(|p| !p.as_os_str().is_empty())
-        && !is_ephemeral_appimage_path(dir, appdir)
+        && !is_sandbox_only_path(dir, appdir, in_flatpak)
     {
         let sibling = dir.join("gsa-run");
         if is_safe_command_path(&sibling) && is_executable_file(&sibling) {
             return sibling.to_string_lossy().into_owned();
         }
+    }
+    if let Some(app_id) = flatpak_id {
+        return flatpak_run_bridge_command_for(app_id);
     }
     "gsa-run".into()
 }
@@ -1102,6 +1155,22 @@ pub struct GsaProfileStore {
 
 impl GsaProfileStore {
     pub fn from_environment() -> Result<Self, String> {
+        if let Some(override_dir) = std::env::var_os("GSA_CONFIG_DIR").filter(|s| !s.is_empty()) {
+            let path = PathBuf::from(override_dir);
+            if !physical_syntax(&path) {
+                return Err("GSA_CONFIG_DIR must be an absolute path without traversal.".into());
+            }
+            let root = if path.file_name() == Some(OsStr::new("launch"))
+                || path.join("global.json").is_file()
+                || path.join("index.json").is_file()
+                || path.join("games").is_dir()
+            {
+                path
+            } else {
+                path.join("launch")
+            };
+            return Ok(Self::with_root(root));
+        }
         let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|s| !s.is_empty()) {
             Some(path) => PathBuf::from(path),
             None => PathBuf::from(
@@ -1684,7 +1753,7 @@ impl GsaLookupEntry {
     pub fn validate(&self) -> Result<(), String> {
         if !matches!(
             self.launcher.as_str(),
-            "steam" | "lutris" | "heroic" | "faugus"
+            "steam" | "lutris" | "heroic" | "faugus" | "bottles" | "itch"
         ) {
             return Err("Invalid launcher in GSA profile index.".into());
         }
@@ -3071,5 +3140,41 @@ mod tests {
         assert_eq!(eff.custom_env["UE_CUSTOM_ENGINE_FLAG"].value, "1");
         assert!(!eff.custom_env_warnings.is_empty());
         assert!(eff.custom_env_warnings[0].contains("WINEDLLOVERRIDES"));
+    }
+
+    #[test]
+    fn flatpak_bridge_command_and_bottles_itch_lookup_validate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let app_bin = Path::new("/app/bin");
+        std::fs::create_dir_all(&home).unwrap();
+
+        // Inside Flatpak with no ~/.local/bin/gsa-run, resolves to flatpak run bridge command.
+        assert_eq!(
+            resolve_gsa_run_command_for_env_with_flatpak(
+                Some(app_bin.as_os_str()),
+                Some(&home),
+                Some(app_bin),
+                None,
+                Some(FLATPAK_APP_ID),
+            ),
+            "flatpak run --command=gsa-run io.github.p1tcode.GameSetupAdvisor"
+        );
+        assert_eq!(
+            flatpak_run_bridge_command(),
+            "flatpak run --command=gsa-run io.github.p1tcode.GameSetupAdvisor"
+        );
+
+        // Bottles and itch lookup entries validate cleanly.
+        for launcher in ["bottles", "itch"] {
+            let entry = GsaLookupEntry {
+                launcher: launcher.into(),
+                local_id: "demo-1".into(),
+                install_dir: "/games/Demo".into(),
+                executable: Some("/games/Demo/game".into()),
+                prefix_dir: None,
+            };
+            assert!(entry.validate().is_ok(), "{launcher} should validate");
+        }
     }
 }

@@ -50,6 +50,18 @@ fn telemetry_rules_positive_and_negative_fixtures() {
             "expected positive finding for {rule_id}"
         );
     }
+    let vm_finding = find_rule(&assessed, "cpu.vm_max_map_count").unwrap();
+    assert!(
+        vm_finding.rationale.contains("65530") && !vm_finding.rationale.contains("{actual}"),
+        "expected rendered rationale for cpu.vm_max_map_count, got: {}",
+        vm_finding.rationale
+    );
+    let rlimit_finding = find_rule(&assessed, "cpu.rlimit_nofile").unwrap();
+    assert!(
+        rlimit_finding.rationale.contains("1024") && !rlimit_finding.rationale.contains("{actual}"),
+        "expected rendered rationale for cpu.rlimit_nofile, got: {}",
+        rlimit_finding.rationale
+    );
 
     // Negative: healthy ext4, high vm.max_map_count, split_lock=0, soft nofile >= 524288
     let healthy = ReportBuilder::windows_steam(100)
@@ -214,7 +226,23 @@ fn conflicting_fps_caps_missing_wrappers_protonfix_overlap_and_sched_ext() {
 
     let assessed = assess(&r, false).unwrap();
     assert!(find_rule(&assessed, "pacing.conflicting_fps_caps").is_some());
-    assert!(find_rule(&assessed, "proton.missing_wrapper").is_some());
+    let missing_wrapper = find_rule(&assessed, "proton.missing_wrapper").unwrap();
+    assert!(
+        missing_wrapper
+            .basis
+            .iter()
+            .any(|b| b.contains("gamemoderun") && !b.contains("{details}")),
+        "expected missing wrapper details in basis: {:?}",
+        missing_wrapper.basis
+    );
+    let mw_action = missing_wrapper.action.as_ref().unwrap();
+    assert_eq!(mw_action.target, "gamemoderun");
+    assert!(
+        mw_action.instruction.contains("gamemoderun")
+            && !mw_action.instruction.contains("{details}"),
+        "expected missing wrapper details in instruction: {}",
+        mw_action.instruction
+    );
     assert!(find_rule(&assessed, "proton.local_protonfix_overlap").is_some());
     assert!(find_rule(&assessed, "cpu.sched_ext_conflict").is_some());
 }
@@ -256,7 +284,12 @@ fn outdated_proton_stale_prefix_obsolete_radv_perftest_and_nvapi() {
         },
     );
     let assessed_old = assess(&r, false).unwrap();
-    assert!(find_rule(&assessed_old, "proton.outdated_runner").is_some());
+    let outdated = find_rule(&assessed_old, "proton.outdated_runner").unwrap();
+    assert!(
+        outdated.rationale.contains("Proton 8.x") && !outdated.rationale.contains("{actual}"),
+        "expected rendered rationale for proton.outdated_runner, got: {}",
+        outdated.rationale
+    );
     assert!(find_rule(&assessed_old, "graphics.nvapi_capability").is_some());
 }
 

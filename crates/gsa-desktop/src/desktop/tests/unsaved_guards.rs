@@ -282,9 +282,9 @@ fn mod_restore_card_renders_when_conflicts_cleared_and_displays_all_anticheat_la
             Some(Rc::new(move || reassessed_cb.set(true))),
             None,
             None,
-            Some(Rc::new(move |action, files| {
+            Some(Rc::new(move |action, files, on_done| {
                 calls_cb.borrow_mut().push((action, files));
-                Ok(gsa_collect::remediation::RemediationOutcome {
+                on_done(Ok(gsa_collect::remediation::RemediationOutcome {
                     action,
                     dry_run: false,
                     processed: vec![gsa_collect::remediation::RemediatedFile {
@@ -294,7 +294,7 @@ fn mod_restore_card_renders_when_conflicts_cleared_and_displays_all_anticheat_la
                         is_directory: false,
                     }],
                     skipped: vec![],
-                })
+                }));
             })),
             Some(inv),
         );

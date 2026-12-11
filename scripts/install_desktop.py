@@ -18,8 +18,15 @@ MARKER = "X-GameSetupAdvisor-Managed=true"
 ENV_DROPIN_NAME = "60-gamesetupadvisor-path.conf"
 PLASMA_ENV_NAME = "60-gamesetupadvisor-path.sh"
 ENV_MARKER = f"# {MARKER}"
+ICON_SIZES = (64, 128, 256, 512)
+DESKTOP_TEMPLATE_PATH = ROOT / f"data/applications/{APP_ID}.desktop.in"
 ASSETS = {
     f"icons/hicolor/scalable/apps/{APP_ID}.svg": ROOT / f"data/icons/{APP_ID}.svg",
+    f"icons/hicolor/symbolic/apps/{APP_ID}-symbolic.svg": ROOT / f"data/icons/{APP_ID}-symbolic.svg",
+    **{
+        f"icons/hicolor/{size}x{size}/apps/{APP_ID}.png": ROOT / f"data/icons/{size}x{size}/{APP_ID}.png"
+        for size in ICON_SIZES
+    },
     f"metainfo/{APP_ID}.metainfo.xml": ROOT / f"data/metainfo/{APP_ID}.metainfo.xml",
 }
 
@@ -104,6 +111,15 @@ def check_owned_env_dropin(dropin):
                 raise ValueError(f"An existing session PATH file is not managed by this script: {path}")
 
 
+def render_desktop_template(exec_value):
+    if DESKTOP_TEMPLATE_PATH.is_symlink() or not DESKTOP_TEMPLATE_PATH.is_file():
+        raise ValueError(f"Desktop entry template is missing or non-regular: {DESKTOP_TEMPLATE_PATH}")
+    template = DESKTOP_TEMPLATE_PATH.read_text(encoding="utf-8")
+    if "Exec=@EXEC@" not in template:
+        raise ValueError(f"Desktop entry template is missing 'Exec=@EXEC@': {DESKTOP_TEMPLATE_PATH}")
+    return template.replace("Exec=@EXEC@", f"Exec={exec_value}", 1)
+
+
 def desktop_entry(binary):
     path = str(binary)
     # '=' is forbidden by the desktop spec; GLib cannot resolve an executable
@@ -114,22 +130,8 @@ def desktop_entry(binary):
     # https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html
     quoted = "".join("\\" + char if char in '\\"`$' else char for char in path)
     quoted = quoted.replace("\\", "\\\\")
-    return (
-        "[Desktop Entry]\n"
-        "Type=Application\n"
-        "Name=GameSetupAdvisor\n"
-        "GenericName=Game setup advisor\n"
-        "Comment=Inspect Linux game settings and recommendations\n"
-        f'Exec="{quoted}"\n'
-        f"Icon={APP_ID}\n"
-        "Terminal=false\n"
-        "Categories=Game;\n"
-        "Keywords=Proton;Steam;Wine;Settings;Gaming;\n"
-        "StartupNotify=true\n"
-        "DBusActivatable=false\n"
-        f"StartupWMClass={APP_ID}\n"
-        f"{MARKER}\n"
-    )
+    rendered = render_desktop_template(f'"{quoted}"').rstrip("\n")
+    return f"{rendered}\n{MARKER}\n"
 
 
 def wrapper_destination(binary):

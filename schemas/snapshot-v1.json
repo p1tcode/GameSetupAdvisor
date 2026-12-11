@@ -267,6 +267,8 @@
         "faugus",
         "lutris",
         "heroic",
+        "bottles",
+        "itch",
         "manual"
       ]
     },
@@ -275,6 +277,7 @@
       "enum": [
         "native",
         "flatpak",
+        "snap",
         "manual"
       ]
     },
@@ -1597,7 +1600,8 @@
         "lutris_runner",
         "lutris_game",
         "heroic_global",
-        "heroic_game"
+        "heroic_game",
+        "bottles_environment"
       ]
     },
     "GoverlayProfile": {

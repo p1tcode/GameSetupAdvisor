@@ -60,6 +60,7 @@ fn normalize_known_command(word: &str) -> &str {
             && (matches!(
                 rest,
                 "env"
+                    | "flatpak"
                     | "gamemoderun"
                     | "mangohud"
                     | "gamescope"
@@ -186,6 +187,56 @@ fn is_gsa_run_command(word: &str) -> Option<(Option<PathBuf>, bool)> {
     None
 }
 
+fn consume_flatpak_gsa_run_bridge(words: &[launch::Token], at: &mut usize) -> bool {
+    let Some(sub) = words.get(*at) else {
+        return false;
+    };
+    if !sub.plain || sub.text != "run" {
+        return false;
+    }
+    let mut cursor = *at + 1;
+    let mut has_command = false;
+    let mut app_id_seen = false;
+    while let Some(tok) = words.get(cursor) {
+        if !tok.plain || tok.text == "%command%" || tok.text == "--" {
+            break;
+        }
+        let text = tok.text.as_str();
+        if text == "--command=gsa-run" {
+            has_command = true;
+            cursor += 1;
+        } else if text == "--command" {
+            if words
+                .get(cursor + 1)
+                .is_some_and(|v| v.plain && v.text == "gsa-run")
+            {
+                has_command = true;
+                cursor += 2;
+            } else {
+                return false;
+            }
+        } else if text.starts_with('-') {
+            return false;
+        } else if text.contains('.')
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        {
+            app_id_seen = true;
+            cursor += 1;
+            break;
+        } else {
+            return false;
+        }
+    }
+    if has_command && app_id_seen {
+        *at = cursor;
+        true
+    } else {
+        false
+    }
+}
+
 fn parse_gsa_run_args(words: &[launch::Token], at: &mut usize) -> Option<GsaRunMode> {
     let mut profile_id: Option<String> = None;
     let mut global_only = false;
@@ -310,7 +361,7 @@ impl SteamWrapperArgument {
         }
     }
 }
-fn wrapper_file<H: Host>(
+fn wrapper_file<H: Host + ?Sized>(
     c: &mut Collector<'_, H>,
     config: &mut Configuration,
     wrapper: Wrapper,
@@ -330,7 +381,7 @@ fn wrapper_file<H: Host>(
         path,
     );
 }
-fn custom_wrapper_file<H: Host>(
+fn custom_wrapper_file<H: Host + ?Sized>(
     c: &mut Collector<'_, H>,
     config: &mut Configuration,
     wrapper: Wrapper,
@@ -466,6 +517,14 @@ fn parse_words(words: &[launch::Token], game_root: &Path) -> Option<ParsedChain>
                     super::gamescope::parse(words, &mut at)?,
                     explicit_path,
                 ));
+            }
+            "flatpak" if consume_flatpak_gsa_run_bridge(words, &mut at) => {
+                let mode = parse_gsa_run_args(words, &mut at)?;
+                steps.push(Step::GsaRun {
+                    path: None,
+                    explicit: false,
+                    mode,
+                });
             }
             _ if is_gsa_run_command(word).is_some() => {
                 let (path, explicit) = is_gsa_run_command(word)?;
@@ -669,7 +728,7 @@ pub fn unresolved_launch_setting(
                 .diagnostics
                 .contains(&Diagnostic::InputTooLarge))
 }
-pub fn collect<H: Host>(
+pub fn collect<H: Host + ?Sized>(
     c: &mut Collector<'_, H>,
     config: &mut Configuration,
     text: &str,
@@ -695,7 +754,7 @@ pub fn collect<H: Host>(
 /// leading `KEY=VAL` assignments, allowlisted wrappers, and trailing game flags
 /// without an explicit `%command%` separator. Keeps `ChainStatus::NotCollected`
 /// when valid so saved-layer order stays distinct from Steam chain verification.
-pub(super) fn collect_faugus_arguments<H: Host>(
+pub(crate) fn collect_faugus_arguments<H: Host + ?Sized>(
     c: &mut Collector<'_, H>,
     config: &mut Configuration,
     text: &str,
@@ -852,7 +911,7 @@ pub(super) fn collect_faugus_arguments<H: Host>(
 /// allowlisted wrapper (or `env KEY=VAL` prefix) with valid syntax; returns `false`
 /// without mutating `config` when any unrecognized executable or syntax is present.
 #[doc(hidden)]
-pub fn collect_prefix_wrappers<H: Host>(
+pub fn collect_prefix_wrappers<H: Host + ?Sized>(
     c: &mut Collector<'_, H>,
     config: &mut Configuration,
     words: &[launch::Token],
@@ -955,7 +1014,7 @@ pub fn collect_prefix_wrappers<H: Host>(
     true
 }
 
-fn apply_parsed<H: Host>(
+fn apply_parsed<H: Host + ?Sized>(
     c: &mut Collector<'_, H>,
     config: &mut Configuration,
     parsed: Option<ParsedChain>,
@@ -1258,7 +1317,7 @@ fn apply_parsed<H: Host>(
         }
     }
 }
-fn goverlay<H: Host>(
+fn goverlay<H: Host + ?Sized>(
     c: &mut Collector<'_, H>,
     config: &mut Configuration,
     executable: &Path,
@@ -1520,7 +1579,7 @@ fn goverlay_saved(values: &GoverlayValues) -> super::environment::GoverlaySaved 
     }
 }
 
-fn gsa_run_profile<H: Host>(
+fn gsa_run_profile<H: Host + ?Sized>(
     c: &mut Collector<'_, H>,
     config: &mut Configuration,
     profile_id: Option<&str>,

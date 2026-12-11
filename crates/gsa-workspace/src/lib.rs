@@ -71,7 +71,10 @@ use gsa_core::{
 };
 use gsa_launch::launch_profile;
 use gsa_snapshots as snapshots;
-pub use jobs::{Backend, JobEvent, JobRequest, ProductionBackend, ServiceError, WorkspaceService};
+pub use jobs::{
+    Backend, JobEvent, JobRequest, ProductionBackend, ServiceError, SteamBulkExecutor,
+    SteamLauncherCandidate, WorkspaceService,
+};
 pub use session::{
     AttemptOutcome, AttemptRecord, BatchAssess, BatchProgress, BatchStep, BatchSummary,
     BatchTarget, DiscoveryState, InstallationSession, ResultAnchor, SessionIntent, ViewAnchor,
@@ -237,11 +240,15 @@ impl InstallationView {
         }
         let tail = game.key.strip_prefix(&format!("{prefix}-"))?;
         let hash = if instance.launcher == Launcher::Steam {
-            let (id, hash) = tail.split_once('-')?;
-            if id.is_empty() || id.len() > 12 || !id.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
+            if let Some(rest) = tail.strip_prefix("shortcut-") {
+                rest.rsplit_once('-').map(|(_, h)| h)?
+            } else {
+                let (id, hash) = tail.split_once('-')?;
+                if id.is_empty() || id.len() > 12 || !id.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                hash
             }
-            hash
         } else {
             tail
         };
@@ -281,8 +288,8 @@ impl InstallationView {
                 || "Saved manual registration".into(),
                 |profile| format!("Saved manual profile · {profile}"),
             )
-        } else if self.kind == "Flatpak" {
-            format!("{} (Flatpak)", self.launcher)
+        } else if matches!(self.kind, "Flatpak" | "Snap") {
+            format!("{} ({})", self.launcher, self.kind)
         } else {
             self.launcher.into()
         }
@@ -314,7 +321,8 @@ impl InstallationView {
         let tail = self
             .key
             .strip_prefix("steam-native-")
-            .or_else(|| self.key.strip_prefix("steam-flatpak-"))?;
+            .or_else(|| self.key.strip_prefix("steam-flatpak-"))
+            .or_else(|| self.key.strip_prefix("steam-snap-"))?;
         let (app_id, _) = tail.split_once('-')?;
         app_id.parse::<u32>().ok().filter(|&id| id > 0)
     }
@@ -333,12 +341,17 @@ fn instance_prefix(instance: &Instance) -> Option<&'static str> {
     let prefix = match (instance.launcher, instance.installation) {
         (Launcher::Steam, InstallationKind::Native) => "steam-native",
         (Launcher::Steam, InstallationKind::Flatpak) => "steam-flatpak",
+        (Launcher::Steam, InstallationKind::Snap) => "steam-snap",
         (Launcher::Faugus, InstallationKind::Native) => "faugus-native",
         (Launcher::Faugus, InstallationKind::Flatpak) => "faugus-flatpak",
         (Launcher::Lutris, InstallationKind::Native) => "lutris-native",
         (Launcher::Lutris, InstallationKind::Flatpak) => "lutris-flatpak",
         (Launcher::Heroic, InstallationKind::Native) => "heroic-native",
         (Launcher::Heroic, InstallationKind::Flatpak) => "heroic-flatpak",
+        (Launcher::Bottles, InstallationKind::Native) => "bottles-native",
+        (Launcher::Bottles, InstallationKind::Flatpak) => "bottles-flatpak",
+        (Launcher::Itch, InstallationKind::Native) => "itch-native",
+        (Launcher::Itch, InstallationKind::Flatpak) => "itch-flatpak",
         (Launcher::Manual, InstallationKind::Manual) => "manual",
         _ => return None,
     };
@@ -351,6 +364,8 @@ pub fn launcher_label(launcher: Launcher) -> &'static str {
         Launcher::Faugus => "Faugus",
         Launcher::Lutris => "Lutris",
         Launcher::Heroic => "Heroic",
+        Launcher::Bottles => "Bottles",
+        Launcher::Itch => "itch.io",
         Launcher::Manual => "Manual",
     }
 }
@@ -358,6 +373,7 @@ fn installation_label(kind: InstallationKind) -> &'static str {
     match kind {
         InstallationKind::Native => "Native",
         InstallationKind::Flatpak => "Flatpak",
+        InstallationKind::Snap => "Snap",
         InstallationKind::Manual => "Manual",
     }
 }
@@ -1402,6 +1418,8 @@ enum FixedGapSource {
     SteamManifest,
     SteamAccounts,
     SteamLaunchOptions,
+    SteamShortcuts,
+    SteamShortcutsLaunchOptions,
     SteamAccountSelection,
     SteamCompatibilityMapping,
     SteamCompatibilityResolution,
@@ -1423,6 +1441,10 @@ enum FixedGapSource {
     HeroicNileLibrary,
     HeroicRunnerDefaults,
     HeroicSideload,
+    BottlesBottle,
+    BottlesEnvironment,
+    ItchDb,
+    ItchManifest,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1564,6 +1586,8 @@ impl FixedGapSource {
             Self::SteamManifest => "steam.manifest",
             Self::SteamAccounts => "steam.accounts",
             Self::SteamLaunchOptions => "steam.launch_options",
+            Self::SteamShortcuts => "steam.shortcuts",
+            Self::SteamShortcutsLaunchOptions => "steam.shortcuts_launch_options",
             Self::SteamAccountSelection => "steam.account_selection",
             Self::SteamCompatibilityMapping => "steam.compatibility_mapping",
             Self::SteamCompatibilityResolution => "steam.compatibility_resolution",
@@ -1585,6 +1609,10 @@ impl FixedGapSource {
             Self::HeroicNileLibrary => "heroic.nile_library",
             Self::HeroicRunnerDefaults => "heroic.runner_defaults",
             Self::HeroicSideload => "heroic.sideload",
+            Self::BottlesBottle => "bottles.bottle",
+            Self::BottlesEnvironment => "bottles.environment",
+            Self::ItchDb => "itch.db",
+            Self::ItchManifest => "itch.manifest",
         }
     }
 
@@ -1725,6 +1753,8 @@ impl FixedGapSource {
             "steam.manifest" => Some(Self::SteamManifest),
             "steam.accounts" => Some(Self::SteamAccounts),
             "steam.launch_options" => Some(Self::SteamLaunchOptions),
+            "steam.shortcuts" => Some(Self::SteamShortcuts),
+            "steam.shortcuts_launch_options" => Some(Self::SteamShortcutsLaunchOptions),
             "steam.account_selection" => Some(Self::SteamAccountSelection),
             "steam.compatibility_mapping" => Some(Self::SteamCompatibilityMapping),
             "steam.compatibility_resolution" => Some(Self::SteamCompatibilityResolution),
@@ -1746,6 +1776,10 @@ impl FixedGapSource {
             "heroic.nile_library" => Some(Self::HeroicNileLibrary),
             "heroic.runner_defaults" => Some(Self::HeroicRunnerDefaults),
             "heroic.sideload" => Some(Self::HeroicSideload),
+            "bottles.bottle" => Some(Self::BottlesBottle),
+            "bottles.environment" => Some(Self::BottlesEnvironment),
+            "itch.db" => Some(Self::ItchDb),
+            "itch.manifest" => Some(Self::ItchManifest),
             _ => None,
         }
     }

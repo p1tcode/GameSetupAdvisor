@@ -92,6 +92,12 @@ class AppImagePackage(unittest.TestCase):
             'if [ "${1:-}" = "--make-appimage" ]; then\n'
             '  test -x "AppDir/share/gamesetupadvisor/gsa-run"\n'
             '  test -f "AppDir/usr/share/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml"\n'
+            '  test -f "AppDir/usr/share/icons/hicolor/scalable/apps/io.github.p1tcode.GameSetupAdvisor.svg"\n'
+            '  test -f "AppDir/usr/share/icons/hicolor/symbolic/apps/io.github.p1tcode.GameSetupAdvisor-symbolic.svg"\n'
+            '  test -f "AppDir/usr/share/icons/hicolor/64x64/apps/io.github.p1tcode.GameSetupAdvisor.png"\n'
+            '  test -f "AppDir/usr/share/icons/hicolor/128x128/apps/io.github.p1tcode.GameSetupAdvisor.png"\n'
+            '  test -f "AppDir/usr/share/icons/hicolor/256x256/apps/io.github.p1tcode.GameSetupAdvisor.png"\n'
+            '  test -f "AppDir/usr/share/icons/hicolor/512x512/apps/io.github.p1tcode.GameSetupAdvisor.png"\n'
             '  test -f "AppDir/LICENSE"\n'
             '  test -f "AppDir/usr/share/doc/gamesetupadvisor/LICENSE"\n'
             '  test -f "AppDir/usr/share/doc/gamesetupadvisor/THIRD-PARTY-NOTICES.txt"\n'
@@ -179,6 +185,12 @@ class AppImagePackage(unittest.TestCase):
         (self.binaries / "gsa-run").write_bytes(arm_elf)
         with self.assertRaisesRegex(ValueError, "mismatched CPU architectures"):
             packager.validate_inputs(self.binaries, "0.2.0")
+
+    def test_desktop_entry_renders_from_shared_template(self):
+        template_text = (ROOT / "data/applications/io.github.p1tcode.GameSetupAdvisor.desktop.in").read_text(encoding="utf-8")
+        rendered = packager.desktop_entry()
+        self.assertEqual(rendered, template_text.replace("Exec=@EXEC@", "Exec=gsadvisor-desktop", 1))
+        self.assertNotIn("@EXEC@", rendered)
 
 
 if __name__ == "__main__":

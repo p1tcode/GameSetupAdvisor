@@ -1,0 +1,80 @@
+Name:           gamesetupadvisor
+Version:        0.1.0
+Release:        1%{?dist}
+Summary:        Read-only Linux game setup advisor and launch profile manager
+
+License:        MIT
+URL:            https://github.com/p1tcode/GameSetupAdvisor
+Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz
+
+ExclusiveArch:  x86_64 aarch64
+
+BuildRequires:  cargo >= 1.92
+BuildRequires:  rust >= 1.92
+BuildRequires:  pkgconfig(gtk4) >= 4.14
+BuildRequires:  pkgconfig(libadwaita-1) >= 1.5
+BuildRequires:  desktop-file-utils
+BuildRequires:  appstream
+
+Requires:       gtk4 >= 4.14
+Requires:       libadwaita >= 1.5
+Requires:       hicolor-icon-theme
+Recommends:     gamescope
+Recommends:     vulkan-tools
+
+%description
+Understand each game's saved settings, launcher profiles across Steam, Lutris,
+Heroic, Faugus, Bottles, and itch.io, and installed graphics or compatibility
+components. Assessments and inspection are strictly read-only, while opt-in
+gsa-run launch profiles provide reversible, backup-protected tweaks and
+Gamescope settings.
+
+%prep
+%autosetup -n GameSetupAdvisor-%{version}
+
+%build
+cargo build --locked --release --workspace --all-features \
+  --bin gsadvisor-desktop --bin gsadvisor --bin gsa-run
+
+%install
+install -Dm755 target/release/gsadvisor-desktop %{buildroot}%{_bindir}/gsadvisor-desktop
+install -Dm755 target/release/gsadvisor %{buildroot}%{_bindir}/gsadvisor
+install -Dm755 target/release/gsa-run %{buildroot}%{_bindir}/gsa-run
+
+sed 's|Exec=@EXEC@|Exec=gsadvisor-desktop|' \
+  data/applications/io.github.p1tcode.GameSetupAdvisor.desktop.in > io.github.p1tcode.GameSetupAdvisor.desktop
+install -Dm644 io.github.p1tcode.GameSetupAdvisor.desktop \
+  %{buildroot}%{_datadir}/applications/io.github.p1tcode.GameSetupAdvisor.desktop
+install -Dm644 data/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml \
+  %{buildroot}%{_metainfodir}/io.github.p1tcode.GameSetupAdvisor.metainfo.xml
+install -Dm644 data/icons/io.github.p1tcode.GameSetupAdvisor.svg \
+  %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/io.github.p1tcode.GameSetupAdvisor.svg
+install -Dm644 data/icons/io.github.p1tcode.GameSetupAdvisor-symbolic.svg \
+  %{buildroot}%{_datadir}/icons/hicolor/symbolic/apps/io.github.p1tcode.GameSetupAdvisor-symbolic.svg
+for size in 64 128 256 512; do
+  install -Dm644 "data/icons/${size}x${size}/io.github.p1tcode.GameSetupAdvisor.png" \
+    "%{buildroot}%{_datadir}/icons/hicolor/${size}x${size}/apps/io.github.p1tcode.GameSetupAdvisor.png"
+done
+
+%check
+desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.p1tcode.GameSetupAdvisor.desktop
+appstreamcli validate --no-net %{buildroot}%{_metainfodir}/io.github.p1tcode.GameSetupAdvisor.metainfo.xml
+
+%files
+%license LICENSE
+%doc README.md
+%{_bindir}/gsadvisor-desktop
+%{_bindir}/gsadvisor
+%{_bindir}/gsa-run
+%{_datadir}/applications/io.github.p1tcode.GameSetupAdvisor.desktop
+%{_metainfodir}/io.github.p1tcode.GameSetupAdvisor.metainfo.xml
+%{_datadir}/icons/hicolor/scalable/apps/io.github.p1tcode.GameSetupAdvisor.svg
+%{_datadir}/icons/hicolor/symbolic/apps/io.github.p1tcode.GameSetupAdvisor-symbolic.svg
+%{_datadir}/icons/hicolor/64x64/apps/io.github.p1tcode.GameSetupAdvisor.png
+%{_datadir}/icons/hicolor/128x128/apps/io.github.p1tcode.GameSetupAdvisor.png
+%{_datadir}/icons/hicolor/256x256/apps/io.github.p1tcode.GameSetupAdvisor.png
+%{_datadir}/icons/hicolor/512x512/apps/io.github.p1tcode.GameSetupAdvisor.png
+
+%changelog
+* Fri Dec 05 2026 GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues> - 0.1.0-1
+- Initial Fedora COPR package

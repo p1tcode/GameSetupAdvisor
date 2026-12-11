@@ -253,7 +253,8 @@ pub(super) fn open_with_home(
             btn.clipboard().set_text(PROTON_LOG_SNIPPET);
             copied_status.set_label("Copied");
             super::show_toast(btn, "Copied PROTON_LOG=1");
-            btn.announce(
+            super::safe_announce(
+                btn,
                 "Copied PROTON_LOG=1",
                 gtk::AccessibleAnnouncementPriority::Medium,
             );
@@ -340,7 +341,11 @@ pub(super) fn open_with_home(
                 if let Some(choose_btn) = weak_choose.upgrade() {
                     choose_btn.add_css_class("suggested-action");
                     choose_btn.grab_focus();
-                    choose_btn.announce(MSG, gtk::AccessibleAnnouncementPriority::Medium);
+                    super::safe_announce(
+                        &choose_btn,
+                        MSG,
+                        gtk::AccessibleAnnouncementPriority::Medium,
+                    );
                 }
             }
         });
@@ -402,7 +407,11 @@ pub(super) fn open_with_home(
                                 banner.set_revealed(true);
                             }
                             if let Some(btn_ref) = weak_btn.upgrade() {
-                                btn_ref.announce(msg, gtk::AccessibleAnnouncementPriority::Medium);
+                                super::safe_announce(
+                                    &btn_ref,
+                                    msg,
+                                    gtk::AccessibleAnnouncementPriority::Medium,
+                                );
                             }
                         }
                     },

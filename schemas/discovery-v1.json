@@ -110,6 +110,8 @@
         "faugus",
         "lutris",
         "heroic",
+        "bottles",
+        "itch",
         "manual"
       ]
     },
@@ -118,6 +120,7 @@
       "enum": [
         "native",
         "flatpak",
+        "snap",
         "manual"
       ]
     },

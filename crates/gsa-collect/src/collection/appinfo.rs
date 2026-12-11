@@ -16,7 +16,7 @@ pub const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_APPS: usize = 262_144;
 
 pub fn read(
-    host: &impl Host,
+    host: &(impl Host + ?Sized),
     path: &Path,
     ids: &BTreeSet<u32>,
 ) -> Result<(BTreeMap<u32, Value>, Data), Issue> {

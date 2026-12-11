@@ -313,7 +313,15 @@ fn gsa_setup_details(
                     .into(),
             ),
         ),
-        Launcher::Manual => (None, None, None),
+        Launcher::Bottles => (
+            Some("Bottles → Bottle Preferences → Environment Variables".into()),
+            Some(gsa_cmd),
+            Some(
+                "Bottles launches its own runner/environment directly; use this command if overriding launch arguments for this program."
+                    .into(),
+            ),
+        ),
+        Launcher::Itch | Launcher::Manual => (None, None, None),
     }
 }
 
@@ -1032,7 +1040,13 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
                 .map(|_| "Heroic Environment Variables".to_owned()),
             goverlay_env.clone(),
         ),
-        Launcher::Manual => (None, None),
+        Launcher::Bottles => (
+            goverlay_env
+                .as_ref()
+                .map(|_| "Bottles Environment Variables".to_owned()),
+            goverlay_env.clone(),
+        ),
+        Launcher::Itch | Launcher::Manual => (None, None),
     };
 
     let mut profile_items = if has_modifications {

@@ -1799,6 +1799,8 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
                 self.bridge.wait_name(pid, "Saved assessments")
                 self.bridge.resize(1280, 900)
                 items = _open_saved_report(self.bridge, pid)
+                # Wait for AT-SPI to publish the rendered Advice tree before asserting
+                items = self.bridge.wait_name(pid, "Already good (1)")
                 # Collapsed Already good (1) keeps its Keep row hidden until expanded
                 self.assertTrue(any(it["name"] == "Already good (1)" for it in items))
                 self.assertFalse(any(it["name"] == "Keep kernel NTSync enabled" for it in items))

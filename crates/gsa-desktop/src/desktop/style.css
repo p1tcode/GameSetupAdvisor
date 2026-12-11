@@ -212,6 +212,8 @@
 .gsa-workspace .gsa-launcher-lutris { color: mix(@window_fg_color, #dc8b21, 0.54); }
 .gsa-workspace .gsa-launcher-heroic { color: mix(@window_fg_color, #9766d9, 0.60); }
 .gsa-workspace .gsa-launcher-faugus { color: mix(@window_fg_color, #159c86, 0.54); }
+.gsa-workspace .gsa-launcher-bottles { color: mix(@window_fg_color, #e05263, 0.54); }
+.gsa-workspace .gsa-launcher-itch { color: mix(@window_fg_color, #fa5c5c, 0.54); }
 .gsa-workspace .gsa-launcher-manual { color: mix(@window_fg_color, #8291a6, 0.50); }
 .gsa-workspace .gsa-launcher-tag {
   background: alpha(currentColor, 0.13); border: 1px solid alpha(currentColor, 0.28);

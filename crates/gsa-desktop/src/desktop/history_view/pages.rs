@@ -449,7 +449,8 @@ impl HistoryView {
         copy_summary.connect_clicked(move |btn| {
             btn.clipboard().set_text(&summary_text);
             show_toast(btn, "Copied redacted summary");
-            btn.announce(
+            crate::desktop::safe_announce(
+                btn,
                 "Copied redacted summary",
                 gtk::AccessibleAnnouncementPriority::Medium,
             );

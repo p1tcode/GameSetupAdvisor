@@ -1,0 +1,17 @@
+Package: gamesetupadvisor
+Version: @VERSION@
+Section: games
+Priority: optional
+Architecture: @ARCH@
+Maintainer: GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues>
+Homepage: https://github.com/p1tcode/GameSetupAdvisor
+Depends: libc6 (>= 2.38), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), hicolor-icon-theme
+Recommends: gamescope, vulkan-tools
+Installed-Size: @INSTALLED_SIZE@
+Description: Inspect Linux game settings and apply opt-in launch profiles
+ GameSetupAdvisor performs read-only inspection of Linux game configuration,
+ launcher settings across Steam, Lutris, Heroic, Faugus, Bottles, and itch.io,
+ and installed compatibility or graphics components.
+ .
+ When explicitly requested, it saves allowlisted cascading launch profiles for
+ the optional gsa-run wrapper with reversible, backup-protected integration.

@@ -19,6 +19,92 @@ pub(super) struct ModRemediationTarget {
     executable: Option<std::path::PathBuf>,
 }
 
+/// Strictly local candidate entry for bulk offline Steam `localconfig.vdf` `gsa-run` enablement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SteamLauncherCandidate {
+    pub key: String,
+    pub app_id: String,
+    pub localconfig_vdf: std::path::PathBuf,
+    pub gsa_run_enabled: bool,
+}
+
+/// Thread-safe handle backed by the workspace's private lookup table for running offline
+/// Steam `localconfig.vdf` queries and bulk edits off the UI thread.
+#[derive(Clone)]
+pub struct SteamBulkExecutor {
+    lookup_slot: LookupSlot,
+}
+
+impl SteamBulkExecutor {
+    pub fn candidates(&self) -> Vec<SteamLauncherCandidate> {
+        let raw: Vec<(String, String, std::path::PathBuf)> = {
+            let Ok(guard) = self.lookup_slot.lock() else {
+                return Vec::new();
+            };
+            guard
+                .iter()
+                .filter_map(|(key, targets)| {
+                    let Some(LauncherTarget::Steam {
+                        app_id,
+                        localconfig_vdf,
+                    }) = &targets.launcher
+                    else {
+                        return None;
+                    };
+                    Some((key.clone(), app_id.clone(), localconfig_vdf.clone()))
+                })
+                .collect()
+        };
+        raw.into_iter()
+            .map(|(key, app_id, localconfig_vdf)| {
+                let gsa_run_enabled =
+                    gsa_collect::launcher_setup::is_gsa_run_enabled_for_steam_app(
+                        &localconfig_vdf,
+                        &app_id,
+                    )
+                    .unwrap_or(false);
+                SteamLauncherCandidate {
+                    key,
+                    app_id,
+                    localconfig_vdf,
+                    gsa_run_enabled,
+                }
+            })
+            .collect()
+    }
+
+    pub fn enable_bulk(
+        &self,
+        selected_keys: &[String],
+    ) -> Result<gsa_collect::launcher_setup::SteamBulkOutcome, String> {
+        let targets: Vec<(String, std::path::PathBuf)> = {
+            let guard = self
+                .lookup_slot
+                .lock()
+                .map_err(|_| "Workspace service state unavailable.".to_owned())?;
+            let mut list = Vec::with_capacity(selected_keys.len());
+            for key in selected_keys {
+                let Some(LauncherTarget::Steam {
+                    app_id,
+                    localconfig_vdf,
+                }) = guard.get(key).and_then(|t| t.launcher.as_ref())
+                else {
+                    return Err(format!(
+                        "Offline Steam launcher setup target unavailable for `{key}`. Refresh the library and try again."
+                    ));
+                };
+                list.push((app_id.clone(), localconfig_vdf.clone()));
+            }
+            list
+        };
+        let borrowed: Vec<(&str, &std::path::Path)> = targets
+            .iter()
+            .map(|(id, path)| (id.as_str(), path.as_path()))
+            .collect();
+        gsa_collect::launcher_setup::enable_steam_bulk(&borrowed)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct PrivateGameTargets {
     lookup: Option<GsaLookupEntry>,
@@ -247,9 +333,32 @@ impl WorkspaceService {
     }
 
     /// Return the strictly local, never-exported opt-in launcher config target for `key`
-    /// (Lutris, Heroic, or Faugus only; `None` for Steam and Flatpak).
+    /// (Lutris, Heroic, Faugus, or offline Steam).
     pub fn launcher_target(&self, key: &str) -> Option<LauncherTarget> {
         self.lookup_slot.lock().ok()?.get(key)?.launcher.clone()
+    }
+
+    /// Return a thread-safe `Send + Sync` handle for bulk offline Steam launcher operations
+    /// executed on background worker threads.
+    pub fn steam_bulk_executor(&self) -> SteamBulkExecutor {
+        SteamBulkExecutor {
+            lookup_slot: self.lookup_slot.clone(),
+        }
+    }
+
+    /// Return strictly local offline-editable Steam app entries currently discovered in the library.
+    pub fn steam_launcher_candidates(&self) -> Vec<SteamLauncherCandidate> {
+        self.steam_bulk_executor().candidates()
+    }
+
+    /// Enable `gsa-run` offline in `localconfig.vdf` for selected discovered Steam keys.
+    /// Verifies Steam is closed, locks `userdata/<uid>/config/`, preserves `.gsa-orig.bak`,
+    /// and validates the VDF before atomic publish.
+    pub fn enable_steam_gsa_run_bulk(
+        &self,
+        selected_keys: &[String],
+    ) -> Result<gsa_collect::launcher_setup::SteamBulkOutcome, String> {
+        self.steam_bulk_executor().enable_bulk(selected_keys)
     }
 
     fn mod_remediation_target(&self, key: &str) -> Result<ModRemediationTarget, String> {

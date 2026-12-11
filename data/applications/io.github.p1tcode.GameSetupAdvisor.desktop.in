@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=GameSetupAdvisor
+GenericName=Game setup advisor
+Comment=Inspect Linux game settings, manage tweaks and Gamescope profiles
+Exec=@EXEC@
+Icon=io.github.p1tcode.GameSetupAdvisor
+Terminal=false
+Categories=Game;
+Keywords=Proton;Steam;Wine;Gamescope;Settings;Gaming;
+StartupNotify=true
+DBusActivatable=false
+StartupWMClass=io.github.p1tcode.GameSetupAdvisor

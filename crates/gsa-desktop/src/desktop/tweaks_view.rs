@@ -49,6 +49,12 @@ pub(super) struct AdviceOverlay {
     pub setting: Option<Box<SettingView>>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DiscoveredGpuOption {
+    pub pci_id: String,
+    pub label: String,
+}
+
 #[derive(Clone)]
 pub(super) struct TweaksContext {
     pub is_global_page: bool,
@@ -64,6 +70,7 @@ pub(super) struct TweaksContext {
     pub setup_note: Option<String>,
     pub host_wrappers: Option<HostWrappersDiagnostic>,
     pub relevance: RelevanceContext,
+    pub gpus: Vec<DiscoveredGpuOption>,
     pub advice_by_id: BTreeMap<String, AdviceOverlay>,
     pub external_by_id: BTreeMap<String, String>,
     pub external_gamescope: Option<GsaGamescopeConfig>,
@@ -86,6 +93,7 @@ impl Default for TweaksContext {
             setup_note: None,
             host_wrappers: None,
             relevance: RelevanceContext::default(),
+            gpus: Vec::new(),
             advice_by_id: BTreeMap::new(),
             external_by_id: BTreeMap::new(),
             external_gamescope: None,
@@ -563,10 +571,13 @@ impl TweaksView {
                 && matches!(item.action, ProfileAction::Enable | ProfileAction::Keep);
             match (spec.target, item.action) {
                 (TweakTarget::Env(key), ProfileAction::Enable | ProfileAction::Keep) => {
-                    let val = item
+                    let Some(val) = item
                         .value
                         .clone()
-                        .unwrap_or_else(|| spec.default_on.to_owned());
+                        .or_else(|| has_safe_default_on(spec).then(|| spec.default_on.to_owned()))
+                    else {
+                        continue;
+                    };
                     let _ = if to_global {
                         draft.stage_global_env(saved_g.as_ref(), key, StagedEnvAction::Set(val))
                     } else {
@@ -1363,18 +1374,24 @@ impl TweaksView {
             );
             let promote_val = match effective {
                 EffectiveRowState::PerGameOverride(v) | EffectiveRowState::GlobalOnly(v) => {
-                    v.clone()
+                    Some(v.clone())
                 }
                 EffectiveRowState::NotSet | EffectiveRowState::PerGameUnset => {
-                    spec.default_on.to_owned()
+                    has_safe_default_on(spec).then(|| spec.default_on.to_owned())
                 }
             };
-            let global_lbl = match spec.target {
-                TweakTarget::Env(_) => format!("Set globally ({}={})", spec.id, promote_val),
-                TweakTarget::Wrapper(_) => format!("Set globally ({})", spec.id),
-            };
-            cascade.global_btn.set_label(&global_lbl);
-            *cascade.global_val.borrow_mut() = promote_val;
+            if let Some(promote_val) = promote_val {
+                let global_lbl = match spec.target {
+                    TweakTarget::Env(_) => format!("Set globally ({}={})", spec.id, promote_val),
+                    TweakTarget::Wrapper(_) => format!("Set globally ({})", spec.id),
+                };
+                cascade.global_btn.set_label(&global_lbl);
+                cascade.global_btn.set_visible(true);
+                *cascade.global_val.borrow_mut() = promote_val;
+            } else {
+                cascade.global_btn.set_visible(false);
+                cascade.global_val.borrow_mut().clear();
+            }
         }
     }
 
@@ -1956,9 +1973,16 @@ impl TweaksView {
         pop_box.append(&label(spec.id, "heading"));
         pop_box.append(&label(&grammar_description(spec.control), "caption"));
 
-        let entry = gtk::Entry::builder()
-            .placeholder_text(spec.default_on)
-            .build();
+        let gpus = self.ctx.borrow().gpus.clone();
+        let placeholder = if !has_safe_default_on(spec) {
+            gpus.first()
+                .map(|g| g.pci_id.as_str())
+                .unwrap_or("e.g. 1002:744c or 10de:2684")
+        } else {
+            spec.default_on
+        };
+        let entry = gtk::Entry::new();
+        entry.set_placeholder_text(Some(placeholder));
         entry.update_property(&[Property::Label(spec.title)]);
         pop_box.append(&entry);
 
@@ -1986,6 +2010,43 @@ impl TweaksView {
                 p_row.append(&pb);
             }
             pop_box.append(&p_row);
+        }
+        if matches!(
+            spec.control,
+            TweakControl::GpuSelector {
+                allow_pci: true,
+                ..
+            }
+        ) && !gpus.is_empty()
+        {
+            pop_box.append(&label("Detected PCI GPUs:", "caption"));
+            for gpu in &gpus {
+                let gpu_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+                let pick_btn = gtk::Button::with_label(&gpu.label);
+                pick_btn.set_hexpand(true);
+                pick_btn.set_widget_name(&format!("gsa-gpu-pick-{}-{}", spec.id, gpu.pci_id));
+                let e_w = entry.downgrade();
+                let pci = gpu.pci_id.clone();
+                pick_btn.connect_clicked(move |_| {
+                    if let Some(e) = e_w.upgrade() {
+                        e.set_text(&pci);
+                    }
+                });
+                gpu_row.append(&pick_btn);
+
+                let strict_val = format!("{}!", gpu.pci_id);
+                let strict_btn = gtk::Button::with_label("Only (!)");
+                strict_btn.set_tooltip_text(Some(&format!("Set {strict_val} to hide other GPUs")));
+                strict_btn.set_widget_name(&format!("gsa-gpu-only-{}-{}", spec.id, gpu.pci_id));
+                let e_w2 = entry.downgrade();
+                strict_btn.connect_clicked(move |_| {
+                    if let Some(e) = e_w2.upgrade() {
+                        e.set_text(&strict_val);
+                    }
+                });
+                gpu_row.append(&strict_btn);
+                pop_box.append(&gpu_row);
+            }
         }
 
         let pop_err = label("", "error");
@@ -2069,6 +2130,11 @@ impl TweaksView {
         let mb_c = menu_btn.clone();
         let entry_c = entry;
         let err_c = pop_err;
+        let unset_prefill = if has_safe_default_on(spec) {
+            spec.default_on
+        } else {
+            ""
+        };
         let sync: Rc<dyn Fn(&EffectiveRowState)> = Rc::new(move |eff| {
             let current_val = effective_value(eff);
             let caption: String = match current_val {
@@ -2077,7 +2143,10 @@ impl TweaksView {
                 Some(val) => format!("{}…", val.chars().take(12).collect::<String>()),
             };
             mb_c.set_label(&caption);
-            entry_c.set_text(current_val.unwrap_or(spec.default_on));
+            let next_text = current_val.unwrap_or(unset_prefill);
+            if entry_c.text().as_str() != next_text {
+                entry_c.set_text(next_text);
+            }
             err_c.set_visible(false);
         });
         (menu_btn.upcast(), sync)
@@ -2128,19 +2197,33 @@ impl TweaksView {
             });
         }
 
-        let global_val = Rc::new(RefCell::new(spec.default_on.to_owned()));
+        let has_safe_default = has_safe_default_on(spec);
+        let initial_global_val = if has_safe_default {
+            spec.default_on.to_owned()
+        } else {
+            String::new()
+        };
+        let global_val = Rc::new(RefCell::new(initial_global_val));
         let global_lbl = match spec.target {
-            TweakTarget::Env(_) => format!("Set globally ({}={})", spec.id, spec.default_on),
+            TweakTarget::Env(_) if has_safe_default => {
+                format!("Set globally ({}={})", spec.id, spec.default_on)
+            }
+            TweakTarget::Env(_) => format!("Set globally ({})", spec.id),
             TweakTarget::Wrapper(_) => format!("Set globally ({})", spec.id),
         };
         let global_btn = make_item(&global_lbl);
+        if !has_safe_default {
+            global_btn.set_visible(false);
+        }
         {
             let v = self.clone();
             let pop_w = popover.downgrade();
             let val_slot = global_val.clone();
             global_btn.connect_clicked(move |_| {
                 let val = val_slot.borrow().clone();
-                let _ = v.apply_set_value(spec, &val, true);
+                if !val.is_empty() && val != "0000:0000" {
+                    let _ = v.apply_set_value(spec, &val, true);
+                }
                 if let Some(p) = pop_w.upgrade() {
                     p.popdown();
                 }
@@ -2246,6 +2329,10 @@ impl TweaksView {
             }
         }
     }
+}
+
+fn has_safe_default_on(spec: &TweakSpec) -> bool {
+    !spec.default_on.is_empty() && spec.default_on != "0000:0000"
 }
 
 fn effective_value(effective: &EffectiveRowState) -> Option<&str> {
@@ -2417,6 +2504,69 @@ pub(super) fn aggregate_host_relevance<'a>(
         }
     }
     rel
+}
+
+fn pci_vendor_hex(vendor: &str) -> Option<&'static str> {
+    let low = vendor.to_ascii_lowercase();
+    if low.contains("nvidia") {
+        Some("10de")
+    } else if low.contains("amd") {
+        Some("1002")
+    } else if low.contains("intel") {
+        Some("8086")
+    } else {
+        None
+    }
+}
+
+fn push_discovered_gpus_from_report(
+    report: &gsa_workspace::ReportView,
+    out: &mut Vec<DiscoveredGpuOption>,
+) {
+    for gpu in &report.diagnostics.system.gpus {
+        if !gpu.is_hardware {
+            continue;
+        }
+        let Some(vendor_hex) = pci_vendor_hex(gpu.vendor) else {
+            continue;
+        };
+        let dev = gpu.pci_device.trim();
+        if dev.len() != 4 || !dev.bytes().all(|b| b.is_ascii_hexdigit()) || dev == "0000" {
+            continue;
+        }
+        let pci_id = format!("{vendor_hex}:{}", dev.to_ascii_lowercase());
+        if out.iter().any(|existing| existing.pci_id == pci_id) {
+            continue;
+        }
+        let label = match gpu
+            .model_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(name) => format!("{name} ({pci_id})"),
+            None => format!("{} ({pci_id})", gpu.vendor),
+        };
+        out.push(DiscoveredGpuOption { pci_id, label });
+    }
+}
+
+pub(super) fn discovered_gpus_from_report(
+    report: &gsa_workspace::ReportView,
+) -> Vec<DiscoveredGpuOption> {
+    let mut out = Vec::new();
+    push_discovered_gpus_from_report(report, &mut out);
+    out
+}
+
+pub(super) fn aggregate_host_gpus<'a>(
+    reports: impl IntoIterator<Item = &'a gsa_workspace::ReportView>,
+) -> Vec<DiscoveredGpuOption> {
+    let mut out = Vec::new();
+    for report in reports {
+        push_discovered_gpus_from_report(report, &mut out);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -2707,6 +2857,197 @@ mod tests {
                 staged, 1,
                 "PROTON_USE_NTSYNC=1 already in global -> only 1 newly staged"
             );
+
+            window.close();
+            settle();
+        });
+    }
+
+    #[test]
+    fn discovered_gpus_from_report_extracts_valid_hardware_pci_ids() {
+        let mut report = gsa_workspace::ReportView::project(
+            gsa_advice::test_fixtures::space_marine_with_frame_generation(),
+            gsa_workspace::AttemptToken(1),
+        )
+        .unwrap();
+        report.diagnostics.system.gpus = vec![
+            gsa_workspace::GpuDiagnostic {
+                vendor: "AMD",
+                pci_device: "744C".into(),
+                model_name: Some("Radeon RX 7900 XTX".into()),
+                kernel_driver: Some("amdgpu"),
+                kernel_driver_version: None,
+                vulkan_driver: Some("radv"),
+                vulkan_driver_version: None,
+                vulkan_api_version: None,
+                is_hardware: true,
+                ext_descriptor_heap: false,
+                ext_descriptor_buffer: false,
+                ext_nv_low_latency2: false,
+            },
+            gsa_workspace::GpuDiagnostic {
+                vendor: "NVIDIA",
+                pci_device: "0000".into(),
+                model_name: Some("Bogus".into()),
+                kernel_driver: None,
+                kernel_driver_version: None,
+                vulkan_driver: None,
+                vulkan_driver_version: None,
+                vulkan_api_version: None,
+                is_hardware: true,
+                ext_descriptor_heap: false,
+                ext_descriptor_buffer: false,
+                ext_nv_low_latency2: false,
+            },
+            gsa_workspace::GpuDiagnostic {
+                vendor: "Intel",
+                pci_device: "56a0".into(),
+                model_name: None,
+                kernel_driver: Some("xe"),
+                kernel_driver_version: None,
+                vulkan_driver: None,
+                vulkan_driver_version: None,
+                vulkan_api_version: None,
+                is_hardware: false,
+                ext_descriptor_heap: false,
+                ext_descriptor_buffer: false,
+                ext_nv_low_latency2: false,
+            },
+        ];
+        let gpus = discovered_gpus_from_report(&report);
+        assert_eq!(
+            gpus,
+            vec![DiscoveredGpuOption {
+                pci_id: "1002:744c".into(),
+                label: "Radeon RX 7900 XTX (1002:744c)".into(),
+            }]
+        );
+    }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn mesa_vk_device_select_never_prefills_or_promotes_zero_pci_and_populates_discovered_gpus() {
+        on_gtk_thread(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+            let window = adw::Window::builder()
+                .default_width(960)
+                .default_height(780)
+                .build();
+            window.add_css_class("gsa-workspace");
+            let overlay = adw::ToastOverlay::new();
+            let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            overlay.set_child(Some(&container));
+            window.set_content(Some(&overlay));
+
+            let view = TweaksView::new(
+                Some(store),
+                TweaksContext {
+                    is_global_page: false,
+                    initial_filter: CatalogFilter::All,
+                    launcher: "Steam".into(),
+                    game_title: Some("Demo".into()),
+                    game_key: Some("steam-native-100-0123456789ab".into()),
+                    gpus: vec![DiscoveredGpuOption {
+                        pci_id: "1002:744c".into(),
+                        label: "AMD Radeon RX 7900 XTX (1002:744c)".into(),
+                    }],
+                    ..Default::default()
+                },
+                |_| {},
+                |_| {},
+            );
+            container.append(&crate::desktop::scroll(&view.root));
+            container.append(&view.pending_bar);
+            window.present();
+            until(|| window.is_mapped());
+            settle();
+
+            let mesa_btn = descendants(&view.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-ctrl-MESA_VK_DEVICE_SELECT")
+                .and_then(|w| w.downcast::<gtk::MenuButton>().ok())
+                .expect("MESA_VK_DEVICE_SELECT button");
+            let pop = mesa_btn.popover().expect("MESA_VK_DEVICE_SELECT popover");
+            let entry = descendants(&pop)
+                .into_iter()
+                .find_map(|w| w.downcast::<gtk::Entry>().ok())
+                .expect("entry inside popover");
+            assert_eq!(entry.text().as_str(), "");
+            assert_ne!(entry.placeholder_text().as_deref(), Some("0000:0000"));
+
+            let cascade_btn = descendants(&view.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-cascade-MESA_VK_DEVICE_SELECT")
+                .and_then(|w| w.downcast::<gtk::MenuButton>().ok())
+                .expect("MESA_VK_DEVICE_SELECT cascade menu");
+            let cascade_pop = cascade_btn.popover().expect("cascade popover");
+            assert!(
+                !all_labels(&cascade_pop)
+                    .iter()
+                    .any(|l| l.contains("0000:0000") || l.contains("MESA_VK_DEVICE_SELECT=)")),
+                "must never expose bogus 0000:0000 or empty value in cascade menu: {:?}",
+                all_labels(&cascade_pop)
+            );
+            let global_cascade_btn = descendants(&cascade_pop)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                .find(|b| {
+                    b.label()
+                        .as_deref()
+                        .is_some_and(|l| l.starts_with("Set globally"))
+                })
+                .expect("cascade Set globally button");
+            cascade_btn.popup();
+            settle();
+            assert!(
+                !global_cascade_btn.is_visible(),
+                "Set globally button must be hidden when MESA_VK_DEVICE_SELECT has no safe default"
+            );
+            cascade_btn.popdown();
+            settle();
+
+            // stage_recommended without an explicit value must NOT stage empty "" for MESA_VK_DEVICE_SELECT.
+            let staged_empty = view.stage_recommended(&[ProfileItem {
+                name: "MESA_VK_DEVICE_SELECT".into(),
+                value: None,
+                action: ProfileAction::Enable,
+                scope: ProfileScopeAdvice::PerGameOnly,
+                scope_reason: "",
+            }]);
+            assert_eq!(
+                staged_empty, 0,
+                "stage_recommended must skip MESA_VK_DEVICE_SELECT when value is None"
+            );
+
+            // Dynamic GPU pick button fills entry and stages 1002:744c!
+            let only_btn = descendants(&pop)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-gpu-only-MESA_VK_DEVICE_SELECT-1002:744c")
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .expect("dynamic GPU strict button");
+            mesa_btn.popup();
+            settle();
+            only_btn.emit_clicked();
+            settle();
+            assert_eq!(entry.text().as_str(), "1002:744c!");
+            let stage_btn = crate::desktop::tests::button_by_label(&pop, "Stage");
+            stage_btn.emit_clicked();
+            settle();
+
+            // Once staged per-game, cascade "Set globally" becomes visible with real value 1002:744c!
+            cascade_btn.popup();
+            settle();
+            assert!(global_cascade_btn.is_visible());
+            assert!(
+                all_labels(&cascade_pop)
+                    .iter()
+                    .any(|l| l == "Set globally (MESA_VK_DEVICE_SELECT=1002:744c!)"),
+                "expected real promoted value in cascade menu: {:?}",
+                all_labels(&cascade_pop)
+            );
+            cascade_btn.popdown();
+            settle();
 
             window.close();
             settle();

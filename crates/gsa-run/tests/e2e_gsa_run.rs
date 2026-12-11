@@ -616,3 +616,54 @@ fn resolves_symlinked_wrappers_on_path_and_gsa_run_command_portability() {
         "gsa-run"
     );
 }
+
+#[test]
+fn gsa_config_dir_overrides_xdg_config_home_for_flatpak_bridge() {
+    let tmp = TempDir::new().unwrap();
+    let xdg = tmp.path().join("sandbox_xdg");
+    let host_cfg_dir = tmp.path().join("host_home/.config/gamesetupadvisor");
+    fs::create_dir_all(&xdg).unwrap();
+    let store = GsaProfileStore::with_root(host_cfg_dir.join("launch"));
+    let mut global = GsaLaunchProfile::new_empty();
+    global.env.insert("PROTON_USE_NTSYNC".into(), "1".into());
+    store.save_global(&global).unwrap();
+
+    // 1. GSA_CONFIG_DIR pointing to host ~/.config/gamesetupadvisor overrides XDG_CONFIG_HOME.
+    let out = run_gsa(
+        &xdg,
+        &[
+            "--global-only",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s' \"${PROTON_USE_NTSYNC:-UNSET}\"",
+        ],
+        &[("GSA_CONFIG_DIR", host_cfg_dir.to_str().unwrap())],
+    );
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "1");
+
+    // 2. GSA_CONFIG_DIR pointing directly to .../launch also works.
+    let launch_dir = host_cfg_dir.join("launch");
+    let out_direct = run_gsa(
+        &xdg,
+        &[
+            "--global-only",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s' \"${PROTON_USE_NTSYNC:-UNSET}\"",
+        ],
+        &[("GSA_CONFIG_DIR", launch_dir.to_str().unwrap())],
+    );
+    assert!(out_direct.status.success());
+    assert_eq!(String::from_utf8_lossy(&out_direct.stdout), "1");
+
+    // 3. Relative GSA_CONFIG_DIR fails closed under --strict.
+    let bad = run_gsa(
+        &xdg,
+        &["--strict", "--global-only", "--", "/bin/true"],
+        &[("GSA_CONFIG_DIR", "relative/path")],
+    );
+    assert!(!bad.status.success());
+}

@@ -1,7 +1,7 @@
 //! Closed, allowlisted catalog of `gsa-run` launch profile tweaks, value grammars,
 //! hardware/API relevance folding rules, and in-memory staging drafts.
 //!
-//! Strictly mirrors `crate::launch_profile::is_allowed_env_key` (76 env keys) and
+//! Strictly mirrors `crate::launch_profile::is_allowed_env_key` (83 env keys) and
 //! `crate::launch_profile::GsaWrapper` (2 wrappers). Never permits arbitrary variables
 //! or CLI arguments.
 use crate::{
@@ -363,7 +363,7 @@ const fn wrapper_spec(
     }
 }
 
-/// Complete closed catalog: 2 `GsaWrapper`s + all 76 env keys accepted by `is_allowed_env_key`.
+/// Complete closed catalog: 2 `GsaWrapper`s + all 83 env keys accepted by `is_allowed_env_key`.
 pub const CATALOG: &[TweakSpec] = &[
     // ── 1. Wrappers, Overlays & System ────────────────────────────────────
     wrapper_spec(
@@ -884,7 +884,7 @@ pub const CATALOG: &[TweakSpec] = &[
             allow_index: false,
             allow_list: true,
         },
-        "0000:0000",
+        "",
         VendorRelevance::Mesa,
         ApiRelevance::Any,
         true,
@@ -2128,10 +2128,17 @@ mod tests {
                     is_allowed_env_key(key),
                     "catalog key {key} is NOT in launch_profile::is_allowed_env_key"
                 );
-                let normalized = validate_control_value(spec, spec.default_on)
-                    .unwrap_or_else(|e| panic!("default_on failed for {key}: {e}"));
-                validate_env_value(key, &normalized)
-                    .unwrap_or_else(|e| panic!("validate_env_value failed for {key}: {e}"));
+                if spec.default_on.is_empty() {
+                    assert_eq!(
+                        key, "MESA_VK_DEVICE_SELECT",
+                        "only MESA_VK_DEVICE_SELECT may omit a static default_on"
+                    );
+                } else {
+                    let normalized = validate_control_value(spec, spec.default_on)
+                        .unwrap_or_else(|e| panic!("default_on failed for {key}: {e}"));
+                    validate_env_value(key, &normalized)
+                        .unwrap_or_else(|e| panic!("validate_env_value failed for {key}: {e}"));
+                }
             }
         }
 
@@ -2240,7 +2247,9 @@ mod tests {
     #[test]
     fn catalog_hardening_fixes_device_select_latency_offset_debug_and_radv_defaults() {
         let mesa_sel = find_spec("MESA_VK_DEVICE_SELECT").unwrap();
+        assert_eq!(mesa_sel.default_on, "");
         assert_ne!(mesa_sel.default_on, "list");
+        assert!(validate_control_value(mesa_sel, "").is_err());
         assert!(matches!(
             mesa_sel.control,
             TweakControl::GpuSelector {

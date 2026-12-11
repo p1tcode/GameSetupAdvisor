@@ -241,7 +241,7 @@ fn dynamic_actual(rule_id: &str, facts: &FactView<'_>) -> String {
 fn dynamic_details(rule_id: &str, facts: &FactView<'_>) -> String {
     match rule_id {
         "pacing.conflicting_fps_caps" => facts.fps_caps_summary.clone().unwrap_or_default(),
-        "launch.missing_wrapper" => facts.missing_wrappers.join(", "),
+        "proton.missing_wrapper" => facts.missing_wrappers.join(", "),
         "proton.local_protonfix_overlap" => facts.local_protonfix_overlaps.join(", "),
         "graphics.obsolete_radv_perftest" => facts.obsolete_radv_perftest_tokens.join(", "),
         "graphics.hybrid_prime_offload" => facts
@@ -309,13 +309,19 @@ fn dynamic_target_and_action(
                 });
             (branch.operation, target, branch.value.clone())
         }
-        "launch.missing_wrapper" => {
+        "proton.missing_wrapper" => {
             let target = facts
                 .missing_wrappers
                 .first()
                 .copied()
-                .unwrap_or("wrapper")
-                .to_owned();
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    branch
+                        .target
+                        .clone()
+                        .or_else(|| rule.target.clone())
+                        .unwrap_or_else(|| "launch.wrapper".to_owned())
+                });
             (branch.operation, target, branch.value.clone())
         }
         _ => {
@@ -348,6 +354,7 @@ pub(crate) fn evaluate_dsl_rule(
     let branch = rule.branches.iter().find(|b| b.when.eval(facts))?;
     let mut finding = super::finding_base(rule, facts.report, facts.context, catalog);
     let (operation, target, value) = dynamic_target_and_action(rule, branch, facts);
+    finding.rationale = render_template(&rule.rationale, rule, facts, &target);
 
     if let Some(basis_tpl) = &branch.basis {
         let rendered = render_template(basis_tpl, rule, facts, &target);

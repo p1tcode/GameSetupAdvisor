@@ -974,6 +974,7 @@ pub fn text_with_hooks(report: &AutomaticReport, hooks: &PresentationHooks<'_>) 
                         .key
                         .strip_prefix("steam-native-")
                         .or_else(|| report.game.key.strip_prefix("steam-flatpak-"))
+                        .or_else(|| report.game.key.strip_prefix("steam-snap-"))
                         .and_then(|tail| tail.split_once('-'))
                         .and_then(|(id, _)| id.parse::<u32>().ok())
                         .filter(|&id| id > 0)

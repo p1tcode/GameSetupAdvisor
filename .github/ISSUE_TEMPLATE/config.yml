@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Advisory)
+    url: https://github.com/p1tcode/GameSetupAdvisor/security/advisories/new
+    about: Please report security vulnerabilities privately rather than opening a public issue.
+  - name: Documentation
+    url: https://p1tcode.github.io/GameSetupAdvisor/
+    about: Read installation, launcher setup, CLI reference, and rule documentation.

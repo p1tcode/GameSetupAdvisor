@@ -7,7 +7,10 @@ use crate::desktop::{
     clear,
     detail_view::DetailContent,
     expander, heading, label, show_toast,
-    tweaks_view::{AdviceOverlay, TweaksContext, TweaksView, relevance_from_report},
+    tweaks_view::{
+        AdviceOverlay, TweaksContext, TweaksView, discovered_gpus_from_report,
+        relevance_from_report,
+    },
 };
 use adw::prelude::*;
 use gsa_collect::launcher_setup::{
@@ -832,6 +835,7 @@ fn build_tweaks_context(
         setup_note,
         host_wrappers: view.diagnostics.system.wrappers.clone(),
         relevance: relevance_from_report(view),
+        gpus: discovered_gpus_from_report(view),
         advice_by_id,
         external_by_id,
         external_gamescope: view.external_steam_gamescope(),
@@ -1305,68 +1309,111 @@ fn build_gsa_status_strip(
                     let t_exec = target_d.clone();
                     let r_exec = reassess_d.clone();
                     prompt.connect_response(Some("disable"), move |_, _| {
-                        match disable_gsa_run(&t_exec, LauncherWriteScope::PerGame) {
-                            Ok(out) if out.backup_file.is_some() => {
-                                show_toast(&host, &out.summary);
-                                if let Some(cb) = &r_exec {
-                                    cb();
+                        let host_w = host.downgrade();
+                        let t_exec = t_exec.clone();
+                        let r_exec = r_exec.clone();
+                        host.set_sensitive(false);
+                        gtk::glib::MainContext::default().spawn_local(async move {
+                            let target_bg = t_exec.clone();
+                            let res = gtk::gio::spawn_blocking(move || {
+                                disable_gsa_run(&target_bg, LauncherWriteScope::PerGame)
+                            })
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err("Background launcher update failed.".to_owned())
+                            });
+                            let Some(host) = host_w.upgrade() else {
+                                return;
+                            };
+                            host.set_sensitive(true);
+                            match res {
+                                Ok(out) if out.backup_file.is_some() => {
+                                    show_toast(&host, &out.summary);
+                                    if let Some(cb) = &r_exec {
+                                        cb();
+                                    }
+                                }
+                                Ok(_) if t_exec.supports_global() => {
+                                    let g_path = display_compact_path(
+                                        t_exec.target_path(LauncherWriteScope::Global),
+                                    );
+                                    let global_prompt = adw::AlertDialog::builder()
+                                        .heading(format!(
+                                            "Disable global gsa-run in {launcher_name}?"
+                                        ))
+                                        .body(format!(
+                                            "`gsa-run` was not in the per-game config; it is enabled globally in {g_path}. Remove `gsa-run` from {launcher_name}'s global defaults?"
+                                        ))
+                                        .build();
+                                    global_prompt.add_responses(&[
+                                        ("cancel", "Cancel"),
+                                        ("disable-global", "Disable globally"),
+                                    ]);
+                                    global_prompt.set_default_response(Some("cancel"));
+                                    global_prompt.set_close_response("cancel");
+                                    global_prompt.set_response_appearance(
+                                        "disable-global",
+                                        adw::ResponseAppearance::Destructive,
+                                    );
+                                    let t_g = t_exec.clone();
+                                    let r_g = r_exec.clone();
+                                    let h_g = host.clone();
+                                    global_prompt.connect_response(
+                                        Some("disable-global"),
+                                        move |_, _| {
+                                            let h_w = h_g.downgrade();
+                                            let t_bg = t_g.clone();
+                                            let r_bg = r_g.clone();
+                                            h_g.set_sensitive(false);
+                                            gtk::glib::MainContext::default().spawn_local(
+                                                async move {
+                                                    let res = gtk::gio::spawn_blocking(move || {
+                                                        disable_gsa_run(
+                                                            &t_bg,
+                                                            LauncherWriteScope::Global,
+                                                        )
+                                                    })
+                                                    .await
+                                                    .unwrap_or_else(|_| {
+                                                        Err("Background launcher update failed."
+                                                            .to_owned())
+                                                    });
+                                                    let Some(h) = h_w.upgrade() else {
+                                                        return;
+                                                    };
+                                                    h.set_sensitive(true);
+                                                    match res {
+                                                        Ok(out_g) => {
+                                                            show_toast(&h, &out_g.summary);
+                                                            if out_g.backup_file.is_some()
+                                                                && let Some(cb) = &r_bg
+                                                            {
+                                                                cb();
+                                                            }
+                                                        }
+                                                        Err(err) => {
+                                                            show_toast(
+                                                                &h,
+                                                                &format!(
+                                                                    "Could not disable gsa-run: {err}"
+                                                                ),
+                                                            );
+                                                        }
+                                                    }
+                                                },
+                                            );
+                                        },
+                                    );
+                                    global_prompt.present(Some(&host));
+                                }
+                                Ok(out) => {
+                                    show_toast(&host, &out.summary);
+                                }
+                                Err(err) => {
+                                    show_toast(&host, &format!("Could not disable gsa-run: {err}"));
                                 }
                             }
-                            Ok(_) if t_exec.supports_global() => {
-                                let g_path = display_compact_path(
-                                    t_exec.target_path(LauncherWriteScope::Global),
-                                );
-                                let global_prompt = adw::AlertDialog::builder()
-                                    .heading(format!(
-                                        "Disable global gsa-run in {launcher_name}?"
-                                    ))
-                                    .body(format!(
-                                        "`gsa-run` was not in the per-game config; it is enabled globally in {g_path}. Remove `gsa-run` from {launcher_name}'s global defaults?"
-                                    ))
-                                    .build();
-                                global_prompt.add_responses(&[
-                                    ("cancel", "Cancel"),
-                                    ("disable-global", "Disable globally"),
-                                ]);
-                                global_prompt.set_default_response(Some("cancel"));
-                                global_prompt.set_close_response("cancel");
-                                global_prompt.set_response_appearance(
-                                    "disable-global",
-                                    adw::ResponseAppearance::Destructive,
-                                );
-                                let t_g = t_exec.clone();
-                                let r_g = r_exec.clone();
-                                let h_g = host.clone();
-                                global_prompt.connect_response(
-                                    Some("disable-global"),
-                                    move |_, _| {
-                                        match disable_gsa_run(&t_g, LauncherWriteScope::Global) {
-                                            Ok(out_g) => {
-                                                show_toast(&h_g, &out_g.summary);
-                                                if out_g.backup_file.is_some()
-                                                    && let Some(cb) = &r_g
-                                                {
-                                                    cb();
-                                                }
-                                            }
-                                            Err(err) => {
-                                                show_toast(
-                                                    &h_g,
-                                                    &format!("Could not disable gsa-run: {err}"),
-                                                );
-                                            }
-                                        }
-                                    },
-                                );
-                                global_prompt.present(Some(&host));
-                            }
-                            Ok(out) => {
-                                show_toast(&host, &out.summary);
-                            }
-                            Err(err) => {
-                                show_toast(&host, &format!("Could not disable gsa-run: {err}"));
-                            }
-                        }
+                        });
                     });
                     prompt.present(Some(btn));
                 });
@@ -1401,20 +1448,37 @@ fn build_gsa_status_strip(
                     let t_exec = target_r.clone();
                     let r_exec = reassess_r.clone();
                     prompt.connect_response(Some("restore"), move |_, _| {
-                        match restore_launcher_backup(&t_exec, LauncherWriteScope::PerGame) {
-                            Ok(restored) => {
-                                show_toast(
-                                    &host,
-                                    &format!("Restored {}", display_compact_path(&restored)),
-                                );
-                                if let Some(cb) = &r_exec {
-                                    cb();
+                        let host_w = host.downgrade();
+                        let t_bg = t_exec.clone();
+                        let r_bg = r_exec.clone();
+                        host.set_sensitive(false);
+                        gtk::glib::MainContext::default().spawn_local(async move {
+                            let res = gtk::gio::spawn_blocking(move || {
+                                restore_launcher_backup(&t_bg, LauncherWriteScope::PerGame)
+                            })
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err("Background backup restore failed.".to_owned())
+                            });
+                            let Some(host) = host_w.upgrade() else {
+                                return;
+                            };
+                            host.set_sensitive(true);
+                            match res {
+                                Ok(restored) => {
+                                    show_toast(
+                                        &host,
+                                        &format!("Restored {}", display_compact_path(&restored)),
+                                    );
+                                    if let Some(cb) = &r_bg {
+                                        cb();
+                                    }
+                                }
+                                Err(err) => {
+                                    show_toast(&host, &format!("Could not restore backup: {err}"));
                                 }
                             }
-                            Err(err) => {
-                                show_toast(&host, &format!("Could not restore backup: {err}"));
-                            }
-                        }
+                        });
                     });
                     prompt.present(Some(btn));
                 });
@@ -2377,7 +2441,7 @@ fn copy_button_with_feedback(
     button.connect_clicked(move |btn| {
         btn.clipboard().set_text(&payload);
         show_toast(btn, toast_text);
-        btn.announce(toast_text, gtk::AccessibleAnnouncementPriority::Medium);
+        crate::desktop::safe_announce(btn, toast_text, gtk::AccessibleAnnouncementPriority::Medium);
     });
     button
 }
@@ -2562,6 +2626,8 @@ fn build_mod_hygiene_card(
         disable_btn.set_widget_name("gsa-mod-disable-btn");
         disable_btn.set_sensitive(!regular_files.is_empty());
 
+        let q_weak = quarantine_btn.downgrade();
+        let d_weak = disable_btn.downgrade();
         for (btn, action, files_arg, verb, noun, desc) in [
             (
                 &quarantine_btn,
@@ -2582,6 +2648,8 @@ fn build_mod_hygiene_card(
         ] {
             let cb = remediate_cb.clone();
             let reassess_cb = on_reassess.clone();
+            let q_loop = q_weak.clone();
+            let d_loop = d_weak.clone();
             btn.connect_clicked(move |button| {
                 let host = button.clone();
                 let list_preview = if files_arg.is_empty() {
@@ -2600,25 +2668,53 @@ fn build_mod_hygiene_card(
                 let cb_exec = cb.clone();
                 let files_exec = files_arg.clone();
                 let reassess_exec = reassess_cb.clone();
+                let q_w = q_loop.clone();
+                let d_w = d_loop.clone();
                 prompt.connect_response(Some("confirm"), move |_, _| {
-                    match cb_exec(action, files_exec.clone()) {
-                        Ok(outcome) => {
-                            let count = outcome.processed.len();
-                            let skipped = outcome.skipped.len();
-                            let msg = if skipped > 0 {
-                                format!("{verb}d {count} file(s); {skipped} skipped.")
-                            } else {
-                                format!("{verb}d {count} file(s).")
-                            };
-                            show_toast(&host, &msg);
-                            if let Some(reassess) = &reassess_exec {
-                                reassess();
-                            }
-                        }
-                        Err(err) => {
-                            show_toast(&host, &format!("Remediation failed: {err}"));
-                        }
+                    let d_was_sensitive = d_w.upgrade().is_some_and(|d| d.is_sensitive());
+                    if let Some(q) = q_w.upgrade() {
+                        q.set_sensitive(false);
                     }
+                    if let Some(d) = d_w.upgrade() {
+                        d.set_sensitive(false);
+                    }
+                    let host_w = host.downgrade();
+                    let q_done = q_w.clone();
+                    let d_done = d_w.clone();
+                    let reassess_done = reassess_exec.clone();
+                    cb_exec(
+                        action,
+                        files_exec.clone(),
+                        Box::new(move |res| {
+                            if let Some(q) = q_done.upgrade() {
+                                q.set_sensitive(true);
+                            }
+                            if let Some(d) = d_done.upgrade() {
+                                d.set_sensitive(d_was_sensitive);
+                            }
+                            let Some(host) = host_w.upgrade() else {
+                                return;
+                            };
+                            match res {
+                                Ok(outcome) => {
+                                    let count = outcome.processed.len();
+                                    let skipped = outcome.skipped.len();
+                                    let msg = if skipped > 0 {
+                                        format!("{verb}d {count} file(s); {skipped} skipped.")
+                                    } else {
+                                        format!("{verb}d {count} file(s).")
+                                    };
+                                    show_toast(&host, &msg);
+                                    if let Some(reassess) = &reassess_done {
+                                        reassess();
+                                    }
+                                }
+                                Err(err) => {
+                                    show_toast(&host, &format!("Remediation failed: {err}"));
+                                }
+                            }
+                        }),
+                    );
                 });
                 prompt.present(Some(button));
             });
@@ -2684,6 +2780,7 @@ fn build_mod_restore_card(
         restore_btn.set_margin_top(2);
 
         let all_files = preview_items;
+        let btn_weak = restore_btn.downgrade();
         restore_btn.connect_clicked(move |button| {
             let host = button.clone();
             let list_preview = all_files.join("\n");
@@ -2698,25 +2795,44 @@ fn build_mod_restore_card(
             prompt.set_close_response("cancel");
             let cb_exec = remediate_cb.clone();
             let reassess_exec = on_reassess.clone();
+            let btn_w = btn_weak.clone();
             prompt.connect_response(Some("confirm"), move |_, _| {
-                match cb_exec(gsa_collect::remediation::RemediationAction::Restore, Vec::new()) {
-                    Ok(outcome) => {
-                        let count = outcome.processed.len();
-                        let skipped = outcome.skipped.len();
-                        let msg = if skipped > 0 {
-                            format!("Restored {count} file(s); {skipped} skipped.")
-                        } else {
-                            format!("Restored {count} file(s).")
-                        };
-                        show_toast(&host, &msg);
-                        if let Some(reassess) = &reassess_exec {
-                            reassess();
-                        }
-                    }
-                    Err(err) => {
-                        show_toast(&host, &format!("Restore failed: {err}"));
-                    }
+                if let Some(b) = btn_w.upgrade() {
+                    b.set_sensitive(false);
                 }
+                let host_w = host.downgrade();
+                let btn_done = btn_w.clone();
+                let reassess_done = reassess_exec.clone();
+                cb_exec(
+                    gsa_collect::remediation::RemediationAction::Restore,
+                    Vec::new(),
+                    Box::new(move |res| {
+                        if let Some(b) = btn_done.upgrade() {
+                            b.set_sensitive(true);
+                        }
+                        let Some(host) = host_w.upgrade() else {
+                            return;
+                        };
+                        match res {
+                            Ok(outcome) => {
+                                let count = outcome.processed.len();
+                                let skipped = outcome.skipped.len();
+                                let msg = if skipped > 0 {
+                                    format!("Restored {count} file(s); {skipped} skipped.")
+                                } else {
+                                    format!("Restored {count} file(s).")
+                                };
+                                show_toast(&host, &msg);
+                                if let Some(reassess) = &reassess_done {
+                                    reassess();
+                                }
+                            }
+                            Err(err) => {
+                                show_toast(&host, &format!("Restore failed: {err}"));
+                            }
+                        }
+                    }),
+                );
             });
             prompt.present(Some(button));
         });

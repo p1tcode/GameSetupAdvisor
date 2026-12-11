@@ -289,7 +289,7 @@ fn tier1_f3_discover_all_four_flatpak_variants_and_manual() {
             "missing {expected} in {instances:?}"
         );
     }
-    assert_eq!(report["instances"].as_array().unwrap().len(), 9);
+    assert_eq!(report["instances"].as_array().unwrap().len(), 14);
 }
 
 #[test]
@@ -1376,4 +1376,126 @@ fn tier2_f3_launcher_setup_preserves_orig_bak_heroic_global_wrappers_and_lutris_
     assert_eq!(fs::read_to_string(&orig_faugus_bak).unwrap(), orig_faugus);
     restore_original_launcher_backup(&f1, LauncherWriteScope::PerGame).unwrap();
     assert_eq!(fs::read_to_string(&faugus_json).unwrap(), orig_faugus);
+}
+
+#[test]
+fn s4_m1_bottles_snap_steam_shortcuts_itch_and_offline_localconfig() {
+    let sb = Sandbox::new();
+
+    // 1. Snap Steam + shortcuts.vdf
+    let snap_steam = sb.home().join("snap/steam/common/.local/share/Steam");
+    create_steam_game(
+        &snap_steam,
+        900_000_010,
+        "Snap Steam Demo",
+        "SnapSteamDemo",
+        "-novid",
+        None,
+    );
+    let sc_exe = sb.games_dir().join("ShortcutDemo/game.exe");
+    write_file(&sc_exe, b"MZ");
+    let mut sc_vdf = Vec::new();
+    sc_vdf.push(0x00);
+    sc_vdf.extend_from_slice(b"shortcuts\0");
+    sc_vdf.push(0x00);
+    sc_vdf.extend_from_slice(b"0\0");
+    sc_vdf.push(0x02);
+    sc_vdf.extend_from_slice(b"appid\0");
+    sc_vdf.extend_from_slice(&0x8877_6655u32.to_le_bytes());
+    for (k, v) in [
+        ("AppName", "Shortcut Demo"),
+        ("Exe", sc_exe.to_str().unwrap()),
+        ("StartDir", sc_exe.parent().unwrap().to_str().unwrap()),
+        ("LaunchOptions", "gamemoderun %command%"),
+    ] {
+        sc_vdf.push(0x01);
+        sc_vdf.extend_from_slice(k.as_bytes());
+        sc_vdf.push(0);
+        sc_vdf.extend_from_slice(v.as_bytes());
+        sc_vdf.push(0);
+    }
+    sc_vdf.extend_from_slice(&[0x08, 0x08, 0x08]);
+    let sc_path = snap_steam.join("userdata/123456/config/shortcuts.vdf");
+    fs::create_dir_all(sc_path.parent().unwrap()).unwrap();
+    fs::write(&sc_path, sc_vdf).unwrap();
+
+    // 2. Native Bottles
+    let bottle_exe = sb.games_dir().join("BottleDemo/app.exe");
+    write_file(&bottle_exe, b"MZ");
+    write_file(
+        &sb.data_home().join("bottles/bottles/Gaming/bottle.yml"),
+        format!(
+            "Name: Gaming\nRunner: soda-9.0-1\nParameters:\n  dxvk: true\n  gamemode: true\nExternal_Programs:\n  b1:\n    id: b1\n    name: Bottle Demo\n    path: {}\n",
+            bottle_exe.display()
+        ),
+    );
+
+    // 3. itch.io manifest fallback
+    let itch_dir = sb.games_dir().join("ItchDemo");
+    write_file(&itch_dir.join("itch.x86_64"), b"\x7fELF");
+    write_file(
+        &sb.config_home().join("itch/installs.json"),
+        format!(
+            r#"[{{"id":"itch-1","title":"Itch Demo","install_path":"{}","executable":"itch.x86_64"}}]"#,
+            itch_dir.display()
+        ),
+    );
+
+    let disc_out = sb.run(BIN_MAIN, &["discover", "--json"]);
+    assert_eq!(disc_out.status.code(), Some(0));
+    let disc = parse_json(&disc_out);
+    assert_matches_schema("discovery-v1", &disc);
+    let games = disc["games"].as_array().unwrap();
+
+    let snap_steam_key = games
+        .iter()
+        .find(|g| g["instance"] == "steam-snap" && g["title"] == "Snap Steam Demo")
+        .expect("Snap Steam discovered")["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bottle_key = games
+        .iter()
+        .find(|g| g["instance"] == "bottles-native" && g["title"] == "Bottle Demo")
+        .expect("Bottles discovered")["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let itch_key = games
+        .iter()
+        .find(|g| g["instance"] == "itch-native" && g["title"] == "Itch Demo")
+        .expect("itch.io discovered")["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(games.iter().any(|g| g["title"] == "Shortcut Demo"));
+
+    for key in [&snap_steam_key, &bottle_key, &itch_key] {
+        let analyze_out = sb.run(BIN_MAIN, &["analyze", key, "--json"]);
+        let report = parse_json(&analyze_out);
+        assert_matches_schema("automatic-v3", &report);
+    }
+
+    // Dry-run & offline Steam enable-launcher against Snap Steam localconfig.vdf
+    let dry = sb.run(
+        BIN_MAIN,
+        &[
+            "profile",
+            "enable-launcher",
+            &snap_steam_key,
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert_eq!(dry.status.code(), Some(0));
+    let snap_vdf = snap_steam.join("userdata/123456/config/localconfig.vdf");
+    assert!(!fs::read_to_string(&snap_vdf).unwrap().contains("gsa-run"));
+
+    let en = sb.run(BIN_MAIN, &["profile", "enable-launcher", &snap_steam_key]);
+    assert_eq!(en.status.code(), Some(0));
+    assert!(
+        fs::read_to_string(&snap_vdf)
+            .unwrap()
+            .contains("gsa-run %command% -novid")
+    );
 }

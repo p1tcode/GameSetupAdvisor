@@ -128,7 +128,9 @@ pub(super) fn resolve(settings: &mut [SettingReport], sources: &[Source]) {
         ids.sort();
         for i in indices {
             let setting = &mut settings[*i];
-            let resolution = setting.resolution.as_mut().expect("initialized resolution");
+            let Some(resolution) = setting.resolution.as_mut() else {
+                continue;
+            };
             resolution.outcome = outcome;
             resolution.related_rules = ids
                 .iter()

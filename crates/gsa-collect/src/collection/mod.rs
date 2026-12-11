@@ -45,7 +45,7 @@ pub mod lutris_library;
 #[doc(hidden)]
 pub mod lutris_wine;
 pub mod mod_hygiene;
-mod model;
+pub(crate) mod model;
 #[doc(hidden)]
 pub mod nvapi;
 pub mod pacing;
@@ -539,16 +539,18 @@ fn analyze_guarded_with_snapshot_and_log(
             observer(AnalysisStage::CollectingEvidence);
             config = adapters::collect_with_snapshot(&mut c, paths, game, snapshot);
             if guard.reason().is_none() && !config.identity_changed && !config.native_scope() {
-                if game.instance.launcher == Launcher::Steam
-                    && let Some(app_id) = game.local_id.parse::<u32>().ok().filter(|&id| id > 0)
-                {
+                if let Some(app_id) = game.steam_app_id() {
                     if let Some(runner_root) = config.runner.clone() {
                         runner::collect_app_defaults(&mut c, &runner_root, app_id, &mut config);
                     }
                     protonfixes::collect(&mut c, paths, game, &mut config, app_id);
                 } else if matches!(
                     game.instance.launcher,
-                    Launcher::Lutris | Launcher::Heroic | Launcher::Faugus
+                    Launcher::Lutris
+                        | Launcher::Heroic
+                        | Launcher::Faugus
+                        | Launcher::Bottles
+                        | Launcher::Itch
                 ) {
                     protonfixes::collect_non_steam(&mut c, paths, game, &mut config);
                 }
@@ -778,9 +780,7 @@ fn analyze_guarded_with_snapshot_and_log(
         assessment: AssessmentReport {
             settings: assessed.settings,
             advice_context: Some(gsa_core::advice_model::Context {
-                steam_app_id: (game.instance.launcher == Launcher::Steam)
-                    .then(|| game.local_id.parse::<u32>().ok())
-                    .flatten(),
+                steam_app_id: game.steam_app_id(),
                 environment: config.tuning_declarations,
                 proton_options_checked,
             }),

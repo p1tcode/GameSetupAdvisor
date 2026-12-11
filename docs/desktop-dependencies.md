@@ -24,11 +24,11 @@ are recorded in `Cargo.toml` and `Cargo.lock`.
 ## Distribution boundary
 
 The Rust bindings use MIT licensing; native GTK/libadwaita use LGPL-2.1-or-later.
-The recorded decision covers system dynamic libraries, not copied, bundled or
-statically linked native implementations. Preserve required notices and license
-information, user replacement of the dynamic libraries and the applicable
-reverse-engineering/relinking rights. Bundling or static linking needs its own
-distribution review; the MIT application license does not replace native obligations.
+The recorded decision covers system dynamic libraries for native installs. When
+distributing portable AppImage bundles (`scripts/package_appimage.py`), required
+LGPL/system and Cargo dependency notices are bundled under
+`usr/share/doc/gamesetupadvisor/` inside the AppDir to preserve attribution and
+license information; the MIT application license does not replace native obligations.
 
 The target-lexicon exception is exact-version scoped. It does not broaden the
 general Cargo allowlist or the separate fuzz exception. Run the existing dependency
@@ -48,4 +48,4 @@ Distro executables retain their own licenses; none of their implementation is
 copied or bundled into the application.
 
 See [development](development.md) for current commands and testing courtesy, and
-[PLAN](../PLAN.md#verification-and-remaining-acceptance) for verified flows and remaining acceptance work.
+[Roadmap](../ROADMAP.md) for product direction and milestones.

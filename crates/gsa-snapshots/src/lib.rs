@@ -99,14 +99,7 @@ pub fn reassess(snapshot: &Snapshot) -> Result<Reassessment, &'static str> {
     let report = &snapshot.capture.report;
     let catalog = Catalog::builtin()?;
     let native = report.native_scope();
-    let mut settings = if native {
-        Vec::new()
-    } else {
-        gsa_advice::rules::assess_settings(&report.launch.facts, &catalog)
-    };
-    if report.guard.state != gsa_collect::guard::GuardState::Completed {
-        gsa_advice::rules::withhold_interrupted(&mut settings);
-    }
+    let settings = Vec::new();
     let (nvapi, nvapi_sources) = collection::nvapi::assess_scoped(
         &report.inspection.binaries,
         report.configuration.nvapi.declarations.clone(),

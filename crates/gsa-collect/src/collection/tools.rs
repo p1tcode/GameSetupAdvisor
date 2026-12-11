@@ -161,7 +161,7 @@ fn matches_game_spec(
     }
     if matches!(
         launcher,
-        Launcher::Heroic | Launcher::Lutris | Launcher::Faugus
+        Launcher::Heroic | Launcher::Lutris | Launcher::Faugus | Launcher::Bottles | Launcher::Itch
     ) && !bare_id.is_empty()
         && (spec
             .identifiers

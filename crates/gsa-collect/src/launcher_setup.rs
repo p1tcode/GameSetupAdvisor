@@ -1,15 +1,17 @@
-//! Opt-in, atomic, reversible `gsa-run` wrapper enablement for Lutris, Heroic, and Faugus.
+//! Opt-in, atomic, reversible `gsa-run` wrapper enablement for Lutris, Heroic, Faugus,
+//! and offline Steam (`userdata/<uid>/config/localconfig.vdf`).
 //!
-//! Steam remains strictly manual (`gsa-run %command%`) because Steam caches `localconfig.vdf`
-//! in memory and overwrites external disk edits on exit.
+//! Steam edits verify via `/proc` that neither `steam` nor `steamwebhelper` is running
+//! before locking and patching `localconfig.vdf` (preserving an immutable `.gsa-orig.bak`).
 //!
 //! All writes are pinned with `O_NOFOLLOW`, directory-locked with `flock`, backed up to
-//! `<file>.bak`, validated before publish, and strictly user-initiated from the Apply dialog.
-use crate::collection::formats;
+//! `<file>.bak`, validated before publish, and strictly user-initiated.
+use crate::collection::{adapters, formats};
 use gsa_core::launch;
 use gsa_launch::launch_profile::{
     display_compact_path, ensure_persistent_gsa_run, resolve_gsa_run_command,
 };
+pub use gsa_launch::launch_profile::{flatpak_run_bridge_command, flatpak_run_bridge_command_for};
 use gsa_storage::{atomic, open_user_dir_pinned, physical_syntax};
 use rustix::{
     fd::OwnedFd,
@@ -21,6 +23,7 @@ use rustix::{
 };
 use serde_json::{Map, Value, json};
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::Read,
     os::unix::ffi::OsStringExt,
@@ -28,6 +31,7 @@ use std::{
 };
 
 const MAX_LAUNCHER_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_STEAM_LOCALCONFIG_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_PROC_BYTES: u64 = 65536;
 const MAX_PROC_SCAN_PIDS: usize = 16384;
 const BACKUP_RING_SLOTS: usize = 3;
@@ -39,7 +43,7 @@ pub enum LauncherWriteScope {
     Global,
 }
 
-/// Private local file target for enabling `gsa-run` in Lutris, Heroic, or Faugus.
+/// Private local file target for enabling `gsa-run` in Lutris, Heroic, Faugus, or Steam.
 /// Never serialized into reports, snapshots, or public DTOs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LauncherTarget {
@@ -56,6 +60,10 @@ pub enum LauncherTarget {
         local_id: String,
         games_json: PathBuf,
     },
+    Steam {
+        app_id: String,
+        localconfig_vdf: PathBuf,
+    },
 }
 
 impl LauncherTarget {
@@ -64,6 +72,7 @@ impl LauncherTarget {
             Self::Lutris { .. } => "Lutris",
             Self::Heroic { .. } => "Heroic",
             Self::Faugus { .. } => "Faugus",
+            Self::Steam { .. } => "Steam",
         }
     }
 
@@ -78,8 +87,28 @@ impl LauncherTarget {
             (Self::Heroic { game_json, .. }, LauncherWriteScope::PerGame) => game_json,
             (Self::Heroic { global_json, .. }, LauncherWriteScope::Global) => global_json,
             (Self::Faugus { games_json, .. }, _) => games_json,
+            (
+                Self::Steam {
+                    localconfig_vdf, ..
+                },
+                _,
+            ) => localconfig_vdf,
         }
     }
+
+    const fn max_config_bytes(&self) -> u64 {
+        match self {
+            Self::Steam { .. } => MAX_STEAM_LOCALCONFIG_BYTES,
+            Self::Lutris { .. } | Self::Heroic { .. } | Self::Faugus { .. } => {
+                MAX_LAUNCHER_CONFIG_BYTES
+            }
+        }
+    }
+}
+
+/// Recommended Steam Launch Options string routed through the Flatpak host-to-sandbox bridge.
+pub fn steam_flatpak_launch_options_bridge() -> String {
+    format!("{} %command%", flatpak_run_bridge_command())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +147,11 @@ pub fn preview_enable_gsa_run(target: &LauncherTarget, scope: LauncherWriteScope
         (LauncherTarget::Faugus { .. }, _) => {
             format!(
                 "Launcher setup (Faugus per-game): {path}\n  + insert `{gsa_cmd}` into launch_arguments"
+            )
+        }
+        (LauncherTarget::Steam { app_id, .. }, _) => {
+            format!(
+                "Launcher setup (Steam offline · app {app_id}): {path}\n  + add `{gsa_cmd} %command%` to LaunchOptions (Steam must remain closed)"
             )
         }
     }
@@ -162,6 +196,11 @@ pub fn preview_disable_gsa_run(target: &LauncherTarget, scope: LauncherWriteScop
                 "Launcher rollback (Faugus per-game): {path}\n  - remove `gsa-run` from launch_arguments"
             )
         }
+        (LauncherTarget::Steam { app_id, .. }, _) => {
+            format!(
+                "Launcher rollback (Steam offline · app {app_id}): {path}\n  - remove `gsa-run` from LaunchOptions (Steam must remain closed)"
+            )
+        }
     }
 }
 
@@ -197,6 +236,10 @@ pub fn disable_gsa_run(
             local_id,
             games_json,
         } => disable_faugus(games_json, local_id),
+        LauncherTarget::Steam {
+            app_id,
+            localconfig_vdf,
+        } => disable_steam(localconfig_vdf, app_id),
     }
 }
 
@@ -216,7 +259,7 @@ fn check_backup_path(
     let st = statat(&dir_fd, &bak_name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
     if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile
         || st.st_size < 0
-        || st.st_size as u64 > MAX_LAUNCHER_CONFIG_BYTES
+        || st.st_size as u64 > target.max_config_bytes()
     {
         return None;
     }
@@ -275,12 +318,13 @@ fn restore_launcher_backup_with_suffix(
     if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
         return Err("Refusing to restore non-regular backup file.".into());
     }
+    let max_bytes = target.max_config_bytes();
     let mut bak_bytes = Vec::new();
     File::from(bak_fd)
-        .take(MAX_LAUNCHER_CONFIG_BYTES + 1)
+        .take(max_bytes + 1)
         .read_to_end(&mut bak_bytes)
         .map_err(|e| format!("Could not read backup file: {e}"))?;
-    if bak_bytes.len() as u64 > MAX_LAUNCHER_CONFIG_BYTES {
+    if bak_bytes.len() as u64 > max_bytes {
         return Err("Backup file exceeds safety size limit.".into());
     }
 
@@ -305,6 +349,19 @@ fn restore_launcher_backup_with_suffix(
                 .map_err(|e| format!("Refusing to restore Faugus backup: invalid JSON: {e}"))?;
             if !parsed.is_array() {
                 return Err("Refusing to restore Faugus backup: root must be a JSON array.".into());
+            }
+        }
+        LauncherTarget::Steam { .. } => {
+            std::str::from_utf8(&bak_bytes)
+                .map_err(|_| "Refusing to restore Steam backup: file is not valid UTF-8.")?;
+            formats::vdf(&bak_bytes)
+                .map_err(|_| "Refusing to restore Steam backup: invalid VDF.")?;
+            let parsed = adapters::parse_localconfig_launch_options(&bak_bytes)
+                .map_err(|_| "Refusing to restore Steam backup: could not parse VDF apps.")?;
+            if parsed.is_none() {
+                return Err(
+                    "Refusing to restore Steam backup: apps section is not a VDF object.".into(),
+                );
             }
         }
     }
@@ -372,6 +429,10 @@ pub(crate) fn enable_gsa_run_with_command(
             local_id,
             games_json,
         } => enable_faugus(games_json, local_id, gsa_cmd),
+        LauncherTarget::Steam {
+            app_id,
+            localconfig_vdf,
+        } => enable_steam(localconfig_vdf, app_id, gsa_cmd),
     }
 }
 
@@ -1634,6 +1695,730 @@ fn disable_faugus(games_json: &Path, local_id: &str) -> Result<LauncherSetupOutc
     })
 }
 
+/// Outcome of a bulk offline Steam `localconfig.vdf` edit across selected Steam games.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SteamBulkOutcome {
+    pub modified_files: Vec<PathBuf>,
+    pub backup_files: Vec<PathBuf>,
+    pub updated_apps: usize,
+    pub skipped_already_enabled: usize,
+}
+
+fn valid_steam_app_id(app_id: &str) -> bool {
+    !app_id.is_empty() && app_id.len() <= 32 && app_id.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn insert_gsa_into_steam_launch_options(existing: &str, gsa_cmd: &str) -> Option<String> {
+    let trimmed = existing.trim();
+    if trimmed.is_empty() {
+        return Some(format!("{gsa_cmd} %command%"));
+    }
+    if has_gsa_run_in_command(trimmed) {
+        return None;
+    }
+    let spans: Vec<(&str, String)> = split_shell_token_spans(trimmed).unwrap_or_else(|| {
+        trimmed
+            .split_whitespace()
+            .map(|s| (s, s.to_owned()))
+            .collect()
+    });
+    if let Some(cmd_idx) = spans
+        .iter()
+        .position(|(raw, word)| *raw == "%command%" && word == "%command%")
+    {
+        let mut out = Vec::with_capacity(spans.len() + 1);
+        out.extend(spans[..cmd_idx].iter().map(|(raw, _)| *raw));
+        out.push(gsa_cmd);
+        out.extend(spans[cmd_idx..].iter().map(|(raw, _)| *raw));
+        return Some(out.join(" "));
+    }
+    let mut insert_at = 0usize;
+    let mut assignments_allowed = true;
+    while insert_at < spans.len() {
+        let (raw, ref word) = spans[insert_at];
+        if assignments_allowed
+            && raw.split_once('=').is_some_and(|(k, _)| {
+                !k.is_empty()
+                    && !k.as_bytes()[0].is_ascii_digit()
+                    && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+        {
+            insert_at += 1;
+            continue;
+        }
+        let w = word.as_str();
+        if matches!(
+            w,
+            "env"
+                | "/usr/bin/env"
+                | "gamemoderun"
+                | "/usr/bin/gamemoderun"
+                | "mangohud"
+                | "/usr/bin/mangohud"
+                | "game-performance"
+                | "/usr/bin/game-performance"
+                | "dlss-swapper"
+                | "/usr/bin/dlss-swapper"
+        ) || w.ends_with("/bgmod")
+            || w.ends_with("/fgmod")
+            || w == "bgmod"
+            || w == "fgmod"
+        {
+            assignments_allowed = matches!(w, "env" | "/usr/bin/env");
+            insert_at += 1;
+            if spans
+                .get(insert_at)
+                .is_some_and(|(_, next)| next == "--" || next == "--dlsym")
+            {
+                insert_at += 1;
+            }
+            continue;
+        }
+        break;
+    }
+    let mut out = Vec::with_capacity(spans.len() + 2);
+    out.extend(spans[..insert_at].iter().map(|(raw, _)| *raw));
+    out.push(gsa_cmd);
+    out.push("%command%");
+    out.extend(spans[insert_at..].iter().map(|(raw, _)| *raw));
+    Some(out.join(" "))
+}
+
+fn remove_gsa_from_steam_launch_options(existing: &str) -> Option<String> {
+    let rest = remove_gsa_from_command(existing)?;
+    let trimmed = rest.trim();
+    if trimmed == "%command%" {
+        Some(String::new())
+    } else {
+        Some(rest)
+    }
+}
+
+#[derive(Clone, Debug)]
+enum VdfToken {
+    Word {
+        start: usize,
+        end: usize,
+        value: String,
+    },
+    OpenBrace(usize),
+    CloseBrace(usize),
+    Condition,
+}
+
+struct VdfCursor<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> VdfCursor<'a> {
+    fn new(src: &'a str, pos: usize) -> Self {
+        let pos = if pos == 0 && src.starts_with('\u{FEFF}') {
+            '\u{FEFF}'.len_utf8()
+        } else {
+            pos
+        };
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos,
+        }
+    }
+
+    fn skip_ws_and_comments(&mut self) {
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b.is_ascii_whitespace() {
+                self.pos += 1;
+                continue;
+            }
+            if b == b'/' && self.bytes.get(self.pos + 1) == Some(&b'/') {
+                self.pos += 2;
+                while self.pos < self.bytes.len() && self.bytes[self.pos] != b'\n' {
+                    self.pos += 1;
+                }
+                continue;
+            }
+            break;
+        }
+    }
+
+    fn next_token(&mut self) -> Result<Option<VdfToken>, String> {
+        self.skip_ws_and_comments();
+        if self.pos >= self.bytes.len() {
+            return Ok(None);
+        }
+        let start = self.pos;
+        match self.bytes[self.pos] {
+            b'{' => {
+                self.pos += 1;
+                Ok(Some(VdfToken::OpenBrace(start)))
+            }
+            b'}' => {
+                self.pos += 1;
+                Ok(Some(VdfToken::CloseBrace(start)))
+            }
+            b'"' => {
+                self.pos += 1;
+                let mut value = String::new();
+                while self.pos < self.bytes.len() {
+                    let b = self.bytes[self.pos];
+                    if b == b'"' {
+                        self.pos += 1;
+                        return Ok(Some(VdfToken::Word {
+                            start,
+                            end: self.pos,
+                            value,
+                        }));
+                    }
+                    if b == b'\\' {
+                        self.pos += 1;
+                        let Some(&esc) = self.bytes.get(self.pos) else {
+                            return Err("Unterminated escape sequence in VDF string.".into());
+                        };
+                        match esc {
+                            b'n' => value.push('\n'),
+                            b't' => value.push('\t'),
+                            b'\\' => value.push('\\'),
+                            b'"' => value.push('"'),
+                            other => value.push(other as char),
+                        }
+                        self.pos += 1;
+                        continue;
+                    }
+                    let ch = self.src[self.pos..]
+                        .chars()
+                        .next()
+                        .ok_or("Invalid UTF-8 in VDF string.")?;
+                    value.push(ch);
+                    self.pos += ch.len_utf8();
+                }
+                Err("Unterminated quoted string in localconfig.vdf.".into())
+            }
+            b'[' => {
+                self.pos += 1;
+                while self.pos < self.bytes.len() && self.bytes[self.pos] != b']' {
+                    self.pos += 1;
+                }
+                if self.pos >= self.bytes.len() {
+                    return Err("Unterminated conditional tag in localconfig.vdf.".into());
+                }
+                self.pos += 1;
+                Ok(Some(VdfToken::Condition))
+            }
+            _ => {
+                while self.pos < self.bytes.len() {
+                    let b = self.bytes[self.pos];
+                    if b.is_ascii_whitespace()
+                        || matches!(b, b'{' | b'}' | b'"' | b'[')
+                        || (b == b'/' && self.bytes.get(self.pos + 1) == Some(&b'/'))
+                    {
+                        break;
+                    }
+                    self.pos += 1;
+                }
+                Ok(Some(VdfToken::Word {
+                    start,
+                    end: self.pos,
+                    value: self.src[start..self.pos].to_owned(),
+                }))
+            }
+        }
+    }
+
+    fn peek_skip_conditions(&mut self) -> Result<Option<VdfToken>, String> {
+        loop {
+            match self.next_token()? {
+                Some(VdfToken::Condition) => continue,
+                other => return Ok(other),
+            }
+        }
+    }
+
+    fn skip_block_after_open_brace(&mut self) -> Result<usize, String> {
+        let mut depth = 1usize;
+        while depth > 0 {
+            match self.next_token()? {
+                Some(VdfToken::OpenBrace(_)) => depth += 1,
+                Some(VdfToken::CloseBrace(pos)) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok(pos);
+                    }
+                }
+                Some(_) => {}
+                None => return Err("Unbalanced '{' in localconfig.vdf.".into()),
+            }
+        }
+        Err("Unbalanced '{' in localconfig.vdf.".into())
+    }
+}
+
+fn find_vdf_child_block(
+    src: &str,
+    open_brace: usize,
+    close_brace: usize,
+    target_key: &str,
+) -> Result<Option<(usize, usize)>, String> {
+    let mut cursor = VdfCursor::new(src, open_brace + 1);
+    while cursor.pos < close_brace {
+        let key = match cursor.peek_skip_conditions()? {
+            Some(VdfToken::Word { value, .. }) => value,
+            Some(VdfToken::CloseBrace(pos)) => {
+                if pos == close_brace {
+                    break;
+                }
+                return Err("Unexpected '}' while reading localconfig.vdf block.".into());
+            }
+            Some(VdfToken::OpenBrace(_)) => {
+                return Err("Unexpected '{' without key in localconfig.vdf.".into());
+            }
+            Some(VdfToken::Condition) => continue,
+            None => break,
+        };
+        match cursor.peek_skip_conditions()? {
+            Some(VdfToken::OpenBrace(child_open)) => {
+                let child_close = cursor.skip_block_after_open_brace()?;
+                if key.eq_ignore_ascii_case(target_key) {
+                    return Ok(Some((child_open, child_close)));
+                }
+            }
+            Some(VdfToken::Word { .. }) => {}
+            _ => return Err("Malformed key-value entry in localconfig.vdf.".into()),
+        }
+    }
+    Ok(None)
+}
+
+fn find_vdf_launch_options_in_block(
+    src: &str,
+    open_brace: usize,
+    close_brace: usize,
+) -> Result<Option<(usize, usize, String)>, String> {
+    let mut cursor = VdfCursor::new(src, open_brace + 1);
+    while cursor.pos < close_brace {
+        let key = match cursor.peek_skip_conditions()? {
+            Some(VdfToken::Word { value, .. }) => value,
+            Some(VdfToken::CloseBrace(pos)) if pos == close_brace => break,
+            Some(VdfToken::CloseBrace(_)) | Some(VdfToken::OpenBrace(_)) => {
+                return Err("Malformed block inside Steam app config.".into());
+            }
+            Some(VdfToken::Condition) => continue,
+            None => break,
+        };
+        match cursor.peek_skip_conditions()? {
+            Some(VdfToken::OpenBrace(_)) => {
+                cursor.skip_block_after_open_brace()?;
+            }
+            Some(VdfToken::Word { start, end, value }) => {
+                if key.eq_ignore_ascii_case("launchoptions") {
+                    return Ok(Some((start, end, value)));
+                }
+            }
+            _ => return Err("Malformed entry inside Steam app config.".into()),
+        }
+    }
+    Ok(None)
+}
+
+fn escape_vdf_quoted(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn line_start_and_indent(src: &str, byte_pos: usize) -> (usize, &str) {
+    let line_start = src[..byte_pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let prefix = &src[line_start..byte_pos];
+    let indent_len = prefix
+        .bytes()
+        .take_while(|b| *b == b' ' || *b == b'\t')
+        .count();
+    (line_start, &prefix[..indent_len])
+}
+
+fn detect_child_indent(src: &str, open_brace: usize, close_brace: usize) -> String {
+    let mut cursor = VdfCursor::new(src, open_brace + 1);
+    if let Ok(Some(VdfToken::Word { start, .. })) = cursor.peek_skip_conditions()
+        && start < close_brace
+    {
+        let (_, indent) = line_start_and_indent(src, start);
+        if !indent.is_empty() || src[open_brace..start].contains('\n') {
+            return indent.to_owned();
+        }
+    }
+    let (_, close_indent) = line_start_and_indent(src, close_brace);
+    let step = if src.contains('\t') { "\t" } else { "    " };
+    format!("{close_indent}{step}")
+}
+
+fn detect_eol(src: &str) -> &'static str {
+    if src.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
+struct VdfRootAndApps {
+    steam_open: usize,
+    steam_close: usize,
+    apps_span: Option<(usize, usize)>,
+}
+
+fn find_vdf_root_store_and_steam(src: &str) -> Result<VdfRootAndApps, String> {
+    let mut cursor = VdfCursor::new(src, 0);
+    let mut root_span = None;
+    while let Some(tok) = cursor.peek_skip_conditions()? {
+        match tok {
+            VdfToken::Word { value, .. } => match cursor.peek_skip_conditions()? {
+                Some(VdfToken::OpenBrace(open)) => {
+                    let close = cursor.skip_block_after_open_brace()?;
+                    if value.eq_ignore_ascii_case("userlocalconfigstore") {
+                        root_span = Some((open, close));
+                        break;
+                    }
+                }
+                Some(VdfToken::Word { .. }) => {}
+                _ => return Err("Malformed root section in localconfig.vdf.".into()),
+            },
+            _ => return Err("Malformed root section in localconfig.vdf.".into()),
+        }
+    }
+    let Some((root_open, root_close)) = root_span else {
+        return Err("Missing UserLocalConfigStore section in localconfig.vdf.".into());
+    };
+    let Some((sw_open, sw_close)) = find_vdf_child_block(src, root_open, root_close, "Software")?
+    else {
+        return Err("Missing Software section in localconfig.vdf.".into());
+    };
+    let Some((valve_open, valve_close)) = find_vdf_child_block(src, sw_open, sw_close, "Valve")?
+    else {
+        return Err("Missing Valve section in localconfig.vdf.".into());
+    };
+    let Some((steam_open, steam_close)) =
+        find_vdf_child_block(src, valve_open, valve_close, "Steam")?
+    else {
+        return Err("Missing Steam section in localconfig.vdf.".into());
+    };
+    let apps_span = find_vdf_child_block(src, steam_open, steam_close, "apps")?;
+    Ok(VdfRootAndApps {
+        steam_open,
+        steam_close,
+        apps_span,
+    })
+}
+
+fn insert_lines_before_brace(
+    src: &str,
+    open_brace: usize,
+    close_brace: usize,
+    block_text: &str,
+    eol: &str,
+) -> String {
+    let (close_line_start, close_indent) = line_start_and_indent(src, close_brace);
+    if close_line_start <= open_brace && !src[open_brace..close_brace].contains('\n') {
+        let mut out = String::with_capacity(src.len() + block_text.len() + 16);
+        out.push_str(&src[..close_brace]);
+        out.push_str(eol);
+        out.push_str(block_text);
+        out.push_str(close_indent);
+        out.push_str(&src[close_brace..]);
+        out
+    } else {
+        let mut out = String::with_capacity(src.len() + block_text.len());
+        out.push_str(&src[..close_line_start]);
+        out.push_str(block_text);
+        out.push_str(&src[close_line_start..]);
+        out
+    }
+}
+
+fn patch_steam_localconfig_app_text(
+    src: &str,
+    app_id: &str,
+    transform: impl FnOnce(Option<&str>) -> Option<String>,
+) -> Result<Option<String>, String> {
+    if !valid_steam_app_id(app_id) {
+        return Err(format!("Invalid Steam app ID `{app_id}`."));
+    }
+    let has_bom = src.starts_with('\u{FEFF}');
+    let body = src.strip_prefix('\u{FEFF}').unwrap_or(src);
+    let VdfRootAndApps {
+        steam_open,
+        steam_close,
+        apps_span,
+    } = find_vdf_root_store_and_steam(body)?;
+    let eol = detect_eol(body);
+
+    let mut patched = match apps_span {
+        None => {
+            let Some(new_val) = transform(None) else {
+                return Ok(None);
+            };
+            let apps_indent = detect_child_indent(body, steam_open, steam_close);
+            let step = if body.contains('\t') { "\t" } else { "    " };
+            let app_indent = format!("{apps_indent}{step}");
+            let field_indent = format!("{app_indent}{step}");
+            let quoted = escape_vdf_quoted(&new_val);
+            let insertion = format!(
+                "{apps_indent}\"apps\"{eol}{apps_indent}{{{eol}{app_indent}\"{app_id}\"{eol}{app_indent}{{{eol}{field_indent}\"LaunchOptions\"\t\t{quoted}{eol}{app_indent}}}{eol}{apps_indent}}}{eol}"
+            );
+            insert_lines_before_brace(body, steam_open, steam_close, &insertion, eol)
+        }
+        Some((apps_open, apps_close)) => {
+            if let Some((app_open, app_close)) =
+                find_vdf_child_block(body, apps_open, apps_close, app_id)?
+            {
+                if let Some((val_start, val_end, existing)) =
+                    find_vdf_launch_options_in_block(body, app_open, app_close)?
+                {
+                    let Some(new_val) = transform(Some(&existing)) else {
+                        return Ok(None);
+                    };
+                    let quoted = escape_vdf_quoted(&new_val);
+                    let mut out = String::with_capacity(body.len() + quoted.len());
+                    out.push_str(&body[..val_start]);
+                    out.push_str(&quoted);
+                    out.push_str(&body[val_end..]);
+                    out
+                } else {
+                    let Some(new_val) = transform(None) else {
+                        return Ok(None);
+                    };
+                    let field_indent = detect_child_indent(body, app_open, app_close);
+                    let quoted = escape_vdf_quoted(&new_val);
+                    let insertion = format!("{field_indent}\"LaunchOptions\"\t\t{quoted}{eol}");
+                    insert_lines_before_brace(body, app_open, app_close, &insertion, eol)
+                }
+            } else {
+                let Some(new_val) = transform(None) else {
+                    return Ok(None);
+                };
+                let app_indent = detect_child_indent(body, apps_open, apps_close);
+                let step = if body.contains('\t') { "\t" } else { "    " };
+                let field_indent = format!("{app_indent}{step}");
+                let quoted = escape_vdf_quoted(&new_val);
+                let insertion = format!(
+                    "{app_indent}\"{app_id}\"{eol}{app_indent}{{{eol}{field_indent}\"LaunchOptions\"\t\t{quoted}{eol}{app_indent}}}{eol}"
+                );
+                insert_lines_before_brace(body, apps_open, apps_close, &insertion, eol)
+            }
+        }
+    };
+    if has_bom {
+        patched.insert(0, '\u{FEFF}');
+    }
+
+    formats::vdf(patched.as_bytes()).map_err(|_| {
+        "Refusing to write localconfig.vdf: patched VDF failed validation.".to_owned()
+    })?;
+    let parsed_apps = adapters::parse_localconfig_launch_options(patched.as_bytes())
+        .map_err(|_| "Refusing to write localconfig.vdf: failed to validate apps table.")?;
+    if parsed_apps.is_none() {
+        return Err("Refusing to write localconfig.vdf: apps section is invalid.".into());
+    }
+    Ok(Some(patched))
+}
+
+fn enable_steam(
+    localconfig_vdf: &Path,
+    app_id: &str,
+    gsa_cmd: &str,
+) -> Result<LauncherSetupOutcome, String> {
+    if !valid_steam_app_id(app_id) {
+        return Err(format!("Invalid Steam app ID `{app_id}`."));
+    }
+    update_file_pinned_with_limit(
+        localconfig_vdf,
+        false,
+        MAX_STEAM_LOCALCONFIG_BYTES,
+        |existing| {
+            let bytes = existing.ok_or("Steam localconfig.vdf was not found.")?;
+            let text = std::str::from_utf8(bytes)
+                .map_err(|_| "Steam localconfig.vdf is not valid UTF-8.")?;
+            let Some(updated) = patch_steam_localconfig_app_text(text, app_id, |cur| {
+                insert_gsa_into_steam_launch_options(cur.unwrap_or(""), gsa_cmd)
+            })?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(updated.into_bytes()))
+        },
+    )
+    .map(|(already_enabled, backup_file)| LauncherSetupOutcome {
+        written_file: localconfig_vdf.to_owned(),
+        backup_file,
+        already_enabled,
+        summary: if already_enabled {
+            format!("gsa-run is already enabled for Steam app {app_id}.")
+        } else {
+            format!("Enabled gsa-run offline in localconfig.vdf for Steam app {app_id}.")
+        },
+    })
+}
+
+fn disable_steam(localconfig_vdf: &Path, app_id: &str) -> Result<LauncherSetupOutcome, String> {
+    if !valid_steam_app_id(app_id) {
+        return Err(format!("Invalid Steam app ID `{app_id}`."));
+    }
+    update_existing_file_pinned_with_limit(localconfig_vdf, MAX_STEAM_LOCALCONFIG_BYTES, |bytes| {
+        let text =
+            std::str::from_utf8(bytes).map_err(|_| "Steam localconfig.vdf is not valid UTF-8.")?;
+        let Some(updated) = patch_steam_localconfig_app_text(text, app_id, |cur| {
+            cur.and_then(remove_gsa_from_steam_launch_options)
+        })?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(updated.into_bytes()))
+    })
+    .map(|(modified, backup_file)| LauncherSetupOutcome {
+        written_file: localconfig_vdf.to_owned(),
+        backup_file,
+        already_enabled: false,
+        summary: if modified {
+            format!("Disabled gsa-run offline in localconfig.vdf for Steam app {app_id}.")
+        } else {
+            format!("gsa-run is not enabled for Steam app {app_id}.")
+        },
+    })
+}
+
+/// Inspect whether `gsa-run` is currently configured in `LaunchOptions` for `app_id`.
+pub fn is_gsa_run_enabled_for_steam_app(
+    localconfig_vdf: &Path,
+    app_id: &str,
+) -> Result<bool, String> {
+    if !valid_steam_app_id(app_id) || !physical_syntax(localconfig_vdf) {
+        return Ok(false);
+    }
+    let Some(dir) = localconfig_vdf.parent() else {
+        return Ok(false);
+    };
+    let Some(name) = localconfig_vdf.file_name().and_then(|n| n.to_str()) else {
+        return Ok(false);
+    };
+    let dir_fd = match open_dir_pinned(dir, false) {
+        Ok(fd) => fd,
+        Err(OpenDirErr::Missing) => return Ok(false),
+        Err(OpenDirErr::Error(msg)) => return Err(msg),
+    };
+    let fd = match openat(
+        &dir_fd,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(false),
+        Err(Errno::LOOP) => return Err("Refusing to read symlinked localconfig.vdf.".into()),
+        Err(err) => return Err(format!("Could not open localconfig.vdf: {err}")),
+    };
+    let st = fstat(&fd).map_err(|e| format!("Could not stat localconfig.vdf: {e}"))?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+        return Err("Refusing to read non-regular localconfig.vdf.".into());
+    }
+    let mut bytes = Vec::new();
+    File::from(fd)
+        .take(MAX_STEAM_LOCALCONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Could not read localconfig.vdf: {e}"))?;
+    if bytes.len() as u64 > MAX_STEAM_LOCALCONFIG_BYTES {
+        return Err("localconfig.vdf exceeds safety size limit.".into());
+    }
+    let apps = adapters::parse_localconfig_launch_options(&bytes)
+        .map_err(|_| "Could not parse Steam localconfig.vdf.".to_owned())?
+        .unwrap_or_default();
+    Ok(apps
+        .get(app_id)
+        .and_then(|v| v.as_deref())
+        .is_some_and(has_gsa_run_in_command))
+}
+
+/// Enable `gsa-run` offline across a batch of `(app_id, localconfig_vdf)` Steam targets.
+/// Refuses safely if Steam is running, groups updates per `localconfig.vdf`, locks once,
+/// and preserves `.gsa-orig.bak` + rotated `.bak` backups.
+pub fn enable_steam_bulk(targets: &[(&str, &Path)]) -> Result<SteamBulkOutcome, String> {
+    let _ = ensure_persistent_gsa_run()?;
+    let gsa_cmd = resolve_gsa_run_command();
+    enable_steam_bulk_with_command(targets, &gsa_cmd)
+}
+
+pub(crate) fn enable_steam_bulk_with_command(
+    targets: &[(&str, &Path)],
+    gsa_cmd: &str,
+) -> Result<SteamBulkOutcome, String> {
+    let dummy = LauncherTarget::Steam {
+        app_id: String::new(),
+        localconfig_vdf: PathBuf::new(),
+    };
+    ensure_launcher_not_running(&dummy)?;
+
+    let mut by_file: BTreeMap<&Path, Vec<&str>> = BTreeMap::new();
+    for &(app_id, path) in targets {
+        if !valid_steam_app_id(app_id) {
+            return Err(format!("Invalid Steam app ID `{app_id}`."));
+        }
+        let list = by_file.entry(path).or_default();
+        if !list.contains(&app_id) {
+            list.push(app_id);
+        }
+    }
+
+    let mut outcome = SteamBulkOutcome {
+        modified_files: Vec::new(),
+        backup_files: Vec::new(),
+        updated_apps: 0,
+        skipped_already_enabled: 0,
+    };
+    for (path, app_ids) in by_file {
+        let mut updated_here = 0usize;
+        let mut skipped_here = 0usize;
+        let (already, backup) =
+            update_file_pinned_with_limit(path, false, MAX_STEAM_LOCALCONFIG_BYTES, |existing| {
+                let bytes = existing.ok_or("Steam localconfig.vdf was not found.")?;
+                let mut current = std::str::from_utf8(bytes)
+                    .map_err(|_| "Steam localconfig.vdf is not valid UTF-8.")?
+                    .to_owned();
+                let mut changed = false;
+                for app_id in &app_ids {
+                    if let Some(next) = patch_steam_localconfig_app_text(&current, app_id, |cur| {
+                        insert_gsa_into_steam_launch_options(cur.unwrap_or(""), gsa_cmd)
+                    })? {
+                        current = next;
+                        changed = true;
+                        updated_here += 1;
+                    } else {
+                        skipped_here += 1;
+                    }
+                }
+                if changed {
+                    Ok(Some(current.into_bytes()))
+                } else {
+                    Ok(None)
+                }
+            })?;
+        outcome.updated_apps += updated_here;
+        outcome.skipped_already_enabled += skipped_here;
+        if !already {
+            outcome.modified_files.push(path.to_owned());
+        }
+        if let Some(bak) = backup {
+            outcome.backup_files.push(bak);
+        }
+    }
+    Ok(outcome)
+}
+
 enum OpenDirErr {
     Missing,
     Error(String),
@@ -1780,6 +2565,12 @@ fn matches_running_launcher(
                     "faugus-launcher" | "faugus_launcher.py" | "io.github.Faugus.faugus-launcher"
                 )
             }
+            LauncherTarget::Steam { .. } => {
+                matches!(
+                    name,
+                    "steam" | "steamwebhelper" | "steam.sh" | "com.valvesoftware.Steam"
+                )
+            }
         }
     };
 
@@ -1813,8 +2604,23 @@ fn matches_running_launcher(
     false
 }
 
-/// Fail safely if the target launcher (`lutris`, `heroic`, or `faugus-launcher`) is running
-/// for the current user, preventing external config overwrites and races.
+/// Returns `Ok(true)` if Steam (`steam` or `steamwebhelper`) appears to be running for the
+/// current user, `Ok(false)` if Steam is closed, or `Err(...)` if `/proc` cannot be inspected.
+pub fn is_steam_running() -> Result<bool, String> {
+    let dummy = LauncherTarget::Steam {
+        app_id: String::new(),
+        localconfig_vdf: PathBuf::new(),
+    };
+    let uid = rustix::process::getuid().as_raw();
+    match check_launcher_not_running_in_proc(&dummy, Path::new("/proc"), uid, true) {
+        Ok(()) => Ok(false),
+        Err(msg) if msg.contains("currently running") => Ok(true),
+        Err(msg) => Err(msg),
+    }
+}
+
+/// Fail safely if the target launcher (`lutris`, `heroic`, `faugus-launcher`, or `steam`)
+/// is running for the current user, preventing external config overwrites and races.
 pub fn ensure_launcher_not_running(target: &LauncherTarget) -> Result<(), String> {
     let uid = rustix::process::getuid().as_raw();
     check_launcher_not_running_in_proc(target, Path::new("/proc"), uid, true)
@@ -2011,10 +2817,19 @@ fn write_backups_and_publish(
     Ok(backup)
 }
 
-/// Returns `(already_enabled, backup_file)`.
 fn update_file_pinned(
     path: &Path,
     create_missing: bool,
+    transform: impl FnOnce(Option<&[u8]>) -> Result<Option<Vec<u8>>, String>,
+) -> Result<(bool, Option<PathBuf>), String> {
+    update_file_pinned_with_limit(path, create_missing, MAX_LAUNCHER_CONFIG_BYTES, transform)
+}
+
+/// Returns `(already_enabled, backup_file)`.
+fn update_file_pinned_with_limit(
+    path: &Path,
+    create_missing: bool,
+    max_bytes: u64,
     transform: impl FnOnce(Option<&[u8]>) -> Result<Option<Vec<u8>>, String>,
 ) -> Result<(bool, Option<PathBuf>), String> {
     if !physical_syntax(path) {
@@ -2046,10 +2861,10 @@ fn update_file_pinned(
             let mode = st.st_mode & 0o777;
             let mut buf = Vec::new();
             File::from(fd)
-                .take(MAX_LAUNCHER_CONFIG_BYTES + 1)
+                .take(max_bytes + 1)
                 .read_to_end(&mut buf)
                 .map_err(|e| format!("Could not read launcher config: {e}"))?;
-            if buf.len() as u64 > MAX_LAUNCHER_CONFIG_BYTES {
+            if buf.len() as u64 > max_bytes {
                 return Err("Launcher config exceeds safety size limit.".into());
             }
             (Some(buf), Some(mode))
@@ -2063,7 +2878,7 @@ fn update_file_pinned(
     let Some(new_bytes) = transform(existing_bytes.as_deref())? else {
         return Ok((true, None));
     };
-    if new_bytes.len() as u64 > MAX_LAUNCHER_CONFIG_BYTES {
+    if new_bytes.len() as u64 > max_bytes {
         return Err("Encoded launcher config exceeds safety size limit.".into());
     }
 
@@ -2078,9 +2893,17 @@ fn update_file_pinned(
     Ok((false, backup))
 }
 
-/// Returns `(modified, backup_file)`. Missing directory/file returns `Ok((false, None))` cleanly.
 fn update_existing_file_pinned(
     path: &Path,
+    transform: impl FnOnce(&[u8]) -> Result<Option<Vec<u8>>, String>,
+) -> Result<(bool, Option<PathBuf>), String> {
+    update_existing_file_pinned_with_limit(path, MAX_LAUNCHER_CONFIG_BYTES, transform)
+}
+
+/// Returns `(modified, backup_file)`. Missing directory/file returns `Ok((false, None))` cleanly.
+fn update_existing_file_pinned_with_limit(
+    path: &Path,
+    max_bytes: u64,
     transform: impl FnOnce(&[u8]) -> Result<Option<Vec<u8>>, String>,
 ) -> Result<(bool, Option<PathBuf>), String> {
     if !physical_syntax(path) {
@@ -2113,10 +2936,10 @@ fn update_existing_file_pinned(
             let mode = st.st_mode & 0o777;
             let mut buf = Vec::new();
             File::from(fd)
-                .take(MAX_LAUNCHER_CONFIG_BYTES + 1)
+                .take(max_bytes + 1)
                 .read_to_end(&mut buf)
                 .map_err(|e| format!("Could not read launcher config: {e}"))?;
-            if buf.len() as u64 > MAX_LAUNCHER_CONFIG_BYTES {
+            if buf.len() as u64 > max_bytes {
                 return Err("Launcher config exceeds safety size limit.".into());
             }
             (buf, mode)
@@ -2129,7 +2952,7 @@ fn update_existing_file_pinned(
     let Some(new_bytes) = transform(&existing_bytes)? else {
         return Ok((false, None));
     };
-    if new_bytes.len() as u64 > MAX_LAUNCHER_CONFIG_BYTES {
+    if new_bytes.len() as u64 > max_bytes {
         return Err("Encoded launcher config exceeds safety size limit.".into());
     }
 
@@ -2980,5 +3803,215 @@ mod tests {
                 .as_deref(),
             Some("NOTE=\"contains %command%\" gsa-run %command% -dx11")
         );
+    }
+
+    #[test]
+    fn steam_localconfig_preserves_formatting_comments_and_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("userdata/1001/config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let vdf_path = config_dir.join("localconfig.vdf");
+        let original = concat!(
+            "\"UserLocalConfigStore\"\n",
+            "{\n",
+            "\t// User comment preserved verbatim\n",
+            "\t\"Software\"\n",
+            "\t{\n",
+            "\t\t\"Valve\"\n",
+            "\t\t{\n",
+            "\t\t\t\"Steam\"\n",
+            "\t\t\t{\n",
+            "\t\t\t\t\"apps\"\n",
+            "\t\t\t\t{\n",
+            "\t\t\t\t\t\"730\"\n",
+            "\t\t\t\t\t{\n",
+            "\t\t\t\t\t\t\"LastPlayed\"\t\t\"1700000000\"\n",
+            "\t\t\t\t\t\t\"LaunchOptions\"\t\t\"MANGOHUD=1 gamemoderun %command% -novid\"\n",
+            "\t\t\t\t\t\t\"cloud\" [$LINUX]\n",
+            "\t\t\t\t\t\t{\n",
+            "\t\t\t\t\t\t\t\"enabled\"\t\t\"1\"\n",
+            "\t\t\t\t\t\t}\n",
+            "\t\t\t\t\t}\n",
+            "\t\t\t\t\t\"1091500\"\n",
+            "\t\t\t\t\t{\n",
+            "\t\t\t\t\t\t\"LastPlayed\"\t\t\"1700000100\"\n",
+            "\t\t\t\t\t}\n",
+            "\t\t\t\t}\n",
+            "\t\t\t}\n",
+            "\t\t}\n",
+            "\t}\n",
+            "}\n",
+        );
+        std::fs::write(&vdf_path, original).unwrap();
+
+        let target_730 = LauncherTarget::Steam {
+            app_id: "730".into(),
+            localconfig_vdf: vdf_path.clone(),
+        };
+        assert!(!is_gsa_run_enabled_for_steam_app(&vdf_path, "730").unwrap());
+        assert!(!is_gsa_run_enabled_for_steam_app(&vdf_path, "2358720").unwrap());
+
+        let bulk = enable_steam_bulk_with_command(
+            &[
+                ("730", vdf_path.as_path()),
+                ("1091500", vdf_path.as_path()),
+                ("2358720", vdf_path.as_path()),
+            ],
+            "/home/user/.local/bin/gsa-run",
+        )
+        .unwrap();
+        assert_eq!(bulk.updated_apps, 3);
+        assert_eq!(bulk.skipped_already_enabled, 0);
+        assert_eq!(bulk.modified_files, vec![vdf_path.clone()]);
+
+        let updated = std::fs::read_to_string(&vdf_path).unwrap();
+        assert!(updated.contains("// User comment preserved verbatim"));
+        assert!(updated.contains("\"cloud\" [$LINUX]"));
+        assert!(updated.contains(
+            "\"LaunchOptions\"\t\t\"MANGOHUD=1 gamemoderun /home/user/.local/bin/gsa-run %command% -novid\""
+        ));
+        assert!(
+            updated.contains("\"LaunchOptions\"\t\t\"/home/user/.local/bin/gsa-run %command%\"")
+        );
+        assert!(is_gsa_run_enabled_for_steam_app(&vdf_path, "730").unwrap());
+        assert!(is_gsa_run_enabled_for_steam_app(&vdf_path, "1091500").unwrap());
+        assert!(is_gsa_run_enabled_for_steam_app(&vdf_path, "2358720").unwrap());
+
+        // Parsed VDF structure stays valid
+        let parsed = adapters::parse_localconfig_launch_options(updated.as_bytes())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            parsed.get("730").and_then(|v| v.as_deref()),
+            Some("MANGOHUD=1 gamemoderun /home/user/.local/bin/gsa-run %command% -novid")
+        );
+        assert_eq!(
+            parsed.get("1091500").and_then(|v| v.as_deref()),
+            Some("/home/user/.local/bin/gsa-run %command%")
+        );
+        assert_eq!(
+            parsed.get("2358720").and_then(|v| v.as_deref()),
+            Some("/home/user/.local/bin/gsa-run %command%")
+        );
+
+        // Idempotent second bulk call leaves immutable .gsa-orig.bak untouched and skips all 3
+        let second = enable_steam_bulk_with_command(
+            &[
+                ("730", vdf_path.as_path()),
+                ("1091500", vdf_path.as_path()),
+                ("2358720", vdf_path.as_path()),
+            ],
+            "/home/user/.local/bin/gsa-run",
+        )
+        .unwrap();
+        assert_eq!(second.updated_apps, 0);
+        assert_eq!(second.skipped_already_enabled, 3);
+        assert_eq!(
+            std::fs::read_to_string(config_dir.join("localconfig.vdf.gsa-orig.bak")).unwrap(),
+            original
+        );
+
+        // Disable removes gsa-run cleanly without disturbing sibling options
+        let dis = disable_steam(&vdf_path, "730").unwrap();
+        assert!(dis.backup_file.is_some());
+        let after_dis = std::fs::read_to_string(&vdf_path).unwrap();
+        assert!(
+            after_dis.contains("\"LaunchOptions\"\t\t\"MANGOHUD=1 gamemoderun %command% -novid\"")
+        );
+        assert!(!is_gsa_run_enabled_for_steam_app(&vdf_path, "730").unwrap());
+
+        // Restore original immutable backup recovers initial byte-for-byte contents
+        restore_original_launcher_backup(&target_730, LauncherWriteScope::PerGame).unwrap();
+        assert_eq!(std::fs::read_to_string(&vdf_path).unwrap(), original);
+    }
+
+    #[test]
+    fn steam_running_check_blocks_steam_and_steamwebhelper_in_fake_proc() {
+        let dir = tempfile::tempdir().unwrap();
+        let proc_root = dir.path();
+        let uid = rustix::process::getuid().as_raw();
+        let pid_dir = proc_root.join("424242");
+        std::fs::create_dir_all(&pid_dir).unwrap();
+        std::fs::write(
+            pid_dir.join("status"),
+            format!("Name:\tsteamwebhelper\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            pid_dir.join("stat"),
+            "424242 (steamwebhelper) S 1 1 1 0 -1 0\n",
+        )
+        .unwrap();
+        std::fs::write(pid_dir.join("comm"), "steamwebhelper\n").unwrap();
+        std::fs::write(
+            pid_dir.join("cmdline"),
+            b"/home/user/.local/share/Steam/ubuntu12_64/steamwebhelper\0",
+        )
+        .unwrap();
+
+        let target = LauncherTarget::Steam {
+            app_id: "730".into(),
+            localconfig_vdf: dir.path().join("localconfig.vdf"),
+        };
+        let err = check_launcher_not_running_in_proc(&target, proc_root, uid, true).unwrap_err();
+        assert!(err.contains("currently running"));
+        assert!(err.contains("Steam"));
+    }
+
+    #[test]
+    fn steam_localconfig_bom_prefixed_parses_patches_and_preserves_bom() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("userdata/1001/config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let vdf_path = config_dir.join("localconfig.vdf");
+        let original = concat!(
+            "\u{FEFF}",
+            "\"UserLocalConfigStore\"\n",
+            "{\n",
+            "\t\"Software\"\n",
+            "\t{\n",
+            "\t\t\"Valve\"\n",
+            "\t\t{\n",
+            "\t\t\t\"Steam\"\n",
+            "\t\t\t{\n",
+            "\t\t\t\t\"apps\"\n",
+            "\t\t\t\t{\n",
+            "\t\t\t\t\t\"730\"\n",
+            "\t\t\t\t\t{\n",
+            "\t\t\t\t\t\t\"LastPlayed\"\t\t\"1700000000\"\n",
+            "\t\t\t\t\t}\n",
+            "\t\t\t\t}\n",
+            "\t\t\t}\n",
+            "\t\t}\n",
+            "\t}\n",
+            "}\n",
+        );
+        std::fs::write(&vdf_path, original.as_bytes()).unwrap();
+
+        // VdfCursor & root finder parse past leading UTF-8 BOM cleanly.
+        assert!(find_vdf_root_store_and_steam(original).is_ok());
+
+        let bulk = enable_steam_bulk_with_command(&[("730", vdf_path.as_path())], "gsa-run")
+            .expect("BOM-prefixed localconfig.vdf should patch without error");
+        assert_eq!(bulk.updated_apps, 1);
+
+        let enabled_bytes = std::fs::read(&vdf_path).unwrap();
+        assert!(
+            enabled_bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
+            "leading UTF-8 BOM must be preserved on output"
+        );
+        let enabled_str = std::str::from_utf8(&enabled_bytes).unwrap();
+        assert!(enabled_str.contains("\"LaunchOptions\"\t\t\"gsa-run %command%\""));
+        assert!(is_gsa_run_enabled_for_steam_app(&vdf_path, "730").unwrap());
+
+        // Disable also works on BOM-prefixed file and preserves leading BOM.
+        let dis = disable_steam(&vdf_path, "730").unwrap();
+        assert!(dis.backup_file.is_some());
+        let disabled_bytes = std::fs::read(&vdf_path).unwrap();
+        assert!(
+            disabled_bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
+            "leading UTF-8 BOM must remain preserved after disable"
+        );
+        assert!(!is_gsa_run_enabled_for_steam_app(&vdf_path, "730").unwrap());
     }
 }

@@ -45,7 +45,7 @@ fn name<'a>(value: &'a Value, id: &str) -> Result<Option<&'a str>, CollectionIss
         ],
     )
 }
-pub(super) fn sanitize_runner_display_name(raw: &str) -> Option<String> {
+pub(crate) fn sanitize_runner_display_name(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     (!trimmed.is_empty()
         && trimmed.len() <= 96
@@ -72,7 +72,7 @@ fn label(name: &str) -> String {
     }
 }
 #[cfg_attr(not(test), allow(dead_code))]
-pub fn resolve<H: Host>(
+pub fn resolve<H: Host + ?Sized>(
     c: &mut Collector<'_, H>,
     paths: &Paths,
     game: &Game,
@@ -82,7 +82,7 @@ pub fn resolve<H: Host>(
     resolve_with_cache(c, paths, game, config, settings, None);
 }
 
-pub(super) fn resolve_with_cache<H: Host>(
+pub(crate) fn resolve_with_cache<H: Host + ?Sized>(
     c: &mut Collector<'_, H>,
     paths: &Paths,
     game: &Game,
@@ -217,7 +217,7 @@ pub(super) fn resolve_with_cache<H: Host>(
         }
     }
 }
-fn choose<H: Host>(
+fn choose<H: Host + ?Sized>(
     c: &mut Collector<'_, H>,
     paths: &Paths,
     settings: &Value,
@@ -334,7 +334,7 @@ fn builtin_id(manifest: &Value, tool: &str) -> Result<Option<u32>, CollectionIss
         })
         .transpose()
 }
-pub(super) fn installed_app_root<H: Host>(
+pub(super) fn installed_app_root<H: Host + ?Sized>(
     c: &mut Collector<'_, H>,
     game: &Game,
     id: u32,

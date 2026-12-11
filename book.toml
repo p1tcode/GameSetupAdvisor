@@ -1,0 +1,17 @@
+[book]
+authors = ["GameSetupAdvisor contributors"]
+language = "en"
+src = "docs"
+title = "GameSetupAdvisor"
+description = "Linux game setup advisor, cascading gsa-run launch profiles, and CLI documentation."
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+default-theme = "coal"
+preferred-dark-theme = "ayu"
+git-repository-url = "https://github.com/p1tcode/GameSetupAdvisor"
+edit-url-template = "https://github.com/p1tcode/GameSetupAdvisor/edit/main/{path}"
+site-url = "/GameSetupAdvisor/"

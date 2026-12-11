@@ -550,6 +550,7 @@ pub fn gamemode_toggle_location(launcher: Launcher) -> Option<&'static str> {
         }
         Launcher::Heroic => Some("Heroic → Game settings → Use GameMode"),
         Launcher::Faugus => Some("Faugus → Edit game → GameMode"),
+        Launcher::Bottles => Some("Bottles → Bottle Preferences → GameMode"),
         _ => None,
     }
 }
@@ -574,7 +575,7 @@ fn uses_goverlay_per_game(report: &AutomaticReport) -> bool {
 pub(super) fn edit_location(report: &AutomaticReport) -> Option<&'static str> {
     if !matches!(
         report.integration.installation,
-        InstallationKind::Native | InstallationKind::Flatpak
+        InstallationKind::Native | InstallationKind::Flatpak | InstallationKind::Snap
     ) {
         return None;
     }
@@ -623,6 +624,24 @@ pub(super) fn edit_location(report: &AutomaticReport) -> Option<&'static str> {
                 } else {
                     Some("Faugus → Edit game → Launch arguments")
                 }
+            } else {
+                None
+            }
+        }
+        Launcher::Bottles => {
+            if launcher_config::saved_order_known(report) {
+                if uses_gsa_run(report) {
+                    Some("GSA launch profile")
+                } else {
+                    Some("Bottles → Bottle Preferences → Environment Variables")
+                }
+            } else {
+                None
+            }
+        }
+        Launcher::Itch => {
+            if uses_gsa_run(report) {
+                Some("GSA launch profile")
             } else {
                 None
             }

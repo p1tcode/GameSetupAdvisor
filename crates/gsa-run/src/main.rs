@@ -32,8 +32,8 @@ Usage: gsa-run [--dry-run] [--strict] [--game <profile-id> | --global-only] [--]
        gsa-run --version
        gsa-run --help
 
-Apply GameSetupAdvisor launch profiles from $XDG_CONFIG_HOME/gamesetupadvisor/launch/
-(default ~/.config/gamesetupadvisor/launch/) and exec <command>.
+Apply GameSetupAdvisor launch profiles from $GSA_CONFIG_DIR/launch/ or
+$XDG_CONFIG_HOME/gamesetupadvisor/launch/ (default ~/.config/gamesetupadvisor/launch/) and exec <command>.
 Without --game or --global-only, gsa-run automatically matches the launched game.
 Use --dry-run to preview the resolved environment, wrappers, and command without launching.
 Use --strict to abort on config/index/schema errors instead of failing open.
@@ -165,6 +165,7 @@ fn run() -> Result<ExitCode, (u8, String)> {
                 }
             };
 
+            let inside_flatpak = running_in_flatpak();
             let mut exec_argv: Vec<OsString> = Vec::new();
             let mut applied_wrappers: Vec<ResolvedWrapper> = Vec::new();
             let mut skipped_wrappers: Vec<GsaWrapper> = Vec::new();
@@ -177,8 +178,11 @@ fn run() -> Result<ExitCode, (u8, String)> {
                     None => {
                         skipped_wrappers.push(resolved.wrapper);
                         eprintln!(
-                            "gsa-run: warning: wrapper '{}' is not installed; skipping",
-                            resolved.wrapper.binary_name()
+                            "{}",
+                            unavailable_wrapper_message(
+                                resolved.wrapper.binary_name(),
+                                inside_flatpak,
+                            )
                         );
                     }
                 }
@@ -201,7 +205,10 @@ fn run() -> Result<ExitCode, (u8, String)> {
                     applied_gamescope_args = gs_args;
                     applied_gamescope_scope = Some(gs.scope);
                 } else {
-                    eprintln!("gsa-run: warning: gamescope is not installed; skipping");
+                    eprintln!(
+                        "{}",
+                        unavailable_wrapper_message("gamescope", inside_flatpak)
+                    );
                 }
             }
             exec_argv.extend(command);
@@ -390,6 +397,24 @@ fn exec_target(
         exit_code,
         format!("failed to exec '{}': {err}", program.to_string_lossy()),
     ))
+}
+
+fn running_in_flatpak() -> bool {
+    is_flatpak_sandbox(Path::new("/.flatpak-info"))
+}
+
+fn is_flatpak_sandbox(marker: &Path) -> bool {
+    marker.exists()
+}
+
+fn unavailable_wrapper_message(binary_name: &str, inside_flatpak: bool) -> String {
+    if inside_flatpak {
+        format!(
+            "gsa-run: note: running inside Flatpak (/.flatpak-info); host-only wrapper '{binary_name}' is unavailable inside the sandbox and will be skipped (launch with a host gsa-run install to use host wrappers)"
+        )
+    } else {
+        format!("gsa-run: warning: wrapper '{binary_name}' is not installed; skipping")
+    }
 }
 
 fn resolve_system_wrapper(wrapper: GsaWrapper) -> Option<PathBuf> {
@@ -705,5 +730,27 @@ mod tests {
         assert!(err.1.contains("--help"));
         assert!(err.1.contains("--dry-run"));
         assert!(err.1.contains("$XDG_CONFIG_HOME/gamesetupadvisor/launch/"));
+        assert!(err.1.contains("$GSA_CONFIG_DIR/launch/"));
+    }
+
+    #[test]
+    fn flatpak_sandbox_detection_and_host_wrapper_note() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join(".flatpak-info");
+        assert!(!is_flatpak_sandbox(&marker));
+        std::fs::write(
+            &marker,
+            b"[Application]\nname=io.github.p1tcode.GameSetupAdvisor\n",
+        )
+        .unwrap();
+        assert!(is_flatpak_sandbox(&marker));
+
+        let note = unavailable_wrapper_message("gamemoderun", true);
+        assert!(note.contains("/.flatpak-info"));
+        assert!(note.contains("gamemoderun"));
+        assert!(note.contains("skipped"));
+
+        let normal = unavailable_wrapper_message("gamemoderun", false);
+        assert!(normal.contains("not installed"));
     }
 }

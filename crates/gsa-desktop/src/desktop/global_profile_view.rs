@@ -6,7 +6,7 @@ use super::{
     apply_profile_dialog::{self, ApplyDialogOutcome},
     detail_view::DetailContent,
     label, launch_splash, show_toast, show_undo_toast,
-    tweaks_view::{TweaksContext, TweaksView},
+    tweaks_view::{DiscoveredGpuOption, TweaksContext, TweaksView},
 };
 use crate::{
     launch_profile::{
@@ -220,7 +220,7 @@ impl GlobalProfilePage {
                         })
                     })
                     .await
-                    .unwrap_or_else(|e| Err(format!("background save failed: {e:?}")));
+                    .unwrap_or_else(|_| Err("Background save failed.".to_owned()));
                     let Some(sw) = sw_w.upgrade() else {
                         return;
                     };
@@ -522,7 +522,12 @@ impl GlobalProfilePage {
         }
     }
 
-    pub fn refresh(&self, host_relevance: RelevanceContext, host_summary: Option<String>) {
+    pub fn refresh(
+        &self,
+        host_relevance: RelevanceContext,
+        host_summary: Option<String>,
+        host_gpus: Vec<DiscoveredGpuOption>,
+    ) {
         let gsa_cmd_display = display_compact_command(&resolve_gsa_run_command());
         self.readiness_title
             .set_label(&format!("gsa-run wrapper command: {gsa_cmd_display}"));
@@ -546,6 +551,7 @@ impl GlobalProfilePage {
         self.tweaks.set_context(TweaksContext {
             is_global_page: true,
             relevance: host_relevance,
+            gpus: host_gpus,
             ..Default::default()
         });
     }

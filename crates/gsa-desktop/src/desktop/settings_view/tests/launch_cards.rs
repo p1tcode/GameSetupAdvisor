@@ -813,3 +813,121 @@ fn diagnostics_panel_and_multi_launcher_launch_cards_cover_all_paths() {
         settle();
     });
 }
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn disable_gsa_run_and_restore_backup_run_via_spawn_blocking_and_reassess() {
+    use crate::desktop::tests::until;
+    on_gtk_thread(|| {
+        let tmp = tempfile::tempdir().unwrap();
+        let game_yaml = tmp.path().join("lutris/games/sample.yml");
+        let system_yaml = tmp.path().join("lutris/system.yml");
+        std::fs::create_dir_all(game_yaml.parent().unwrap()).unwrap();
+        std::fs::write(&game_yaml, "game:\n  exe: /games/S/s.exe\n").unwrap();
+
+        let target = gsa_collect::launcher_setup::LauncherTarget::Lutris {
+            game_yaml: game_yaml.clone(),
+            system_yaml,
+        };
+        gsa_collect::launcher_setup::enable_gsa_run(
+            &target,
+            gsa_collect::launcher_setup::LauncherWriteScope::PerGame,
+        )
+        .unwrap();
+        assert!(
+            std::fs::read_to_string(&game_yaml)
+                .unwrap()
+                .contains("gsa-run")
+        );
+
+        let mut capture = gsa_advice::test_fixtures::space_marine_with_frame_generation();
+        capture.integration.launcher = collection::Launcher::Lutris;
+        capture.integration.id = "lutris-native".into();
+        capture.game.instance = "lutris-native".into();
+        capture.game.key = "lutris-native-0123456789ab".into();
+        capture.launch.chain.status = collection::ChainStatus::Supported;
+        capture.launch.chain.wrappers = vec![collection::Wrapper::GsaRun];
+        let view = ReportView::project(capture, AttemptToken(321)).unwrap();
+
+        let overlay = adw::ToastOverlay::new();
+        let settings = SettingsView::new();
+        overlay.set_child(Some(&settings.root));
+        let window = adw::Window::builder()
+            .default_width(960)
+            .default_height(780)
+            .content(&overlay)
+            .build();
+        window.add_css_class("gsa-workspace");
+        window.present();
+        until(|| window.is_mapped());
+        settle();
+
+        let reassess_count = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let r_cb = reassess_count.clone();
+        settings.render_with_recheck(
+            &view,
+            |_| {},
+            None,
+            Some(std::rc::Rc::new(move || {
+                r_cb.set(r_cb.get() + 1);
+            })),
+            None,
+            Some(target.clone()),
+            None,
+        );
+        settle();
+
+        let disable_btn = descendants(&settings.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-status-disable-launcher")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .expect("gsa-status-disable-launcher button");
+        disable_btn.emit_clicked();
+        until(|| {
+            descendants(&window)
+                .into_iter()
+                .filter_map(|w| w.downcast::<adw::AlertDialog>().ok())
+                .any(|d| d.is_mapped())
+        });
+        let alert = descendants(&window)
+            .into_iter()
+            .filter_map(|w| w.downcast::<adw::AlertDialog>().ok())
+            .find(|d| d.is_mapped())
+            .unwrap();
+        button_by_label(&alert, "Disable gsa-run").emit_clicked();
+        until(|| reassess_count.get() == 1);
+        assert!(
+            !std::fs::read_to_string(&game_yaml)
+                .unwrap()
+                .contains("gsa-run")
+        );
+
+        let restore_btn = descendants(&settings.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-status-restore-backup")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .expect("gsa-status-restore-backup button");
+        restore_btn.emit_clicked();
+        until(|| {
+            descendants(&window)
+                .into_iter()
+                .filter_map(|w| w.downcast::<adw::AlertDialog>().ok())
+                .any(|d| d.is_mapped())
+        });
+        let restore_alert = descendants(&window)
+            .into_iter()
+            .filter_map(|w| w.downcast::<adw::AlertDialog>().ok())
+            .find(|d| d.is_mapped())
+            .unwrap();
+        button_by_label(&restore_alert, "Restore backup").emit_clicked();
+        until(|| reassess_count.get() == 2);
+        assert!(
+            std::fs::read_to_string(&game_yaml)
+                .unwrap()
+                .contains("gsa-run")
+        );
+
+        window.close();
+        settle();
+    });
+}

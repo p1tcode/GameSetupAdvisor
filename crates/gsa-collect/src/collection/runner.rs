@@ -26,7 +26,11 @@ const RUNNER_HELPERS: &[&str] = &[
     "files/share/protonfixes/splash.py",
 ];
 
-pub(super) fn metadata<H: Host>(c: &mut Collector<'_, H>, root: &Path, config: &mut Configuration) {
+pub(super) fn metadata<H: Host + ?Sized>(
+    c: &mut Collector<'_, H>,
+    root: &Path,
+    config: &mut Configuration,
+) {
     super::graphics::collect(c, root, config);
     if let Ok(bytes) = c.bytes(&root.join("version"), Area::Runner, "runner.version") {
         let tokens: Vec<_> = std::str::from_utf8(&bytes)
@@ -240,7 +244,7 @@ const MAX_PROTONFIX_BYTES: u64 = super::protonfixes::MAX_PROTONFIX_BYTES;
 
 /// Bounded, read-only scan of per-AppID `VKD3D_CONFIG` defaults in protonfixes or the
 /// runner's `proton` entry script. Never executes Python or retains arbitrary script text.
-pub(super) fn collect_app_defaults<H: Host>(
+pub(super) fn collect_app_defaults<H: Host + ?Sized>(
     c: &mut Collector<'_, H>,
     root: &Path,
     steam_app_id: u32,

@@ -1,0 +1,67 @@
+app-id: io.github.p1tcode.GameSetupAdvisor
+runtime: org.gnome.Platform
+runtime-version: '48'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: gsadvisor-desktop
+
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  # Persistent app config, profiles, snapshots, and cache
+  - --filesystem=xdg-config/gamesetupadvisor:create
+  - --filesystem=xdg-data/gamesetupadvisor:create
+  - --filesystem=xdg-state/gamesetupadvisor:create
+  - --filesystem=xdg-cache/gamesetupadvisor:create
+  # Scoped read-only launcher discovery mounts (FileChooser portal covers custom game drives)
+  - --filesystem=~/.local/share/Steam:ro
+  - --filesystem=~/.steam:ro
+  - --filesystem=~/.var/app/com.valvesoftware.Steam:ro
+  - --filesystem=~/.local/share/lutris:ro
+  - --filesystem=~/.config/lutris:ro
+  - --filesystem=~/.var/app/net.lutris.Lutris:ro
+  - --filesystem=~/.config/heroic:ro
+  - --filesystem=~/.var/app/com.heroicgameslauncher.hgl:ro
+  - --filesystem=~/.config/faugus-launcher:ro
+  - --filesystem=~/.var/app/io.github.Faugus.faugus-launcher:ro
+  - --filesystem=~/.local/share/bottles:ro
+  - --filesystem=~/.var/app/com.usebottles.bottles:ro
+  - --filesystem=~/.config/itch:ro
+  - --filesystem=~/.itch:ro
+  - --filesystem=~/.local/share/umu:ro
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --env=PATH=/app/bin:/usr/bin
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/gamesetupadvisor/cargo
+
+modules:
+  - name: gamesetupadvisor
+    buildsystem: simple
+    build-commands:
+      - cargo --offline build --locked --release --workspace --all-features --bin gsadvisor-desktop --bin gsadvisor --bin gsa-run
+      - install -Dm755 target/release/gsadvisor-desktop /app/bin/gsadvisor-desktop
+      - install -Dm755 target/release/gsadvisor /app/bin/gsadvisor
+      - install -Dm755 target/release/gsa-run /app/bin/gsa-run
+      - sed 's|Exec=@EXEC@|Exec=gsadvisor-desktop|' data/applications/io.github.p1tcode.GameSetupAdvisor.desktop.in > io.github.p1tcode.GameSetupAdvisor.desktop
+      - desktop-file-validate io.github.p1tcode.GameSetupAdvisor.desktop
+      - install -Dm644 io.github.p1tcode.GameSetupAdvisor.desktop /app/share/applications/io.github.p1tcode.GameSetupAdvisor.desktop
+      - install -Dm644 data/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml /app/share/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml
+      - install -Dm644 data/icons/io.github.p1tcode.GameSetupAdvisor.svg /app/share/icons/hicolor/scalable/apps/io.github.p1tcode.GameSetupAdvisor.svg
+      - install -Dm644 data/icons/io.github.p1tcode.GameSetupAdvisor-symbolic.svg /app/share/icons/hicolor/symbolic/apps/io.github.p1tcode.GameSetupAdvisor-symbolic.svg
+      - |
+        for size in 64 128 256 512; do
+          install -Dm644 "data/icons/${size}x${size}/io.github.p1tcode.GameSetupAdvisor.png" \
+            "/app/share/icons/hicolor/${size}x${size}/apps/io.github.p1tcode.GameSetupAdvisor.png"
+        done
+      - install -Dm644 LICENSE /app/share/licenses/io.github.p1tcode.GameSetupAdvisor/LICENSE
+    sources:
+      # For Flathub release builds, replace with tagged archive + generated cargo-sources.json:
+      #   flatpak-cargo-generator.py Cargo.lock -o cargo-sources.json
+      - type: dir
+        path: ../..

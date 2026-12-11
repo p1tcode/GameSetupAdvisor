@@ -11,7 +11,7 @@ fn main() {
     std::fs::write(root.join("schemas/report-v1.json"), schema).unwrap();
     for (name, schema) in [
         ("inspection-v1.json", gamesetupadvisor::inspection::schema()),
-        ("automatic-v2.json", gamesetupadvisor::collection::schema()),
+        ("automatic-v3.json", gamesetupadvisor::collection::schema()),
         (
             "discovery-v1.json",
             gamesetupadvisor::collection::discovery_schema(),

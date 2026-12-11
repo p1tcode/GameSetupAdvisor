@@ -3,7 +3,7 @@
 The documentation reset on 2026-11-05 retired the generated planning workflow,
 superseded design proposal and repeated implementation/test narratives. The
 archive is the existing Git history, so these files need no duplicate archive
-tree in the working checkout. [PLAN](../PLAN.md) defines current product scope.
+tree in the working checkout. [ROADMAP.md](../ROADMAP.md) tracks current product direction.
 
 The complete pre-cleanup snapshot is commit
 `b599973dc8b5a58ccb71bd12404d62d6aa5d8f6b`. No history was rewritten.
@@ -31,6 +31,6 @@ git ls-tree -r --name-only b599973dc8b5a58ccb71bd12404d62d6aa5d8f6b .planning do
 
 If a shallow clone lacks the commit, fetch the earlier repository history first.
 Historical phase locks, temporary launch permissions, progress counts and old
-backlogs are not current instructions. Current requirements live in PLAN and
-CONTRIBUTING; source/review evidence remains in the retained documents and catalogs. Archiving a failed or unrun check does not
-turn it into a pass; the unresolved native issue remains in PLAN.
+backlogs are not current instructions. Current direction lives in
+[ROADMAP.md](../ROADMAP.md) and [CONTRIBUTING.md](../CONTRIBUTING.md); source/review
+evidence remains in the retained documents and catalogs.

@@ -1,0 +1,829 @@
+use super::LauncherProvider;
+use crate::{
+    collection::{
+        adapters::{
+            self, Collector, Configuration, MAX_LOCALCONFIG,
+            active_steam_account_from_loginusers_value,
+        },
+        appinfo,
+        discovery::{self, Candidate, Paths, Policies},
+        formats,
+        host_snapshot::HostSnapshot,
+        io::{Host, Kind, MAX_CONFIG, ReadOnly},
+        model::*,
+        steam, steam_execution,
+    },
+    guard::physical_syntax,
+    launcher_setup::LauncherTarget,
+};
+use gsa_core::model::FactKind;
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+const MAX_SHORTCUTS_VDF: u64 = 4 * 1024 * 1024;
+
+pub struct SteamProvider;
+
+impl LauncherProvider for SteamProvider {
+    fn launcher(&self) -> Launcher {
+        Launcher::Steam
+    }
+
+    fn discover(
+        &self,
+        host: &dyn Host,
+        paths: &Paths,
+        policies: &Policies,
+        games: &mut Vec<Game>,
+        instances: &mut Vec<Instance>,
+        gaps: &mut Vec<Gap>,
+    ) {
+        for (installation, id) in [
+            (InstallationKind::Native, "steam-native"),
+            (InstallationKind::Flatpak, "steam-flatpak"),
+            (InstallationKind::Snap, "steam-snap"),
+        ] {
+            let policy = policies.get(id).copied().unwrap_or(IntegrationPolicy::Auto);
+            let mut instance = Instance {
+                id: id.into(),
+                launcher: Launcher::Steam,
+                installation,
+                policy,
+                detected: false,
+                format: "steam-keyvalues1-subset".into(),
+            };
+            if policy == IntegrationPolicy::Disabled {
+                instances.push(instance);
+                continue;
+            }
+            let mut seen = BTreeSet::new();
+            for candidate in discovery::steam_roots(paths, installation) {
+                let root = match host.resolve_root(&candidate) {
+                    Ok(root) => root,
+                    Err(CollectionIssue::Missing) => continue,
+                    Err(issue) => {
+                        gap(gaps, Area::Discovery, &instance.id, issue);
+                        continue;
+                    }
+                };
+                if !seen.insert(root.clone()) {
+                    continue;
+                }
+                instance.detected = true;
+                if let Err(issue) = discover_root(host, &instance, &root, games, gaps) {
+                    gap(gaps, Area::Discovery, &instance.id, issue);
+                }
+            }
+            if !instance.detected && policy == IntegrationPolicy::Enabled {
+                gap(
+                    gaps,
+                    Area::Discovery,
+                    &instance.id,
+                    CollectionIssue::Missing,
+                );
+            }
+            instances.push(instance);
+        }
+    }
+
+    fn collect_config<'a>(
+        &self,
+        c: &mut Collector<'a, dyn Host + 'a>,
+        paths: &Paths,
+        game: &Game,
+        config: &mut Configuration,
+        snapshot: Option<&HostSnapshot>,
+    ) -> Result<(), CollectionIssue> {
+        if game.index.ends_with("shortcuts.vdf") {
+            collect_steam_shortcut(c, paths, game, config, snapshot)
+        } else {
+            steam_with_snapshot(c, paths, game, config, snapshot)
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    fn artwork_candidates(&self, host: &dyn Host, root: &Path, id: &str) -> Vec<PathBuf> {
+        const NAMES: [&str; 3] = [
+            "library_capsule.jpg",
+            "library_600x900.jpg",
+            "library_capsule_2x.jpg",
+        ];
+        let cache = root.join("appcache/librarycache");
+        let app = cache.join(id);
+        let mut candidates = NAMES.map(|name| app.join(name)).to_vec();
+        if let Ok(entries) = host.list(&app) {
+            for entry in entries
+                .iter()
+                .filter(|entry| {
+                    let bytes = entry.name.as_encoded_bytes();
+                    entry.kind == Kind::Directory
+                        && bytes.len() == 40
+                        && bytes.iter().all(u8::is_ascii_hexdigit)
+                })
+                .take(64)
+            {
+                let revision = app.join(&entry.name);
+                candidates.extend(NAMES.map(|name| revision.join(name)));
+            }
+        }
+        candidates.push(cache.join(format!("{id}_library_600x900.jpg")));
+        candidates
+    }
+
+    fn setup_gsa_run(&self, game: &Game) -> Option<LauncherTarget> {
+        if !matches!(
+            game.instance.installation,
+            InstallationKind::Native | InstallationKind::Snap
+        ) || game.index.ends_with("shortcuts.vdf")
+        {
+            return None;
+        }
+        let app_id = game.steam_app_id()?;
+        let host = ReadOnly::new(None);
+        let account_id = resolve_single_or_active_account(&host, &game.launcher_root)?;
+        let localconfig_vdf = game
+            .launcher_root
+            .join("userdata")
+            .join(account_id)
+            .join("config/localconfig.vdf");
+        physical_syntax(&localconfig_vdf).then_some(LauncherTarget::Steam {
+            app_id: app_id.to_string(),
+            localconfig_vdf,
+        })
+    }
+}
+
+fn valid_steam_accounts(host: &(impl Host + ?Sized), steam_root: &Path) -> Vec<String> {
+    let Ok(entries) = host.list(&steam_root.join("userdata")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        if entry.kind != Kind::Directory
+            || entry.name == "0"
+            || !entry.name.as_encoded_bytes().iter().all(u8::is_ascii_digit)
+        {
+            continue;
+        }
+        if let Some(name) = entry.name.to_str() {
+            out.push(name.to_owned());
+        }
+    }
+    out.sort();
+    out
+}
+
+fn resolve_single_or_active_account(
+    host: &(impl Host + ?Sized),
+    steam_root: &Path,
+) -> Option<String> {
+    let accounts = valid_steam_accounts(host, steam_root);
+    match accounts.as_slice() {
+        [] => None,
+        [single] => Some(single.clone()),
+        many => {
+            let data = host
+                .read(&steam_root.join("config/loginusers.vdf"), MAX_CONFIG)
+                .ok()?;
+            let doc = formats::vdf(&data.bytes).ok()?;
+            active_steam_account_from_loginusers_value(&doc, many)
+        }
+    }
+}
+
+fn strip_vdf_quotes(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(trimmed)
+}
+
+fn discover_root(
+    host: &dyn Host,
+    instance: &Instance,
+    root: &Path,
+    games: &mut Vec<Game>,
+    gaps: &mut Vec<Gap>,
+) -> Result<(), CollectionIssue> {
+    let mut libraries = BTreeSet::from([root.to_owned()]);
+    match discovery::document(host, &root.join("steamapps/libraryfolders.vdf"), "vdf") {
+        Ok(value) => {
+            let entries = value
+                .get("libraryfolders")
+                .and_then(Value::as_object)
+                .ok_or(CollectionIssue::UnsupportedFormat)?;
+            for (id, value) in entries {
+                if !id.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                let path = value
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .or_else(|| value.as_str())
+                    .ok_or(CollectionIssue::UnsupportedFormat)?;
+                match host.resolve_root(Path::new(path)) {
+                    Ok(path) => {
+                        libraries.insert(path);
+                    }
+                    Err(issue) => gap(gaps, Area::Discovery, "steam.library", issue),
+                }
+                if libraries.len() > 64 {
+                    return Err(CollectionIssue::Limit);
+                }
+            }
+        }
+        Err(issue) => gap(gaps, Area::Discovery, "steam.libraries", issue),
+    }
+    for library in libraries {
+        let directory = library.join("steamapps");
+        let entries = match host.list(&directory) {
+            Ok(entries) => entries,
+            Err(issue) => {
+                gap(gaps, Area::Discovery, "steam.manifests", issue);
+                continue;
+            }
+        };
+        for entry in entries {
+            let Some(name) = entry.name.to_str() else {
+                continue;
+            };
+            let Some(id) = name
+                .strip_prefix("appmanifest_")
+                .and_then(|n| n.strip_suffix(".acf"))
+            else {
+                continue;
+            };
+            if entry.kind != Kind::File
+                || id.is_empty()
+                || id.len() > 12
+                || !id.bytes().all(|b| b.is_ascii_digit())
+            {
+                continue;
+            }
+            let index = directory.join(name);
+            let result = (|| {
+                let value = discovery::document(host, &index, "vdf")?;
+                let state = value
+                    .get("appstate")
+                    .ok_or(CollectionIssue::UnsupportedFormat)?;
+                if formats::string(state, &["appid"]) != Some(id) {
+                    return Err(CollectionIssue::UnsupportedFormat);
+                }
+                let install = formats::string(state, &["installdir"])
+                    .ok_or(CollectionIssue::UnsupportedFormat)?;
+                if Path::new(install).components().count() != 1
+                    || install.contains(['/', '\\'])
+                    || install == "."
+                    || install == ".."
+                {
+                    return Err(CollectionIssue::UnsafePath);
+                }
+                let build = formats::string(state, &["buildid"])
+                    .filter(|v| v.len() <= 20 && v.bytes().all(|b| b.is_ascii_digit()))
+                    .map(str::to_owned);
+                discovery::add(
+                    games,
+                    instance,
+                    root,
+                    root,
+                    &index,
+                    Candidate {
+                        id,
+                        name: formats::string(state, &["name"]).unwrap_or("Steam game"),
+                        installation: directory.join("common").join(install),
+                        executable: None,
+                        build,
+                    },
+                )
+            })();
+            if let Err(issue) = result {
+                gap(gaps, Area::Discovery, "steam.manifest", issue);
+            }
+        }
+    }
+
+    // Non-Steam shortcuts (`userdata/<uid>/config/shortcuts.vdf`)
+    discover_shortcuts(host, instance, root, games, gaps);
+
+    let ids = games
+        .iter()
+        .filter(|g| {
+            g.launcher_root == root
+                && g.instance.id == instance.id
+                && !g.index.ends_with("shortcuts.vdf")
+        })
+        .filter_map(|g| g.local_id.parse().ok())
+        .collect();
+    let cache = match appinfo::read(host, &root.join("appcache/appinfo.vdf"), &ids) {
+        Ok((cache, _)) => cache,
+        Err(issue) => {
+            gap(gaps, Area::Discovery, "steam.application_types", issue);
+            BTreeMap::new()
+        }
+    };
+    for game in games.iter_mut().filter(|g| {
+        g.launcher_root == root
+            && g.instance.id == instance.id
+            && !g.index.ends_with("shortcuts.vdf")
+    }) {
+        let id = game.local_id.parse::<u32>().unwrap_or(0);
+        game.support_tool = cache
+            .get(&id)
+            .and_then(|v| formats::string(v, &["appinfo", "common", "type"]))
+            .map(|kind| kind.eq_ignore_ascii_case("tool"))
+            .unwrap_or(matches!(
+                id,
+                1070560 | 1391110 | 1628350 | 4183110 | 1493710 | 2180100 | 228980
+            ));
+    }
+    Ok(())
+}
+
+fn discover_shortcuts(
+    host: &dyn Host,
+    instance: &Instance,
+    root: &Path,
+    games: &mut Vec<Game>,
+    gaps: &mut Vec<Gap>,
+) {
+    let valid_accounts = valid_steam_accounts(host, root);
+    if valid_accounts.is_empty() {
+        return;
+    }
+    let accounts = if valid_accounts.len() > 1 {
+        if let Some(active) = resolve_single_or_active_account(host, root) {
+            vec![active]
+        } else {
+            valid_accounts
+        }
+    } else {
+        valid_accounts
+    };
+
+    for uid in accounts.into_iter().take(16) {
+        let shortcuts_path = root
+            .join("userdata")
+            .join(&uid)
+            .join("config/shortcuts.vdf");
+        let data = match host.read(&shortcuts_path, MAX_SHORTCUTS_VDF) {
+            Ok(data) => data,
+            Err(CollectionIssue::Missing) => continue,
+            Err(issue) => {
+                gap(gaps, Area::Discovery, "steam.shortcuts", issue);
+                continue;
+            }
+        };
+        let doc = match formats::binary_vdf(&data.bytes) {
+            Ok(doc) => doc,
+            Err(issue) => {
+                gap(gaps, Area::Discovery, "steam.shortcuts", issue);
+                continue;
+            }
+        };
+        let Some(entries) = doc.get("shortcuts").and_then(Value::as_object) else {
+            continue;
+        };
+        for (slot, entry) in entries {
+            if entry.get("ishidden").and_then(Value::as_i64) == Some(1) {
+                continue;
+            }
+            let Some(app_name) = formats::string(entry, &["appname"])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let exe_raw = formats::string(entry, &["exe"])
+                .map(strip_vdf_quotes)
+                .unwrap_or("");
+            let start_dir_raw = formats::string(entry, &["startdir"])
+                .map(strip_vdf_quotes)
+                .unwrap_or("");
+            let exe_path = (!exe_raw.is_empty()).then(|| PathBuf::from(exe_raw));
+            let dir_path = if !start_dir_raw.is_empty() {
+                PathBuf::from(start_dir_raw)
+            } else if let Some(parent) = exe_path.as_deref().and_then(Path::parent)
+                && !parent.as_os_str().is_empty()
+            {
+                parent.to_path_buf()
+            } else {
+                continue;
+            };
+            let executable = exe_path.and_then(|p| {
+                let candidate = if p.is_absolute() { p } else { dir_path.join(p) };
+                candidate.starts_with(&dir_path).then_some(candidate)
+            });
+            let local_id = if let Some(raw_id) = entry.get("appid").and_then(Value::as_i64) {
+                format!("shortcut:{}", (raw_id as i32) as u32)
+            } else {
+                format!("shortcut:idx-{slot}")
+            };
+            if let Err(issue) = discovery::add(
+                games,
+                instance,
+                root,
+                root,
+                &shortcuts_path,
+                Candidate {
+                    id: &local_id,
+                    name: app_name,
+                    installation: dir_path,
+                    executable,
+                    build: None,
+                },
+            ) {
+                gap(gaps, Area::Discovery, "steam.shortcuts", issue);
+            }
+        }
+    }
+}
+
+fn collect_steam_shortcut<H: Host + ?Sized>(
+    c: &mut Collector<'_, H>,
+    paths: &Paths,
+    game: &Game,
+    config: &mut Configuration,
+    snapshot: Option<&HostSnapshot>,
+) -> Result<(), CollectionIssue> {
+    config.identity_changed = true;
+    let bytes = c.bytes(&game.index, Area::Launcher, "steam.shortcuts")?;
+    let doc = formats::binary_vdf(&bytes)?;
+    let entries = doc
+        .get("shortcuts")
+        .and_then(Value::as_object)
+        .ok_or(CollectionIssue::UnsupportedFormat)?;
+
+    let matched = entries.iter().find(|(slot, entry)| {
+        let candidate_id = if let Some(raw_id) = entry.get("appid").and_then(Value::as_i64) {
+            format!("shortcut:{}", (raw_id as i32) as u32)
+        } else {
+            format!("shortcut:idx-{slot}")
+        };
+        candidate_id == game.local_id
+    });
+    let Some((_, entry)) = matched else {
+        return Err(CollectionIssue::Changed);
+    };
+
+    let exe_raw = formats::string(entry, &["exe"])
+        .map(strip_vdf_quotes)
+        .unwrap_or("");
+    let start_dir_raw = formats::string(entry, &["startdir"])
+        .map(strip_vdf_quotes)
+        .unwrap_or("");
+    let dir_path = if !start_dir_raw.is_empty() {
+        PathBuf::from(start_dir_raw)
+    } else if !exe_raw.is_empty()
+        && let Some(parent) = Path::new(exe_raw).parent()
+    {
+        parent.to_path_buf()
+    } else {
+        return Err(CollectionIssue::Changed);
+    };
+    if dir_path != game.installation {
+        return Err(CollectionIssue::Changed);
+    }
+    config.identity_changed = false;
+
+    let launch_options = formats::string(entry, &["launchoptions"]).unwrap_or("");
+    crate::collection::chain::collect(
+        c,
+        config,
+        launch_options,
+        &game.installation,
+        "steam.shortcuts_launch_options",
+    );
+
+    let numeric_id = game
+        .local_id
+        .strip_prefix("shortcut:")
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+    if let Some(id_str) = numeric_id {
+        config.prefix = Some(
+            game.launcher_root
+                .join("steamapps/compatdata")
+                .join(id_str)
+                .join("pfx"),
+        );
+    }
+
+    let steam_snap = snapshot.and_then(|s| s.steam_roots.get(&game.launcher_root));
+    let owned_config_vdf;
+    let config_vdf_ref = if let Some((val, hash)) = steam_snap.and_then(|s| s.config_vdf.as_ref()) {
+        c.observations.push(Observation {
+            source: "steam.compatibility_mapping".into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some(hash.clone()),
+        });
+        Some(val)
+    } else {
+        match c.doc(
+            &game.launcher_root.join("config/config.vdf"),
+            Area::Launcher,
+            "steam.compatibility_mapping",
+            "vdf",
+        ) {
+            Ok(val) => {
+                owned_config_vdf = val;
+                Some(&owned_config_vdf)
+            }
+            Err(_) => None,
+        }
+    };
+
+    let explicit_tool = numeric_id.and_then(|id_str| {
+        config_vdf_ref.and_then(|cfg| {
+            formats::string(
+                cfg,
+                &[
+                    "installconfigstore",
+                    "software",
+                    "valve",
+                    "steam",
+                    "compattoolmapping",
+                    id_str,
+                    "name",
+                ],
+            )
+        })
+    });
+
+    if let Some(tool) = explicit_tool {
+        config.runner_selection = Some(RunnerSelection {
+            name: tool.to_owned(),
+            source: "steam.per_game_mapping".into(),
+            installation_found: false,
+        });
+        if tool == "native" {
+            steam_execution::native(config, "steam.per_game_mapping");
+            config.prefix = None;
+        } else if let Some((root, platform, display_name)) =
+            adapters::find_runner_with_name(c, paths, &game.launcher_root, tool)?
+        {
+            if let Some(display_name) = display_name
+                && let Some(sel) = &mut config.runner_selection
+            {
+                sel.name = display_name;
+            }
+            steam_execution::apply_platform(config, platform, "steam.per_game_mapping");
+            config.runner = Some(root);
+            if let Some(sel) = &mut config.runner_selection {
+                sel.installation_found = true;
+            }
+        } else {
+            config.execution = Execution {
+                platform: LaunchPlatform::Windows,
+                compatibility: CompatibilityKind::WindowsCompatibility,
+                source: Some("steam.per_game_mapping".into()),
+                steam_runtime: None,
+            };
+        }
+    } else {
+        let is_windows_exe = game
+            .executable
+            .as_deref()
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "exe" | "bat" | "msi"));
+        if is_windows_exe {
+            config.execution = Execution {
+                platform: LaunchPlatform::Windows,
+                compatibility: CompatibilityKind::WindowsCompatibility,
+                source: Some("steam.shortcuts".into()),
+                steam_runtime: None,
+            };
+        } else {
+            steam_execution::native(config, "steam.shortcuts");
+            config.prefix = None;
+        }
+    }
+    Ok(())
+}
+
+fn active_steam_account_from_loginusers<H: Host + ?Sized>(
+    c: &mut Collector<'_, H>,
+    launcher_root: &Path,
+    valid_accounts: &[String],
+) -> Option<String> {
+    let doc = match c
+        .host
+        .read(&launcher_root.join("config/loginusers.vdf"), MAX_CONFIG)
+    {
+        Ok(data) => formats::vdf(&data.bytes).ok()?,
+        Err(_) => return None,
+    };
+    active_steam_account_from_loginusers_value(&doc, valid_accounts)
+}
+
+fn steam_with_snapshot<H: Host + ?Sized>(
+    c: &mut Collector<'_, H>,
+    paths: &Paths,
+    game: &Game,
+    config: &mut Configuration,
+    snapshot: Option<&HostSnapshot>,
+) -> Result<(), CollectionIssue> {
+    config.identity_changed = true;
+    let manifest = c.doc(&game.index, Area::Launcher, "steam.manifest", "vdf")?;
+    let state = manifest
+        .get("appstate")
+        .ok_or(CollectionIssue::UnsupportedFormat)?;
+    if formats::string(state, &["appid"]) != Some(&game.local_id)
+        || formats::string(state, &["installdir"])
+            != game.installation.file_name().and_then(|s| s.to_str())
+        || formats::string(state, &["buildid"]) != game.build.as_deref()
+    {
+        return Err(CollectionIssue::Changed);
+    }
+    config.identity_changed = false;
+    config.prefix = game
+        .index
+        .parent()
+        .map(|p| p.join("compatdata").join(&game.local_id).join("pfx"));
+    let accounts = match c.host.list(&game.launcher_root.join("userdata")) {
+        Ok(v) => v,
+        Err(issue) => {
+            gap(&mut c.gaps, Area::Launcher, "steam.accounts", issue);
+            Vec::new()
+        }
+    };
+    let mut valid_accounts = Vec::new();
+    for account in accounts {
+        if account.kind != Kind::Directory
+            || account.name == "0"
+            || !account
+                .name
+                .as_encoded_bytes()
+                .iter()
+                .all(u8::is_ascii_digit)
+        {
+            continue;
+        }
+        if let Some(name) = account.name.to_str() {
+            valid_accounts.push(name.to_owned());
+        }
+    }
+    let steam_snap = snapshot.and_then(|s| s.steam_roots.get(&game.launcher_root));
+    let selected_accounts = if valid_accounts.len() > 1 {
+        let active = if let Some(cached_login) = steam_snap.and_then(|s| s.loginusers_vdf.as_ref())
+        {
+            active_steam_account_from_loginusers_value(cached_login, &valid_accounts)
+        } else {
+            active_steam_account_from_loginusers(c, &game.launcher_root, &valid_accounts)
+        };
+        if let Some(active) = active {
+            vec![active]
+        } else {
+            valid_accounts
+        }
+    } else {
+        valid_accounts
+    };
+    let mut choices = Vec::new();
+    let mut accounts_incomplete = false;
+    for account_id in selected_accounts {
+        if let Some(cached) = steam_snap.and_then(|s| s.localconfig_accounts.get(&account_id)) {
+            c.observations.push(Observation {
+                source: "steam.launch_options".into(),
+                method: Method::Configuration,
+                kind: FactKind::Configured,
+                sha256: Some(cached.sha256.clone()),
+            });
+            match &cached.launch_options {
+                None => {
+                    accounts_incomplete = true;
+                    continue;
+                }
+                Some(opts) => match opts.get(&game.local_id) {
+                    Some(None) => {
+                        accounts_incomplete = true;
+                        continue;
+                    }
+                    Some(Some(s)) => choices.push(s.clone()),
+                    None => choices.push(String::new()),
+                },
+            }
+            if choices.len() > 32 {
+                accounts_incomplete = true;
+                gap(
+                    &mut c.gaps,
+                    Area::Launcher,
+                    "steam.accounts",
+                    CollectionIssue::Limit,
+                );
+                break;
+            }
+            continue;
+        }
+        let file = game
+            .launcher_root
+            .join("userdata")
+            .join(&account_id)
+            .join("config/localconfig.vdf");
+        let value = match c.host.read(&file, MAX_LOCALCONFIG) {
+            Ok(data) => {
+                c.observations.push(Observation {
+                    source: "steam.launch_options".into(),
+                    method: Method::Configuration,
+                    kind: FactKind::Configured,
+                    sha256: Some(data.hash),
+                });
+                match formats::vdf(&data.bytes) {
+                    Ok(v) => v,
+                    Err(issue) => {
+                        gap(&mut c.gaps, Area::Launcher, "steam.launch_options", issue);
+                        accounts_incomplete = true;
+                        continue;
+                    }
+                }
+            }
+            Err(issue) => {
+                gap(&mut c.gaps, Area::Launcher, "steam.launch_options", issue);
+                accounts_incomplete = true;
+                continue;
+            }
+        };
+        let apps = formats::at(
+            &value,
+            &["userlocalconfigstore", "software", "valve", "steam", "apps"],
+        );
+        if apps.is_some_and(|v| !v.is_object()) {
+            accounts_incomplete = true;
+            continue;
+        }
+        let selected = apps.and_then(|v| v.get(&game.local_id));
+        let launch = selected.and_then(|v| v.get("launchoptions"));
+        if launch.is_some_and(|v| !v.is_string()) {
+            accounts_incomplete = true;
+            continue;
+        }
+        choices.push(launch.and_then(Value::as_str).unwrap_or("").to_owned());
+        if choices.len() > 32 {
+            accounts_incomplete = true;
+            gap(
+                &mut c.gaps,
+                Area::Launcher,
+                "steam.accounts",
+                CollectionIssue::Limit,
+            );
+            break;
+        }
+    }
+    if choices.is_empty() {
+        gap(
+            &mut c.gaps,
+            Area::Launcher,
+            "steam.launch_options",
+            CollectionIssue::Missing,
+        );
+    } else if accounts_incomplete || choices.iter().any(|s| s != &choices[0]) {
+        gap(
+            &mut c.gaps,
+            Area::Launcher,
+            "steam.account_selection",
+            CollectionIssue::Ambiguous,
+        );
+    } else {
+        crate::collection::chain::collect(
+            c,
+            config,
+            &choices[0],
+            &game.installation,
+            "steam.launch_options",
+        );
+    }
+    let owned_config_vdf;
+    let config_vdf_ref = if let Some((val, hash)) = steam_snap.and_then(|s| s.config_vdf.as_ref()) {
+        c.observations.push(Observation {
+            source: "steam.compatibility_mapping".into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some(hash.clone()),
+        });
+        val
+    } else {
+        let Ok(value) = c.doc(
+            &game.launcher_root.join("config/config.vdf"),
+            Area::Launcher,
+            "steam.compatibility_mapping",
+            "vdf",
+        ) else {
+            return Ok(());
+        };
+        owned_config_vdf = value;
+        &owned_config_vdf
+    };
+    steam::resolve_with_cache(
+        c,
+        paths,
+        game,
+        config,
+        config_vdf_ref,
+        steam_snap.and_then(|s| s.appinfo.as_ref()),
+    );
+    Ok(())
+}

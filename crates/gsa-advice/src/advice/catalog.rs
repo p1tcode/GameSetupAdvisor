@@ -105,21 +105,23 @@ impl Rule {
                             | Evaluator::Sm2UploadTrial
                     ) || self.id == "proton.renderer_default"
                 }
-                Launcher::Heroic | Launcher::Faugus => matches!(
-                    self.evaluator,
-                    Evaluator::StaleDriPrime
-                        | Evaluator::StaleMesaDevice
-                        | Evaluator::MesaShaderCache
-                        | Evaluator::MesaSoftwareRendering
-                        | Evaluator::VulkanDriverFilter
-                        | Evaluator::Vkd3dDescriptorHeap
-                        | Evaluator::Proactive
-                        | Evaluator::Dsl
-                        | Evaluator::NativeProtonDeclarations
-                        | Evaluator::CyberpunkFrameGeneration
-                        | Evaluator::Sm2FrameGenerationPacing
-                        | Evaluator::Sm2UploadTrial
-                ),
+                Launcher::Heroic | Launcher::Faugus | Launcher::Bottles | Launcher::Itch => {
+                    matches!(
+                        self.evaluator,
+                        Evaluator::StaleDriPrime
+                            | Evaluator::StaleMesaDevice
+                            | Evaluator::MesaShaderCache
+                            | Evaluator::MesaSoftwareRendering
+                            | Evaluator::VulkanDriverFilter
+                            | Evaluator::Vkd3dDescriptorHeap
+                            | Evaluator::Proactive
+                            | Evaluator::Dsl
+                            | Evaluator::NativeProtonDeclarations
+                            | Evaluator::CyberpunkFrameGeneration
+                            | Evaluator::Sm2FrameGenerationPacing
+                            | Evaluator::Sm2UploadTrial
+                    )
+                }
                 Launcher::Manual => false,
             };
         }
@@ -128,6 +130,8 @@ impl Rule {
             Launcher::Lutris => "lutris",
             Launcher::Heroic => "heroic",
             Launcher::Faugus => "faugus",
+            Launcher::Bottles => "bottles",
+            Launcher::Itch => "itch",
             Launcher::Manual => return false,
         };
         self.launchers

@@ -186,13 +186,13 @@ def check(root, files, timeout):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('files', nargs='*', help='Rust files relative to the project; default: src and tests')
+    parser.add_argument('files', nargs='*', help='Rust files relative to the project; default: crates, src, and tests')
     parser.add_argument('--root', type=Path, default=ROOT)
     parser.add_argument('--timeout', type=float, default=180)
     args = parser.parse_args()
     root = args.root.resolve()
     files = sorted({(root / path).resolve() for path in args.files} if args.files else
-                   {path.resolve() for folder in ('src', 'tests') for path in (root / folder).rglob('*.rs')})
+                   {path.resolve() for folder in ('crates', 'src', 'tests') for path in (root / folder).rglob('*.rs')})
     if not files or any(not p.is_file() or not p.is_relative_to(root) or p.suffix != '.rs' for p in files):
         parser.error('Provide existing Rust files inside the project')
     try:

@@ -1,0 +1,33 @@
+name: Feature or rule request
+description: Propose a new advice check, tweak, launcher integration, or UX improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What Linux gaming setup problem or workflow gap does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the expected CLI/GUI behavior or rule trigger/action/rollback.
+    validations:
+      required: true
+  - type: textarea
+    id: sources
+    attributes:
+      label: Upstream documentation / primary sources (for advice rules)
+      description: |
+        Advice rules require primary upstream documentation (Proton, DXVK, VKD3D-Proton, Mesa, NVIDIA, Kernel, Wine, Gamescope, or launcher source/docs) with clear applicability and counterexamples.
+      placeholder: "https://github.com/..."
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety & privacy alignment
+      options:
+        - label: Compatible with unprivileged, read-only inspection and opt-in explicit writes
+        - label: Does not require telemetry or external account uploads

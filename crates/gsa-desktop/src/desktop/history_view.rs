@@ -279,10 +279,17 @@ impl HistoryView {
     }
     fn announce(&self, message: &str) {
         if self.root.root().is_some() {
-            self.root
-                .announce(message, gtk::AccessibleAnnouncementPriority::Medium);
+            super::safe_announce(
+                &self.root,
+                message,
+                gtk::AccessibleAnnouncementPriority::Medium,
+            );
         } else if let Some(parent) = self.parent.upgrade() {
-            parent.announce(message, gtk::AccessibleAnnouncementPriority::Medium);
+            super::safe_announce(
+                &parent,
+                message,
+                gtk::AccessibleAnnouncementPriority::Medium,
+            );
         }
     }
     fn ensure_dialog_focus(&self) {

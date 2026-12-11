@@ -5,21 +5,31 @@ use crate::{
 use gtk::{accessible::Property, prelude::*};
 use std::{collections::BTreeMap, rc::Rc};
 
+fn css_slug(launcher: &str) -> String {
+    if launcher.eq_ignore_ascii_case("itch.io") {
+        "itch".to_owned()
+    } else {
+        launcher.to_ascii_lowercase()
+    }
+}
+
 fn set_launcher_tint(widget: &impl IsA<gtk::Widget>, launcher: &str) {
     for cls in [
         "gsa-launcher-steam",
         "gsa-launcher-lutris",
         "gsa-launcher-heroic",
         "gsa-launcher-faugus",
+        "gsa-launcher-bottles",
+        "gsa-launcher-itch",
         "gsa-launcher-manual",
     ] {
         widget.remove_css_class(cls);
     }
-    widget.add_css_class(&format!("gsa-launcher-{}", launcher.to_ascii_lowercase()));
+    widget.add_css_class(&format!("gsa-launcher-{}", css_slug(launcher)));
 }
 
 fn tint(widget: &impl IsA<gtk::Widget>, launcher: &str) {
-    widget.add_css_class(&format!("gsa-launcher-{}", launcher.to_ascii_lowercase()));
+    widget.add_css_class(&format!("gsa-launcher-{}", css_slug(launcher)));
 }
 
 pub(super) struct CardTagsSlot {
@@ -72,7 +82,7 @@ impl CardTagsSlot {
         let detail = if game.is_manual() {
             game.manual_profile.as_deref()
         } else {
-            (game.kind == "Flatpak").then_some("Flatpak")
+            matches!(game.kind, "Flatpak" | "Snap").then_some(game.kind)
         };
         if let Some(text) = detail {
             self.detail.set_label(text);
@@ -119,6 +129,8 @@ impl LauncherFilters {
             Some(Launcher::Lutris),
             Some(Launcher::Heroic),
             Some(Launcher::Faugus),
+            Some(Launcher::Bottles),
+            Some(Launcher::Itch),
         ] {
             let caption = match source {
                 None => "All launchers",

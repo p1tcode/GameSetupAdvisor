@@ -1,0 +1,67 @@
+# Maintainer: GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues>
+pkgname=gamesetupadvisor
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Read-only, per-game Linux setup advisor with reversible gsa-run launch profiles"
+arch=('x86_64' 'aarch64')
+url="https://github.com/p1tcode/GameSetupAdvisor"
+license=('MIT')
+depends=('gtk4' 'libadwaita' 'glibc' 'gcc-libs' 'hicolor-icon-theme')
+makedepends=('cargo' 'pkgconf')
+checkdepends=('appstream' 'desktop-file-utils')
+optdepends=(
+  'gamescope: micro-compositor profile execution'
+  'gamemode: game-performance and gamemoderun wrapper support'
+  'mangohud: performance overlay wrapper support'
+  'vulkan-tools: vulkaninfo GPU capability detection'
+)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "GameSetupAdvisor-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "GameSetupAdvisor-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --workspace --all-features \
+    --bin gsadvisor-desktop --bin gsadvisor --bin gsa-run
+}
+
+check() {
+  cd "GameSetupAdvisor-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  sed 's|Exec=@EXEC@|Exec=gsadvisor-desktop|' \
+    data/applications/io.github.p1tcode.GameSetupAdvisor.desktop.in > target/io.github.p1tcode.GameSetupAdvisor.desktop
+  desktop-file-validate target/io.github.p1tcode.GameSetupAdvisor.desktop
+  appstreamcli validate --no-net data/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml
+  cargo test --frozen --workspace --no-default-features
+}
+
+package() {
+  cd "GameSetupAdvisor-$pkgver"
+  install -Dm755 target/release/gsadvisor-desktop "$pkgdir/usr/bin/gsadvisor-desktop"
+  install -Dm755 target/release/gsadvisor "$pkgdir/usr/bin/gsadvisor"
+  install -Dm755 target/release/gsa-run "$pkgdir/usr/bin/gsa-run"
+
+  sed 's|Exec=@EXEC@|Exec=gsadvisor-desktop|' \
+    data/applications/io.github.p1tcode.GameSetupAdvisor.desktop.in > target/io.github.p1tcode.GameSetupAdvisor.desktop
+  install -Dm644 target/io.github.p1tcode.GameSetupAdvisor.desktop \
+    "$pkgdir/usr/share/applications/io.github.p1tcode.GameSetupAdvisor.desktop"
+  install -Dm644 data/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml \
+    "$pkgdir/usr/share/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml"
+  install -Dm644 data/icons/io.github.p1tcode.GameSetupAdvisor.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.p1tcode.GameSetupAdvisor.svg"
+  install -Dm644 data/icons/io.github.p1tcode.GameSetupAdvisor-symbolic.svg \
+    "$pkgdir/usr/share/icons/hicolor/symbolic/apps/io.github.p1tcode.GameSetupAdvisor-symbolic.svg"
+  for size in 64 128 256 512; do
+    install -Dm644 "data/icons/${size}x${size}/io.github.p1tcode.GameSetupAdvisor.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/io.github.p1tcode.GameSetupAdvisor.png"
+  done
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

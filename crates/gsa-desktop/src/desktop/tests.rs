@@ -710,3 +710,20 @@ pub(super) fn discovery_confirmation_keeps_the_operation() {
     );
     assert!(controller.service.take().unwrap().finish_idle().is_ok());
 }
+
+#[test]
+fn can_announce_on_requires_realized_dbus_and_enabled_a11y() {
+    use std::ffi::OsStr;
+
+    let dbus = Some(OsStr::new("unix:path=/run/user/1000/bus"));
+    let empty_dbus = Some(OsStr::new(""));
+    let a11y_none = Some(OsStr::new("none"));
+    let a11y_atspi = Some(OsStr::new("atspi"));
+
+    assert!(!can_announce_on(false, dbus, None));
+    assert!(!can_announce_on(true, None, None));
+    assert!(!can_announce_on(true, empty_dbus, None));
+    assert!(!can_announce_on(true, dbus, a11y_none));
+    assert!(can_announce_on(true, dbus, None));
+    assert!(can_announce_on(true, dbus, a11y_atspi));
+}

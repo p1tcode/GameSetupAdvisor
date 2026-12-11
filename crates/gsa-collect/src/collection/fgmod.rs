@@ -148,7 +148,7 @@ pub(super) fn parse(
     Ok((result, incomplete))
 }
 
-pub(super) fn collect<H: Host>(
+pub(crate) fn collect<H: Host + ?Sized>(
     c: &mut Collector<'_, H>,
     config: &mut Configuration,
     path: &Path,

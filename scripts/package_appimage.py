@@ -17,7 +17,11 @@ import tomllib
 ROOT = Path(__file__).resolve().parent.parent
 APP_ID = "io.github.p1tcode.GameSetupAdvisor"
 BINARIES = ("gsadvisor", "gsadvisor-desktop", "gsa-run")
+ICON_SIZES = (64, 128, 256, 512)
+DESKTOP_TEMPLATE_PATH = ROOT / f"data/applications/{APP_ID}.desktop.in"
 ICON_PATH = ROOT / f"data/icons/{APP_ID}.svg"
+SYMBOLIC_ICON_PATH = ROOT / f"data/icons/{APP_ID}-symbolic.svg"
+PNG_ICON_PATHS = {size: ROOT / f"data/icons/{size}x{size}/{APP_ID}.png" for size in ICON_SIZES}
 METAINFO_PATH = ROOT / f"data/metainfo/{APP_ID}.metainfo.xml"
 STANDARD_LIB_DIRS = (
     Path("/lib"),
@@ -66,28 +70,26 @@ def validate_inputs(binary_dir, version):
         resolved[name] = path.resolve()
     if len(architectures) != 1:
         raise ValueError("Release binaries have mismatched CPU architectures")
-    for asset in (ICON_PATH, METAINFO_PATH, ROOT / "LICENSE"):
+    for asset in (
+        DESKTOP_TEMPLATE_PATH,
+        ICON_PATH,
+        SYMBOLIC_ICON_PATH,
+        *PNG_ICON_PATHS.values(),
+        METAINFO_PATH,
+        ROOT / "LICENSE",
+    ):
         if asset.is_symlink() or not asset.is_file():
             raise ValueError(f"Required package asset is missing or non-regular: {asset}")
     return architectures.pop(), resolved
 
 
 def desktop_entry():
-    return (
-        "[Desktop Entry]\n"
-        "Type=Application\n"
-        "Name=GameSetupAdvisor\n"
-        "GenericName=Game setup advisor\n"
-        "Comment=Inspect Linux game settings, manage tweaks and Gamescope profiles\n"
-        "Exec=gsadvisor-desktop\n"
-        f"Icon={APP_ID}\n"
-        "Terminal=false\n"
-        "Categories=Game;\n"
-        "Keywords=Proton;Steam;Wine;Gamescope;Settings;Gaming;\n"
-        "StartupNotify=true\n"
-        "DBusActivatable=false\n"
-        f"StartupWMClass={APP_ID}\n"
-    )
+    if DESKTOP_TEMPLATE_PATH.is_symlink() or not DESKTOP_TEMPLATE_PATH.is_file():
+        raise ValueError(f"Desktop entry template is missing or non-regular: {DESKTOP_TEMPLATE_PATH}")
+    template = DESKTOP_TEMPLATE_PATH.read_text(encoding="utf-8")
+    if "Exec=@EXEC@" not in template:
+        raise ValueError(f"Desktop entry template is missing 'Exec=@EXEC@': {DESKTOP_TEMPLATE_PATH}")
+    return template.replace("Exec=@EXEC@", "Exec=gsadvisor-desktop", 1)
 
 
 def read_regular(path, maximum=4 * 1024 * 1024):
@@ -206,6 +208,7 @@ def discover_bundled_libraries(appdir):
         ("bin",),
         ("share", "gamesetupadvisor"),
         ("usr", "share", "doc"),
+        ("usr", "share", "icons"),
         ("usr", "share", "metainfo"),
     )
     for root_str, dirnames, filenames in os.walk(appdir, followlinks=False):
@@ -624,6 +627,18 @@ def build_appimage(
         metainfo_dest = appdir / f"usr/share/metainfo/{APP_ID}.metainfo.xml"
         metainfo_dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(METAINFO_PATH, metainfo_dest)
+        icon_destinations = {
+            appdir / f"usr/share/icons/hicolor/scalable/apps/{APP_ID}.svg": ICON_PATH,
+            appdir / f"usr/share/icons/hicolor/symbolic/apps/{APP_ID}-symbolic.svg": SYMBOLIC_ICON_PATH,
+            **{
+                appdir / f"usr/share/icons/hicolor/{size}x{size}/apps/{APP_ID}.png": path
+                for size, path in PNG_ICON_PATHS.items()
+            },
+        }
+        for dest, src in icon_destinations.items():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dest)
+            dest.chmod(0o644)
         write_appdir_notices(
             appdir,
             version,

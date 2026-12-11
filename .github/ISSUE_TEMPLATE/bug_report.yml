@@ -1,0 +1,79 @@
+name: Bug report
+description: Report a bug, unexpected assessment, or launcher issue in GameSetupAdvisor
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please attach a **path-redacted diagnostics bundle** if possible (`gsadvisor debug-bundle` in CLI, or **Export Diagnostics Bundle** in the desktop menu). Never paste personal Steam IDs or private paths if you prefer to keep them private.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe what you expected versus what happened.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open GameSetupAdvisor (or run `gsadvisor ...`)
+        2. Select game / launcher ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Installation method
+      options:
+        - Flatpak (Flathub / local bundle)
+        - AppImage
+        - Arch Linux / AUR
+        - Fedora COPR / RPM
+        - Debian / Ubuntu (.deb)
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: GameSetupAdvisor version
+      description: Output of `gsadvisor --version` or the About dialog.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: distro_gpu
+    attributes:
+      label: Distro, desktop session, and GPU
+      placeholder: "e.g. Fedora 41 KDE Wayland, AMD Radeon RX 7800 XT (Mesa 25.0)"
+    validations:
+      required: true
+  - type: dropdown
+    id: launcher
+    attributes:
+      label: Launcher affected (if applicable)
+      options:
+        - Not launcher-specific
+        - Steam (Native)
+        - Steam (Flatpak)
+        - Steam (Snap)
+        - Steam (Non-Steam shortcut)
+        - Lutris (Native)
+        - Lutris (Flatpak)
+        - Heroic (Native)
+        - Heroic (Flatpak)
+        - Faugus (Native)
+        - Faugus (Flatpak)
+        - Bottles (Native)
+        - Bottles (Flatpak)
+        - itch.io
+  - type: textarea
+    id: logs
+    attributes:
+      label: Diagnostics bundle / stderr output (redacted)
+      description: Paste redacted diagnostics JSON or terminal output.
+      render: json

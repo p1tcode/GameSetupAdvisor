@@ -316,3 +316,27 @@ pub(super) fn execute(args: &ArgMatches) -> Result<i32, (i32, &'static str)> {
         _ => Err(usage("Unknown snapshot subcommand.")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_snapshot_error_has_no_leading_whitespace() {
+        let missing_id = "0".repeat(64);
+        let matches = command()
+            .try_get_matches_from(["snapshot", "show", &missing_id])
+            .expect("valid snapshot show args");
+        let (code, msg) = execute(&matches).expect_err("missing snapshot must error");
+        assert_eq!(code, 2);
+        assert!(!msg.starts_with(char::is_whitespace), "msg={msg:?}");
+        assert!(
+            matches!(msg, "snapshot not found" | "snapshot storage unavailable"),
+            "unexpected snapshot error: {msg:?}"
+        );
+        let (u_code, u_msg) = usage("snapshot not found");
+        assert_eq!(u_code, 2);
+        assert_eq!(u_msg, "snapshot not found");
+        assert!(!u_msg.starts_with(char::is_whitespace));
+    }
+}

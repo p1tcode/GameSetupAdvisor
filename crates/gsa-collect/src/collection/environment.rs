@@ -24,6 +24,7 @@ pub enum Source {
     LutrisGame,
     HeroicGlobal,
     HeroicGame,
+    BottlesEnvironment,
 }
 impl Source {
     pub fn label(self) -> &'static str {
@@ -41,6 +42,7 @@ impl Source {
             Self::LutrisGame => "Lutris game settings",
             Self::HeroicGlobal => "Heroic global environment list",
             Self::HeroicGame => "Heroic game environment list",
+            Self::BottlesEnvironment => "Bottles environment variables",
         }
     }
     fn id(self) -> &'static str {
@@ -58,6 +60,7 @@ impl Source {
             Self::LutrisGame => "lutris.game",
             Self::HeroicGlobal => "heroic.global",
             Self::HeroicGame => "heroic.game",
+            Self::BottlesEnvironment => "bottles.environment",
         }
     }
 }
@@ -73,7 +76,7 @@ pub struct Layer {
 
 pub(super) fn record(layers: &mut Vec<Layer>, assignments: &[String], source: &str) {
     let source = match source {
-        "steam.launch_options" => Source::SteamLaunchOptions,
+        "steam.launch_options" | "steam.shortcuts_launch_options" => Source::SteamLaunchOptions,
         "goverlay.selected_config" => Source::GoverlayConfig,
         "gsa.global" => Source::GsaGlobal,
         "gsa.game" => Source::GsaGame,
@@ -86,6 +89,7 @@ pub(super) fn record(layers: &mut Vec<Layer>, assignments: &[String], source: &s
         "lutris.game" => Source::LutrisGame,
         "heroic.global" => Source::HeroicGlobal,
         "heroic.game" => Source::HeroicGame,
+        "bottles.environment" => Source::BottlesEnvironment,
         _ => return,
     };
     let parsed = gsa_core::launch::parse("", assignments);
