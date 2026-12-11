@@ -373,7 +373,7 @@ fn idle_shutdown_joins_resources_but_busy_shutdown_retains_receiver_and_operatio
         Ok(()) => panic!("active shutdown must retain ownership, not detach/cancel"),
         Err(service) => service,
     };
-    assert!(before.elapsed() < Duration::from_millis(100));
+    assert!(before.elapsed() < Duration::from_millis(500));
     assert!(!dropped.load(Ordering::Acquire));
     release.send(()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);

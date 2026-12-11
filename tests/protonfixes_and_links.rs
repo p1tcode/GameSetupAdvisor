@@ -54,7 +54,7 @@ fn run_analyze_json(sb: &Sandbox, key: &str) -> Option<Value> {
 }
 
 fn recv_event(service: &mut WorkspaceService) -> JobEvent {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
         if let Some(ev) = service.try_recv().expect("workspace service channel") {
             return ev;

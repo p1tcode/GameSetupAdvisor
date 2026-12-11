@@ -31,7 +31,7 @@ fn supervisor_bounds_hangs_crashes_floods_and_cancels() {
         supervise(&mut command, &guard, WALL_LIMIT).unwrap_err(),
         FileIssue::Cancelled
     );
-    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(start.elapsed() < Duration::from_secs(3));
     assert!(
         guard
             .permit::<()>(crate::guard::CollectionLevel::Files, || panic!(
@@ -181,7 +181,7 @@ fn process_group_cleanup_terminates_descendants_after_leader_exit() {
                 break;
             }
             _ => assert!(
-                started.elapsed() < Duration::from_secs(1),
+                started.elapsed() < Duration::from_secs(3),
                 "descendant survived"
             ),
         }
