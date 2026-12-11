@@ -134,6 +134,10 @@ jobs:
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" \
               "${APPIMAGE}" "${APPIMAGE_SHA}" "${ARCHIVE}" "${ARCHIVE_SHA}" --clobber
+            gh release edit "${TAG}" \
+              --draft=false \
+              --title "GameSetupAdvisor ${VERSION}" \
+              --notes-file "${NOTES_FILE}"
           else
             EXTRA_FLAGS=()
             if [ "${PRERELEASE}" = "true" ]; then
