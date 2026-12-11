@@ -543,18 +543,24 @@ class TestLifecycleTier3(unittest.TestCase):
                 bridge.wait_name(pid, "Assess")
                 bridge.click(pid, "Assess")
                 items = bridge.wait_name(pid, "Assessment blocked")
-                names = {it["name"] for it in items}
-                expected_reason = (
-                    fx.GUARD_RECOVERY["target-running"]
-                    if fx.require_live_host()
-                    else fx.GUARD_RECOVERY["host-visibility"]
-                )
                 if fx.require_live_host():
-                    self.assertIn(expected_reason, names)
+                    items = bridge.wait_name(pid, fx.GUARD_RECOVERY["target-running"])
+                    names = {it["name"] for it in items}
+                    self.assertIn(fx.GUARD_RECOVERY["target-running"], names)
                 else:
+                    expected_reasons = {
+                        fx.GUARD_RECOVERY["host-visibility"],
+                        fx.GUARD_RECOVERY["target-running"],
+                    }
+                    names = {it["name"] for it in items}
+                    deadline = time.monotonic() + 5.0
+                    while not (names & expected_reasons) and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                        items = bridge.snapshot(pid)
+                        names = {it["name"] for it in items}
                     self.assertTrue(
-                        fx.GUARD_RECOVERY["host-visibility"] in names
-                        or fx.GUARD_RECOVERY["target-running"] in names
+                        bool(names & expected_reasons),
+                        f"Missing guard recovery label in {sorted(names)}",
                     )
                 self.assertEqual(watch.opened_paths(), [])
                 bridge.click(pid, "Close")
