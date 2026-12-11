@@ -3,7 +3,8 @@ use super::model::CollectionIssue as Issue;
 use crate::guard::{CollectionLevel, Guard};
 use rustix::{
     fd::OwnedFd,
-    fs::{Dir, FileType, Mode, OFlags, open, openat},
+    fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, ResolveFlags, open, openat, openat2, statat},
+    io::Errno,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -106,11 +107,44 @@ impl<'a> ReadOnly<'a> {
         if !crate::guard::physical_syntax(path) || path.as_os_str().len() > 4096 {
             return Err(Issue::UnsafePath);
         }
-        let flags = OFlags::RDONLY
+        let dir_flags = OFlags::RDONLY
             | OFlags::DIRECTORY
             | OFlags::CLOEXEC
             | OFlags::NOFOLLOW
             | OFlags::NONBLOCK;
+        let target_flags = if directory {
+            dir_flags
+        } else {
+            dir_flags & !OFlags::DIRECTORY
+        };
+        if path == Path::new("/") {
+            let fd: OwnedFd =
+                self.admitted(|| open("/", target_flags, Mode::empty()).map_err(Into::into))?;
+            return Ok(File::from(fd));
+        }
+        let mut fallback = false;
+        match self.admitted(|| {
+            openat2(
+                CWD,
+                path,
+                target_flags,
+                Mode::empty(),
+                ResolveFlags::NO_SYMLINKS,
+            )
+            .map_err(|err| {
+                if matches!(err, Errno::NOSYS | Errno::PERM | Errno::OPNOTSUPP) {
+                    fallback = true;
+                }
+                std::io::Error::from(err)
+            })
+        }) {
+            Ok(fd) => Ok(File::from(fd)),
+            Err(_) if fallback => self.open_walk(path, dir_flags, directory),
+            Err(issue) => Err(issue),
+        }
+    }
+
+    fn open_walk(&self, path: &Path, flags: OFlags, directory: bool) -> Result<File, Issue> {
         let mut fd: OwnedFd =
             self.admitted(|| open("/", flags, Mode::empty()).map_err(Into::into))?;
         let components: Vec<_> = path
@@ -124,12 +158,13 @@ impl<'a> ReadOnly<'a> {
             })
             .collect();
         for (index, part) in components.iter().enumerate() {
-            let flags = if index + 1 == components.len() && !directory {
+            let step_flags = if index + 1 == components.len() && !directory {
                 flags & !OFlags::DIRECTORY
             } else {
                 flags
             };
-            fd = self.admitted(|| openat(&fd, *part, flags, Mode::empty()).map_err(Into::into))?;
+            fd = self
+                .admitted(|| openat(&fd, *part, step_flags, Mode::empty()).map_err(Into::into))?;
         }
         Ok(File::from(fd))
     }
@@ -174,15 +209,8 @@ impl<'a> ReadOnly<'a> {
             return Err(Issue::UnsafePath);
         }
         let hash = reader.stream_pass(&mut file, before.len(), consume)?;
-        reader.admitted(|| file.seek(SeekFrom::Start(0)))?;
-        let again = reader.stream_pass(&mut file, before.len(), &mut |_| Ok(()))?;
-        let current_file = reader.open(path, false)?;
-        let current = reader.admitted(|| current_file.metadata())?;
         let after = reader.admitted(|| file.metadata())?;
-        if hash != again
-            || identity(&before) != identity(&current)
-            || identity(&before) != identity(&after)
-        {
+        if identity(&before) != identity(&after) {
             return Err(Issue::Changed);
         }
         reader.check()?;
@@ -247,18 +275,13 @@ fn identity(m: &std::fs::Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {
 impl Host for ReadOnly<'_> {
     fn file_info(&self, path: &Path) -> Result<FileInfo, Issue> {
         let file = self.open(path, false)?;
-        let before = self.admitted(|| file.metadata())?;
-        if !before.is_file() {
+        let meta = self.admitted(|| file.metadata())?;
+        if !meta.is_file() {
             return Err(Issue::UnsafePath);
         }
-        let current = self.open(path, false)?;
-        let after = self.admitted(|| current.metadata())?;
-        if identity(&before) != identity(&after) || before.mode() != after.mode() {
-            return Err(Issue::Changed);
-        }
         Ok(FileInfo {
-            bytes: before.len(),
-            executable_bits: before.mode() & 0o111 != 0,
+            bytes: meta.len(),
+            executable_bits: meta.mode() & 0o111 != 0,
         })
     }
     fn stream(&self, path: &Path, consume: &mut Consumer<'_>) -> Result<StreamData, Issue> {
@@ -266,7 +289,7 @@ impl Host for ReadOnly<'_> {
     }
     fn read(&self, path: &Path, limit: u64) -> Result<Data, Issue> {
         let mut file = self.open(path, false)?;
-        let before = file.metadata().map_err(|_| Issue::Unreadable)?;
+        let before = self.admitted(|| file.metadata())?;
         if !before.is_file() {
             return Err(Issue::UnsafePath);
         }
@@ -274,15 +297,8 @@ impl Host for ReadOnly<'_> {
             return Err(Issue::TooLarge);
         }
         let bytes = self.contents(&mut file, limit)?;
-        let again = self.contents(&mut file, limit)?;
-        let current = self
-            .open(path, false)?
-            .metadata()
-            .map_err(|_| Issue::Changed)?;
-        if bytes != again
-            || identity(&before) != identity(&current)
-            || identity(&before) != identity(&file.metadata().map_err(|_| Issue::Changed)?)
-        {
+        let after = self.admitted(|| file.metadata())?;
+        if identity(&before) != identity(&after) {
             return Err(Issue::Changed);
         }
         Ok(Data {
@@ -292,7 +308,7 @@ impl Host for ReadOnly<'_> {
     }
     fn list(&self, path: &Path) -> Result<Vec<Entry>, Issue> {
         let file = self.open(path, true)?;
-        let before = file.metadata().map_err(|_| Issue::Unreadable)?;
+        let before = self.admitted(|| file.metadata())?;
         let entries = Dir::read_from(&file).map_err(|_| Issue::Unreadable)?;
         let mut result = Vec::new();
         for entry in entries {
@@ -305,10 +321,16 @@ impl Host for ReadOnly<'_> {
             if result.len() >= 4096 {
                 return Err(Issue::Limit);
             }
+            let ftype = match entry.file_type() {
+                FileType::Unknown => statat(&file, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW)
+                    .map(|st| FileType::from_raw_mode(st.st_mode))
+                    .unwrap_or(FileType::Unknown),
+                other => other,
+            };
             use std::os::unix::ffi::OsStrExt;
             result.push(Entry {
                 name: std::ffi::OsStr::from_bytes(name).to_owned(),
-                kind: match entry.file_type() {
+                kind: match ftype {
                     FileType::RegularFile => Kind::File,
                     FileType::Directory => Kind::Directory,
                     FileType::Symlink => Kind::Symlink,
@@ -317,10 +339,7 @@ impl Host for ReadOnly<'_> {
             });
         }
         result.sort_by(|a, b| a.name.cmp(&b.name));
-        let after = self
-            .open(path, true)?
-            .metadata()
-            .map_err(|_| Issue::Changed)?;
+        let after = self.admitted(|| file.metadata())?;
         if identity(&before) != identity(&after) {
             return Err(Issue::Changed);
         }

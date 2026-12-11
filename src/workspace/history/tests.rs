@@ -476,3 +476,32 @@ fn library_badges_follow_capture_time_scope_and_removal() {
     store.remove(&first.id, key_id).unwrap();
     assert!(library_results(&open()).unwrap().is_empty());
 }
+
+#[test]
+fn subscribe_acknowledge_and_meta_cache_avoid_redundant_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::testing(dir.path().join("data"), dir.path().join("state"));
+    let report = crate::collection::steam_wrapper_report("mangohud %command%");
+    let saved = store.save_captured(report, 1000, 2000).unwrap();
+    let key = saved.capture.key.game.to_string();
+
+    let first = library_results(&store).unwrap();
+    assert_eq!(first[&key].captured_ms, 2000);
+    // Second call uses META_CACHE without failing identity validation.
+    let second = library_results(&store).unwrap();
+    assert_eq!(first, second);
+
+    let mut svc = Service::with_store(store).unwrap();
+    let rx = svc.subscribe();
+    svc.submit(Request {
+        token: 99,
+        key: key.clone(),
+        operation: Operation::Remove(saved.id),
+    })
+    .unwrap();
+    let ev = rx.recv_blocking().unwrap();
+    assert_eq!(ev.token, 99);
+    svc.acknowledge_event();
+    assert!(!svc.busy());
+    svc.finish();
+}

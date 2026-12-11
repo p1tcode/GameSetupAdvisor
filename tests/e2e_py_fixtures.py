@@ -410,12 +410,12 @@ def build_steam_game(
     write_text(
         steam / "userdata/76561199999999999/config/localconfig.vdf",
         '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { '
-        f'"{app_id}" {{ "LaunchOptions" {json.dumps(launch_options)} }} }} }} }} }}',
+        f'"{app_id}" {{ "LaunchOptions" {json.dumps(launch_options)} }} }} }} }} }} }}',
     )
     write_text(
         steam / "config/config.vdf",
         '"InstallConfigStore" { "Software" { "Valve" { "Steam" { "CompatToolMapping" { '
-        f'"0" {{ "name" {json.dumps(compat_tool)} }} }} }} }} }}',
+        f'"0" {{ "name" {json.dumps(compat_tool)} }} }} }} }} }} }}',
     )
     (steam / "appcache").mkdir(parents=True, exist_ok=True)
     (steam / "appcache/appinfo.vdf").write_bytes(

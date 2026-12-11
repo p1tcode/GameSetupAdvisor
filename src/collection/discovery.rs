@@ -69,6 +69,37 @@ pub(crate) fn document(
     }
 }
 
+pub(crate) fn steam_roots(paths: &Paths, flatpak: bool) -> Vec<PathBuf> {
+    if flatpak {
+        let base = paths.home.join(".var/app/com.valvesoftware.Steam");
+        vec![
+            base.join("data/Steam"),
+            base.join("data/steam"),
+            base.join(".local/share/Steam"),
+            base.join(".local/share/steam"),
+        ]
+    } else {
+        let mut roots = Vec::new();
+        if let Some(steam_dir) = std::env::var_os("STEAM_DIR").filter(|v| !v.is_empty()) {
+            let p = PathBuf::from(steam_dir);
+            if crate::guard::physical_syntax(&p) {
+                roots.push(p);
+            }
+        }
+        roots.extend([
+            paths.data.join("Steam"),
+            paths.home.join(".local/share/Steam"),
+            paths.home.join(".local/share/steam"),
+            paths.home.join(".steam/debian-installation"),
+            paths.home.join(".steam/root"),
+            paths.home.join(".steam/steam"),
+            paths.home.join("snap/steam/common/.local/share/Steam"),
+            paths.home.join("snap/steam/common/.steam/steam"),
+        ]);
+        roots
+    }
+}
+
 pub(crate) fn discover(
     host: &impl Host,
     paths: &Paths,
@@ -127,17 +158,7 @@ pub(crate) fn discover(
                 paths.data.clone()
             };
             let roots = match launcher {
-                Launcher::Steam => {
-                    if flatpak {
-                        vec![data.join("Steam"), base.join(".local/share/Steam")]
-                    } else {
-                        vec![
-                            data.join("Steam"),
-                            paths.home.join(".steam/root"),
-                            paths.home.join(".steam/steam"),
-                        ]
-                    }
-                }
+                Launcher::Steam => steam_roots(paths, flatpak),
                 Launcher::Faugus => vec![data.join("faugus-launcher")],
                 // Lutris uses the legacy config root if it exists, otherwise data.
                 Launcher::Lutris => vec![config.join("lutris"), data.join("lutris")],
@@ -470,7 +491,16 @@ fn lutris(
         Err(issue) => Err(*issue),
     };
     let library = match library {
-        Ok(library) => Some(library),
+        Ok(library) if !library.games.is_empty() => Some(library),
+        Ok(_) => {
+            gap(
+                gaps,
+                Area::Discovery,
+                "lutris.library_index_unavailable_config_fallback",
+                CollectionIssue::Missing,
+            );
+            None
+        }
         Err(CollectionIssue::Missing) => {
             gap(
                 gaps,
@@ -482,7 +512,16 @@ fn lutris(
         }
         Err(issue) => {
             gap(gaps, Area::Discovery, "lutris.library_index", issue);
-            return Ok(());
+            if matches!(
+                issue,
+                CollectionIssue::UnsafePath
+                    | CollectionIssue::Changed
+                    | CollectionIssue::Cancelled
+                    | CollectionIssue::Limit
+            ) {
+                return Err(issue);
+            }
+            None
         }
     };
     let mut linked = BTreeSet::new();

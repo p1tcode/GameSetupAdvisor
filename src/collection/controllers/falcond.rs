@@ -210,10 +210,20 @@ fn profiles(
     Ok(found)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn collect(
     c: &mut Collector<'_, impl Host>,
     paths: &Paths,
     game: &Game,
+) -> Option<FalcondSetup> {
+    collect_with_index(c, paths, game, None)
+}
+
+pub(super) fn collect_with_index(
+    c: &mut Collector<'_, impl Host>,
+    paths: &Paths,
+    game: &Game,
+    game_tree: Option<&super::super::game_tree::GameTreeIndex>,
 ) -> Option<FalcondSetup> {
     let mut result = FalcondSetup::default();
     let bytes = match c.optional_bytes(
@@ -296,7 +306,10 @@ pub(super) fn collect(
     if found.is_empty() {
         return Some(result);
     }
-    let (files, issue) = super::rules::files(c.host, &game.installation, false);
+    let (files, issue) = match game_tree {
+        Some(index) => (index.files.clone(), index.first_issue),
+        None => super::rules::files(c.host, &game.installation, false),
+    };
     result.game_scan_issue = issue;
     let names: BTreeSet<_> = files
         .iter()

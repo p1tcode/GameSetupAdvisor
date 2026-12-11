@@ -50,7 +50,6 @@ FAST_PYTHON_TESTS = [
     "tests/test_desktop_driver.py",
     "tests/test_desktop_install.py",
     "tests/test_release_package.py",
-    "tests/test_rust_lsp.py",
     "tests/test_shared_dispatch.py",
     "tests/test_wayland_publication.py",
     "tests/test_workspace_contract.py",
@@ -58,13 +57,23 @@ FAST_PYTHON_TESTS = [
 ]
 
 
+def run_unittest_files(paths):
+    for path in paths:
+        run([sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", Path(path).name])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--group",
-        choices=("all", "code", "fast", "dependencies"),
+        choices=("all", "code", "fast", "dependencies", "lsp"),
         default="all",
-        help="Run every check (default), full code checks, fast CI checks, or dependency checks.",
+        help="Run every check (default), full code checks, fast CI checks, dependency checks, or LSP diagnostics.",
+    )
+    parser.add_argument(
+        "--lsp",
+        action="store_true",
+        help="Also run slow rust-analyzer LSP diagnostics (scripts/check_rust_lsp.py and tests/test_rust_lsp.py).",
     )
     arguments = parser.parse_args()
 
@@ -86,16 +95,21 @@ def main():
             run(["cargo", "fmt-check"])
             run(["cargo", "lint"])
             run(["cargo", "test-all"])
-            run([sys.executable, "-B", "-m", "unittest", *FAST_PYTHON_TESTS])
+            run_unittest_files(FAST_PYTHON_TESTS)
             run(["appstreamcli", "validate", "--no-net", "data/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml"])
-            run([sys.executable, str(ROOT / "scripts/generate_pe_fixtures.py"), "--check"])
+            run([sys.executable, "-I", "-B", str(ROOT / "scripts/generate_pe_fixtures.py"), "--check"])
 
         if arguments.group in ("all", "code"):
             run(["cargo", "fmt-check"])
+            run(["cargo", "check", "--locked", "--workspace", "--no-default-features"])
+            run(["cargo", "clippy", "--locked", "--workspace", "--no-default-features", "--all-targets", "--", "-D", "warnings"])
             run(["cargo", "check-all"])
             run(["cargo", "lint"])
-            run([sys.executable, str(ROOT / "scripts/check_rust_lsp.py")])
             run(["cargo", "test-all"])
+            run([
+                "xvfb-run", "-a", "-s", "-screen 0 1280x900x24 -nolisten tcp",
+                "cargo", "test", "--locked", "--workspace", "--all-features", "--", "--ignored", "--test-threads=1",
+            ], environment={**os.environ, "GTK_A11Y": "none"})
             run(["cargo", "build", "--locked", "--workspace", "--all-features", "--bins"])
             run([sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"])
             run(["appstreamcli", "validate", "--no-net", "data/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml"])
@@ -104,11 +118,15 @@ def main():
                 environment.get("RUSTDOCFLAGS", "") + " -D warnings"
             ).strip()
             run(["cargo", "doc-check"], environment=environment)
-            run([sys.executable, str(ROOT / "scripts/check_unprivileged.py")])
-            run([sys.executable, str(ROOT / "scripts/generate_pe_fixtures.py"), "--check"])
-            run([sys.executable, str(ROOT / "scripts/check_settings.py")])
-            run([sys.executable, str(ROOT / "scripts/check_inspection.py")])
-            run([sys.executable, str(ROOT / "scripts/check_collection.py")])
+            run([sys.executable, "-I", "-B", str(ROOT / "scripts/check_unprivileged.py")])
+            run([sys.executable, "-I", "-B", str(ROOT / "scripts/generate_pe_fixtures.py"), "--check"])
+            run([sys.executable, "-I", "-B", str(ROOT / "scripts/check_settings.py")])
+            run([sys.executable, "-I", "-B", str(ROOT / "scripts/check_inspection.py")])
+            run([sys.executable, "-I", "-B", str(ROOT / "scripts/check_collection.py")])
+
+        if arguments.group == "lsp" or arguments.lsp:
+            run_unittest_files(["tests/test_rust_lsp.py"])
+            run([sys.executable, "-I", "-B", str(ROOT / "scripts/check_rust_lsp.py")])
 
         if arguments.group in ("all", "dependencies"):
             run(["cargo", "deny", "--locked", "check"])

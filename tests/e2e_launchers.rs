@@ -3,7 +3,7 @@
 mod e2e_common;
 
 use e2e_common::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::fs;
 
 fn find_finding<'a>(reassessment: &'a serde_json::Value, rule_id: &str) -> &'a serde_json::Value {
@@ -1246,4 +1246,108 @@ fn tier2_f3_analyze_heroic_gog_nile_and_sideload() {
 
     assert_eq!(fingerprint_tree(&heroic_cfg), before_heroic);
     assert_eq!(fingerprint_tree(&sb.games_dir()), before_games);
+}
+
+#[test]
+fn tier2_f3_launcher_setup_preserves_orig_bak_heroic_global_wrappers_and_lutris_comments() {
+    use gamesetupadvisor::launcher_setup::{
+        LauncherTarget, LauncherWriteScope, disable_gsa_run, enable_gsa_run,
+        has_original_launcher_backup, restore_original_launcher_backup,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    let sb = Sandbox::new();
+    let cfg = sb.config_home();
+
+    // 1. Lutris: inline comments + flow system: {...} + mode preservation
+    let lutris_dir = cfg.join("lutris");
+    let game_yaml = lutris_dir.join("games/flow-game.yml");
+    let system_yaml = lutris_dir.join("system.yml");
+    let orig_yaml = "game:\n  exe: /games/Flow/game.exe # exe comment\nsystem: {disable_runtime: true} # sys comment\n";
+    write_file(&game_yaml, orig_yaml);
+    fs::set_permissions(&game_yaml, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let lutris_target = LauncherTarget::Lutris {
+        game_yaml: game_yaml.clone(),
+        system_yaml,
+    };
+    let out = enable_gsa_run(&lutris_target, LauncherWriteScope::PerGame).unwrap();
+    assert!(!out.already_enabled);
+    assert_eq!(
+        fs::metadata(&game_yaml).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    let enabled_yaml = fs::read_to_string(&game_yaml).unwrap();
+    assert!(enabled_yaml.contains("# exe comment"));
+    assert!(enabled_yaml.contains("# sys comment"));
+    assert!(enabled_yaml.contains("disable_runtime: true"));
+
+    disable_gsa_run(&lutris_target, LauncherWriteScope::PerGame).unwrap();
+    let orig_lutris_bak =
+        has_original_launcher_backup(&lutris_target, LauncherWriteScope::PerGame).unwrap();
+    assert_eq!(fs::read_to_string(&orig_lutris_bak).unwrap(), orig_yaml);
+    restore_original_launcher_backup(&lutris_target, LauncherWriteScope::PerGame).unwrap();
+    assert_eq!(fs::read_to_string(&game_yaml).unwrap(), orig_yaml);
+
+    // 2. Heroic: disabling per-game gsa-run must remove empty wrapperOptions so global wrappers remain active
+    let heroic_dir = cfg.join("heroic");
+    let heroic_global = heroic_dir.join("config.json");
+    let heroic_game = heroic_dir.join("GamesConfig/Sugar.json");
+    write_file(
+        &heroic_global,
+        serde_json::to_string_pretty(&json!({
+            "version": "v0",
+            "defaultSettings": {}
+        }))
+        .unwrap(),
+    );
+    write_file(
+        &heroic_game,
+        serde_json::to_string_pretty(&json!({
+            "Sugar": { "autoInstallDxvk": true },
+            "version": "v0"
+        }))
+        .unwrap(),
+    );
+    let heroic_target = LauncherTarget::Heroic {
+        local_id: "Sugar".into(),
+        game_json: heroic_game.clone(),
+        global_json: heroic_global,
+    };
+    enable_gsa_run(&heroic_target, LauncherWriteScope::PerGame).unwrap();
+    disable_gsa_run(&heroic_target, LauncherWriteScope::PerGame).unwrap();
+    let hdoc: Value = serde_json::from_str(&fs::read_to_string(&heroic_game).unwrap()).unwrap();
+    assert!(hdoc["Sugar"].get("wrapperOptions").is_none());
+
+    // 3. Faugus: multi-game edits preserve .gsa-orig.bak and JSON key order
+    let faugus_json = cfg.join("faugus-launcher/games.json");
+    let orig_faugus = r#"[
+  {
+    "title": "First",
+    "gameid": "umu-10",
+    "launch_arguments": "NOTE=\"keep %command%\" -dx11"
+  },
+  {
+    "title": "Second",
+    "gameid": "umu-20",
+    "launch_arguments": "-vulkan"
+  }
+]
+"#;
+    write_file(&faugus_json, orig_faugus);
+    let f1 = LauncherTarget::Faugus {
+        local_id: "umu-10".into(),
+        games_json: faugus_json.clone(),
+    };
+    let f2 = LauncherTarget::Faugus {
+        local_id: "umu-20".into(),
+        games_json: faugus_json.clone(),
+    };
+    enable_gsa_run(&f1, LauncherWriteScope::PerGame).unwrap();
+    enable_gsa_run(&f2, LauncherWriteScope::PerGame).unwrap();
+    disable_gsa_run(&f1, LauncherWriteScope::PerGame).unwrap();
+    let orig_faugus_bak = has_original_launcher_backup(&f1, LauncherWriteScope::PerGame).unwrap();
+    assert_eq!(fs::read_to_string(&orig_faugus_bak).unwrap(), orig_faugus);
+    restore_original_launcher_backup(&f1, LauncherWriteScope::PerGame).unwrap();
+    assert_eq!(fs::read_to_string(&faugus_json).unwrap(), orig_faugus);
 }

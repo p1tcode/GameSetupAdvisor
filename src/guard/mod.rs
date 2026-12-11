@@ -11,15 +11,11 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Component, Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
+    sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
-pub const POLL_MS: u64 = 100;
+pub const POLL_MS: u64 = 0;
 pub const STALE_MS: u64 = 250;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -84,6 +80,12 @@ struct Process {
 struct Snapshot {
     processes: Vec<Process>,
 }
+struct ScanOutcome {
+    snapshot: Snapshot,
+    container_isolated: bool,
+}
+
+#[cfg(test)]
 trait Scanner: Send {
     fn scan(&mut self) -> Result<Snapshot, GuardReason>;
     fn failure_detail(&self) -> Option<InsightDetail> {
@@ -93,123 +95,196 @@ trait Scanner: Send {
 
 #[cfg(test)]
 pub(crate) fn test_guard(abort_after: Option<Duration>) -> Guard {
-    struct TestScanner {
+    let origin = Instant::now();
+    let guard = Guard {
+        root: PathBuf::from("/synthetic/game"),
+        backend: CheckBackend::Test {
+            start: origin,
+            abort_after,
+        },
+        state: Mutex::new(Shared::new(origin)),
+    };
+    guard.preflight();
+    guard
+}
+
+enum CheckBackend {
+    ProcFs(procfs::ProcFsConfig),
+    #[cfg(test)]
+    Test {
         start: Instant,
         abort_after: Option<Duration>,
-    }
-    impl Scanner for TestScanner {
-        fn scan(&mut self) -> Result<Snapshot, GuardReason> {
-            if self
-                .abort_after
-                .is_some_and(|after| self.start.elapsed() > after)
-            {
-                return Err(GuardReason::TargetRunning);
-            }
-            Ok(Snapshot { processes: vec![] })
-        }
-    }
-    Guard::with_scanner(
-        "/synthetic/game".into(),
-        Box::new(TestScanner {
-            start: Instant::now(),
-            abort_after,
-        }),
-    )
+    },
+    #[cfg(test)]
+    Custom(Mutex<Box<dyn Scanner>>),
 }
 
 struct Shared {
     summary: GuardSummary,
-    heartbeat: Instant,
     origin: Instant,
-    tracked: BTreeSet<(u32, u64)>,
-}
-pub struct Guard {
-    state: Arc<Mutex<Shared>>,
-    stop: Arc<AtomicBool>,
+    finished: bool,
 }
 
-impl Guard {
+impl Shared {
+    fn new(origin: Instant) -> Self {
+        Self {
+            summary: GuardSummary {
+                state: GuardState::Ready,
+                reason: None,
+                transitions: vec![Transition {
+                    state: GuardState::Ready,
+                    elapsed_ms: 0,
+                }],
+                partial_insight_processes: 0,
+                poll_ms: POLL_MS,
+                stale_ms: STALE_MS,
+                maximum_scan_ms: 0,
+                insight: None,
+            },
+            origin,
+            finished: false,
+        }
+    }
+}
+
+/// Pre/post snapshot `/proc` process scanner (`RunningGameCheck`).
+///
+/// Never spawns a background polling thread and never holds a mutex across syscalls.
+pub struct RunningGameCheck {
+    root: PathBuf,
+    backend: CheckBackend,
+    state: Mutex<Shared>,
+}
+
+pub type Guard = RunningGameCheck;
+
+impl RunningGameCheck {
+    /// Start an assessment/inspection guard.
+    ///
+    /// When `/proc` is readable and the target game is not running, this proceeds cleanly
+    /// (`GuardState::Ready`) and records container/namespace visibility via
+    /// `partial_insight_processes` instead of failing closed with `GuardReason::HostVisibility`.
     pub fn start(root: &Path) -> Self {
-        Self::with_scanner(root.to_owned(), Box::new(procfs::ProcFs::real()))
+        Self::start_with_mode(root, false)
     }
 
-    fn with_scanner(root: PathBuf, mut scanner: Box<dyn Scanner>) -> Self {
+    /// Start a strict mutation guard (used by destructive file remediation).
+    ///
+    /// Fails closed with `GuardReason::HostVisibility` inside containers or restricted
+    /// namespaces where host processes may be hidden.
+    pub fn start_strict(root: &Path) -> Self {
+        Self::start_with_mode(root, true)
+    }
+
+    fn start_with_mode(root: &Path, strict: bool) -> Self {
         let origin = Instant::now();
         let guard = Self {
-            state: Arc::new(Mutex::new(Shared {
-                summary: GuardSummary {
-                    state: GuardState::Ready,
-                    reason: None,
-                    transitions: vec![Transition {
-                        state: GuardState::Ready,
-                        elapsed_ms: 0,
-                    }],
-                    partial_insight_processes: 0,
-                    poll_ms: POLL_MS,
-                    stale_ms: STALE_MS,
-                    maximum_scan_ms: 0,
-                    insight: None,
-                },
-                heartbeat: origin,
-                origin,
-                tracked: BTreeSet::new(),
-            })),
-            stop: Arc::new(AtomicBool::new(false)),
+            root: root.to_owned(),
+            backend: CheckBackend::ProcFs(procfs::ProcFsConfig::real(strict)),
+            state: Mutex::new(Shared::new(origin)),
         };
-        {
-            let mut state = guard.state.lock().expect("guard lock");
-            transition(&mut state, GuardState::Preflight);
-            if !physical_syntax(&root) || root == Path::new("/") {
-                trip(&mut state, GuardReason::InvalidTarget);
-                drop(state);
-                return guard;
-            }
-        }
-        for _ in 0..2 {
-            let started = Instant::now();
-            let scan = scanner.scan();
-            let mut state = guard.state.lock().expect("guard lock");
-            record(
-                &mut state,
-                scan,
-                &root,
-                started.elapsed(),
-                scanner.failure_detail(),
-            );
-            if state.summary.reason.is_some() {
-                drop(state);
-                return guard;
-            }
-        }
-        transition(
-            &mut guard.state.lock().expect("guard lock"),
-            GuardState::Monitoring,
-        );
-        let state = guard.state.clone();
-        let stop = guard.stop.clone();
-        thread::spawn(move || {
-            while !stop.load(Ordering::Acquire) {
-                let started = Instant::now();
-                let scan = scanner.scan();
-                if stop.load(Ordering::Acquire) {
-                    break;
-                }
-                let mut shared = state.lock().expect("guard lock");
-                record(
-                    &mut shared,
-                    scan,
-                    &root,
-                    started.elapsed(),
-                    scanner.failure_detail(),
-                );
-                if shared.summary.reason.is_some() {
-                    break;
-                }
-                drop(shared);
-                thread::sleep(Duration::from_millis(POLL_MS));
-            }
-        });
+        guard.preflight();
         guard
+    }
+
+    #[cfg(test)]
+    fn with_scanner(root: PathBuf, scanner: Box<dyn Scanner>) -> Self {
+        let origin = Instant::now();
+        let guard = Self {
+            root,
+            backend: CheckBackend::Custom(Mutex::new(scanner)),
+            state: Mutex::new(Shared::new(origin)),
+        };
+        guard.preflight();
+        guard
+    }
+
+    fn lock_shared(&self) -> MutexGuard<'_, Shared> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn preflight(&self) {
+        {
+            let mut state = self.lock_shared();
+            transition(&mut state, GuardState::Preflight);
+            if !physical_syntax(&self.root) || self.root == Path::new("/") {
+                trip(&mut state, GuardReason::InvalidTarget);
+                return;
+            }
+        }
+        if self.run_scan_and_record().is_ok() {
+            let mut state = self.lock_shared();
+            if state.summary.reason.is_none() && !state.finished {
+                transition(&mut state, GuardState::Ready);
+            }
+        }
+    }
+
+    fn execute_scan(&self) -> Result<ScanOutcome, (GuardReason, Option<InsightDetail>)> {
+        match &self.backend {
+            CheckBackend::ProcFs(config) => config.scan_once(),
+            #[cfg(test)]
+            CheckBackend::Test { start, abort_after } => {
+                if abort_after.is_some_and(|after| after.is_zero() || start.elapsed() >= after) {
+                    Err((GuardReason::TargetRunning, None))
+                } else {
+                    Ok(ScanOutcome {
+                        snapshot: Snapshot {
+                            processes: Vec::new(),
+                        },
+                        container_isolated: false,
+                    })
+                }
+            }
+            #[cfg(test)]
+            CheckBackend::Custom(scanner) => {
+                let mut guard = scanner.lock().unwrap_or_else(|e| e.into_inner());
+                match guard.scan() {
+                    Ok(snapshot) => Ok(ScanOutcome {
+                        snapshot,
+                        container_isolated: false,
+                    }),
+                    Err(reason) => Err((reason, guard.failure_detail())),
+                }
+            }
+        }
+    }
+
+    fn run_scan_and_record(&self) -> Result<(), GuardReason> {
+        let started = Instant::now();
+        // Perform all /proc syscalls before acquiring the state lock.
+        let outcome = self.execute_scan();
+        let elapsed = started.elapsed();
+        let mut state = self.lock_shared();
+        record(&mut state, outcome, &self.root, elapsed);
+        match state.summary.reason {
+            Some(reason) => Err(reason),
+            None => Ok(()),
+        }
+    }
+
+    fn refresh_if_timer_test(&self) {
+        #[cfg(test)]
+        if let CheckBackend::Test { start, abort_after } = &self.backend
+            && abort_after.is_some_and(|after| after.is_zero() || start.elapsed() >= after)
+        {
+            let mut state = self.lock_shared();
+            if !state.finished && state.summary.reason.is_none() {
+                trip(&mut state, GuardReason::TargetRunning);
+            }
+        }
+    }
+
+    /// Perform an on-demand `/proc` snapshot check without holding any mutex across syscalls.
+    pub(crate) fn recheck(&self) -> Option<GuardReason> {
+        {
+            let state = self.lock_shared();
+            if state.finished || state.summary.reason.is_some() {
+                return state.summary.reason;
+            }
+        }
+        let _ = self.run_scan_and_record();
+        self.lock_shared().summary.reason
     }
 
     pub(crate) fn permit<T>(
@@ -217,32 +292,40 @@ impl Guard {
         _level: CollectionLevel,
         action: impl FnOnce() -> std::io::Result<T>,
     ) -> Result<T, PermitError> {
-        let mut state = self.state.lock().expect("guard lock");
-        fresh(&mut state);
-        if let Some(reason) = state.summary.reason {
-            return Err(PermitError::Guard(reason));
+        self.refresh_if_timer_test();
+        {
+            let mut state = self.lock_shared();
+            if let Some(reason) = state.summary.reason {
+                return Err(PermitError::Guard(reason));
+            }
+            if state.finished {
+                return Err(PermitError::Guard(GuardReason::MissingInsight));
+            }
+            transition(&mut state, GuardState::Inspecting);
         }
-        if self.stop.load(Ordering::Acquire) {
-            return Err(PermitError::Guard(GuardReason::MissingInsight));
-        }
-        transition(&mut state, GuardState::Inspecting);
+        // Mutex is dropped before invoking the I/O action.
         action().map_err(|_| PermitError::Io)
     }
 
     pub fn reason(&self) -> Option<GuardReason> {
-        let mut state = self.state.lock().expect("guard lock");
-        fresh(&mut state);
-        state.summary.reason
+        self.refresh_if_timer_test();
+        self.lock_shared().summary.reason
     }
 
     pub fn summary(&self) -> GuardSummary {
-        self.state.lock().expect("guard lock").summary.clone()
+        self.lock_shared().summary.clone()
     }
 
     pub(crate) fn finish(&self, failed: bool) -> GuardSummary {
-        self.stop.store(true, Ordering::Release);
-        let mut state = self.state.lock().expect("guard lock");
-        fresh(&mut state);
+        let should_post_check = {
+            let state = self.lock_shared();
+            !state.finished && state.summary.reason.is_none()
+        };
+        if should_post_check {
+            let _ = self.run_scan_and_record();
+        }
+        let mut state = self.lock_shared();
+        state.finished = true;
         if state.summary.reason.is_none() {
             transition(
                 &mut state,
@@ -257,28 +340,12 @@ impl Guard {
     }
 }
 
-impl Drop for Guard {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-    }
-}
-
 #[derive(Debug)]
 pub(crate) enum PermitError {
     Guard(GuardReason),
     Io,
 }
 
-fn fresh(state: &mut Shared) {
-    if !matches!(
-        state.summary.state,
-        GuardState::Completed | GuardState::Failed | GuardState::Blocked | GuardState::Aborted
-    ) && state.summary.reason.is_none()
-        && state.heartbeat.elapsed() > Duration::from_millis(STALE_MS)
-    {
-        trip(state, GuardReason::MonitorStale);
-    }
-}
 fn transition(state: &mut Shared, next: GuardState) {
     if state.summary.state != next {
         state.summary.state = next;
@@ -301,29 +368,25 @@ fn trip(state: &mut Shared, reason: GuardReason) {
 }
 fn record(
     state: &mut Shared,
-    scan: Result<Snapshot, GuardReason>,
+    scan: Result<ScanOutcome, (GuardReason, Option<InsightDetail>)>,
     root: &Path,
     elapsed: Duration,
-    detail: Option<InsightDetail>,
 ) {
-    if matches!(
-        state.summary.state,
-        GuardState::Completed | GuardState::Failed | GuardState::Blocked | GuardState::Aborted
-    ) {
+    if state.finished
+        || matches!(
+            state.summary.state,
+            GuardState::Completed | GuardState::Failed | GuardState::Blocked | GuardState::Aborted
+        )
+    {
         return;
     }
-    fresh(state);
     state.summary.maximum_scan_ms = state
         .summary
         .maximum_scan_ms
         .max(elapsed.as_millis() as u64);
-    if elapsed > Duration::from_millis(STALE_MS) {
-        trip(state, GuardReason::MonitorStale);
-        return;
-    }
-    let snapshot = match scan {
-        Ok(snapshot) => snapshot,
-        Err(reason) => {
+    let outcome = match scan {
+        Ok(outcome) => outcome,
+        Err((reason, detail)) => {
             if state.summary.reason.is_none() && reason == GuardReason::MissingInsight {
                 state.summary.insight = detail;
             }
@@ -331,40 +394,42 @@ fn record(
             return;
         }
     };
-    state.summary.partial_insight_processes =
-        snapshot.processes.iter().filter(|p| p.partial).count();
-    let current: BTreeSet<_> = snapshot
+    let partial_count = outcome
+        .snapshot
         .processes
         .iter()
-        .map(|p| (p.pid, p.start))
-        .collect();
-    state.tracked.retain(|key| current.contains(key));
-    for process in &snapshot.processes {
+        .filter(|p| p.partial)
+        .count()
+        + usize::from(outcome.container_isolated);
+    state.summary.partial_insight_processes =
+        state.summary.partial_insight_processes.max(partial_count);
+
+    let mut tracked = BTreeSet::new();
+    for process in &outcome.snapshot.processes {
         if process.pid != std::process::id() && matches_target(process, root) {
-            state.tracked.insert((process.pid, process.start));
+            tracked.insert((process.pid, process.start));
         }
     }
     let mut children = BTreeMap::<u32, Vec<(u32, u64)>>::new();
-    for process in &snapshot.processes {
+    for process in &outcome.snapshot.processes {
         children
             .entry(process.parent)
             .or_default()
             .push((process.pid, process.start));
     }
-    let mut pending: VecDeque<_> = state.tracked.iter().map(|(pid, _)| *pid).collect();
+    let mut pending: VecDeque<_> = tracked.iter().map(|(pid, _)| *pid).collect();
     while let Some(parent) = pending.pop_front() {
         if let Some(children) = children.get(&parent) {
             for child in children {
-                if state.tracked.insert(*child) {
+                if tracked.insert(*child) {
                     pending.push_back(child.0);
                 }
             }
         }
     }
-    if !state.tracked.is_empty() {
+    if !tracked.is_empty() {
         trip(state, GuardReason::TargetRunning);
     }
-    state.heartbeat = Instant::now();
 }
 
 pub(crate) fn physical_syntax(path: &Path) -> bool {
@@ -420,6 +485,10 @@ fn matches_target(process: &Process, root: &Path) -> bool {
             path
         } else if let Some(cwd) = &process.cwd {
             cwd.join(path)
+        } else if process.partial {
+            // Non-dumpable process (/proc/<pid>/cwd unreadable): fail closed on relative .exe
+            // arguments since we cannot prove its working directory is outside `root`.
+            return true;
         } else {
             continue;
         };

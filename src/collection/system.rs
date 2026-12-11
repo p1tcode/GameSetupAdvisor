@@ -7,9 +7,57 @@ use super::{
 };
 use crate::model::{FactKind, GpuVendor};
 use std::{
+    collections::BTreeSet,
     ffi::OsStr,
     path::{Path, PathBuf},
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MountFilesystem {
+    Ext4,
+    Btrfs,
+    Xfs,
+    Tmpfs,
+    Ntfs,
+    Exfat,
+    Vfat,
+    Fuse,
+    Other,
+}
+
+impl MountFilesystem {
+    pub(crate) fn is_windows_fs(self) -> bool {
+        matches!(self, Self::Ntfs | Self::Exfat | Self::Vfat)
+    }
+}
+
+pub(crate) fn probe_filesystem_type(path: &Path) -> Option<MountFilesystem> {
+    let stat = rustix::fs::statfs(path).ok()?;
+    let fs = match stat.f_type as u64 {
+        0xEF53 => MountFilesystem::Ext4,
+        0x9123_683E => MountFilesystem::Btrfs,
+        0x5846_5342 => MountFilesystem::Xfs,
+        0x0102_1994 => MountFilesystem::Tmpfs,
+        0x5346_544E | 0x7366_746E => MountFilesystem::Ntfs, // NTFS_SB_MAGIC / ntfs3
+        0x2011_BAB0 => MountFilesystem::Exfat,
+        0x4D44 => MountFilesystem::Vfat,
+        0x6573_5546 => MountFilesystem::Fuse,
+        _ => MountFilesystem::Other,
+    };
+    Some(fs)
+}
+
+#[derive(Clone, Debug, Default)]
+#[allow(dead_code)] // Retained on HostSnapshot for Sprint 3 automatic-v3 telemetry migration.
+pub(crate) struct HostTelemetry {
+    pub vm_max_map_count: Option<u64>,
+    pub split_lock_mitigate: Option<u32>,
+    pub rlimit_nofile_soft: Option<u64>,
+    pub rlimit_nofile_hard: Option<u64>,
+    pub full_kernel_release: Option<String>,
+    pub icd_count: usize,
+    pub extended_vulkan: Vec<super::vulkan_probe::ExtendedVulkanDevice>,
+}
 
 fn read<H: Host>(c: &mut Collector<'_, H>, path: &Path, source: &str) -> Option<String> {
     match c.host.read(path, 4096) {
@@ -65,12 +113,75 @@ fn version(text: &str) -> Option<String> {
         .then(|| text.into())
 }
 
+fn sanitize_kernel_release(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.len() > 96 {
+        return None;
+    }
+    let mut parts = raw.split('-');
+    let base = version(parts.next()?)?;
+    let rest: Vec<&str> = parts.collect();
+    if rest.is_empty() {
+        return Some(base);
+    }
+    const ALLOWED_FLAVORS: &[&str] = &[
+        "cachyos", "zen", "valve", "neptune", "steamos", "lts", "tkg", "bore", "eevdf", "rt",
+        "hardened", "liquorix", "xanmod", "arch", "fedora", "generic", "default",
+    ];
+    let has_known_flavor = rest.iter().any(|seg| {
+        let lower = seg.to_ascii_lowercase();
+        ALLOWED_FLAVORS
+            .iter()
+            .any(|flavor| lower == *flavor || lower.starts_with(flavor))
+    });
+    let all_safe_segments = rest.iter().all(|seg| {
+        !seg.is_empty()
+            && seg.len() <= 24
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
+    });
+    if has_known_flavor && all_safe_segments {
+        Some(format!("{base}-{}", rest.join("-")))
+    } else {
+        Some(base)
+    }
+}
+
+fn sanitize_full_kernel_string(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    (!raw.is_empty()
+        && raw.len() <= 96
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+')))
+    .then(|| raw.to_owned())
+}
+
+fn read_proc_u64<H: Host>(c: &Collector<'_, H>, path: &Path) -> Option<u64> {
+    let data = c.host.read(path, 128).ok()?;
+    std::str::from_utf8(&data.bytes)
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+}
+
 pub(crate) fn collect<H: Host>(
     c: &mut Collector<'_, H>,
     paths: &Paths,
     session: Option<&str>,
 ) -> System {
+    collect_with_telemetry(c, paths, session).0
+}
+
+pub(crate) fn collect_with_telemetry<H: Host>(
+    c: &mut Collector<'_, H>,
+    paths: &Paths,
+    session: Option<&str>,
+) -> (System, HostTelemetry) {
     let mut result = System::default();
+    let mut telemetry = HostTelemetry::default();
     let mut pci_inventory = PciInventory {
         devices_checked: 0,
         complete: false,
@@ -194,12 +305,21 @@ pub(crate) fn collect<H: Host>(
         );
     }
     result.gpus.sort_by(|a, b| a.pci_device.cmp(&b.pci_device));
-    result.kernel = read(
+    let raw_kernel = read(
         c,
         &paths.proc.join("sys/kernel/osrelease"),
         "kernel.release",
-    )
-    .and_then(|s| version(s.split('-').next().unwrap_or("")));
+    );
+    telemetry.full_kernel_release = raw_kernel.as_deref().and_then(sanitize_full_kernel_string);
+    result.kernel = raw_kernel.as_deref().and_then(sanitize_kernel_release);
+    telemetry.vm_max_map_count = read_proc_u64(c, &paths.proc.join("sys/vm/max_map_count"));
+    telemetry.split_lock_mitigate =
+        read_proc_u64(c, &paths.proc.join("sys/kernel/split_lock_mitigate"))
+            .and_then(|v| u32::try_from(v).ok());
+    let nofile = rustix::process::getrlimit(rustix::process::Resource::Nofile);
+    telemetry.rlimit_nofile_soft = nofile.current;
+    telemetry.rlimit_nofile_hard = nofile.maximum;
+
     result.session = session
         .filter(|s| matches!(*s, "wayland" | "x11"))
         .map(str::to_owned);
@@ -211,15 +331,49 @@ pub(crate) fn collect<H: Host>(
             sha256: None,
         });
     }
-    if let Ok(entries) = c.host.list(&paths.share.join("vulkan/icd.d")) {
-        for entry in entries.into_iter().take(64) {
-            if entry.kind != Kind::File || !entry.name.to_string_lossy().ends_with(".json") {
-                continue;
+
+    let mut icd_files = BTreeSet::new();
+    let icd_dirs = [
+        paths.share.join("vulkan/icd.d"),
+        paths.etc.join("vulkan/icd.d"),
+        PathBuf::from("/usr/local/share/vulkan/icd.d"),
+        PathBuf::from("/run/opengl-driver/share/vulkan/icd.d"),
+        PathBuf::from("/run/opengl-driver-32/share/vulkan/icd.d"),
+    ];
+    for dir in &icd_dirs {
+        if let Ok(entries) = c.host.list(dir) {
+            for entry in entries.into_iter().take(64) {
+                if entry.kind == Kind::File && entry.name.to_string_lossy().ends_with(".json") {
+                    icd_files.insert(dir.join(entry.name));
+                }
             }
-            let file = paths.share.join("vulkan/icd.d").join(entry.name);
-            if let Ok(value) = c.doc(&file, Area::System, "vulkan.icd_manifest", "json")
-                && let Some(version) =
-                    formats::string(&value, &["ICD", "api_version"]).and_then(version)
+        }
+    }
+    for env_key in ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"] {
+        if let Some(raw) = std::env::var_os(env_key) {
+            for path in std::env::split_paths(&raw).take(32) {
+                if !crate::guard::physical_syntax(&path) {
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                    icd_files.insert(path);
+                } else if let Ok(entries) = c.host.list(&path) {
+                    for entry in entries.into_iter().take(64) {
+                        if entry.kind == Kind::File
+                            && entry.name.to_string_lossy().ends_with(".json")
+                        {
+                            icd_files.insert(path.join(entry.name));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for file in icd_files.into_iter().take(64) {
+        if let Ok(value) = c.doc(&file, Area::System, "vulkan.icd_manifest", "json") {
+            telemetry.icd_count += 1;
+            if let Some(version) =
+                formats::string(&value, &["ICD", "api_version"]).and_then(version)
             {
                 result.vulkan_manifest_api_versions.push(version);
             }
@@ -243,6 +397,20 @@ pub(crate) fn collect<H: Host>(
                 kind: FactKind::Included,
                 sha256: None,
             });
+            for gpu in &mut result.gpus {
+                if gpu.driver_version.is_none()
+                    && let Some(vk) = devices
+                        .iter()
+                        .find(|d| d.vendor == gpu.vendor && d.pci_device == gpu.pci_device)
+                        .or_else(|| {
+                            devices
+                                .iter()
+                                .find(|d| d.vendor == gpu.vendor && d.is_hardware())
+                        })
+                {
+                    gpu.driver_version = vk.driver_version.clone();
+                }
+            }
             result.vulkan_devices = devices;
             gap(
                 &mut c.gaps,
@@ -265,7 +433,7 @@ pub(crate) fn collect<H: Host>(
     if !host_caps.is_empty() {
         result.host_capabilities = Some(host_caps);
     }
-    result
+    (result, telemetry)
 }
 
 pub(crate) fn parse_os_release_distro(text: &str) -> Option<DistroFamily> {

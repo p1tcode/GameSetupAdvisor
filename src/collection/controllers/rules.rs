@@ -243,11 +243,22 @@ fn resolve(
     result
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn collect<H: Host>(
     c: &mut Collector<'_, H>,
     paths: &Paths,
     game: &Game,
     controllers: &Controllers,
+) -> Option<GameRules> {
+    collect_with_index(c, paths, game, controllers, None)
+}
+
+pub(super) fn collect_with_index<H: Host>(
+    c: &mut Collector<'_, H>,
+    paths: &Paths,
+    game: &Game,
+    controllers: &Controllers,
+    game_tree: Option<&super::super::game_tree::GameTreeIndex>,
 ) -> Option<GameRules> {
     let root = paths.etc.join("ananicy.d");
     let (rule_files, rules_issue) = files(c.host, &root, true);
@@ -264,7 +275,10 @@ pub(super) fn collect<H: Host>(
     let app_id = (game.instance.launcher == Launcher::Steam)
         .then(|| game.local_id.parse::<u32>().ok())
         .flatten();
-    let (game_files, game_scan_issue) = files(c.host, &game.installation, false);
+    let (game_files, game_scan_issue) = match game_tree {
+        Some(index) => (index.files.clone(), index.first_issue),
+        None => files(c.host, &game.installation, false),
+    };
     result.game_scan_issue = game_scan_issue;
     let mut names = BTreeMap::<String, bool>::new();
     for path in game_files {

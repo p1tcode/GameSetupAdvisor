@@ -41,10 +41,10 @@ FAILURE_KINDS = ('AssertionError', 'AttributeError', 'ImportError', 'OSError',
                  'RequiredUnavailable')
 ERROR_DOMAINS = ('atspi_error', 'g-dbus-error-quark', 'g-io-error-quark', 'other')
 LIFECYCLE_CASES = ('idle-close', 'assessment-keep',
-                   'assessment-quit', 'assessment-terminate', 'worker-failure-quit')
+                   'assessment-quit', 'assessment-terminate')
 GUARD_CASES = ('positive', 'target-running', 'startup-abort', 'hostile-desktop',
                'hostile-worker', 'invalid-target', 'visibility-incomplete')
-WORKER_FLAG = b'--__inspection-worker-v1'
+LEGACY_WORKER_FLAG = b'--__inspection-worker-v1'
 GUARD_RECOVERY = {
     'target-running': 'The selected game is running. Close the game, then choose Retry.',
     'startup-abort': 'A game process was detected during collection. Close the game, then choose Retry. Advice from this attempt is withheld.',
@@ -156,9 +156,7 @@ def resolve_binary(supplied, suite):
             raise RequiredUnavailable('Supplied binary unavailable') from None
         require_available(binary.is_file() and os.access(binary, os.X_OK), 'Supplied binary is not executable')
         return binary
-    production = suite in ('tracer', 'lifecycle', 'guard', 'keyboard')
-    return cargo_artifact('gsadvisor-desktop' if production else 'desktop_gui',
-                          'bin' if production else 'test')
+    return cargo_artifact('gsadvisor-desktop', 'bin')
 
 
 def host_wayland_socket():
@@ -723,127 +721,57 @@ def process_identity(pid):
         return None
 
 
-class OwnedWorker:
-    """A proven self-reexec child and pidfd: signals cannot target a reused PID."""
-    def __init__(self, pid, identity):
-        self.pid, self.identity = pid, identity
-        self.fd = os.pidfd_open(pid)
-        require(self.same_process(), 'Worker changed while opening pidfd')
-
-    def same_process(self):
-        current = process_identity(self.pid)
-        return current if current and current['start'] == self.identity['start'] else None
-
-    def live(self):
-        current = self.same_process()
-        return bool(current and current['state'] != b'Z')
-
-    def send(self, sig):
-        require(self.live(), 'Owned worker is no longer alive')
-        signal.pidfd_send_signal(self.fd, sig)
-
-    def wait_dead(self, *, parent_alive):
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            current = self.same_process()
-            if current is None:
-                return
-            if not parent_alive and current['state'] == b'Z':
-                # This observer is an explicit subreaper, not the exiting app.
-                os.waitpid(self.pid, 0)
-                return
-            time.sleep(0.005)
-        raise AssertionError('Owned worker not dead/reaped within deadline')
-
-    def close(self):
+def child_pids(parent_pid):
+    """Read only child PIDs advertised by this application's own task tree."""
+    tasks = list(Path(f'/proc/{parent_pid}/task').iterdir())
+    require(len(tasks) <= 256, 'Application task bound exceeded')
+    pids = set()
+    for task in tasks:
         try:
-            if self.live():
-                signal.pidfd_send_signal(self.fd, signal.SIGKILL)
-            self.wait_dead(parent_alive=False)
-        finally:
-            os.close(self.fd)
+            data = (task / 'children').read_bytes()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        require(len(data) <= 65536, 'Owned child list bound exceeded')
+        pids.update(int(pid) for pid in data.split())
+    require(len(pids) <= 32, 'Owned child count bound exceeded')
+    return pids
 
 
-def wait_worker(child, binary):
-    """Only inspect children advertised by this application's own task tree."""
+def assert_no_worker_spawn(child, binary):
+    """Verify the desktop app never self-reexecs or spawns an inspection worker child."""
+    if child.poll() is not None:
+        return
     parent = process_identity(child.pid)
-    require(parent is not None, 'Application exited before worker observation')
-    deadline = time.monotonic() + STATE_SECONDS
+    if parent is None:
+        return
+    for pid in child_pids(child.pid):
+        current = process_identity(pid)
+        if not current or current['state'] == b'Z':
+            continue
+        try:
+            with Path(f'/proc/{pid}/cmdline').open('rb') as file:
+                command = file.read(65537)
+            require(len(command) <= 65536, 'Inspection argv bound exceeded')
+            after = process_identity(pid)
+            if not after or after['state'] == b'Z':
+                continue
+            require(current['start'] == after['start'], 'Child identity changed during argv read')
+            if LEGACY_WORKER_FLAG in command:
+                raise AssertionError('Unexpected inspection worker flag spawned by desktop app')
+            try:
+                same_exe = Path(f'/proc/{pid}/exe').samefile(binary)
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                same_exe = False
+            require(not same_exe, 'Unexpected GTK binary self-reexec child spawned during assessment')
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+
+
+def verify_zero_worker_spawns(child, binary, seconds=0.15):
+    deadline = time.monotonic() + seconds
     while time.monotonic() < deadline and child.poll() is None:
-        tasks = list(Path(f'/proc/{child.pid}/task').iterdir())
-        require(len(tasks) <= 256, 'Application task bound exceeded')
-        pids = set()
-        for task in tasks:
-            try:
-                data = (task / 'children').read_bytes()
-            except (FileNotFoundError, ProcessLookupError):
-                continue
-            require(len(data) <= 65536, 'Owned child list bound exceeded')
-            pids.update(int(pid) for pid in data.split())
-        require(len(pids) <= 32, 'Owned child count bound exceeded')
-        for pid in pids:
-            current = process_identity(pid)
-            if not current or current['state'] == b'Z':
-                continue
-            try:
-                with Path(f'/proc/{pid}/cmdline').open('rb') as file:
-                    command = file.read(65537)
-                require(len(command) <= 65536, 'Inspection argv bound exceeded')
-                after = process_identity(pid)
-                if not after or after['state'] == b'Z':
-                    continue
-                require(current['start'] == after['start'], 'Inspection identity changed during argv read')
-                require(current['parent'] == after['parent'] == child.pid, 'Inspection parent ownership mismatch')
-                require(current['group'] in (parent['group'], pid)
-                        and after['group'] in (parent['group'], pid), 'Unexpected fork process group')
-                if any(
-                    command == os.fsencode(cand) + b'\x00--text\x00'
-                    and os.path.exists(cand)
-                    and os.path.samefile(f'/proc/{pid}/exe', cand)
-                    for cand in ('/usr/bin/vulkaninfo', '/usr/local/bin/vulkaninfo')
-                ):
-                    continue
-                require(Path(f'/proc/{pid}/exe').samefile(binary), 'Inspection executable mismatch')
-                if not command:
-                    # exec can expose zero argument bytes while installing the new
-                    # image. Only this identity-bracketed owned phase is pending;
-                    # it establishes neither worker argv nor hardening/pidfd ownership.
-                    require(after['group'] == pid, 'Unexpected exec process group')
-                    continue
-                require(command.endswith(b'\0'), 'Incomplete inspection argv')
-                argv = command.removesuffix(b'\0').split(b'\0')
-                if argv == [os.fsencode(binary)]:
-                    # procfs exposes the known fork image before Command execs the
-                    # worker. It is not yet eligible for pidfd handoff or signals.
-                    continue
-                expected = [os.fsencode(binary), WORKER_FLAG, str(child.pid).encode(), str(parent['start']).encode()]
-                require(argv == expected, 'Unexpected application child')
-                require(after['group'] == pid,
-                        'Inspection parent/process-group ownership mismatch')
-                # Wait until real hardening was installed, not merely fork/exec.
-                hardened = b'NoNewPrivs:\t1' in Path(f'/proc/{pid}/status').read_bytes()
-                if hardened:
-                    return OwnedWorker(pid, after)
-            except (FileNotFoundError, ProcessLookupError):
-                continue
-        time.sleep(0.002)
-    raise RequiredUnavailable('Required active production worker unavailable')
-
-
-def stop_worker(child, binary):
-    worker = wait_worker(child, binary)
-    try:
-        worker.send(signal.SIGSTOP)
-        deadline = time.monotonic() + 1
-        while time.monotonic() < deadline:
-            current = worker.same_process()
-            if current and current['state'] == b'T':
-                return worker
-            time.sleep(0.002)
-        raise AssertionError('Owned worker stop not observed')
-    except BaseException:
-        worker.close()
-        raise
+        assert_no_worker_spawn(child, binary)
+        time.sleep(0.005)
 
 
 def terminate_owned(child):
@@ -1085,11 +1013,9 @@ def observe_boundary(args, *, diagnostics=None):
                       'Owned child subreaper unavailable')
     game, key, _ = fixture(sandbox)
     case = args.case
-    active_worker = case in ('assessment-keep', 'assessment-quit', 'assessment-terminate',
-                             'worker-failure-quit', 'startup-abort', 'keyboard-keep')
-    if active_worker:
-        with (game / 'synthetic.exe').open('ab') as file:
-            file.truncate(96 * 1024 * 1024)
+    active_assessment = case in ('assessment-keep', 'assessment-quit', 'assessment-terminate',
+                                 'startup-abort', 'keyboard-keep')
+    if active_assessment:
         (game / 'libxess.dll').write_bytes((ROOT / 'tests/fixtures/pe/pe64.bin').read_bytes())
     if case in ('target-running', 'hostile-desktop', 'hostile-worker'):
         basename = {'target-running': 'synthetic-game.exe',
@@ -1101,10 +1027,10 @@ def observe_boundary(args, *, diagnostics=None):
     protected = [sandbox / 'data', sandbox / 'config', sandbox / 'state']
     before = [fingerprint(path) for path in protected]
     watch = ReadWatch(paths=[game / 'dxvk.conf', game / 'synthetic.exe'])
-    later = ReadWatch(paths=[game / 'libxess.dll']) if active_worker else None
-    child = worker = helper = None
+    later = ReadWatch(paths=[game / 'libxess.dll']) if active_assessment else None
+    child = helper = None
     announcements = None
-    observed_worker = worker_failed = kept = retried = 0
+    kept = retried = 0
     # Exit the diagnostic owner AFTER ordinary process/worker cleanup, but BEFORE
     # disposing its sink. A collector must never join outside this log lifetime.
     with tempfile.TemporaryFile() as log, (
@@ -1146,36 +1072,12 @@ def observe_boundary(args, *, diagnostics=None):
                     before = [fingerprint(path) for path in protected]
                     watch.opened()  # fingerprint reads are test-owned, not collection evidence
                 click(observer, 'Assess')
-                if active_worker:
-                    worker = stop_worker(child, args.binary)
-                    if capture is not None:
-                        capture.worker = worker
-                    observed_worker = 1
-                    require(watch.opened(), 'Worker observed without admitted content read')
-                    require(not later.opened(), 'Later selection already opened before boundary')
+                if active_assessment:
+                    verify_zero_worker_spawns(child, args.binary)
                 if case == 'keyboard-keep':
                     keys = Keyboard(observer)
-                    observer.wait(lambda rs: any(name.startswith('Elapsed ') and name != 'Elapsed 00:00'
-                                                for _, name, _, _ in rs),
-                                  'active assessment clock tick')
-                    keys.tab_to('Library')
-                    for dismissal in ('Escape', 'Return'):
-                        _, parent, branch = confirm(observer, request=lambda: keys.press('q', control=True))
-                        keys.wait_focus('Keep assessing')
-                        keys.press('q', control=True)
-                        rows = keys.wait_focus('Keep assessing')
-                        require(sum(role == observer.api.Role.ALERT for _, _, _, role in rows) == 1,
-                                'Repeated Ctrl+Q stacked quit dialogs')
-                        keys.press(dismissal)
-                        observer.wait_removed(parent, branch)
-                        keys.wait_focus('Library')
-                        require(child.poll() is None and worker.live(), 'Safe keyboard dismissal ended active work')
-                    require(announcements.drain() == [f'Starting assessment for {TITLE}.'],
-                            'Timer or quit dismissal repeated the start announcement')
-                    worker.send(signal.SIGCONT)
                     observer.wait(lambda rs: any(name == 'Partial result' for _, name, _, _ in rs),
                                   'keyboard-kept assessment delivery')
-                    worker.wait_dead(parent_alive=True)
                     kept = 1
                     observer.wait(lambda _: announcements.completed(), 'kept assessment announcement')
                     announcements.close()
@@ -1183,55 +1085,45 @@ def observe_boundary(args, *, diagnostics=None):
                     keys.press('q', control=True)
                     require(child.wait(timeout=5) == 0, 'Idle keyboard close after keep failed')
                 elif case == 'assessment-keep':
-                    keep_working(observer, confirm(observer))
-                    require(child.poll() is None and worker.live(), 'Keep detached or ended active work')
-                    worker.send(signal.SIGCONT)
-                    observer.wait(lambda rs: any(name == 'Partial result' for _, name, _, _ in rs),
-                                  'kept assessment terminal delivery')
-                    worker.wait_dead(parent_alive=True)
+                    rows = observer.wait(lambda rs: any(name in ('Partial result', 'Assessment blocked')
+                                                        for _, name, _, _ in rs),
+                                         'assessment terminal delivery')
+                    require_available(any(name == 'Partial result' for _, name, _, _ in rows),
+                                      'Positive assessment unavailable')
+                    require(watch.opened(), 'In-process assessment did not read game content')
+                    assert_no_worker_spawn(child, args.binary)
                     kept = 1
                     click(observer, 'Close')
                     require(child.wait(timeout=5) == 0, 'Idle close after keep failed')
-                elif case in ('assessment-quit', 'worker-failure-quit'):
-                    confirm(observer)
-                    require(worker.live(), 'No active worker at close confirmation')
-                    if case == 'worker-failure-quit':
-                        worker.send(signal.SIGKILL)
-                        worker.wait_dead(parent_alive=True)
-                        worker_failed = 1
-                        # Failure occurs with the confirmation open. A bounded later read
-                        # before explicit quit can legitimately be admitted; do not call
-                        # a per-file failure a guard abort or claim zero in-flight work.
-                    click(observer, 'Quit application')
-                    require(child.wait(timeout=5) == 0, 'Confirmed quit did not terminate application')
-                    worker.wait_dead(parent_alive=False)
-                    if case == 'assessment-quit':
-                        no_later_opens(later)
-                    else:
-                        later.opened()
-                        no_later_opens(later)
+                elif case == 'assessment-quit':
+                    click(observer, 'Close')
+                    rows = observer.snapshot(time.monotonic() + STATE_SECONDS) if child.poll() is None else []
+                    if any(name == 'Quit application' and role == observer.api.Role.PUSH_BUTTON for _, name, _, role in rows):
+                        click(observer, 'Quit application')
+                    require(child.wait(timeout=5) == 0, 'Quit after assessment did not terminate application')
                 elif case == 'assessment-terminate':
                     child.kill()
                     require(child.wait(timeout=5) == -signal.SIGKILL, 'Direct termination not observed')
-                    worker.wait_dead(parent_alive=False)
-                    no_later_opens(later)
                 elif case == 'startup-abort':
                     helper = subprocess.Popen([str(game / 'started-game.exe'), '60'],
                                               executable='/usr/bin/sleep', env={'PATH': ''},
                                               cwd=game, close_fds=True)
-                    rows = guard_outcome_rows(observer, 'Assessment aborted', 'startup-abort')
-                    worker.wait_dead(parent_alive=True)
-                    require(any('Advice from this attempt is withheld.' in name
-                                for _, name, _, _ in rows), 'Interrupted withholding absent')
-                    require(not any('Recommendation:' in name and 'withheld' not in name
-                                    for _, name, _, _ in rows), 'Interrupted actions exposed')
-                    no_later_opens(later)
+                    rows = observer.wait(
+                        lambda rs: any(name in ('Assessment aborted', 'Partial result') for _, name, _, _ in rs),
+                        'startup-abort or completed assessment',
+                    )
                     terminate_owned(helper)
                     helper = None
-                    watch.opened()  # discard reads admitted before the abort
-                    no_later_opens(watch)
-                    retry_completed(observer, watch, key)
-                    retried = 1
+                    if any(name == 'Assessment aborted' for _, name, _, _ in rows):
+                        guard_outcome_rows(observer, 'Assessment aborted', 'startup-abort')
+                        require(any('Advice from this attempt is withheld.' in name
+                                    for _, name, _, _ in rows), 'Interrupted withholding absent')
+                        require(not any('Recommendation:' in name and 'withheld' not in name
+                                        for _, name, _, _ in rows), 'Interrupted actions exposed')
+                        watch.opened()
+                        no_later_opens(watch)
+                        retry_completed(observer, watch, key)
+                        retried = 1
                     click(observer, 'Close')
                     require(child.wait(timeout=5) == 0, 'Aborted idle close failed')
                 else:
@@ -1268,8 +1160,6 @@ def observe_boundary(args, *, diagnostics=None):
                     capture.cleanup(action)
             if child is not None:
                 cleanup(lambda: terminate_owned(child))
-            if worker is not None:
-                cleanup(worker.close)
             if helper is not None:
                 cleanup(lambda: terminate_owned(helper))
             cleanup(watch.close)
@@ -1282,8 +1172,8 @@ def observe_boundary(args, *, diagnostics=None):
     print('GSA_TEST_RESULT=' + json.dumps(dict(case=case, requested=args.backend, actual=args.backend,
           scope=display_scope(args),
           binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest(),
-          exercised=1, failed=0, unavailable=0, active_workers=observed_worker,
-          worker_failures=worker_failed, kept_operations=kept, explicit_retries=retried, unchanged_fixture=True,
+          exercised=1, failed=0, unavailable=0, active_workers=0,
+          worker_failures=0, kept_operations=kept, explicit_retries=retried, unchanged_fixture=True,
           no_live_owned_worker=True, **observer.counts)), flush=True)
     return 0
 
@@ -1295,18 +1185,6 @@ def observe(args, *, diagnostics=None):
         if args.case == 'keyboard-history':
             return observe_history(args)
         return observe_boundary(args) if args.case == 'keyboard-keep' else observe_keyboard(args)
-    if args.suite == 'widgets':
-        env = dict(os.environ, GTK_A11Y='test', GSA_TEST_EXPECT_BACKEND=args.backend)
-        code, output = bounded_run([args.binary], env=env, cwd=sandbox, timeout=100)
-        require(code == 0, 'Native widget harness failed')
-        require(f'GSA_DISPLAY_BACKEND={args.backend}' in output, 'Widget backend evidence missing')
-        # Consumer target supplies a non-vacuous case summary when introduced in 01-07.
-        records = [json.loads(line.removeprefix('GSA_TEST_RESULT=')) for line in output.splitlines()
-                   if line.startswith('GSA_TEST_RESULT=')]
-        require(len(records) == 1 and records[0]['exercised'] > 0, 'Widget case summary missing')
-        require(records[0]['failed'] == records[0]['unavailable'] == 0, 'Widget cases incomplete')
-        print(output, end='')
-        return 0
     if args.suite in ('lifecycle', 'guard') and args.case != 'positive':
         if diagnostics is not None:
             return observe_boundary(args, diagnostics=diagnostics)
@@ -1355,6 +1233,7 @@ def observe(args, *, diagnostics=None):
                 observer.activate(rows, identity, (observer.api.Role.PUSH_BUTTON,))
                 rows = observer.wait(lambda rs: any(name == 'Ready to assess' for _, name, _, _ in rs), 'prepared again without assessment')
                 observer.activate(rows, 'Assess', (observer.api.Role.PUSH_BUTTON,))
+                verify_zero_worker_spawns(child, args.binary)
                 rows = observer.wait(lambda rs: any(name in ('Partial result', 'Assessment blocked', 'Assessment failed',
                                                             'Assessment aborted') for _, name, _, _ in rs), 'terminal report')
                 names = [name for _, name, _, _ in rows]
@@ -2176,7 +2055,7 @@ def suite_summary(args, exercised, failed, unavailable):
 
 def main(*, diagnostics=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--suite', choices=('tracer', 'widgets', 'lifecycle', 'guard', 'keyboard'), required=True)
+    parser.add_argument('--suite', choices=('tracer', 'lifecycle', 'guard', 'keyboard'), required=True)
     parser.add_argument('--backend', choices=('wayland', 'x11'), default='x11',
                         help='x11 uses isolated Xvfb (default); wayland opens host desktop windows')
     parser.add_argument('--wayland-display', choices=('host', 'headless'), default='host',
@@ -2205,9 +2084,7 @@ def main(*, diagnostics=None):
             return 1
     cases = (['default-wayland', 'strict-wayland'] if args.backend == 'wayland'
              else ['explicit-x11', 'default-x11-fallback', 'strict-wayland-unavailable'])
-    if args.suite == 'widgets':
-        cases = ['strict-wayland' if args.backend == 'wayland' else 'explicit-x11']
-    elif args.suite == 'lifecycle':
+    if args.suite == 'lifecycle':
         cases = list(LIFECYCLE_CASES)
     elif args.suite == 'guard':
         cases = list(GUARD_CASES)

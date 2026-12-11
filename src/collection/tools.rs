@@ -1,28 +1,45 @@
 use super::{
     adapters::{Collector, Configuration},
-    io::Host,
+    io::{Host, Kind},
     model::*,
 };
 use crate::model::SettingValue;
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IniMode {
+    Strict,
+    Goverlay,
+    Unreal,
+}
+
 pub(super) fn ini(bytes: &[u8]) -> Result<BTreeMap<(String, String), String>, CollectionIssue> {
-    parse_ini(bytes, false)
+    parse_ini(bytes, IniMode::Strict)
 }
 
 pub(crate) fn goverlay_ini(
     bytes: &[u8],
 ) -> Result<BTreeMap<(String, String), String>, CollectionIssue> {
-    parse_ini(bytes, true)
+    parse_ini(bytes, IniMode::Goverlay)
+}
+
+pub(super) fn unreal_ini(
+    bytes: &[u8],
+) -> Result<BTreeMap<(String, String), String>, CollectionIssue> {
+    parse_ini(bytes, IniMode::Unreal)
 }
 
 fn parse_ini(
     bytes: &[u8],
-    goverlay: bool,
+    mode: IniMode,
 ) -> Result<BTreeMap<(String, String), String>, CollectionIssue> {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     let text = std::str::from_utf8(bytes).map_err(|_| CollectionIssue::UnsupportedFormat)?;
+    let goverlay = mode == IniMode::Goverlay;
+    let unreal = mode == IniMode::Unreal;
     let mut section = String::new();
     let mut result = BTreeMap::new();
+    let mut array_seq = 0usize;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with(['#', ';']) {
@@ -65,19 +82,31 @@ fn parse_ini(
                 None => return Err(CollectionIssue::UnsupportedFormat),
             }
         };
-        if result.len() >= 4096
-            || result
-                .insert(
-                    (section.clone(), key.trim().into()),
-                    value.trim().trim_matches('"').into(),
-                )
-                .is_some()
+        let trimmed_key = key.trim();
+        let trimmed_val = value.trim().trim_matches('"').into();
+        if result.len() >= 4096 {
+            return Err(CollectionIssue::UnsupportedFormat);
+        }
+        if unreal && trimmed_key.starts_with(['+', '-', '.', '!']) {
+            // Unreal Engine config array mutations (+ArrayKey=..., -ArrayKey=...) may appear
+            // multiple times under the same key; retain them distinctly without failing parse.
+            array_seq += 1;
+            result.insert(
+                (section.clone(), format!("{trimmed_key}#{array_seq}")),
+                trimmed_val,
+            );
+        } else if unreal {
+            result.insert((section.clone(), trimmed_key.into()), trimmed_val);
+        } else if result
+            .insert((section.clone(), trimmed_key.into()), trimmed_val)
+            .is_some()
         {
             return Err(CollectionIssue::UnsupportedFormat);
         }
     }
     Ok(result)
 }
+
 fn scalar(value: &str) -> SettingValue {
     match value.to_ascii_lowercase().as_str() {
         "true" | "on" => SettingValue::Boolean(true),
@@ -88,6 +117,87 @@ fn scalar(value: &str) -> SettingValue {
             .unwrap_or(SettingValue::Unknown),
     }
 }
+
+fn collect_unreal_file<H: Host>(
+    c: &mut Collector<'_, H>,
+    path: &std::path::Path,
+    label: &str,
+    config: &mut Configuration,
+) {
+    if let Ok(Some(bytes)) = c.optional_bytes(path, Area::Game, label) {
+        match unreal_ini(&bytes) {
+            Ok(values) => {
+                for ((section, key), value) in values {
+                    if section == "/Script/Engine.GameUserSettings"
+                        && matches!(key.as_str(), "bUseVSync" | "FrameRateLimit")
+                    {
+                        let value = if key == "FrameRateLimit" {
+                            value
+                                .parse::<f64>()
+                                .ok()
+                                .filter(|n| {
+                                    n.is_finite() && *n >= 0.0 && *n <= 1000.0 && n.fract() == 0.0
+                                })
+                                .map(|n| SettingValue::Integer(n as i32))
+                                .unwrap_or(SettingValue::Unknown)
+                        } else {
+                            scalar(&value)
+                        };
+                        config
+                            .game_declarations
+                            .insert(format!("{label}.{key}"), value);
+                    }
+                }
+            }
+            Err(issue) => gap(&mut c.gaps, Area::Game, label, issue),
+        }
+    }
+}
+
+fn probe_prefix_unreal<H: Host>(
+    c: &mut Collector<'_, H>,
+    prefix: &std::path::Path,
+    config: &mut Configuration,
+) {
+    let users_dir = prefix.join("drive_c/users");
+    let Ok(users) = c.host.list(&users_dir) else {
+        return;
+    };
+    for user in users
+        .into_iter()
+        .filter(|e| e.kind == Kind::Directory && e.name != "Public")
+        .take(8)
+    {
+        let local_app_data = users_dir.join(&user.name).join("AppData/Local");
+        let Ok(projects) = c.host.list(&local_app_data) else {
+            continue;
+        };
+        for project in projects
+            .into_iter()
+            .filter(|e| e.kind == Kind::Directory)
+            .take(32)
+        {
+            let saved_config = local_app_data.join(&project.name).join("Saved/Config");
+            let Ok(platforms) = c.host.list(&saved_config) else {
+                continue;
+            };
+            for platform in platforms
+                .into_iter()
+                .filter(|e| {
+                    e.kind == Kind::Directory
+                        && e.name.to_str().is_some_and(|s| s.starts_with("Windows"))
+                })
+                .take(4)
+            {
+                let ini_path = saved_config
+                    .join(&platform.name)
+                    .join("GameUserSettings.ini");
+                collect_unreal_file(c, &ini_path, "unreal.saved_windows", config);
+            }
+        }
+    }
+}
+
 pub(crate) fn collect<H: Host>(c: &mut Collector<'_, H>, game: &Game, config: &mut Configuration) {
     // Frame-pacing files are handled separately with source and precedence metadata.
     if !config.tool_paths.contains_key("GSA_BGMOD_CONFIG")
@@ -140,39 +250,12 @@ pub(crate) fn collect<H: Host>(c: &mut Collector<'_, H>, game: &Game, config: &m
         if config.native_scope() && label.starts_with("unreal.saved_windows") {
             continue;
         }
-        if let Ok(Some(bytes)) =
-            c.optional_bytes(&game.installation.join(relative), Area::Game, label)
-        {
-            match ini(&bytes) {
-                Ok(values) => {
-                    for ((section, key), value) in values {
-                        if section == "/Script/Engine.GameUserSettings"
-                            && matches!(key.as_str(), "bUseVSync" | "FrameRateLimit")
-                        {
-                            let value = if key == "FrameRateLimit" {
-                                value
-                                    .parse::<f64>()
-                                    .ok()
-                                    .filter(|n| {
-                                        n.is_finite()
-                                            && *n >= 0.0
-                                            && *n <= 1000.0
-                                            && n.fract() == 0.0
-                                    })
-                                    .map(|n| SettingValue::Integer(n as i32))
-                                    .unwrap_or(SettingValue::Unknown)
-                            } else {
-                                scalar(&value)
-                            };
-                            config
-                                .game_declarations
-                                .insert(format!("{label}.{key}"), value);
-                        }
-                    }
-                }
-                Err(issue) => gap(&mut c.gaps, Area::Game, label, issue),
-            }
-        }
+        collect_unreal_file(c, &game.installation.join(relative), label, config);
+    }
+    if !config.native_scope()
+        && let Some(prefix) = config.prefix.clone()
+    {
+        probe_prefix_unreal(c, &prefix, config);
     }
     gap(
         &mut c.gaps,

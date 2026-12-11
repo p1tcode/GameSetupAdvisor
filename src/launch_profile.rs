@@ -582,6 +582,9 @@ pub fn resolve(
     }
 
     if let Some(pg) = per_game.filter(|p| p.enabled) {
+        if pg.show_launch_splash {
+            eff.show_launch_splash = true;
+        }
         for key in &pg.unset {
             eff.env.remove(key);
             eff.unset.insert(key.clone());
@@ -1306,14 +1309,13 @@ fn apply_ops_to_profile(
                     return Err(format!("Refusing disallowed variable: {key}"));
                 }
                 profile.env.remove(key);
+                profile.unset.insert(key.clone());
                 if scope == ProfileScope::PerGame {
-                    profile.unset.insert(key.clone());
                     summary.push(format!(
                         "  - unset {key} (overrides Global / outer wrappers)"
                     ));
                 } else {
-                    profile.unset.remove(key);
-                    summary.push(format!("  - remove {key}"));
+                    summary.push(format!("  - unset {key} (globally / outer wrappers)"));
                 }
             }
             ApplyOperation::ClearEnv { key } => {
@@ -1339,14 +1341,17 @@ fn apply_ops_to_profile(
             }
             ApplyOperation::DisableWrapper { wrapper } => {
                 profile.wrappers.retain(|w| w != wrapper);
+                profile.disable_wrappers.insert(*wrapper);
                 if scope == ProfileScope::PerGame {
-                    profile.disable_wrappers.insert(*wrapper);
                     summary.push(format!(
                         "  - disable wrapper {} (for this game)",
                         wrapper.binary_name()
                     ));
                 } else {
-                    summary.push(format!("  - remove wrapper {}", wrapper.binary_name()));
+                    summary.push(format!(
+                        "  - disable wrapper {} (globally)",
+                        wrapper.binary_name()
+                    ));
                 }
             }
             ApplyOperation::ClearWrapper { wrapper } => {
@@ -1928,11 +1933,21 @@ fn write_profile_file(
             if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
                 return Err("Refusing to overwrite symlink or non-regular GSA profile.".into());
             }
+            if st.st_size < 0 || st.st_size as u64 > MAX_PROFILE_BYTES {
+                return Err(format!(
+                    "Existing GSA launch profile {filename} exceeds {MAX_PROFILE_BYTES}-byte safety limit."
+                ));
+            }
             let mut buf = Vec::new();
             File::from(fd)
                 .take(MAX_PROFILE_BYTES + 1)
                 .read_to_end(&mut buf)
                 .map_err(|e| format!("Could not read existing GSA profile: {e}"))?;
+            if buf.len() as u64 > MAX_PROFILE_BYTES {
+                return Err(format!(
+                    "Existing GSA launch profile {filename} exceeds {MAX_PROFILE_BYTES}-byte safety limit."
+                ));
+            }
             Some(buf)
         }
         Err(Errno::NOENT) => None,
@@ -2724,5 +2739,71 @@ mod tests {
             Some("1")
         );
         assert!(!layer_warnings.is_empty());
+    }
+
+    #[test]
+    fn resolve_honors_per_game_show_launch_splash_and_preserves_global_unset_and_disable_wrappers()
+    {
+        let mut global = GsaLaunchProfile::new_empty();
+        global.show_launch_splash = false;
+        let mut per_game = GsaLaunchProfile::new_empty();
+        per_game.show_launch_splash = true;
+
+        let eff = resolve(Some(&global), Some(&per_game));
+        assert!(eff.show_launch_splash);
+
+        // Disabled per-game profile does not enable splash.
+        per_game.enabled = false;
+        let eff_disabled = resolve(Some(&global), Some(&per_game));
+        assert!(!eff_disabled.show_launch_splash);
+
+        // Global RemoveEnv / DisableWrapper must preserve and update global unset/disable_wrappers.
+        let tmp = tempfile::tempdir().unwrap();
+        let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+        let mut seeded_global = GsaLaunchProfile::new_empty();
+        seeded_global.unset.insert("DXVK_HUD".into());
+        seeded_global.disable_wrappers.insert(GsaWrapper::Gamemode);
+        store.save_global(&seeded_global).unwrap();
+
+        let plan = build_global_apply_plan(
+            &store,
+            &[
+                ApplyOperation::RemoveEnv {
+                    key: "PROTON_LOG".into(),
+                },
+                ApplyOperation::DisableWrapper {
+                    wrapper: GsaWrapper::GamePerformance,
+                },
+            ],
+        )
+        .unwrap();
+        apply_plan(&store, &plan).unwrap();
+
+        let updated = store.load_global().unwrap().unwrap();
+        assert!(updated.unset.contains("DXVK_HUD"));
+        assert!(updated.unset.contains("PROTON_LOG"));
+        assert!(updated.disable_wrappers.contains(&GsaWrapper::Gamemode));
+        assert!(
+            updated
+                .disable_wrappers
+                .contains(&GsaWrapper::GamePerformance)
+        );
+    }
+
+    #[test]
+    fn write_profile_file_refuses_to_truncate_oversized_existing_profile_into_bak() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+        std::fs::create_dir_all(store.root()).unwrap();
+        let oversized = vec![b' '; (MAX_PROFILE_BYTES as usize) + 128];
+        std::fs::write(store.global_path(), &oversized).unwrap();
+
+        let err = store
+            .save_global(&GsaLaunchProfile::new_empty())
+            .unwrap_err();
+        assert!(err.contains("safety limit"), "{err}");
+        // Oversized existing file must remain untouched and no truncated .bak may be created.
+        assert_eq!(std::fs::read(store.global_path()).unwrap(), oversized);
+        assert!(!store.root().join("global.json.bak").exists());
     }
 }

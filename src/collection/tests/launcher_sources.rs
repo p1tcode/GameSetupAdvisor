@@ -157,20 +157,27 @@ fn grammars_reject_ambiguous_or_active_constructs() {
         formats::vdf(br#""a" "{" "b" "}""#).unwrap(),
         json!({"a":"{","b":"}"})
     );
-    for text in ["a { b c", "a b A c", "a b [$LINUX]", "a }"] {
+    assert_eq!(formats::vdf(b"a b [$LINUX]").unwrap(), json!({"a": "b"}));
+    assert_eq!(formats::vdf(b"a b [!$LINUX]").unwrap(), json!({}));
+    assert_eq!(formats::vdf(b"a b A c").unwrap(), json!({"a": "c"}));
+    assert!(formats::vdf_strict(b"a b A c").is_err());
+    for text in ["a { b c", "a }"] {
         assert!(formats::vdf(text.as_bytes()).is_err());
     }
+    assert_eq!(
+        formats::yaml(b"x: [1, 2]").unwrap(),
+        json!({"x": ["1", "2"]})
+    );
+    assert_eq!(formats::yaml(b"x:\n- one").unwrap(), json!({"x": ["one"]}));
+    assert_eq!(formats::yaml(b"x: a: b").unwrap(), json!({"x": "a: b"}));
     for text in [
         "x: !include foo",
         "x: &anchor foo",
         "x: *anchor",
-        "x: [1, 2]",
-        "x:\n- one",
         "x: a\nx: b",
         "x: a\n---\ny: b",
         "x: 'unclosed",
         "x: 'a'b'",
-        "x: a: b",
     ] {
         assert!(formats::yaml(text.as_bytes()).is_err(), "{text}");
     }
@@ -1002,4 +1009,126 @@ fn cross_launcher_real_world_configs_goverlay_steam_lutris_heroic_faugus() {
             .contains(&Diagnostic::UnsupportedLaunchSyntax),
         "boolean addapp_enabled: true must trigger UnsupportedLaunchSyntax"
     );
+}
+
+#[test]
+fn c11_parsers_discovery_telemetry_and_chain_degradation() {
+    // 1. YAML 1.2 subset: UTF-8 BOM, comments, colons, flow objects/arrays, block scalars, PyYAML lists.
+    let mut yaml_bytes = Vec::from("\u{FEFF}".as_bytes());
+    yaml_bytes.extend_from_slice(
+        b"# top comment\ntitle: Halo: Reach # inline\nitems:\n  - first\n  - nested: val\nflow: { a: one, b: [two, three] }\nliteral: |\n  line1\n  line2\nfolded: >\n  alpha\n  beta\n",
+    );
+    let parsed_yaml = formats::yaml(&yaml_bytes).unwrap();
+    assert_eq!(parsed_yaml["title"], json!("Halo: Reach"));
+    assert_eq!(parsed_yaml["items"], json!(["first", { "nested": "val" }]));
+    assert_eq!(
+        parsed_yaml["flow"],
+        json!({ "a": "one", "b": ["two", "three"] })
+    );
+    assert_eq!(parsed_yaml["literal"], json!("line1\nline2\n"));
+    assert_eq!(parsed_yaml["folded"], json!("alpha beta\n"));
+
+    // 2. Hardened VDF: UTF-8 BOM, escapes, duplicate keys, >65_536 tokens.
+    let vdf_escaped =
+        "\u{FEFF}\"Root\" { \"Msg\" \"a\\nb\\tc\" \"Key\" \"first\" \"Key\" \"second\" }";
+    let parsed_vdf = formats::vdf(vdf_escaped.as_bytes()).unwrap();
+    assert_eq!(parsed_vdf["root"]["msg"], json!("a\nb\tc"));
+    assert_eq!(parsed_vdf["root"]["key"], json!("second"));
+    let mut big_vdf = String::from("\"root\" {\n");
+    for i in 0..33_000 {
+        big_vdf.push_str(&format!("  \"k{i}\" \"v\"\n"));
+    }
+    big_vdf.push_str("}\n");
+    assert!(formats::vdf(big_vdf.as_bytes()).is_ok());
+
+    // 3. Unreal Engine +ArrayKey ini and protonfixes multi-line / non-steam store lookup.
+    let ini = b"[/Script/Engine.GameUserSettings]\n+Resolution=1920x1080\n+Resolution=2560x1440\nFrameRateLimit=144.0\n";
+    let parsed_ue = super::super::tools::unreal_ini(ini).unwrap();
+    assert_eq!(
+        parsed_ue
+            .get(&(
+                "/Script/Engine.GameUserSettings".into(),
+                "FrameRateLimit".into()
+            ))
+            .map(String::as_str),
+        Some("144.0")
+    );
+
+    // 4. UnknownWrapper graceful degradation: retains env vars while marking Unsupported.
+    let mut host = Memory::default();
+    let mut c = Collector::new(&host);
+    let mut config = adapters::Configuration::default();
+    chain::collect(
+        &mut c,
+        &mut config,
+        "MANGOHUD=1 my-custom-wrapper env PROTON_USE_WINED3D=1 %command%",
+        Path::new("/fixture/game"),
+        "steam.launch_options",
+    );
+    assert_eq!(config.chain.status, ChainStatus::Unsupported);
+    assert!(
+        config
+            .profile
+            .environment
+            .get(&EnvironmentKey::UseWined3d)
+            .and_then(|f| f.value.as_ref())
+            .is_some()
+    );
+
+    // 5. Heroic extra fields & minor version warning vs major rejection.
+    host.put(
+        "/fixture/config/heroic/legendaryConfig/legendary/installed.json",
+        include_bytes!("../../../tests/fixtures/heroic/2.22.4/installed.json"),
+    );
+    host.put(
+        "/fixture/config/heroic/config.json",
+        br#"{"version":"v0.2","defaultSettings":{}}"#,
+    );
+    host.put(
+        "/fixture/config/heroic/GamesConfig/Synthetic.json",
+        br#"{"version":"v0.2","Synthetic":{"autoInstallDxvk":true,"enableFSR":true,"launcherArgs":"--foo","gamescope":{"enableUpscaling":true,"fpsLimit":120}}}"#,
+    );
+    let game = selected(&host, "heroic-native");
+    let mut c = Collector::new(&host);
+    let heroic_cfg = adapters::collect(&mut c, &paths(), &game);
+    assert!(heroic_cfg.tools.contains_key("heroic.autoInstallDxvk"));
+    assert!(heroic_cfg.tools.contains_key("heroic.enableFSR"));
+    assert!(heroic_cfg.chain.trailing_args.iter().any(|a| a == "--foo"));
+    assert!(!heroic_cfg.chain.gamescope.is_empty());
+    assert!(
+        c.gaps
+            .iter()
+            .any(|g| g.issue == CollectionIssue::UnknownVersion)
+    );
+
+    // 6. Vulkan driverInfo version extraction & hex driverVersion fallback.
+    assert_eq!(
+        vulkan_probe::extract_driver_info_version("Mesa 25.0.1 (LLVM 19.1.7)").as_deref(),
+        Some("25.0.1")
+    );
+    assert_eq!(
+        vulkan_probe::hex_driver_version("0x06400001").as_deref(),
+        Some("25.0.1")
+    );
+
+    // 7. Flock policy lock acquire/release does not wedge on dropped lock.
+    let tmp = tempfile::tempdir().unwrap();
+    let lock_path = tmp.path().join(".integrations.lock");
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    assert!(rustix::fs::flock(&f, rustix::fs::FlockOperation::LockExclusive).is_ok());
+    drop(f);
+    let f2 = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    assert!(rustix::fs::flock(&f2, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_ok());
 }

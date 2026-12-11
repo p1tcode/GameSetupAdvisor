@@ -703,6 +703,8 @@ pub(super) fn discovery_confirmation_keeps_the_operation() {
     controller.history.finish();
     controller.window.close();
     until(|| !controller.window.is_visible());
+    controller.window.destroy();
+    settle();
     assert!(
         controller.quit_dialog.borrow().is_none(),
         "Idle close needs no confirmation"

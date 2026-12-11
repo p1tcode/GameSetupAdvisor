@@ -88,31 +88,45 @@ pub fn location(host: &impl Host, config: &Path, data: &Path) -> Result<PathBuf,
     Ok(parent.join(path.file_name().ok_or(Issue::UnsafePath)?))
 }
 
-fn no_journal(host: &impl Host, path: &Path) -> Result<(), Issue> {
+fn wal_sidecar_active(host: &impl Host, path: &Path) -> Result<bool, Issue> {
     let name = path.file_name().ok_or(Issue::UnsafePath)?;
-    for entry in host.list(path.parent().ok_or(Issue::UnsafePath)?)? {
-        for suffix in ["-wal", "-shm", "-journal"] {
+    let parent = path.parent().ok_or(Issue::UnsafePath)?;
+    for entry in host.list(parent)? {
+        for suffix in ["-wal", "-journal"] {
             let mut sidecar = name.to_os_string();
             sidecar.push(suffix);
             if entry.name == sidecar {
-                return Err(Issue::Ambiguous);
+                let sidecar_path = parent.join(&sidecar);
+                let non_empty = match host.file_info(&sidecar_path) {
+                    Ok(info) => info.bytes > 0,
+                    Err(Issue::NotCollected) => host
+                        .read(&sidecar_path, 64)
+                        .map_or(true, |d| !d.bytes.is_empty()),
+                    Err(_) => true,
+                };
+                if non_empty {
+                    return Ok(true);
+                }
             }
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 pub fn read(host: &impl Host, path: &Path) -> Result<Library, Issue> {
-    no_journal(host, path)?;
+    if wal_sidecar_active(host, path)? {
+        return Err(Issue::Ambiguous);
+    }
     let data = host.read(path, MAX_DATABASE)?;
-    no_journal(host, path)?;
+    let is_wal_header = data.bytes.get(18..20) == Some(&[2, 2]);
     let games = decode(&data.bytes)?;
-    // The host already checks bytes and file identity twice per read. Recheck
-    // around projection too; visible journals/WAL are deliberately unsupported.
-    if host.read(path, MAX_DATABASE)?.hash != data.hash {
+    let after = host.read(path, MAX_DATABASE)?;
+    if after.hash != data.hash || wal_sidecar_active(host, path)? {
         return Err(Issue::Changed);
     }
-    no_journal(host, path)?;
+    if is_wal_header && games.is_empty() {
+        return Err(Issue::Ambiguous);
+    }
     Ok(Library {
         games,
         sha256: data.hash,
@@ -143,10 +157,20 @@ pub fn decode(bytes: &[u8]) -> Result<BTreeMap<String, LibraryGame>, Issue> {
     {
         return Err(Issue::UnsupportedFormat);
     }
-    // Deserialization must not try to find a WAL; only rollback-format copies.
-    if bytes.get(18..20) != Some(&[1, 1]) {
-        return Err(Issue::UnsupportedFormat);
-    }
+    // Deserialization does not open a -wal sidecar; for clean WAL-mode databases
+    // (empty/checkpointed -wal), normalize the in-memory copy's format bytes to
+    // rollback mode [1, 1] for read-only in-memory querying.
+    let mut patched;
+    let db_bytes = match bytes.get(18..20) {
+        Some(&[1, 1]) => bytes,
+        Some(&[2, 2]) => {
+            patched = bytes.to_vec();
+            patched[18] = 1;
+            patched[19] = 1;
+            &patched
+        }
+        _ => return Err(Issue::UnsupportedFormat),
+    };
     let mut db = Connection::open_in_memory().map_err(sql_error)?;
     for (limit, value) in [
         (Limit::SQLITE_LIMIT_LENGTH, 1024 * 1024),
@@ -176,7 +200,7 @@ pub fn decode(bytes: &[u8]) -> Result<BTreeMap<String, LibraryGame>, Issue> {
         }),
     )
     .map_err(sql_error)?;
-    db.deserialize_read_exact(MAIN_DB, bytes, bytes.len(), true)
+    db.deserialize_read_exact(MAIN_DB, db_bytes, db_bytes.len(), true)
         .map_err(sql_error)?;
     let mut has_slug = false;
     let mut has_runner = false;

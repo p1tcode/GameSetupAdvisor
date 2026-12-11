@@ -364,7 +364,7 @@ fn controller_collection_is_bounded_redacted_and_distinguishes_requests_from_pro
         "Both power requests are saved; a shared-policy conflict is not established"
     );
     host.put("/fixture/config/gamemode.ini", "[general]\nrenice=50\n");
-    for pid in 1000..1600 {
+    for pid in 1000..9300 {
         host.put(format!("/fixture/proc/{pid}/comm"), "other\n");
     }
     host.opened.borrow_mut().clear();
@@ -378,7 +378,7 @@ fn controller_collection_is_bounded_redacted_and_distinguishes_requests_from_pro
             .iter()
             .filter(|p| p.file_name().is_some_and(|n| n == "comm"))
             .count()
-            <= 514
+            <= 8194
     );
     assert!(
         !host
@@ -594,7 +594,7 @@ fn steam_build_requires_successfully_revalidated_manifest_context() {
 #[test]
 fn named_cgroup_candidates_reach_late_pids_without_trusting_membership() {
     let mut host = Memory::default();
-    for pid in 1..600 {
+    for pid in 1..8300 {
         host.put(format!("/fixture/proc/{pid}/comm"), "other\n");
     }
     host.put("/fixture/proc/9000/comm", "ananicy-cpp\n");

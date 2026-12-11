@@ -5,29 +5,85 @@ use crate::{
 use gtk::{accessible::Property, prelude::*};
 use std::{collections::BTreeMap, rc::Rc};
 
+fn set_launcher_tint(widget: &impl IsA<gtk::Widget>, launcher: &str) {
+    for cls in [
+        "gsa-launcher-steam",
+        "gsa-launcher-lutris",
+        "gsa-launcher-heroic",
+        "gsa-launcher-faugus",
+        "gsa-launcher-manual",
+    ] {
+        widget.remove_css_class(cls);
+    }
+    widget.add_css_class(&format!("gsa-launcher-{}", launcher.to_ascii_lowercase()));
+}
+
 fn tint(widget: &impl IsA<gtk::Widget>, launcher: &str) {
     widget.add_css_class(&format!("gsa-launcher-{}", launcher.to_ascii_lowercase()));
 }
 
-pub(super) fn tags(game: &InstallationView) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let badge = gtk::Label::new(Some(game.launcher));
-    badge.add_css_class("gsa-launcher-tag");
-    tint(&badge, game.launcher);
-    row.append(&badge);
-    let detail = if game.is_manual() {
-        game.manual_profile.as_deref()
-    } else {
-        (game.kind == "Flatpak").then_some("Flatpak")
-    };
-    if let Some(text) = detail {
-        let label = crate::desktop::label(text, "metadata");
-        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        label.set_lines(1);
-        label.set_tooltip_text(Some(text));
-        row.append(&label);
+pub(super) struct CardTagsSlot {
+    pub row: gtk::Box,
+    badge: gtk::Label,
+    detail: gtk::Label,
+    gsa_chip: gtk::Label,
+    gs_chip: gtk::Label,
+}
+
+impl CardTagsSlot {
+    pub fn new() -> Self {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        let badge = gtk::Label::new(None);
+        badge.add_css_class("gsa-launcher-tag");
+        row.append(&badge);
+
+        let detail = crate::desktop::label("", "metadata");
+        detail.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        detail.set_lines(1);
+        detail.set_visible(false);
+        row.append(&detail);
+
+        let gsa_chip = gtk::Label::new(Some("gsa-run"));
+        gsa_chip.add_css_class("gsa-tweak-micro-chip");
+        gsa_chip.add_css_class("gsa-accent");
+        gsa_chip.set_visible(false);
+        gsa_chip.set_tooltip_text(Some("Saved gsa-run launch profile overrides"));
+        row.append(&gsa_chip);
+
+        let gs_chip = gtk::Label::new(Some("Gamescope"));
+        gs_chip.add_css_class("gsa-tweak-micro-chip");
+        gs_chip.add_css_class("gsa-good");
+        gs_chip.set_visible(false);
+        gs_chip.set_tooltip_text(Some("Gamescope enabled in gsa-run profile"));
+        row.append(&gs_chip);
+
+        Self {
+            row,
+            badge,
+            detail,
+            gsa_chip,
+            gs_chip,
+        }
     }
-    row
+
+    pub fn bind(&self, game: &InstallationView, has_profile: bool, has_gamescope: bool) {
+        self.badge.set_label(game.launcher);
+        set_launcher_tint(&self.badge, game.launcher);
+        let detail = if game.is_manual() {
+            game.manual_profile.as_deref()
+        } else {
+            (game.kind == "Flatpak").then_some("Flatpak")
+        };
+        if let Some(text) = detail {
+            self.detail.set_label(text);
+            self.detail.set_tooltip_text(Some(text));
+            self.detail.set_visible(true);
+        } else {
+            self.detail.set_visible(false);
+        }
+        self.gsa_chip.set_visible(has_profile);
+        self.gs_chip.set_visible(has_gamescope);
+    }
 }
 
 struct Choice {

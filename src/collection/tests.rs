@@ -44,14 +44,14 @@ mod non_steam_proton;
 mod steam_runners_and_wrappers;
 
 #[derive(Default)]
-struct Memory {
-    files: BTreeMap<PathBuf, Vec<u8>>,
-    executable_modes: BTreeMap<PathBuf, bool>,
-    aliases: BTreeMap<PathBuf, PathBuf>,
-    opened: RefCell<Vec<PathBuf>>,
+pub(super) struct Memory {
+    pub(super) files: BTreeMap<PathBuf, Vec<u8>>,
+    pub(super) executable_modes: BTreeMap<PathBuf, bool>,
+    pub(super) aliases: BTreeMap<PathBuf, PathBuf>,
+    pub(super) opened: RefCell<Vec<PathBuf>>,
 }
 impl Memory {
-    fn put(&mut self, path: impl Into<PathBuf>, text: impl AsRef<[u8]>) {
+    pub(super) fn put(&mut self, path: impl Into<PathBuf>, text: impl AsRef<[u8]>) {
         self.files.insert(path.into(), text.as_ref().to_vec());
     }
 }

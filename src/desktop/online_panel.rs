@@ -15,8 +15,6 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     rc::{Rc, Weak},
-    sync::mpsc,
-    time::Duration,
 };
 
 pub(super) type OnlineResult = Result<crate::network::OnlineLookupResult, String>;
@@ -43,10 +41,10 @@ pub(super) struct OnlineController {
     in_flight: RefCell<Option<(String, Option<u32>)>>,
     cache: RefCell<BTreeMap<(String, Option<u32>), OnlineResult>>,
     last_failures: RefCell<BTreeMap<(String, Option<u32>), OnlineResult>>,
-    sender: mpsc::Sender<LookupMsg>,
-    receiver: RefCell<mpsc::Receiver<LookupMsg>>,
+    sender: async_channel::Sender<LookupMsg>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    receiver: async_channel::Receiver<LookupMsg>,
     active_widgets: RefCell<Option<ActiveWidgets>>,
-    poller_active: Cell<bool>,
 }
 
 fn has_transient_error(result: &OnlineResult) -> bool {
@@ -69,8 +67,8 @@ impl OnlineController {
     }
 
     pub fn with_opted_in(enabled: bool) -> Rc<Self> {
-        let (sender, receiver) = mpsc::channel();
-        Rc::new_cyclic(|weak| Self {
+        let (sender, receiver) = async_channel::unbounded();
+        let ctrl = Rc::new_cyclic(|weak| Self {
             self_weak: weak.clone(),
             opted_in: Cell::new(enabled),
             active_game_key: RefCell::new(None),
@@ -78,10 +76,21 @@ impl OnlineController {
             cache: RefCell::new(BTreeMap::new()),
             last_failures: RefCell::new(BTreeMap::new()),
             sender,
-            receiver: RefCell::new(receiver),
+            receiver: receiver.clone(),
             active_widgets: RefCell::new(None),
-            poller_active: Cell::new(false),
-        })
+        });
+        let weak_ctrl = Rc::downgrade(&ctrl);
+        glib::MainContext::default().spawn_local(async move {
+            while let Ok(msg) = receiver.recv().await {
+                let Some(ctrl) = weak_ctrl.upgrade() else {
+                    break;
+                };
+                if ctrl.handle_msg(msg) {
+                    ctrl.refresh_active_widgets();
+                }
+            }
+        });
+        ctrl
     }
 
     pub fn set_active_game(&self, key: Option<&str>) {
@@ -115,28 +124,33 @@ impl OnlineController {
         self.refresh_active_widgets();
     }
 
+    fn handle_msg(&self, msg: LookupMsg) -> bool {
+        if self
+            .in_flight
+            .borrow()
+            .as_ref()
+            .is_some_and(|(k, id)| k == &msg.game_key && *id == msg.app_id)
+        {
+            *self.in_flight.borrow_mut() = None;
+        }
+        let cache_key = (msg.game_key.clone(), msg.app_id);
+        if has_transient_error(&msg.result) {
+            self.last_failures
+                .borrow_mut()
+                .insert(cache_key, msg.result);
+        } else {
+            self.last_failures.borrow_mut().remove(&cache_key);
+            self.cache.borrow_mut().insert(cache_key, msg.result);
+        }
+        // Stale-key guard: only mutate GTK widgets when active_game_key still matches.
+        self.active_game_key.borrow().as_deref() == Some(msg.game_key.as_str())
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn poll(&self) {
         let mut updated = false;
-        while let Ok(msg) = self.receiver.borrow().try_recv() {
-            if self
-                .in_flight
-                .borrow()
-                .as_ref()
-                .is_some_and(|(k, id)| k == &msg.game_key && *id == msg.app_id)
-            {
-                *self.in_flight.borrow_mut() = None;
-            }
-            let cache_key = (msg.game_key.clone(), msg.app_id);
-            if has_transient_error(&msg.result) {
-                self.last_failures
-                    .borrow_mut()
-                    .insert(cache_key, msg.result);
-            } else {
-                self.last_failures.borrow_mut().remove(&cache_key);
-                self.cache.borrow_mut().insert(cache_key, msg.result);
-            }
-            // Stale-key guard: only mutate GTK widgets when active_game_key still matches.
-            if self.active_game_key.borrow().as_deref() == Some(msg.game_key.as_str()) {
+        while let Ok(msg) = self.receiver.try_recv() {
+            if self.handle_msg(msg) {
                 updated = true;
             }
         }
@@ -191,37 +205,20 @@ impl OnlineController {
 
         let tx = self.sender.clone();
         let req_key = game_key;
-        std::thread::spawn(move || {
+        gtk::gio::spawn_blocking(move || {
             let result =
                 lookup_online(&CurlTransport::new(), true, app_id).map_err(|e| e.to_string());
-            let _ = tx.send(LookupMsg {
+            let _ = tx.send_blocking(LookupMsg {
                 game_key: req_key,
                 app_id,
                 result,
             });
         });
-
-        if !self.poller_active.get() {
-            self.poller_active.set(true);
-            let weak = Rc::downgrade(self);
-            glib::timeout_add_local(Duration::from_millis(50), move || {
-                let Some(ctrl) = weak.upgrade() else {
-                    return glib::ControlFlow::Break;
-                };
-                ctrl.poll();
-                if ctrl.in_flight.borrow().is_none() {
-                    ctrl.poller_active.set(false);
-                    glib::ControlFlow::Break
-                } else {
-                    glib::ControlFlow::Continue
-                }
-            });
-        }
     }
 
     #[cfg(test)]
     pub fn deliver_test_message(&self, game_key: &str, app_id: Option<u32>, result: OnlineResult) {
-        let _ = self.sender.send(LookupMsg {
+        let _ = self.sender.try_send(LookupMsg {
             game_key: game_key.to_owned(),
             app_id,
             result,
@@ -280,6 +277,7 @@ impl OnlineController {
                 retry_btn.set_widget_name("gsa-online-retry-btn");
                 retry_btn.set_halign(gtk::Align::Start);
                 retry_btn.add_css_class("suggested-action");
+                retry_btn.update_property(&[Property::Description("Retry online lookup")]);
                 let weak_ctrl = self.self_weak.clone();
                 let req_key = widgets.game_key.clone();
                 let req_app_id = widgets.app_id;
@@ -557,6 +555,7 @@ pub(super) fn build_panel(
         check_btn.add_css_class("suggested-action");
         check_btn.set_halign(gtk::Align::Start);
         check_btn.set_sensitive(controller.opted_in.get());
+        check_btn.update_property(&[Property::Label("Check Online Sources")]);
         action_row.append(&check_btn);
         card.append(&action_row);
 
@@ -603,138 +602,138 @@ mod tests {
     };
 
     #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
     fn stale_game_key_result_caches_but_does_not_mutate_wrong_active_widgets() {
-        if gtk::init().is_err() {
-            return;
-        }
-        let ctrl = OnlineController::with_opted_in(true);
-        let links_a = build_links(Some(1091500), "Game A");
-        let links_b = build_links(Some(2183900), "Game B");
+        crate::desktop::tests::on_gtk_thread(|| {
+            let ctrl = OnlineController::with_opted_in(true);
+            let links_a = build_links(Some(1091500), "Game A");
+            let links_b = build_links(Some(2183900), "Game B");
 
-        let _card_a = build_panel(
-            &ctrl,
-            "steam-native-1091500-000000000001",
-            Some(1091500),
-            &links_a,
-            &[],
-            true,
-        );
-        // Switch active game to Game B before Game A's response arrives.
-        let card_b = build_panel(
-            &ctrl,
-            "steam-native-2183900-000000000002",
-            Some(2183900),
-            &links_b,
-            &[],
-            true,
-        );
-        assert_eq!(
-            ctrl.active_game().as_deref(),
-            Some("steam-native-2183900-000000000002")
-        );
+            let _card_a = build_panel(
+                &ctrl,
+                "steam-native-1091500-000000000001",
+                Some(1091500),
+                &links_a,
+                &[],
+                true,
+            );
+            // Switch active game to Game B before Game A's response arrives.
+            let card_b = build_panel(
+                &ctrl,
+                "steam-native-2183900-000000000002",
+                Some(2183900),
+                &links_b,
+                &[],
+                true,
+            );
+            assert_eq!(
+                ctrl.active_game().as_deref(),
+                Some("steam-native-2183900-000000000002")
+            );
 
-        ctrl.deliver_test_message(
-            "steam-native-1091500-000000000001",
-            Some(1091500),
-            Ok(OnlineLookupResult {
-                app_id: Some(1091500),
-                note: None,
-                protondb: Some(ProtonDbResult::Found(ProtonDbSummary {
-                    tier: "gold".into(),
-                    score: Some(0.8),
-                    confidence: Some("good".into()),
-                    trending_tier: None,
-                    best_reported_tier: None,
-                    total: Some(10),
-                })),
-                upstream_protonfix: Some(UpstreamProtonfixResult::NotFound),
-            }),
-        );
+            ctrl.deliver_test_message(
+                "steam-native-1091500-000000000001",
+                Some(1091500),
+                Ok(OnlineLookupResult {
+                    app_id: Some(1091500),
+                    note: None,
+                    protondb: Some(ProtonDbResult::Found(ProtonDbSummary {
+                        tier: "gold".into(),
+                        score: Some(0.8),
+                        confidence: Some("good".into()),
+                        trending_tier: None,
+                        best_reported_tier: None,
+                        total: Some(10),
+                    })),
+                    upstream_protonfix: Some(UpstreamProtonfixResult::NotFound),
+                }),
+            );
 
-        // Cached under Game A, while Game B's widget still shows the prompt (not Game A's Gold rating).
-        assert!(
-            ctrl.cache_entry("steam-native-1091500-000000000001", Some(1091500))
-                .is_some()
-        );
-        fn collect_text(w: &gtk::Widget, out: &mut Vec<String>) {
-            if let Ok(lbl) = w.clone().downcast::<gtk::Label>() {
-                out.push(lbl.text().into());
+            // Cached under Game A, while Game B's widget still shows the prompt (not Game A's Gold rating).
+            assert!(
+                ctrl.cache_entry("steam-native-1091500-000000000001", Some(1091500))
+                    .is_some()
+            );
+            fn collect_text(w: &gtk::Widget, out: &mut Vec<String>) {
+                if let Ok(lbl) = w.clone().downcast::<gtk::Label>() {
+                    out.push(lbl.text().into());
+                }
+                let mut c = w.first_child();
+                while let Some(child) = c {
+                    collect_text(&child, out);
+                    c = child.next_sibling();
+                }
             }
-            let mut c = w.first_child();
-            while let Some(child) = c {
-                collect_text(&child, out);
-                c = child.next_sibling();
-            }
-        }
-        let mut texts = Vec::new();
-        collect_text(card_b.upcast_ref(), &mut texts);
-        assert!(!texts.iter().any(|t| t.contains("GOLD")));
+            let mut texts = Vec::new();
+            collect_text(card_b.upcast_ref(), &mut texts);
+            assert!(!texts.iter().any(|t| t.contains("GOLD")));
+        });
     }
 
     #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
     fn failed_lookup_is_never_cached_and_renders_retry_button() {
-        if gtk::init().is_err() {
-            return;
-        }
-        let ctrl = OnlineController::with_opted_in(true);
-        let key = "steam-native-2183900-0123456789ab";
-        let links = build_links(Some(2183900), "Space Marine 2");
-        let card = build_panel(&ctrl, key, Some(2183900), &links, &[], true);
+        crate::desktop::tests::on_gtk_thread(|| {
+            let ctrl = OnlineController::with_opted_in(true);
+            let key = "steam-native-2183900-0123456789ab";
+            let links = build_links(Some(2183900), "Space Marine 2");
+            let card = build_panel(&ctrl, key, Some(2183900), &links, &[], true);
 
-        fn find_retry_btn(w: &gtk::Widget) -> Option<gtk::Button> {
-            if let Ok(btn) = w.clone().downcast::<gtk::Button>()
-                && btn.widget_name() == "gsa-online-retry-btn"
-            {
-                return Some(btn);
-            }
-            let mut c = w.first_child();
-            while let Some(child) = c {
-                if let Some(found) = find_retry_btn(&child) {
-                    return Some(found);
+            fn find_retry_btn(w: &gtk::Widget) -> Option<gtk::Button> {
+                if let Ok(btn) = w.clone().downcast::<gtk::Button>()
+                    && btn.widget_name() == "gsa-online-retry-btn"
+                {
+                    return Some(btn);
                 }
-                c = child.next_sibling();
+                let mut c = w.first_child();
+                while let Some(child) = c {
+                    if let Some(found) = find_retry_btn(&child) {
+                        return Some(found);
+                    }
+                    c = child.next_sibling();
+                }
+                None
             }
-            None
-        }
 
-        // 1. Top-level Err must NOT be inserted into self.cache and must display Retry.
-        ctrl.deliver_test_message(key, Some(2183900), Err("Network request timed out".into()));
-        assert!(ctrl.cache_entry(key, Some(2183900)).is_none());
-        assert!(find_retry_btn(card.upcast_ref()).is_some());
+            // 1. Top-level Err must NOT be inserted into self.cache and must display Retry.
+            ctrl.deliver_test_message(key, Some(2183900), Err("Network request timed out".into()));
+            assert!(ctrl.cache_entry(key, Some(2183900)).is_none());
+            assert!(find_retry_btn(card.upcast_ref()).is_some());
 
-        // 2. Partial/transient Error inside OnlineLookupResult must NOT be cached either.
-        ctrl.deliver_test_message(
-            key,
-            Some(2183900),
-            Ok(OnlineLookupResult {
-                app_id: Some(2183900),
-                note: None,
-                protondb: Some(ProtonDbResult::Error("Transport error: offline".into())),
-                upstream_protonfix: Some(UpstreamProtonfixResult::NotFound),
-            }),
-        );
-        assert!(ctrl.cache_entry(key, Some(2183900)).is_none());
-        assert!(find_retry_btn(card.upcast_ref()).is_some());
+            // 2. Partial/transient Error inside OnlineLookupResult must NOT be cached either.
+            ctrl.deliver_test_message(
+                key,
+                Some(2183900),
+                Ok(OnlineLookupResult {
+                    app_id: Some(2183900),
+                    note: None,
+                    protondb: Some(ProtonDbResult::Error("Transport error: offline".into())),
+                    upstream_protonfix: Some(UpstreamProtonfixResult::NotFound),
+                }),
+            );
+            assert!(ctrl.cache_entry(key, Some(2183900)).is_none());
+            assert!(find_retry_btn(card.upcast_ref()).is_some());
 
-        // 3. Subsequent successful retry caches cleanly and clears Retry button.
-        ctrl.deliver_test_message(
-            key,
-            Some(2183900),
-            Ok(OnlineLookupResult {
-                app_id: Some(2183900),
-                note: None,
-                protondb: Some(ProtonDbResult::Found(ProtonDbSummary {
-                    tier: "gold".into(),
-                    score: Some(0.85),
-                    confidence: Some("strong".into()),
-                    trending_tier: None,
-                    best_reported_tier: None,
-                    total: Some(25),
-                })),
-                upstream_protonfix: Some(UpstreamProtonfixResult::NotFound),
-            }),
-        );
-        assert!(ctrl.cache_entry(key, Some(2183900)).is_some());
-        assert!(find_retry_btn(card.upcast_ref()).is_none());
+            // 3. Subsequent successful retry caches cleanly and clears Retry button.
+            ctrl.deliver_test_message(
+                key,
+                Some(2183900),
+                Ok(OnlineLookupResult {
+                    app_id: Some(2183900),
+                    note: None,
+                    protondb: Some(ProtonDbResult::Found(ProtonDbSummary {
+                        tier: "gold".into(),
+                        score: Some(0.85),
+                        confidence: Some("strong".into()),
+                        trending_tier: None,
+                        best_reported_tier: None,
+                        total: Some(25),
+                    })),
+                    upstream_protonfix: Some(UpstreamProtonfixResult::NotFound),
+                }),
+            );
+            assert!(ctrl.cache_entry(key, Some(2183900)).is_some());
+            assert!(find_retry_btn(card.upcast_ref()).is_none());
+        });
     }
 }

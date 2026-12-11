@@ -1,4 +1,5 @@
 //! Explicit level-2, read-only static collection under a process guard.
+pub mod elf;
 mod files;
 mod model;
 pub mod pe;
@@ -13,23 +14,17 @@ use crate::{
 use std::path::PathBuf;
 
 /// Dispatch arguments excluding `argv[0]`, before backend setup, GTK/GIO or CLI parsing.
-/// A recognized worker invocation always returns an exit code, even for invalid
-/// Unicode or malformed arguments. Ordinary OS arguments remain untouched.
+/// The legacy re-exec worker flag is retired; if passed explicitly, fail closed with exit code 1
+/// without falling through to GTK/GIO or CLI parsing. Ordinary OS arguments remain untouched.
 pub fn dispatch_worker(arguments: &[std::ffi::OsString]) -> Option<i32> {
-    if !arguments
+    if arguments
         .first()
         .is_some_and(|arg| arg == worker::WORKER_FLAG)
     {
-        return None;
+        Some(1)
+    } else {
+        None
     }
-    let Some(arguments) = arguments[1..]
-        .iter()
-        .map(|arg| arg.to_str().map(str::to_owned))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Some(1);
-    };
-    Some(worker::entry(&arguments))
 }
 
 pub fn inspect(
@@ -51,7 +46,7 @@ pub fn inspect(
     let guard = Guard::start(root);
     let mut reports = Vec::new();
     for (index, path) in selections.iter().enumerate() {
-        if guard.reason().is_some() {
+        if guard.recheck().is_some() {
             break;
         }
         reports.push(collect_file(root, path, &guard, index as u32 + 1));
@@ -105,16 +100,22 @@ pub(crate) fn collect_file(
     slot: u32,
 ) -> FileReport {
     let result = (|| {
-        let file = files::open_selected(guard, root, path)?;
+        if guard.reason().is_some() {
+            return Err(FileIssue::Cancelled);
+        }
+        let mut file = files::open_selected(guard, root, path)?;
         let identity = files::identity(
             &file
                 .metadata()
                 .map_err(|_| FileIssue::UnreadableOrUnsafePath)?,
         )?;
-        let packet = worker::run(file, guard, &identity)?;
+        let packet = worker::run(&mut file, guard, &identity)?;
         let current = files::open_selected(guard, root, path)?;
         if files::identity(&current.metadata().map_err(|_| FileIssue::Changed)?)? != identity {
             return Err(FileIssue::Changed);
+        }
+        if guard.recheck().is_some() {
+            return Err(FileIssue::Cancelled);
         }
         Ok(packet)
     })();

@@ -19,11 +19,34 @@ pub fn now_ms() -> Result<u64, &'static str> {
         .try_into()
         .map_err(|_| "system clock is out of range")
 }
+/// Recursively sort all JSON object keys lexicographically so canonical encoding
+/// remains deterministic even when `serde_json/preserve_order` is active.
+pub fn sort_json_keys(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                sort_json_keys(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<(String, serde_json::Value)> =
+                std::mem::take(map).into_iter().collect();
+            entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+            for (key, mut child) in entries {
+                sort_json_keys(&mut child);
+                map.insert(key, child);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn canonical(value: &impl Serialize) -> Result<Vec<u8>, &'static str> {
-    // serde_json's default map is sorted; round-tripping removes struct-field order.
-    serde_json::to_value(value)
-        .and_then(|v| serde_json::to_vec(&v))
-        .map_err(|_| "cannot encode snapshot data")
+    // Round-trip via serde_json::Value and sort object keys recursively so
+    // canonical bytes match regardless of struct-field order or preserve_order.
+    let mut v = serde_json::to_value(value).map_err(|_| "cannot encode snapshot data")?;
+    sort_json_keys(&mut v);
+    serde_json::to_vec(&v).map_err(|_| "cannot encode snapshot data")
 }
 fn hash(value: &impl Serialize) -> Result<Id, &'static str> {
     Id::try_from(format!("{:x}", Sha256::digest(canonical(value)?)))

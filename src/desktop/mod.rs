@@ -22,12 +22,112 @@ use attempt_view::AttemptView;
 use gtk::{accessible::Property, glib};
 pub use launch_splash::run_launch_splash;
 pub use library_view::LibraryView;
+use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
+    path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
 };
 use theme::{ThemePalette, ThemeState};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct DesktopPreferences {
+    pub color_scheme: String,
+    pub palette: String,
+    pub library_sort: String,
+    pub default_tweaks_filter: String,
+    pub onboarding_dismissed: bool,
+    pub online_lookups_enabled: bool,
+}
+
+impl Default for DesktopPreferences {
+    fn default() -> Self {
+        Self {
+            color_scheme: "system".to_owned(),
+            palette: palette_key(ThemePalette::MidnightTelemetry).to_owned(),
+            library_sort: library_view::LibrarySort::TitleAsc.key().to_owned(),
+            default_tweaks_filter: "recommended_active".to_owned(),
+            onboarding_dismissed: false,
+            online_lookups_enabled: true,
+        }
+    }
+}
+
+impl DesktopPreferences {
+    pub fn load_from(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("create config directory: {e}"))?;
+        }
+        let body = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("serialize preferences: {e}"))?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, body).map_err(|e| format!("write preferences: {e}"))?;
+        std::fs::rename(&tmp, path).map_err(|e| format!("commit preferences: {e}"))?;
+        Ok(())
+    }
+
+    fn resolved_color_scheme(&self) -> adw::ColorScheme {
+        match self.color_scheme.as_str() {
+            "light" => adw::ColorScheme::ForceLight,
+            "dark" => adw::ColorScheme::ForceDark,
+            _ => adw::ColorScheme::Default,
+        }
+    }
+
+    fn set_color_scheme(&mut self, scheme: adw::ColorScheme) {
+        self.color_scheme = match scheme {
+            adw::ColorScheme::ForceLight => "light",
+            adw::ColorScheme::ForceDark => "dark",
+            _ => "system",
+        }
+        .to_owned();
+    }
+
+    fn resolved_palette(&self) -> ThemePalette {
+        palette_from_key(&self.palette)
+    }
+
+    fn resolved_sort(&self) -> library_view::LibrarySort {
+        library_view::LibrarySort::from_key(&self.library_sort)
+    }
+}
+
+fn default_preferences_path() -> Option<PathBuf> {
+    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|s| !s.is_empty()) {
+        Some(path) => PathBuf::from(path),
+        None => PathBuf::from(std::env::var_os("HOME")?).join(".config"),
+    };
+    Some(base.join("gamesetupadvisor").join("desktop.json"))
+}
+
+const fn palette_key(palette: ThemePalette) -> &'static str {
+    match palette {
+        ThemePalette::MidnightTelemetry => "midnight-telemetry",
+        ThemePalette::ConsoleNavy => "console-navy",
+        ThemePalette::CachyOsTeal => "cachyos-teal",
+        ThemePalette::ObsidianCopper => "obsidian-copper",
+        ThemePalette::AdwaitaNeutral => "adwaita-neutral",
+    }
+}
+
+fn palette_from_key(key: &str) -> ThemePalette {
+    match key {
+        "console-navy" => ThemePalette::ConsoleNavy,
+        "cachyos-teal" => ThemePalette::CachyOsTeal,
+        "obsidian-copper" => ThemePalette::ObsidianCopper,
+        "adwaita-neutral" => ThemePalette::AdwaitaNeutral,
+        _ => ThemePalette::MidnightTelemetry,
+    }
+}
 
 pub fn run() -> glib::ExitCode {
     gtk::gdk::set_allowed_backends("wayland,x11");
@@ -48,11 +148,18 @@ pub fn run() -> glib::ExitCode {
     };
     eprintln!("GSA_DISPLAY_BACKEND={backend}");
     let fallback = backend == "x11" && std::env::var_os("GDK_BACKEND").is_none();
+    let flags = if std::env::var_os("GSA_DESKTOP_NON_UNIQUE").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        gtk::gio::ApplicationFlags::NON_UNIQUE
+    } else {
+        gtk::gio::ApplicationFlags::FLAGS_NONE
+    };
     let app = adw::Application::builder()
         .application_id("io.github.p1tcode.GameSetupAdvisor")
-        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .flags(flags)
         .build();
-    // Retain the idle service until after the main loop, where joining is safe.
+    // Retain the service until after the main loop, where clean cancel + join is safe.
     let owner = Rc::new(RefCell::new(None::<Rc<DesktopController>>));
     let activated_owner = owner.clone();
     app.connect_activate(move |app| {
@@ -67,10 +174,7 @@ pub fn run() -> glib::ExitCode {
         controller.remove_source();
         controller.history.finish();
         if let Some(service) = controller.service.take() {
-            // External application shutdown must not leave active collection detached.
-            if let Err(_active_service) = service.finish_idle() {
-                std::process::exit(i32::from(result));
-            }
+            service.shutdown();
         }
     }
     result
@@ -129,6 +233,27 @@ fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
 
 pub(super) fn show_toast(widget: &impl IsA<gtk::Widget>, message: &str) {
     show_toast_for(widget, message, 2);
+}
+
+pub(super) fn show_undo_toast(
+    widget: &impl IsA<gtk::Widget>,
+    message: &str,
+    on_undo: impl Fn() + 'static,
+) {
+    let Some(overlay) = widget
+        .ancestor(adw::ToastOverlay::static_type())
+        .and_then(|w| w.downcast::<adw::ToastOverlay>().ok())
+    else {
+        return;
+    };
+    let toast = adw::Toast::builder()
+        .title(message)
+        .button_label("Undo")
+        .timeout(6)
+        .use_markup(false)
+        .build();
+    toast.connect_button_clicked(move |_| on_undo());
+    overlay.add_toast(toast);
 }
 
 fn show_toast_for(widget: &impl IsA<gtk::Widget>, message: &str, timeout: u32) {
@@ -241,7 +366,13 @@ pub(super) fn empty_state(
     container
 }
 
-fn appearance(backend: &str, backend_fallback: bool, theme: &Rc<ThemeState>) -> gtk::MenuButton {
+fn appearance(
+    backend: &str,
+    backend_fallback: bool,
+    theme: &Rc<ThemeState>,
+    on_scheme: impl Fn(adw::ColorScheme) + Clone + 'static,
+    on_palette: impl Fn(ThemePalette) + Clone + 'static,
+) -> gtk::MenuButton {
     let menu = gtk::MenuButton::builder()
         .icon_name("applications-graphics-symbolic")
         .tooltip_text("Appearance and display")
@@ -251,7 +382,7 @@ fn appearance(backend: &str, backend_fallback: bool, theme: &Rc<ThemeState>) -> 
     let content = column();
     content.set_spacing(10);
     content.append(&label(
-        "Appearance changes apply to this session only.",
+        "Appearance preferences are saved automatically.",
         "metadata",
     ));
     let manager = adw::StyleManager::default();
@@ -271,11 +402,13 @@ fn appearance(backend: &str, backend_fallback: bool, theme: &Rc<ThemeState>) -> 
         content.append(choice);
         theme.register_scheme_button(scheme, choice);
         let theme = Rc::downgrade(theme);
+        let on_scheme = on_scheme.clone();
         choice.connect_toggled(move |choice| {
             if choice.is_active()
                 && let Some(theme) = theme.upgrade()
             {
                 theme.set_color_scheme(scheme);
+                on_scheme(scheme);
             }
         });
     }
@@ -329,11 +462,13 @@ fn appearance(backend: &str, backend_fallback: bool, theme: &Rc<ThemeState>) -> 
         }
         theme.register_palette_button(palette, &choice);
         let theme = Rc::downgrade(theme);
+        let on_palette = on_palette.clone();
         choice.connect_toggled(move |choice| {
             if choice.is_active()
                 && let Some(theme) = theme.upgrade()
             {
                 theme.set_palette(palette);
+                on_palette(palette);
             }
         });
         content.append(&choice);
@@ -386,6 +521,20 @@ fn about_button(window: &adw::ApplicationWindow) -> gtk::Button {
         }
     });
     about
+}
+
+fn find_widget_by_name(widget: &impl IsA<gtk::Widget>, name: &str) -> Option<gtk::Widget> {
+    if widget.widget_name() == name {
+        return Some(widget.upcast_ref::<gtk::Widget>().clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(node) = child {
+        if let Some(found) = find_widget_by_name(&node, name) {
+            return Some(found);
+        }
+        child = node.next_sibling();
+    }
+    None
 }
 
 fn has_visible_focusable_descendant(widget: &gtk::Widget) -> bool {
@@ -464,6 +613,10 @@ pub struct DesktopController {
     /// Kept alive for the window lifetime so theme signals and CSS provider cleanup stay scoped.
     #[cfg_attr(not(test), allow(dead_code))]
     theme: Rc<ThemeState>,
+    prefs: RefCell<DesktopPreferences>,
+    prefs_path: Option<PathBuf>,
+    prefs_dialog: RefCell<Option<adw::PreferencesDialog>>,
+    shortcuts_dialog: RefCell<Option<adw::Dialog>>,
     source: RefCell<Option<glib::SourceId>>,
     quit_dialog: RefCell<Option<adw::AlertDialog>>,
     discard_dialog: RefCell<Option<adw::AlertDialog>>,
@@ -481,12 +634,13 @@ impl DesktopController {
         fallback: bool,
         service: Option<WorkspaceService>,
     ) -> Rc<Self> {
-        Self::with_services(
+        Self::with_services_and_prefs(
             app,
             backend,
             fallback,
             service,
             history::Service::spawn().ok(),
+            default_preferences_path(),
         )
     }
     #[cfg(test)]
@@ -497,14 +651,15 @@ impl DesktopController {
         service: Option<WorkspaceService>,
         history_service: Option<history::Service>,
     ) -> Rc<Self> {
-        Self::with_services(app, backend, fallback, service, history_service)
+        Self::with_services_and_prefs(app, backend, fallback, service, history_service, None)
     }
-    fn with_services(
+    fn with_services_and_prefs(
         app: &adw::Application,
         backend: &str,
         fallback: bool,
         service: Option<WorkspaceService>,
         history_service: Option<history::Service>,
+        prefs_path: Option<PathBuf>,
     ) -> Rc<Self> {
         let display = gtk::gdk::Display::default().expect("initialized display");
         let provider = gtk::CssProvider::new();
@@ -514,7 +669,13 @@ impl DesktopController {
             &provider,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+        let initial_prefs = prefs_path
+            .as_deref()
+            .map(DesktopPreferences::load_from)
+            .unwrap_or_default();
         let theme = ThemeState::new(&display);
+        theme.set_color_scheme(initial_prefs.resolved_color_scheme());
+        theme.set_palette(initial_prefs.resolved_palette());
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("GameSetupAdvisor")
@@ -552,24 +713,73 @@ impl DesktopController {
         import_log.set_sensitive(false);
         import_log.set_tooltip_text(Some("Optional: add context from an existing local Proton log. Assess works without a log; no game is launched and no settings are changed."));
 
-        let library_appearance = appearance(backend, fallback, &theme);
+        let controller_slot: Rc<RefCell<Option<std::rc::Weak<Self>>>> = Rc::new(RefCell::new(None));
+        let on_scheme_pref = {
+            let slot = controller_slot.clone();
+            move |scheme: adw::ColorScheme| {
+                if let Some(c) = slot.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
+                    c.prefs.borrow_mut().set_color_scheme(scheme);
+                    c.save_preferences();
+                }
+            }
+        };
+        let on_palette_pref = {
+            let slot = controller_slot.clone();
+            move |palette: ThemePalette| {
+                if let Some(c) = slot.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
+                    c.prefs.borrow_mut().palette = palette_key(palette).to_owned();
+                    c.save_preferences();
+                }
+            }
+        };
+        let library_appearance = appearance(
+            backend,
+            fallback,
+            &theme,
+            on_scheme_pref.clone(),
+            on_palette_pref.clone(),
+        );
         let library_about = about_button(&window);
+        let library_prefs = gtk::Button::builder()
+            .icon_name("preferences-system-symbolic")
+            .tooltip_text("Preferences (Ctrl+,)")
+            .build();
+        library_prefs.set_widget_name("library-preferences");
+        library_prefs.update_property(&[Property::Label("Preferences")]);
+
+        let library = LibraryView::new();
+        library.set_sort(initial_prefs.resolved_sort());
+        library.set_onboarding_dismissed(initial_prefs.onboarding_dismissed);
         let library_header = adw::HeaderBar::new();
         library_header.set_title_widget(Some(&adw::WindowTitle::new("GameSetupAdvisor", "")));
         library_header.pack_start(&refresh);
-        library_header.pack_end(&library_appearance);
         library_header.pack_end(&library_about);
+        library_header.pack_end(&library_appearance);
+        library_header.pack_end(&library_prefs);
 
-        let library = LibraryView::new();
         let library_attempt = AttemptView::new();
         library.prepend_status(&library_attempt.root);
         let library_toolbar = adw::ToolbarView::new();
         library_toolbar.add_top_bar(&library_header);
         library_toolbar.set_content(Some(&library.root));
+        let library_bp_bin = adw::BreakpointBin::builder()
+            .width_request(320)
+            .height_request(200)
+            .hexpand(true)
+            .vexpand(true)
+            .child(&library_toolbar)
+            .build();
+        let library_narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            560.0,
+            adw::LengthUnit::Sp,
+        ));
+        library_narrow.add_setter(&library_header, "show-title", Some(&false.to_value()));
+        library_bp_bin.add_breakpoint(library_narrow);
         let library_page = adw::NavigationPage::builder()
             .title("Library")
             .tag("library")
-            .child(&library_toolbar)
+            .child(&library_bp_bin)
             .build();
 
         let history = history_view::HistoryView::with_service(&window, history_service);
@@ -699,7 +909,8 @@ impl DesktopController {
         workspace.append(&settings.root);
         let detail = detail_view::DetailView::new();
 
-        let workspace_appearance = appearance(backend, fallback, &theme);
+        let workspace_appearance =
+            appearance(backend, fallback, &theme, on_scheme_pref, on_palette_pref);
         let workspace_about = about_button(&window);
         workspace_appearance.set_visible(false);
         workspace_about.set_visible(false);
@@ -818,7 +1029,6 @@ impl DesktopController {
         nav.set_pop_on_escape(false);
         nav.add(&library_page);
 
-        let controller_slot: Rc<RefCell<Option<std::rc::Weak<Self>>>> = Rc::new(RefCell::new(None));
         let gp_back_slot = controller_slot.clone();
         let gp_detail_slot = controller_slot.clone();
         let gp_saved_slot = controller_slot.clone();
@@ -899,6 +1109,10 @@ impl DesktopController {
             session: RefCell::new(WorkspaceSession::default()),
             batch: RefCell::new(None),
             theme,
+            prefs: RefCell::new(initial_prefs),
+            prefs_path,
+            prefs_dialog: RefCell::new(None),
+            shortcuts_dialog: RefCell::new(None),
             source: RefCell::new(None),
             quit_dialog: RefCell::new(None),
             discard_dialog: RefCell::new(None),
@@ -908,6 +1122,26 @@ impl DesktopController {
         });
         controller_slot.replace(Some(Rc::downgrade(&controller)));
         controller.refresh_global_profile_badge();
+        let weak = Rc::downgrade(&controller);
+        library_prefs.connect_clicked(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.show_preferences();
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        controller.library.connect_sort_changed(move |sort| {
+            if let Some(c) = weak.upgrade() {
+                c.prefs.borrow_mut().library_sort = sort.key().to_owned();
+                c.save_preferences();
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        controller.library.connect_onboarding_dismissed(move || {
+            if let Some(c) = weak.upgrade() {
+                c.prefs.borrow_mut().onboarding_dismissed = true;
+                c.save_preferences();
+            }
+        });
         let weak = Rc::downgrade(&controller);
         controller.library.global_profile.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
@@ -1154,14 +1388,92 @@ impl DesktopController {
         });
         app.add_action(&quit);
         app.set_accels_for_action("app.quit", &["<Control>q"]);
-        let c = controller.clone();
-        controller.source.replace(Some(glib::timeout_add_local(
-            Duration::from_millis(30),
-            move || {
-                c.drain();
-                glib::ControlFlow::Continue
-            },
-        )));
+
+        let focus_search = gtk::gio::SimpleAction::new("focus-search", None);
+        let weak = Rc::downgrade(&controller);
+        focus_search.connect_activate(move |_, _| {
+            if let Some(c) = weak.upgrade() {
+                c.shortcut_focus_search();
+            }
+        });
+        app.add_action(&focus_search);
+        app.set_accels_for_action("app.focus-search", &["<Control>f"]);
+
+        let refresh_or_assess = gtk::gio::SimpleAction::new("refresh-or-assess", None);
+        let weak = Rc::downgrade(&controller);
+        refresh_or_assess.connect_activate(move |_, _| {
+            if let Some(c) = weak.upgrade() {
+                c.shortcut_refresh_or_assess();
+            }
+        });
+        app.add_action(&refresh_or_assess);
+        app.set_accels_for_action("app.refresh-or-assess", &["<Control>r", "F5"]);
+
+        let nav_back = gtk::gio::SimpleAction::new("nav-back", None);
+        let weak = Rc::downgrade(&controller);
+        nav_back.connect_activate(move |_, _| {
+            if let Some(c) = weak.upgrade()
+                && c.nav.navigation_stack().n_items() > 1
+            {
+                c.request_pop_page();
+            }
+        });
+        app.add_action(&nav_back);
+        app.set_accels_for_action("app.nav-back", &["<Alt>Left"]);
+
+        let save_or_apply = gtk::gio::SimpleAction::new("save-or-apply", None);
+        let weak = Rc::downgrade(&controller);
+        save_or_apply.connect_activate(move |_, _| {
+            if let Some(c) = weak.upgrade() {
+                c.shortcut_save_or_apply();
+            }
+        });
+        app.add_action(&save_or_apply);
+        app.set_accels_for_action("app.save-or-apply", &["<Control>s"]);
+
+        let open_prefs = gtk::gio::SimpleAction::new("preferences", None);
+        let weak = Rc::downgrade(&controller);
+        open_prefs.connect_activate(move |_, _| {
+            if let Some(c) = weak.upgrade() {
+                c.show_preferences();
+            }
+        });
+        app.add_action(&open_prefs);
+        app.set_accels_for_action("app.preferences", &["<Control>comma"]);
+
+        let open_shortcuts = gtk::gio::SimpleAction::new("shortcuts", None);
+        let weak = Rc::downgrade(&controller);
+        open_shortcuts.connect_activate(move |_, _| {
+            if let Some(c) = weak.upgrade() {
+                c.show_shortcuts();
+            }
+        });
+        app.add_action(&open_shortcuts);
+        app.set_accels_for_action(
+            "app.shortcuts",
+            &["<Control>question", "<Control><Shift>slash"],
+        );
+
+        for (idx, accel) in [
+            (1u8, "<Control>1"),
+            (2u8, "<Control>2"),
+            (3u8, "<Control>3"),
+            (4u8, "<Control>4"),
+        ] {
+            let act_name = format!("tab-{idx}");
+            let tab_action = gtk::gio::SimpleAction::new(&act_name, None);
+            let weak = Rc::downgrade(&controller);
+            tab_action.connect_activate(move |_, _| {
+                if let Some(c) = weak.upgrade() {
+                    c.shortcut_switch_tab(idx);
+                }
+            });
+            app.add_action(&tab_action);
+            let detailed = format!("app.{act_name}");
+            app.set_accels_for_action(&detailed, &[accel]);
+        }
+
+        controller.attach_service_streams();
         controller.window.present();
         controller.submit(true);
         controller
@@ -1258,14 +1570,18 @@ impl DesktopController {
                 attempt_view::quit_confirmation(matches!(active, JobRequest::Discover { .. }));
             let weak = Rc::downgrade(self);
             dialog.connect_response(None, move |_, response| {
-                if response == "quit" {
-                    if let Some(c) = weak.upgrade() {
-                        c.remove_source();
+                if response == "quit"
+                    && let Some(c) = weak.upgrade()
+                {
+                    c.remove_source();
+                    c.force_close.set(true);
+                    if let Some(svc) = c.service.borrow().as_ref() {
+                        svc.cancel_active();
                     }
-                    // End the PROCESS, not just GTK or a receiver. Rust Drop does not
-                    // run here. The existing child PDEATHSIG/parent-identity boundary
-                    // terminates inspection; the exiting parent does not reap it.
-                    std::process::exit(0);
+                    let c_close = c.clone();
+                    glib::idle_add_local_once(move || {
+                        c_close.window.close();
+                    });
                 }
                 // Safe dismissal deliberately leaves service, guard and receiver intact.
             });
@@ -1545,6 +1861,7 @@ impl DesktopController {
         // Spawn/disconnection recovery is explicit, never an automatic retry.
         if self.service.borrow().is_none() {
             self.service.replace(WorkspaceService::spawn().ok());
+            self.attach_service_streams();
         }
         let result = self
             .service
@@ -1554,6 +1871,8 @@ impl DesktopController {
             .and_then(|s| s.try_submit(request.clone()));
         if let Err(error) = result {
             self.session.borrow_mut().fail_active(error);
+        } else {
+            self.ensure_elapsed_timer();
         }
         self.render_attempts();
         self.render_workspace();
@@ -1599,6 +1918,7 @@ impl DesktopController {
         };
         if self.service.borrow().is_none() {
             self.service.replace(WorkspaceService::spawn().ok());
+            self.attach_service_streams();
         }
         let result = self
             .service
@@ -1615,6 +1935,8 @@ impl DesktopController {
                 self.finish_batch(summary);
                 return;
             }
+        } else {
+            self.ensure_elapsed_timer();
         }
         self.render_batch();
         self.render_attempts();
@@ -1640,55 +1962,94 @@ impl DesktopController {
         show_toast_for(&self.library.root, &message, 4);
         self.announce_message(&message);
     }
-    fn drain_progress(&self) {
-        let event = self
+    fn attach_service_streams(self: &Rc<Self>) {
+        let Some((events_rx, progress_rx)) = self
             .service
             .borrow()
             .as_ref()
-            .and_then(WorkspaceService::take_progress);
-        let changed = event.is_some_and(|event| self.session.borrow_mut().apply_progress(event));
-        let ticked = self.session.borrow_mut().tick(Instant::now()).is_some();
-        if changed || ticked {
-            self.render_attempts();
-            if self.batch.borrow().is_some() {
-                self.render_batch();
-            }
-        }
-    }
-    fn drain(self: &Rc<Self>) {
-        self.history.poll();
-        self.settings.poll_online();
-        let active = self.session.borrow().active().cloned();
-        // Terminal delivery is checked first, never queued behind stage/timer work.
-        let result = self
-            .service
-            .borrow_mut()
-            .as_mut()
-            .map(WorkspaceService::try_recv);
-        let event = match result {
-            Some(Ok(Some(event))) => event,
-            Some(Ok(None)) | None => {
-                self.drain_progress();
-                return;
-            }
-            Some(Err(error)) => {
-                if self.session.borrow().busy() {
-                    self.session.borrow_mut().fail_active(error);
-                    self.render_library();
-                }
-                self.service.take();
-                self.render_workspace();
-                if let Some(mut batch) = self.batch.take() {
-                    let summary = batch.abort_on_service_error();
-                    self.finish_batch(summary);
-                    return;
-                }
-                self.render_attempts();
-                self.sensitivity();
-                self.announce_operation(active.as_ref());
-                return;
-            }
+            .map(|svc| (svc.subscribe(), svc.subscribe_progress()))
+        else {
+            return;
         };
+        let weak_ev = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            while let Ok(event) = events_rx.recv().await {
+                let Some(c) = weak_ev.upgrade() else {
+                    break;
+                };
+                if let Some(svc) = c.service.borrow_mut().as_mut() {
+                    svc.acknowledge_event(&event);
+                }
+                c.handle_job_event(event);
+            }
+            if let Some(c) = weak_ev.upgrade()
+                && c.session.borrow().busy()
+            {
+                c.handle_service_error(ServiceError::Failed);
+            }
+        });
+        let weak_pr = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            while let Ok(progress) = progress_rx.recv().await {
+                let Some(c) = weak_pr.upgrade() else {
+                    break;
+                };
+                if c.session.borrow_mut().apply_progress(progress) {
+                    c.render_attempts();
+                    if c.batch.borrow().is_some() {
+                        c.render_batch();
+                    }
+                }
+            }
+        });
+    }
+    fn ensure_elapsed_timer(self: &Rc<Self>) {
+        if !self.session.borrow().busy() {
+            self.remove_source();
+            return;
+        }
+        if self.source.borrow().is_some() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local(Duration::from_secs(1), move || {
+            let Some(c) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if !c.session.borrow().busy() {
+                c.source.take();
+                return glib::ControlFlow::Break;
+            }
+            if c.session.borrow_mut().tick(Instant::now()).is_some() {
+                c.render_attempts();
+                if c.batch.borrow().is_some() {
+                    c.render_batch();
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+        self.source.replace(Some(id));
+    }
+    fn handle_service_error(self: &Rc<Self>, error: ServiceError) {
+        let active = self.session.borrow().active().cloned();
+        self.remove_source();
+        if self.session.borrow().busy() {
+            self.session.borrow_mut().fail_active(error);
+            self.render_library();
+        }
+        self.service.take();
+        self.render_workspace();
+        if let Some(mut batch) = self.batch.take() {
+            let summary = batch.abort_on_service_error();
+            self.finish_batch(summary);
+            return;
+        }
+        self.render_attempts();
+        self.sensitivity();
+        self.announce_operation(active.as_ref());
+    }
+    fn handle_job_event(self: &Rc<Self>, event: JobEvent) {
+        let active = self.session.borrow().active().cloned();
         match event {
             JobEvent::Discovered { token, result } => {
                 if self.session.borrow().active() != Some(&JobRequest::Discover { token }) {
@@ -1700,6 +2061,7 @@ impl DesktopController {
                 self.session
                     .borrow_mut()
                     .apply(JobEvent::Discovered { token, result });
+                self.remove_source();
                 self.render_library();
                 self.history.refresh_library();
                 if self.session.borrow().library_visible() && (initial || library_had_focus) {
@@ -1717,6 +2079,7 @@ impl DesktopController {
                     key: key.clone(),
                     result,
                 });
+                self.remove_source();
                 self.render_library();
                 let batch_matches = self
                     .batch
@@ -1954,29 +2317,445 @@ impl DesktopController {
             .map(|inst| (inst.key.clone(), inst.title.clone()))
             .collect()
     }
-    fn refresh_global_profile_badge(&self) {
-        let store = crate::launch_profile::GsaProfileStore::from_environment().ok();
-        let global = store.as_ref().and_then(|s| s.load_global().ok().flatten());
-        let has_any_game_profile = store
-            .as_ref()
-            .and_then(|s| s.list_games().ok())
-            .is_some_and(|games| !games.is_empty());
-        let count = global
-            .as_ref()
-            .map_or(0, |p| p.env.len() + p.wrappers.len());
-        let gs_enabled = global
-            .as_ref()
-            .and_then(|p| p.gamescope.as_ref())
-            .is_some_and(|g| g.enabled == Some(true));
-        let gs_defaults = global
-            .as_ref()
-            .and_then(|p| p.gamescope.as_ref())
-            .is_some_and(|g| !g.is_empty());
-        self.library.set_global_profile_count(count);
-        self.library
-            .set_global_gamescope_status(gs_enabled, gs_defaults);
-        self.library
-            .set_onboarding_available(global.is_none() && !has_any_game_profile);
+    fn save_preferences(&self) {
+        let Some(path) = self.prefs_path.clone() else {
+            return;
+        };
+        let prefs = self.prefs.borrow().clone();
+        glib::MainContext::default().spawn_local(async move {
+            let _ = gtk::gio::spawn_blocking(move || prefs.save_to(&path)).await;
+        });
+    }
+    fn visible_page_tag(&self) -> Option<String> {
+        self.nav
+            .visible_page()
+            .and_then(|page| page.tag())
+            .map(|t| t.to_string())
+    }
+    fn shortcut_focus_search(&self) {
+        match self.visible_page_tag().as_deref() {
+            Some("global-profile") => {
+                self.global_profile.tweaks.focus_search();
+            }
+            Some("workspace") => {
+                if let Some(entry) = find_widget_by_name(&self.settings.root, "tweaks-search")
+                    .filter(|w| w.is_visible() && w.is_sensitive())
+                {
+                    entry.grab_focus();
+                } else if let Some(entry) =
+                    find_widget_by_name(&self.settings.root, "gamescope-search")
+                        .filter(|w| w.is_visible() && w.is_sensitive())
+                {
+                    entry.grab_focus();
+                }
+            }
+            _ => {
+                self.library.focus_search();
+            }
+        }
+    }
+    fn shortcut_refresh_or_assess(self: &Rc<Self>) {
+        match self.visible_page_tag().as_deref() {
+            Some("workspace") => {
+                if self.assess.is_sensitive() {
+                    self.assess.emit_clicked();
+                }
+            }
+            Some("global-profile") => {
+                self.refresh_global_profile_badge();
+            }
+            _ => {
+                if self.refresh.is_sensitive() {
+                    self.submit(true);
+                }
+            }
+        }
+    }
+    fn shortcut_save_or_apply(&self) {
+        match self.visible_page_tag().as_deref() {
+            Some("global-profile") => {
+                if let Some(btn) = find_widget_by_name(
+                    &self.global_profile.tweaks.pending_bar,
+                    "tweaks-pending-apply",
+                )
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .filter(|b| b.is_visible() && b.is_sensitive())
+                {
+                    btn.emit_clicked();
+                }
+            }
+            Some("workspace") => {
+                if let Some(btn) = find_widget_by_name(&self.settings.root, "tweaks-pending-apply")
+                    .and_then(|w| w.downcast::<gtk::Button>().ok())
+                    .filter(|b| b.is_visible() && b.is_sensitive())
+                {
+                    btn.emit_clicked();
+                } else if self.history.save.is_sensitive() {
+                    self.history.save.emit_clicked();
+                }
+            }
+            _ => {}
+        }
+    }
+    fn shortcut_switch_tab(&self, idx: u8) {
+        match self.visible_page_tag().as_deref() {
+            Some("global-profile") => match idx {
+                1 => self
+                    .global_profile
+                    .select_tab(global_profile_view::GlobalProfileTab::Tweaks),
+                2 => self
+                    .global_profile
+                    .select_tab(global_profile_view::GlobalProfileTab::Gamescope),
+                _ => {}
+            },
+            Some("workspace") => match idx {
+                1 => {
+                    self.settings.set_inspect_mode(false);
+                    if let Some(btn) = find_widget_by_name(&self.settings.root, "gsa-tab-details")
+                        .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
+                    {
+                        btn.set_active(true);
+                    }
+                }
+                2 => {
+                    self.settings.set_inspect_mode(false);
+                    if let Some(btn) = find_widget_by_name(&self.settings.root, "gsa-tab-tweaks")
+                        .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
+                    {
+                        btn.set_active(true);
+                    }
+                }
+                3 => {
+                    self.settings.set_inspect_mode(false);
+                    if let Some(btn) = find_widget_by_name(&self.settings.root, "gsa-tab-gamescope")
+                        .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
+                    {
+                        btn.set_active(true);
+                    }
+                }
+                4 => {
+                    self.settings.show_inspect_tab("diagnostics");
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    fn show_preferences(self: &Rc<Self>) {
+        if self.prefs_dialog.borrow().is_some() {
+            return;
+        }
+        let dialog = adw::PreferencesDialog::builder()
+            .title("Preferences")
+            .build();
+        dialog.set_widget_name("desktop-preferences-dialog");
+
+        let page = adw::PreferencesPage::builder()
+            .title("General")
+            .icon_name("preferences-system-symbolic")
+            .build();
+
+        // Appearance & Theme
+        let appearance_group = adw::PreferencesGroup::builder()
+            .title("Appearance")
+            .description("Theme and color preferences saved to desktop.json.")
+            .build();
+
+        let scheme_model = gtk::StringList::new(&["System", "Light", "Dark"]);
+        let scheme_row = adw::ComboRow::builder()
+            .title("Color scheme")
+            .model(&scheme_model)
+            .build();
+        let cur_scheme = match self.prefs.borrow().color_scheme.as_str() {
+            "light" => 1u32,
+            "dark" => 2u32,
+            _ => 0u32,
+        };
+        scheme_row.set_selected(cur_scheme);
+        {
+            let weak = Rc::downgrade(self);
+            scheme_row.connect_selected_notify(move |row| {
+                let Some(c) = weak.upgrade() else {
+                    return;
+                };
+                let scheme = match row.selected() {
+                    1 => adw::ColorScheme::ForceLight,
+                    2 => adw::ColorScheme::ForceDark,
+                    _ => adw::ColorScheme::Default,
+                };
+                c.theme.set_color_scheme(scheme);
+                c.prefs.borrow_mut().set_color_scheme(scheme);
+                c.save_preferences();
+            });
+        }
+        appearance_group.add(&scheme_row);
+
+        let palette_labels: Vec<&str> = ThemePalette::ALL.iter().map(|p| p.label()).collect();
+        let palette_model = gtk::StringList::new(&palette_labels);
+        let palette_row = adw::ComboRow::builder()
+            .title("Color palette")
+            .model(&palette_model)
+            .build();
+        let cur_palette = self.prefs.borrow().resolved_palette();
+        let pal_idx = ThemePalette::ALL
+            .iter()
+            .position(|p| *p == cur_palette)
+            .unwrap_or(0) as u32;
+        palette_row.set_selected(pal_idx);
+        {
+            let weak = Rc::downgrade(self);
+            palette_row.connect_selected_notify(move |row| {
+                let Some(c) = weak.upgrade() else {
+                    return;
+                };
+                let palette = ThemePalette::ALL
+                    .get(row.selected() as usize)
+                    .copied()
+                    .unwrap_or_default();
+                c.theme.set_palette(palette);
+                c.prefs.borrow_mut().palette = palette_key(palette).to_owned();
+                c.save_preferences();
+            });
+        }
+        appearance_group.add(&palette_row);
+        page.add(&appearance_group);
+
+        // Library & Tweaks defaults
+        let defaults_group = preferences_group("Library & Defaults", None);
+
+        let sort_labels: Vec<&str> = library_view::LibrarySort::ALL
+            .iter()
+            .map(|s| s.label())
+            .collect();
+        let sort_model = gtk::StringList::new(&sort_labels);
+        let sort_row = adw::ComboRow::builder()
+            .title("Library sort order")
+            .model(&sort_model)
+            .build();
+        let cur_sort = self.prefs.borrow().resolved_sort();
+        let sort_idx = library_view::LibrarySort::ALL
+            .iter()
+            .position(|s| *s == cur_sort)
+            .unwrap_or(0) as u32;
+        sort_row.set_selected(sort_idx);
+        {
+            let weak = Rc::downgrade(self);
+            sort_row.connect_selected_notify(move |row| {
+                let Some(c) = weak.upgrade() else {
+                    return;
+                };
+                let sort = library_view::LibrarySort::ALL
+                    .get(row.selected() as usize)
+                    .copied()
+                    .unwrap_or_default();
+                c.library.set_sort(sort);
+                c.prefs.borrow_mut().library_sort = sort.key().to_owned();
+                c.save_preferences();
+            });
+        }
+        defaults_group.add(&sort_row);
+
+        let tweaks_filter_model =
+            gtk::StringList::new(&["Recommended + Active", "Compatible", "All"]);
+        let tweaks_filter_row = adw::ComboRow::builder()
+            .title("Default Tweaks tab")
+            .model(&tweaks_filter_model)
+            .build();
+        let cur_tf = match self.prefs.borrow().default_tweaks_filter.as_str() {
+            "compatible" => 1u32,
+            "all" => 2u32,
+            _ => 0u32,
+        };
+        tweaks_filter_row.set_selected(cur_tf);
+        {
+            let weak = Rc::downgrade(self);
+            tweaks_filter_row.connect_selected_notify(move |row| {
+                let Some(c) = weak.upgrade() else {
+                    return;
+                };
+                let key = match row.selected() {
+                    1 => "compatible",
+                    2 => "all",
+                    _ => "recommended_active",
+                };
+                c.prefs.borrow_mut().default_tweaks_filter = key.to_owned();
+                c.save_preferences();
+            });
+        }
+        defaults_group.add(&tweaks_filter_row);
+
+        let guide_row = adw::SwitchRow::builder()
+            .title("Show getting-started guide")
+            .subtitle("Displays the gsa-run onboarding banner in the Library until dismissed.")
+            .use_markup(false)
+            .active(!self.prefs.borrow().onboarding_dismissed)
+            .build();
+        {
+            let weak = Rc::downgrade(self);
+            guide_row.connect_active_notify(move |row| {
+                let Some(c) = weak.upgrade() else {
+                    return;
+                };
+                let dismissed = !row.is_active();
+                c.prefs.borrow_mut().onboarding_dismissed = dismissed;
+                c.library.set_onboarding_dismissed(dismissed);
+                c.save_preferences();
+            });
+        }
+        defaults_group.add(&guide_row);
+        page.add(&defaults_group);
+
+        // Online lookups
+        let network_group = preferences_group("Online Lookups", None);
+        let online_row = adw::SwitchRow::builder()
+            .title("Allow ProtonDB / Protonfixes checks")
+            .subtitle(
+                "Only contacted when you click Check ProtonDB and Protonfixes inside a Steam game.",
+            )
+            .use_markup(false)
+            .active(self.prefs.borrow().online_lookups_enabled)
+            .build();
+        {
+            let weak = Rc::downgrade(self);
+            online_row.connect_active_notify(move |row| {
+                let Some(c) = weak.upgrade() else {
+                    return;
+                };
+                c.prefs.borrow_mut().online_lookups_enabled = row.is_active();
+                c.save_preferences();
+            });
+        }
+        network_group.add(&online_row);
+        page.add(&network_group);
+
+        dialog.add(&page);
+        let weak = Rc::downgrade(self);
+        dialog.connect_closed(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.prefs_dialog.take();
+            }
+        });
+        self.prefs_dialog.replace(Some(dialog.clone()));
+        dialog.present(Some(&self.window));
+    }
+    fn show_shortcuts(self: &Rc<Self>) {
+        if self.shortcuts_dialog.borrow().is_some() {
+            return;
+        }
+        let dialog = adw::Dialog::builder()
+            .title("Keyboard Shortcuts")
+            .content_width(520)
+            .content_height(520)
+            .build();
+        dialog.set_widget_name("keyboard-shortcuts-dialog");
+
+        let header = adw::HeaderBar::new();
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+
+        let nav_group = preferences_group("Navigation & Search", None);
+        for (title, accel) in [
+            ("Focus search", "<Control>f"),
+            ("Refresh library or assess game", "<Control>r"),
+            ("Back to previous page", "<Alt>Left"),
+            ("Switch workspace tabs 1–4", "<Control>1"),
+            ("Preferences", "<Control>comma"),
+            ("Keyboard shortcuts", "<Control>question"),
+            ("Quit", "<Control>q"),
+        ] {
+            let row = action_row(title, None);
+            let lbl = gtk::ShortcutLabel::new(accel);
+            lbl.set_valign(gtk::Align::Center);
+            row.add_suffix(&lbl);
+            nav_group.add(&row);
+        }
+
+        let edit_group = preferences_group("Profiles & Assessments", None);
+        for (title, accel) in [
+            ("Apply staged tweaks or save assessment", "<Control>s"),
+            ("Close page / cancel", "Escape"),
+        ] {
+            let row = action_row(title, None);
+            let lbl = gtk::ShortcutLabel::new(accel);
+            lbl.set_valign(gtk::Align::Center);
+            row.add_suffix(&lbl);
+            edit_group.add(&row);
+        }
+
+        let body = column();
+        body.append(&nav_group);
+        body.append(&edit_group);
+        toolbar.set_content(Some(&scroll(&clamp(&body))));
+        dialog.set_child(Some(&toolbar));
+
+        let weak = Rc::downgrade(self);
+        dialog.connect_closed(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.shortcuts_dialog.take();
+            }
+        });
+        self.shortcuts_dialog.replace(Some(dialog.clone()));
+        dialog.present(Some(&self.window));
+    }
+    fn refresh_global_profile_badge(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let snapshot = gtk::gio::spawn_blocking(|| {
+                let store = crate::launch_profile::GsaProfileStore::from_environment().ok();
+                let global = store.as_ref().and_then(|s| s.load_global().ok().flatten());
+                let game_ids = store
+                    .as_ref()
+                    .and_then(|s| s.list_games().ok())
+                    .unwrap_or_default();
+                let has_any_game_profile = !game_ids.is_empty();
+                let mut badges = std::collections::BTreeMap::new();
+                if let Some(store) = &store {
+                    for id in game_ids {
+                        if let Ok(Some(profile)) = store.load_game(&id) {
+                            let has_profile = !profile.is_empty() || !profile.enabled;
+                            let has_gamescope = profile
+                                .gamescope
+                                .as_ref()
+                                .is_some_and(|g| g.enabled == Some(true) || !g.is_empty());
+                            if has_profile || has_gamescope {
+                                badges.insert(
+                                    id,
+                                    library_view::GameProfileBadges {
+                                        has_profile,
+                                        has_gamescope,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+                (global, has_any_game_profile, badges)
+            })
+            .await
+            .unwrap_or_default();
+
+            let Some(c) = weak.upgrade() else {
+                return;
+            };
+            let (global, has_any_game_profile, badges) = snapshot;
+            let count = global
+                .as_ref()
+                .map_or(0, |p| p.env.len() + p.wrappers.len());
+            let gs_enabled = global
+                .as_ref()
+                .and_then(|p| p.gamescope.as_ref())
+                .is_some_and(|g| g.enabled == Some(true));
+            let gs_defaults = global
+                .as_ref()
+                .and_then(|p| p.gamescope.as_ref())
+                .is_some_and(|g| !g.is_empty());
+            c.library.set_global_profile_count(count);
+            c.library
+                .set_global_gamescope_status(gs_enabled, gs_defaults);
+            c.library
+                .set_onboarding_available(global.is_none() && !has_any_game_profile);
+            c.library.set_profile_badges(badges);
+        });
     }
     fn open_global_profile(self: &Rc<Self>, tab: global_profile_view::GlobalProfileTab) {
         let (host_rel, host_summary) = {

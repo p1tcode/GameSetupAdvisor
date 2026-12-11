@@ -68,16 +68,15 @@ impl Setup {
                 return format!("{family} {version}");
             }
         }
-        report
-            .runner_selection
-            .as_ref()
-            .map_or("Unknown selector", |s| match s.name.as_str() {
-                "GE-Proton (Latest)" => "GE-Proton (Latest)",
-                "System Wine" => "System Wine",
-                "Custom Wine" => "Custom Wine",
+        report.runner_selection.as_ref().map_or_else(
+            || "Unknown selector".to_owned(),
+            |s| match s.name.as_str() {
+                "GE-Proton (Latest)" => "GE-Proton (Latest)".to_owned(),
+                "System Wine" => "System Wine".to_owned(),
+                "Custom Wine" => "Custom Wine".to_owned(),
                 other => display_name(other),
-            })
-            .into()
+            },
+        )
     }
     pub fn source(&self, report: &AutomaticReport) -> &'static str {
         match report.runner_selection.as_ref().map(|s| s.source.as_str()) {
@@ -141,41 +140,34 @@ fn selector<'a>(
     Ok(("ge-proton", "lutris.default.wine_version"))
 }
 
-fn display_name(name: &str) -> &str {
+fn is_public_runner_name(lower: &str) -> bool {
+    lower.starts_with("proton")
+        || lower.starts_with("ge-proton")
+        || lower.starts_with("wine-ge")
+        || lower.starts_with("lutris-")
+        || lower.starts_with("kron4ek")
+        || lower.starts_with("soda-")
+        || lower.starts_with("caffe-")
+        || lower.starts_with("vaniglia-")
+        || lower.starts_with("ulwgl")
+        || lower.starts_with("umu-")
+}
+
+fn display_name(name: &str) -> String {
     match name {
-        "ge-proton" => "GE-Proton (Latest)",
-        "system" | "wine-development" | "winehq-devel" | "winehq-staging" => "System Wine",
-        _ if name.starts_with("System wine-") => "System Wine",
-        "custom" => "Custom Wine",
-        "Proton-CachyOS Latest" | "Proton-CachyOS Latest-x86_64_v3" | "Proton - Experimental" => {
-            name
+        "ge-proton" => "GE-Proton (Latest)".into(),
+        "system" | "wine-development" | "winehq-devel" | "winehq-staging" => "System Wine".into(),
+        _ if name.starts_with("System wine-") => "System Wine".into(),
+        "custom" => "Custom Wine".into(),
+        _ => {
+            let lower = name.to_ascii_lowercase();
+            if is_public_runner_name(&lower) {
+                super::steam::sanitize_runner_display_name(name)
+                    .unwrap_or_else(|| "Named Wine/Proton runner".into())
+            } else {
+                "Named Wine/Proton runner".into()
+            }
         }
-        _ if [
-            "GE-Proton",
-            "Proton ",
-            "lutris-GE-Proton",
-            "wine-ge-",
-            "lutris-",
-            "wine-staging-",
-        ]
-        .iter()
-        .any(|prefix| {
-            name.strip_prefix(prefix).is_some_and(|version| {
-                let v = ["-x86_64", "-i386", "-x86_64_v3"]
-                    .iter()
-                    .find_map(|suffix| version.strip_suffix(suffix))
-                    .unwrap_or(version);
-                !v.is_empty()
-                    && v.len() <= 18
-                    && v.bytes()
-                        .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-'))
-                    && v.bytes().next().is_some_and(|b| b.is_ascii_digit())
-            })
-        }) =>
-        {
-            name
-        }
-        _ => "Named Wine/Proton runner",
     }
 }
 
@@ -318,22 +310,14 @@ fn named(
     .join("wine");
     let mut dirs = BTreeSet::new();
     let mut config_checked = false;
-    let roots = [
-        ".steam/debian-installation",
-        ".steam",
-        ".local/share/steam",
-        ".local/share/Steam",
-        "snap/steam/common/.local/share/Steam",
-        ".steam/steam",
-        ".var/app/com.valvesoftware.Steam/data/steam",
-        ".var/app/com.valvesoftware.Steam/data/Steam",
-        ".var/app/com.valvesoftware.Steam/.local/share/Steam",
-    ]
-    .map(|r| paths.home.join(r));
-    for root in roots.into_iter().chain([
-        paths.share.join("steam"),
-        PathBuf::from("/usr/local/share/steam"),
-    ]) {
+    let roots = super::discovery::steam_roots(paths, false)
+        .into_iter()
+        .chain(super::discovery::steam_roots(paths, true))
+        .chain([
+            paths.share.join("steam"),
+            PathBuf::from("/usr/local/share/steam"),
+        ]);
+    for root in roots {
         let root = match host.resolve_root(&root) {
             Ok(p) => p,
             Err(CollectionIssue::Missing) => continue,
@@ -424,6 +408,54 @@ fn named_in_local_wine_dir<H: Host>(
     Err(CollectionIssue::NotCollected)
 }
 
+fn resolve_latest_ge_proton<H: Host>(host: &H, paths: &Paths, game: &Game) -> Option<PathBuf> {
+    let data = game
+        .library_index
+        .as_ref()
+        .map(|i| i.data_root.clone())
+        .unwrap_or_else(|| paths.data.join("lutris"));
+    let mut search_dirs = Vec::new();
+    if let Ok(runner_dir) =
+        lutris_library::configured_path(host, &game.config_root, "runner_dir", data.join("runners"))
+    {
+        search_dirs.push(runner_dir.join("proton"));
+        search_dirs.push(runner_dir.join("wine"));
+    }
+    search_dirs.push(paths.data.join("Steam/compatibilitytools.d"));
+    for root in super::discovery::steam_roots(paths, false)
+        .into_iter()
+        .chain([paths.share.join("steam")])
+    {
+        search_dirs.push(root.join("compatibilitytools.d"));
+    }
+    let mut best: Option<(String, PathBuf)> = None;
+    for dir in search_dirs {
+        let Ok(resolved_dir) = host.resolve_root(&dir) else {
+            continue;
+        };
+        let Ok(entries) = host.list(&resolved_dir) else {
+            continue;
+        };
+        for entry in entries {
+            let Some(name) = entry.name.to_str() else {
+                continue;
+            };
+            if !name.to_ascii_lowercase().starts_with("ge-proton") {
+                continue;
+            }
+            let Ok(root) = host.resolve_root(&resolved_dir.join(&entry.name)) else {
+                continue;
+            };
+            if file(host, &root.join("proton")).unwrap_or(false)
+                && best.as_ref().is_none_or(|(prev, _)| name > prev.as_str())
+            {
+                best = Some((name.to_owned(), root));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
 pub(super) fn collect<H: Host>(
     c: &mut Collector<'_, H>,
     paths: &Paths,
@@ -441,7 +473,7 @@ pub(super) fn collect<H: Host>(
     let selection = selector(local, runner);
     let result = selection.and_then(|(name, source)| {
         config.runner_selection = Some(RunnerSelection {
-            name: display_name(name).into(),
+            name: display_name(name),
             source: source.into(),
             installation_found: false,
         });
@@ -449,7 +481,10 @@ pub(super) fn collect<H: Host>(
             return Ok((Layout::EnvironmentOverride, None));
         }
         match name {
-            "ge-proton" => Ok((Layout::Dynamic, None)),
+            "ge-proton" => Ok((
+                Layout::Dynamic,
+                resolve_latest_ge_proton(c.host, paths, game),
+            )),
             "system" | "winehq-devel" | "winehq-staging" | "wine-development" => {
                 Ok((Layout::System, None))
             }
@@ -485,7 +520,8 @@ pub(super) fn collect<H: Host>(
             config.runner = root;
             if let Some(s) = &mut config.runner_selection {
                 s.installation_found =
-                    matches!(layout, Layout::Custom | Layout::Wine | Layout::Proton);
+                    matches!(layout, Layout::Custom | Layout::Wine | Layout::Proton)
+                        || (layout == Layout::Dynamic && config.runner.is_some());
             }
             (layout, None)
         }

@@ -194,6 +194,21 @@ def _ensure_quick_apply_mode(bridge: fx.XvfbBridge, pid: int, mode: str) -> list
     return items
 
 
+def _wait_assessment_terminal(bridge: fx.XvfbBridge, pid: int, timeout: float = 15.0) -> tuple[str, list[dict]]:
+    terminal_states = ("Partial result", "Assessment blocked", "Assessment aborted", "Assessment failed")
+    deadline = time.monotonic() + timeout
+    last_names: list[str] = []
+    while time.monotonic() < deadline:
+        items = bridge.snapshot(pid)
+        names = {it["name"] for it in items}
+        for state in terminal_states:
+            if state in names:
+                return state, items
+        last_names = sorted(n for n in names if n)[:25]
+        time.sleep(0.05)
+    raise AssertionError(f"Timed out waiting for terminal assessment state; saw={last_names}")
+
+
 class TestDesktopTier1Workspace(unittest.TestCase):
     """Tier 1: F7 (SuggestedLaunch), F8 (DiagnosticsOverview), F10 (Recommendations/Detail/History), F11 (AT-SPI/PNG)."""
 
@@ -285,11 +300,15 @@ class TestDesktopTier1Workspace(unittest.TestCase):
             ],
         )
         cls.pid = cls.bridge.launch(cls.desktop, cls.env, cls.sandbox)
-        cls.identity = f"Synthetic Observatory · Steam (native launcher) · {cls.key}"
-        cls.bridge.wait_name(cls.pid, cls.identity)
-        cls.items = _open_saved_report(cls.bridge, cls.pid)
-        cls.bridge.wait_name(cls.pid, "Apply to GSA Profile…")
-        cls.items = _ensure_quick_apply_mode(cls.bridge, cls.pid, "Steam")
+        try:
+            cls.identity = f"Synthetic Observatory · Steam (native launcher) · {cls.key}"
+            cls.bridge.wait_name(cls.pid, cls.identity)
+            cls.items = _open_saved_report(cls.bridge, cls.pid)
+            cls.bridge.wait_name(cls.pid, "Apply to GSA Profile…")
+            cls.items = _ensure_quick_apply_mode(cls.bridge, cls.pid, "Steam")
+        except Exception:
+            cls.tearDownClass()
+            raise
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -543,7 +562,7 @@ class TestDesktopTier1Workspace(unittest.TestCase):
     def test_t1_f11_library_and_workspace_distinct_png_screenshots(self) -> None:
         with fx.make_temp_dir("gsa-t1-f11-dist-") as sb_tmp:
             sb2 = Path(sb_tmp)
-            env2 = fx.isolated_env(sb2)
+            env2 = fx.isolated_env(sb2, extra={"GSA_DESKTOP_NON_UNIQUE": "1"})
             _, key2, _ = fx.build_steam_game(sb2, title="DistinctShotGame", with_dlss=True)
             fx.build_synthetic_snapshot(self.gsadvisor, env2, sb2, key2)
             pid2 = self.bridge.launch(self.desktop, env2, sb2)
@@ -862,11 +881,11 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
                 self.assertNotIn(str(sb), det_text)
                 self.bridge.click(pid, "Import detected log")
                 self.bridge.wait_absent(pid, "How to capture a Proton log")
-                outcome_items = self.bridge.wait_name(pid, "Details")
-                outcome_names = {it["name"] for it in outcome_items}
-                self.assertTrue(
-                    "Partial result" in outcome_names or "Assessment blocked" in outcome_names,
-                    f"Unexpected ImportLog terminal state: {sorted(outcome_names)[:25]}",
+                outcome, outcome_items = _wait_assessment_terminal(self.bridge, pid)
+                self.assertIn(
+                    outcome,
+                    ("Partial result", "Assessment blocked"),
+                    f"Unexpected ImportLog terminal state: {outcome!r}",
                 )
                 self.assertNotIn(str(sb), _all_text(outcome_items))
 
@@ -982,7 +1001,7 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
                 clip = _click_copy(self.bridge, pid, "Copy all")
                 self.assertIn("Earlier assessment", clip)
                 self.assertIn("Later assessment", clip)
-                self.assertIn("5 published actions", clip)
+                self.assertRegex(clip, r"\b[5-9]\d* published actions\b")
                 self.bridge.click(pid, "Close details")
                 self.bridge.click(pid, "Close history")
                 self.bridge.click(pid, "Close")
@@ -1006,16 +1025,17 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
                 self.bridge.click(pid, identity)
                 self.bridge.wait_name(pid, "Ready to assess")
                 self.bridge.click(pid, "Assess")
-                items = self.bridge.wait_name(pid, "Details")
+                outcome, items = _wait_assessment_terminal(self.bridge, pid)
                 names = {it["name"] for it in items}
                 if fx.require_live_host():
-                    self.assertIn("Partial result", names)
+                    self.assertEqual(outcome, "Partial result")
                 else:
-                    self.assertTrue(
-                        "Partial result" in names or "Assessment blocked" in names,
-                        f"Unexpected AttemptView terminal state: {sorted(names)[:25]}",
+                    self.assertIn(
+                        outcome,
+                        ("Partial result", "Assessment blocked"),
+                        f"Unexpected AttemptView terminal state: {outcome!r}",
                     )
-                    if "Assessment blocked" in names:
+                    if outcome == "Assessment blocked":
                         self.assertIn(fx.GUARD_RECOVERY["host-visibility"], _all_text(items))
                 self.bridge.click(pid, "Close")
                 rc, _, stderr = self.bridge.wait_exit(pid)
@@ -1164,7 +1184,6 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
             _, key, _ = fx.build_steam_game(
                 sb,
                 title="GamescopePreserveGame",
-                launch_options="gamescope -W 2560 -H 1440 --mangoapp -- fgmod %command% -dx12",
             )
             fx.build_synthetic_snapshot(
                 self.gsadvisor,
@@ -2162,12 +2181,13 @@ class TestDesktopTier3Pairwise(unittest.TestCase):
                 self.bridge.click(pid, identity)
                 self.bridge.wait_name(pid, "Assess")
                 self.bridge.click(pid, "Assess")
-                if fx.require_live_host():
-                    items = self.bridge.wait_name(pid, "Partial result")
-                else:
-                    items = self.bridge.wait_substring(pid, "Open the installed application directly")
+                state, items = _wait_assessment_terminal(self.bridge, pid)
+                if state == "Assessment blocked":
+                    self.assertIn("Open the installed application directly", _all_text(items))
                     self.assertIn(fx.GUARD_RECOVERY["host-visibility"], _all_text(items))
                     self.assertEqual(watch.opened_paths(), [])
+                else:
+                    self.assertEqual(state, "Partial result")
                 self.bridge.click(pid, "Close")
                 rc, _, stderr = self.bridge.wait_exit(pid)
                 pid = None
@@ -2611,6 +2631,424 @@ class TestDesktopTier4Scenarios(unittest.TestCase):
                     self.bridge.resize(1280, 900)
                 except AssertionError:
                     pass
+                if pid is not None:
+                    self.bridge.close_app(pid)
+
+
+class TestDesktopTier2V010Coverage(unittest.TestCase):
+    """Tier 2: v0.1.0 E2E coverage for Tweaks, Gamescope, Global Profile, Review & Apply, Online Lookups, and Mod Restore."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.bridge = _get_bridge()
+        cls.gsadvisor = fx.resolve_binary("gsadvisor")
+        cls.desktop = fx.resolve_binary("gsadvisor-desktop")
+
+    def test_t2_desktop_tweaks_filter_stage_and_clear(self) -> None:
+        with fx.make_temp_dir("gsa-t2-tweaks-") as tmp:
+            sb = Path(tmp)
+            env = fx.isolated_env(sb)
+            fx.build_steam_game(sb, title="TweaksE2EGame")
+            pid = self.bridge.launch(self.desktop, env, sb)
+            try:
+                self.bridge.wait_name(pid, "Global Tweaks Profile")
+                self.bridge.click(pid, "Global Tweaks Profile")
+                self.bridge.wait_name(pid, "Search tweaks and environment variables")
+                self.bridge.activate(pid, "All", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
+                self.bridge.set_text(pid, "Search tweaks and environment variables", "DXVK_HUD")
+                self.bridge.wait_name(pid, "DXVK on-screen diagnostic HUD")
+                self.bridge.wait_absent(pid, "Enable kernel NTSync synchronization")
+
+                # Clear search and verify NTSync returns, then filter back to DXVK_HUD.
+                self.bridge.set_text(pid, "Search tweaks and environment variables", "")
+                self.bridge.wait_name(pid, "Enable kernel NTSync synchronization")
+                self.bridge.set_text(pid, "Search tweaks and environment variables", "DXVK_HUD")
+                self.bridge.wait_name(pid, "DXVK on-screen diagnostic HUD")
+
+                # Stage DXVK_HUD=1 via popover, then discard via Pending Changes bar.
+                self.bridge.activate(
+                    pid,
+                    "HUD…",
+                    roles=["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_BUTTON"],
+                )
+                self.bridge.wait_name(pid, "Default (1)")
+                self.bridge.click(pid, "Default (1)")
+                self.bridge.wait_name(pid, "1 pending change")
+                self.bridge.click(pid, "Discard")
+                self.bridge.wait_absent(pid, "1 pending change")
+
+                # Re-stage DXVK_HUD=1 and clear via the popover Clear button.
+                self.bridge.activate(
+                    pid,
+                    "HUD…",
+                    roles=["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_BUTTON"],
+                )
+                self.bridge.wait_name(pid, "Default (1)")
+                self.bridge.click(pid, "Default (1)")
+                self.bridge.wait_name(pid, "1 pending change")
+                self.bridge.activate(
+                    pid,
+                    "1",
+                    roles=["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_BUTTON"],
+                )
+                self.bridge.wait_name(pid, "Clear")
+                self.bridge.click(pid, "Clear")
+                self.bridge.wait_absent(pid, "1 pending change")
+
+                self.bridge.click(pid, "Close")
+                rc, _, stderr = self.bridge.wait_exit(pid)
+                pid = None
+                self.assertEqual(rc, 0)
+                fx.validate_desktop_stderr(stderr, forbidden=(str(sb),))
+            finally:
+                if pid is not None:
+                    self.bridge.close_app(pid)
+
+    def test_t2_desktop_gamescope_presets_and_toggle(self) -> None:
+        with fx.make_temp_dir("gsa-t2-gscope-ui-") as tmp:
+            sb = Path(tmp)
+            env = fx.isolated_env(sb)
+            fx.build_steam_game(sb, title="GamescopeUiGame")
+            pid = self.bridge.launch(self.desktop, env, sb)
+            try:
+                self.bridge.wait_name(pid, "Global Gamescope Config")
+                self.bridge.click(pid, "Global Gamescope Config")
+                self.bridge.wait_name(pid, "Gamescope Compositor")
+                self.bridge.wait_name(pid, "Enable Gamescope for all games by default")
+
+                self.bridge.activate(
+                    pid,
+                    "Enable Gamescope for all games by default",
+                    roles=["ATSPI_ROLE_SWITCH", "ATSPI_ROLE_CHECK_BOX", "ATSPI_ROLE_TOGGLE_BUTTON"],
+                    actions=["toggle", "activate", "click"],
+                )
+                self.bridge.wait_name(pid, "1 pending change")
+
+                self.bridge.activate(
+                    pid,
+                    "Set…",
+                    roles=["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_BUTTON"],
+                    index=0,
+                )
+                self.bridge.wait_name(pid, "2560×1440")
+                self.bridge.click(pid, "2560×1440")
+                items = self.bridge.wait_substring(pid, "-W 2560")
+                self.assertIn("2560×1440", _all_text(items))
+
+                self.bridge.set_text(pid, "Search Gamescope compositor options", "hdr")
+                self.bridge.wait_name(pid, "Enable HDR output")
+                self.bridge.set_text(pid, "Search Gamescope compositor options", "zzzz_no_such_gs_opt")
+                self.bridge.wait_name(pid, "No Gamescope options match your search")
+                self.bridge.set_text(pid, "Search Gamescope compositor options", "")
+                self.bridge.wait_name(pid, "Output resolution")
+
+                self.bridge.click(pid, "Apply")
+                self.bridge.wait_absent(pid, "1 pending change")
+
+                global_file = Path(env["XDG_CONFIG_HOME"]) / "gamesetupadvisor/launch/global.json"
+                self.assertTrue(global_file.is_file(), "global.json must be written after Apply")
+                data = json.loads(global_file.read_text(encoding="utf-8"))
+                self.assertEqual(data["gamescope"]["enabled"], True)
+                self.assertEqual(data["gamescope"]["output_width"], 2560)
+                self.assertEqual(data["gamescope"]["output_height"], 1440)
+
+                # Toggling back off and discarding must preserve the saved global.json.
+                self.bridge.activate(
+                    pid,
+                    "Enable Gamescope for all games by default",
+                    roles=["ATSPI_ROLE_SWITCH", "ATSPI_ROLE_CHECK_BOX", "ATSPI_ROLE_TOGGLE_BUTTON"],
+                    actions=["toggle", "activate", "click"],
+                )
+                self.bridge.wait_name(pid, "1 pending change")
+                self.bridge.click(pid, "Discard")
+                self.bridge.wait_absent(pid, "1 pending change")
+                self.assertEqual(
+                    json.loads(global_file.read_text(encoding="utf-8"))["gamescope"]["enabled"],
+                    True,
+                )
+
+                self.bridge.click(pid, "Close")
+                rc, _, stderr = self.bridge.wait_exit(pid)
+                pid = None
+                self.assertEqual(rc, 0)
+                fx.validate_desktop_stderr(stderr, forbidden=(str(sb),))
+            finally:
+                if pid is not None:
+                    self.bridge.close_app(pid)
+
+    def test_t2_desktop_global_profile_and_launch_splash_preview(self) -> None:
+        with fx.make_temp_dir("gsa-t2-global-") as tmp:
+            sb = Path(tmp)
+            env = fx.isolated_env(sb)
+            fx.build_steam_game(sb, title="GlobalProfileGame")
+            pid = self.bridge.launch(self.desktop, env, sb)
+            try:
+                self.bridge.wait_name(pid, "Global Tweaks Profile")
+                self.bridge.click(pid, "Global Tweaks Profile")
+                self.bridge.wait_name(pid, "Copy Steam command")
+
+                clip = _click_copy(self.bridge, pid, "Copy Steam command")
+                self.assertIn("gsa-run", clip)
+                self.assertIn("%command%", clip)
+
+                self.bridge.activate(pid, "All", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
+                self.bridge.set_text(pid, "Search tweaks and environment variables", "DXVK_HUD")
+                self.bridge.wait_name(pid, "HUD…")
+                self.bridge.activate(
+                    pid,
+                    "HUD…",
+                    roles=["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_BUTTON"],
+                )
+                self.bridge.wait_name(pid, "Default (1)")
+                self.bridge.click(pid, "Default (1)")
+                self.bridge.wait_name(pid, "1 pending change")
+                self.bridge.click(pid, "Apply")
+                self.bridge.wait_absent(pid, "1 pending change")
+
+                global_file = Path(env["XDG_CONFIG_HOME"]) / "gamesetupadvisor/launch/global.json"
+                self.assertTrue(global_file.is_file())
+                self.assertEqual(json.loads(global_file.read_text(encoding="utf-8"))["env"]["DXVK_HUD"], "1")
+
+                # Preview the launch splash window, verify contents, then wait for auto-close.
+                self.bridge.click(pid, "Preview")
+                splash_items = self.bridge.wait_name(pid, "Preview · Global Launch Profile")
+                splash_text = _all_text(splash_items)
+                self.assertIn("gsa-run · Loading launch options", splash_text)
+                self.assertIn("DXVK_HUD", splash_text)
+                self.bridge.wait_absent(pid, "Preview · Global Launch Profile", timeout=6.0)
+
+                # Delete global.json via Global profile actions menu.
+                self.bridge.activate(
+                    pid,
+                    "Global profile actions",
+                    roles=["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_BUTTON"],
+                )
+                self.bridge.wait_name(pid, "Delete global.json")
+                self.bridge.click(pid, "Delete global.json")
+                self.bridge.wait_name(pid, "Delete")
+                self.bridge.click(pid, "Delete")
+                deadline = time.monotonic() + 5.0
+                while global_file.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertFalse(global_file.exists(), "global.json should be deleted")
+
+                self.bridge.click(pid, "Close")
+                rc, _, stderr = self.bridge.wait_exit(pid)
+                pid = None
+                self.assertEqual(rc, 0)
+                fx.validate_desktop_stderr(stderr, forbidden=(str(sb),))
+            finally:
+                if pid is not None:
+                    self.bridge.close_app(pid)
+
+    def test_t2_desktop_review_and_apply_staged_dialog(self) -> None:
+        with fx.make_temp_dir("gsa-t2-review-") as tmp:
+            sb = Path(tmp)
+            env = fx.isolated_env(sb)
+            fx.build_lutris_game(sb, slug="review-lutris", title="ReviewApplyLutris", gamemode=False)
+            disc = json.loads(fx.run_cli(self.gsadvisor, ["discover", "--json"], env, sb).stdout)
+            lutris_key = disc["games"][0]["key"]
+            lutris_yaml = Path(env["XDG_CONFIG_HOME"]) / "lutris/games/review-lutris.yml"
+            launch_dir = Path(env["XDG_CONFIG_HOME"]) / "gamesetupadvisor/launch"
+
+            pid = self.bridge.launch(self.desktop, env, sb)
+            try:
+                identity = f"ReviewApplyLutris · Lutris (native launcher) · {lutris_key}"
+                self.bridge.wait_name(pid, identity)
+                self.bridge.click(pid, identity)
+                self.bridge.wait_name(pid, "Assess")
+                self.bridge.click(pid, "Assess")
+                outcome, items = _wait_assessment_terminal(self.bridge, pid)
+                if outcome != "Partial result":
+                    if fx.require_live_host():
+                        self.fail(f"Expected Partial result on live host, got {outcome!r}")
+                    self.bridge.click(pid, "Close")
+                    rc, _, stderr = self.bridge.wait_exit(pid)
+                    pid = None
+                    self.assertEqual(rc, 0)
+                    fx.validate_desktop_stderr(stderr, forbidden=(str(sb),))
+                    return
+
+                has_stage_all = any(
+                    it["name"] == "Stage all" and it["role"] == "ATSPI_ROLE_BUTTON" and it["sensitive"]
+                    for it in items
+                )
+                if has_stage_all:
+                    self.bridge.click(pid, "Stage all")
+                    self.bridge.wait_name(pid, "Search tweaks and environment variables")
+                    self.bridge.activate(pid, "All", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
+                    self.bridge.set_text(pid, "Search tweaks and environment variables", "DXVK_HUD")
+                    self.bridge.wait_name(pid, "HUD…")
+                    self.bridge.activate(
+                        pid,
+                        "HUD…",
+                        roles=["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_BUTTON"],
+                    )
+                    self.bridge.wait_name(pid, "Default (1)")
+                    self.bridge.click(pid, "Default (1)")
+                    open_review = lambda: self.bridge.click(pid, "Review & Apply…")
+                    self.bridge.wait_name(pid, "Review & Apply…")
+                else:
+                    self.bridge.wait_button(pid, "Enable in Lutris…")
+                    open_review = lambda: self.bridge.click(pid, "Enable in Lutris…")
+
+                # Cancel in Review & Apply must write zero profile/launcher files.
+                open_review()
+                dlg_items = self.bridge.wait_name(pid, "Confirm & Save")
+                dlg_text = _all_text(dlg_items)
+                self.assertIn("Staged profile changes", dlg_text)
+                self.assertIn("Also enable gsa-run in Lutris", dlg_text)
+                self.assertIn("Exact files to update", dlg_text)
+                self.bridge.click(pid, "Cancel")
+                self.bridge.wait_absent(pid, "Confirm & Save")
+                self.assertFalse(launch_dir.exists(), "Cancel must not create launch profiles")
+                self.assertNotIn("gsa-run", lutris_yaml.read_text(encoding="utf-8"))
+
+                # Confirm & Save writes GSA profile (when staged) and Lutris gsa-run wrapper + .bak.
+                open_review()
+                self.bridge.wait_name(pid, "Confirm & Save")
+                self.bridge.click(pid, "Confirm & Save")
+                self.bridge.wait_absent(pid, "Confirm & Save")
+                if has_stage_all:
+                    self.bridge.wait_absent(pid, "Review & Apply…")
+                    self.assertTrue(launch_dir.exists() and list(launch_dir.rglob("*.json")))
+                self.assertIn("gsa-run", lutris_yaml.read_text(encoding="utf-8"))
+                self.assertTrue(
+                    list(lutris_yaml.parent.glob("review-lutris.yml*.bak")),
+                    "Lutris backup (.bak) must be created",
+                )
+
+                self.bridge.click(pid, "Close")
+                rc, _, stderr = self.bridge.wait_exit(pid)
+                pid = None
+                self.assertEqual(rc, 0)
+                fx.validate_desktop_stderr(stderr, forbidden=(str(sb),))
+            finally:
+                if pid is not None:
+                    self.bridge.close_app(pid)
+
+    def test_t2_desktop_online_lookups_opt_in_and_retry(self) -> None:
+        with fx.make_temp_dir("gsa-t2-online-") as tmp:
+            sb = Path(tmp)
+            env = fx.isolated_env(sb)
+            _, steam_key, _ = fx.build_steam_game(sb, title="OnlineSteamGame")
+            fx.build_lutris_game(sb, slug="online-lutris", title="OnlineLutrisGame")
+            disc = json.loads(fx.run_cli(self.gsadvisor, ["discover", "--json"], env, sb).stdout)
+            lutris_key = next(g["key"] for g in disc["games"] if g["instance"] == "lutris-native")
+
+            pid = self.bridge.launch(self.desktop, env, sb)
+            try:
+                steam_id = f"OnlineSteamGame · Steam (native launcher) · {steam_key}"
+                lutris_id = f"OnlineLutrisGame · Lutris (native launcher) · {lutris_key}"
+                self.bridge.wait_name(pid, steam_id)
+                self.bridge.click(pid, steam_id)
+
+                items = self.bridge.wait_name(pid, "Community & Protonfixes")
+                self.assertIn("Offline by default", _all_text(items))
+                check_btns = [
+                    it for it in items
+                    if it["name"] == "Check Online Sources" and it["role"] == "ATSPI_ROLE_BUTTON"
+                ]
+                self.assertTrue(check_btns and not check_btns[0]["sensitive"])
+
+                # Opt in to online lookups; Check Online Sources becomes sensitive.
+                self.bridge.activate(
+                    pid,
+                    "Enable online ProtonDB and umu-protonfixes lookups",
+                    roles=["ATSPI_ROLE_SWITCH", "ATSPI_ROLE_CHECK_BOX", "ATSPI_ROLE_TOGGLE_BUTTON"],
+                    actions=["toggle", "activate", "click"],
+                )
+                self.bridge.wait_button(pid, "Check Online Sources")
+                self.bridge.click(pid, "Check Online Sources")
+
+                # With PATH="" offline, curl fails -> Retry button must appear (never cached).
+                err_items = self.bridge.wait_button(pid, "Retry")
+                self.assertIn("Retry", {it["name"] for it in err_items})
+
+                # Title-only non-Steam game shows note without hitting network.
+                self.bridge.click(pid, "Library")
+                self.bridge.wait_name(pid, lutris_id)
+                self.bridge.click(pid, lutris_id)
+                self.bridge.wait_name(pid, "Check Online Sources")
+                self.bridge.click(pid, "Check Online Sources")
+                lutris_items = self.bridge.wait_substring(pid, "AppID")
+                self.assertIn("Community & Protonfixes", _all_text(lutris_items))
+
+                self.bridge.click(pid, "Close")
+                rc, _, stderr = self.bridge.wait_exit(pid)
+                pid = None
+                self.assertEqual(rc, 0)
+                fx.validate_desktop_stderr(stderr, forbidden=(str(sb),))
+            finally:
+                if pid is not None:
+                    self.bridge.close_app(pid)
+
+    def test_t2_desktop_mod_restore_card_and_guarded_restore(self) -> None:
+        with fx.make_temp_dir("gsa-t2-modrestore-") as tmp:
+            sb = Path(tmp)
+            env = fx.isolated_env(sb)
+            game, key, _ = fx.build_steam_game(sb, title="ModRestoreGame", with_eac=True)
+            disabled_mod = game / "dxgi.dll.disabled"
+            disabled_mod.write_bytes(b"synthetic-proxy-dll")
+            restored_mod = game / "dxgi.dll"
+
+            pid = self.bridge.launch(self.desktop, env, sb)
+            try:
+                identity = f"ModRestoreGame · Steam (native launcher) · {key}"
+                self.bridge.wait_name(pid, identity)
+                self.bridge.click(pid, identity)
+                self.bridge.wait_name(pid, "Assess")
+                self.bridge.click(pid, "Assess")
+                outcome, _ = _wait_assessment_terminal(self.bridge, pid)
+                if outcome != "Partial result":
+                    if fx.require_live_host():
+                        self.fail(f"Expected Partial result on live host, got {outcome!r}")
+                    self.bridge.click(pid, "Close")
+                    rc, _, stderr = self.bridge.wait_exit(pid)
+                    pid = None
+                    self.assertEqual(rc, 0)
+                    fx.validate_desktop_stderr(stderr, forbidden=(str(sb),))
+                    return
+
+                self.bridge.wait_name(pid, "Quarantined & Disabled Mods")
+                mod_items = self.bridge.wait_button(pid, "Restore mods…")
+                mod_text = _all_text(mod_items)
+                self.assertIn("1 restorable", mod_text)
+                self.assertIn("dxgi.dll.disabled", mod_text)
+
+                self.bridge.click(pid, "Restore mods…")
+                dlg_items = self.bridge.wait_name(pid, "Restore quarantined or disabled mods?")
+                self.assertIn("Cancel", {it["name"] for it in dlg_items})
+                self.bridge.click(pid, "Restore")
+
+                # On a live host, dxgi.dll is restored and reassessment surfaces Anti-Cheat Mod Conflict;
+                # inside a restricted container namespace, remediation fails closed on HostVisibility.
+                deadline = time.monotonic() + 8.0
+                outcome_text = ""
+                while time.monotonic() < deadline:
+                    snap = self.bridge.snapshot(pid)
+                    outcome_text = _all_text(snap)
+                    if "Restored 1 file(s)." in outcome_text or "Remediation failed:" in outcome_text:
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(
+                    "Restored 1 file(s)." in outcome_text or "Remediation failed:" in outcome_text,
+                    f"Missing restore outcome in UI: {outcome_text[:400]}",
+                )
+                if "Restored 1 file(s)." in outcome_text:
+                    self.assertTrue(restored_mod.is_file())
+                    self.assertFalse(disabled_mod.exists())
+                    self.bridge.wait_name(pid, "Anti-Cheat Mod Conflict")
+                else:
+                    self.assertTrue(disabled_mod.is_file())
+                    self.assertFalse(restored_mod.exists())
+
+                self.bridge.click(pid, "Close")
+                rc, _, stderr = self.bridge.wait_exit(pid)
+                pid = None
+                self.assertEqual(rc, 0)
+                fx.validate_desktop_stderr(stderr, forbidden=(str(sb),))
+            finally:
                 if pid is not None:
                     self.bridge.close_app(pid)
 

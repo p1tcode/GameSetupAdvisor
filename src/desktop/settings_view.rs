@@ -375,10 +375,6 @@ impl SettingsView {
         }
     }
 
-    pub fn poll_online(&self) {
-        self.online.poll();
-    }
-
     pub fn clear_online_active(&self) {
         self.online.set_active_game(None);
     }

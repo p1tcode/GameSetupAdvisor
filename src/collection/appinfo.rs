@@ -12,16 +12,43 @@ use std::{
 };
 
 pub const PLAY_MANIFEST: u32 = 891390;
-pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_APPS: usize = 262_144;
 
 pub fn read(
     host: &impl Host,
     path: &Path,
     ids: &BTreeSet<u32>,
 ) -> Result<(BTreeMap<u32, Value>, Data), Issue> {
-    let data = host.read(path, MAX_BYTES)?;
-    let values = decode(&data.bytes, ids)?;
-    Ok((values, data))
+    let mut streamed = Vec::new();
+    let mut overflow = false;
+    match host.stream(path, &mut |chunk| {
+        if streamed.len() as u64 + chunk.len() as u64 > MAX_BYTES {
+            overflow = true;
+            return Err(Issue::TooLarge);
+        }
+        streamed.extend_from_slice(chunk);
+        Ok(())
+    }) {
+        Ok(meta) => {
+            let values = decode(&streamed, ids)?;
+            Ok((
+                values,
+                Data {
+                    bytes: streamed,
+                    hash: meta.hash,
+                },
+            ))
+        }
+        Err(Issue::TooLarge) if overflow => Err(Issue::TooLarge),
+        // Fallback for Host mocks that only implement `read` and leave `stream` unimplemented.
+        Err(Issue::UnsupportedFormat) => {
+            let data = host.read(path, MAX_BYTES)?;
+            let values = decode(&data.bytes, ids)?;
+            Ok((values, data))
+        }
+        Err(issue) => Err(issue),
+    }
 }
 struct Cursor<'a> {
     data: &'a [u8],
@@ -47,9 +74,7 @@ impl<'a> Cursor<'a> {
             .take(65536)
             .position(|b| *b == 0)
             .ok_or(Issue::Limit)?;
-        let s = std::str::from_utf8(self.take(n)?)
-            .map_err(|_| Issue::UnsupportedFormat)?
-            .to_owned();
+        let s = String::from_utf8_lossy(self.take(n)?).into_owned();
         self.take(1)?;
         Ok(s)
     }
@@ -142,7 +167,7 @@ pub fn decode(bytes: &[u8], ids: &BTreeSet<u32>) -> Result<BTreeMap<u32, Value>,
     let mut result = BTreeMap::new();
     let mut seen = BTreeSet::new();
     let mut left = 262144;
-    let mut text_left = MAX_BYTES as usize;
+    let mut text_left = 16 * 1024 * 1024usize;
     loop {
         let id = cursor.u32()?;
         if id == 0 {
@@ -151,7 +176,7 @@ pub fn decode(bytes: &[u8], ids: &BTreeSet<u32>) -> Result<BTreeMap<u32, Value>,
         if !seen.insert(id) {
             return Err(Issue::Ambiguous);
         }
-        if seen.len() > 65536 {
+        if seen.len() > MAX_APPS {
             return Err(Issue::Limit);
         }
         let size = cursor.u32()? as usize;

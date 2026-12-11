@@ -132,7 +132,7 @@ fn failed_scan_retains_only_closed_diagnostics_and_no_process_identity() {
 }
 
 #[test]
-fn second_scan_closes_the_startup_gap() {
+fn post_check_scan_catches_target_started_during_collection() {
     let running = Snapshot {
         processes: vec![process(99, 1, "/games/target/game.exe", &[])],
     };
@@ -142,40 +142,39 @@ fn second_scan_closes_the_startup_gap() {
             scans: vec![Ok(Snapshot { processes: vec![] }), Ok(running)],
         }),
     );
-    assert_eq!(guard.summary().reason, Some(GuardReason::TargetRunning));
+    assert_eq!(guard.summary().state, GuardState::Ready);
+    assert!(guard.reason().is_none());
+    let mut opened = false;
     assert!(
         guard
-            .permit::<()>(CollectionLevel::Files, || panic!("must not open"))
+            .permit(CollectionLevel::Files, || {
+                opened = true;
+                Ok(())
+            })
+            .is_ok()
+    );
+    assert!(opened);
+    let summary = guard.finish(false);
+    assert_eq!(summary.state, GuardState::Aborted);
+    assert_eq!(summary.reason, Some(GuardReason::TargetRunning));
+    assert!(
+        guard
+            .permit::<()>(CollectionLevel::Files, || panic!(
+                "must not open after abort"
+            ))
             .is_err()
     );
 }
 
 #[test]
-fn pid_reuse_does_not_inherit_identity_and_stale_or_finished_guards_refuse_jobs() {
+fn finished_and_timed_guards_refuse_jobs_without_holding_lock_across_actions() {
     let guard = test_guard(None);
-    {
-        let mut shared = guard.state.lock().unwrap();
-        shared.tracked.insert((42, 10));
-        record(
-            &mut shared,
-            Ok(Snapshot {
-                processes: vec![process(42, 1, "/usr/bin/sleep", &["sleep"])],
-            }),
-            Path::new("/games/target"),
-            Duration::ZERO,
-            None,
-        );
-        assert!(shared.tracked.is_empty());
-        assert!(shared.summary.reason.is_none());
-        shared.heartbeat = Instant::now() - Duration::from_millis(STALE_MS + 1);
-    }
-    assert_eq!(guard.reason(), Some(GuardReason::MonitorStale));
-    assert!(
-        guard
-            .permit::<()>(CollectionLevel::Configuration, || panic!("stale"))
-            .is_err()
-    );
-    let guard = test_guard(None);
+    // Verify permit does not hold the guard mutex across the action closure.
+    let inside_summary = guard
+        .permit(CollectionLevel::Configuration, || Ok(guard.summary()))
+        .unwrap();
+    assert_eq!(inside_summary.state, GuardState::Inspecting);
+
     assert_eq!(guard.finish(false).state, GuardState::Completed);
     assert!(
         guard
@@ -185,17 +184,32 @@ fn pid_reuse_does_not_inherit_identity_and_stale_or_finished_guards_refuse_jobs(
 }
 
 #[test]
-fn target_on_later_poll_aborts_and_denies_both_levels() {
-    let guard = test_guard(Some(Duration::from_millis(100)));
+fn target_on_later_check_aborts_and_denies_both_levels() {
+    let guard = test_guard(Some(Duration::from_millis(20)));
     let start = Instant::now();
     while guard.reason().is_none() && start.elapsed() < Duration::from_secs(1) {
-        thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(guard.summary().state, GuardState::Aborted);
     assert_eq!(guard.reason(), Some(GuardReason::TargetRunning));
     for level in [CollectionLevel::Configuration, CollectionLevel::Files] {
         assert!(guard.permit::<()>(level, || panic!("aborted")).is_err());
     }
+}
+
+#[test]
+fn start_proceeds_with_ready_state_and_strict_rejects_invalid_or_isolated() {
+    let temp = tempfile::tempdir().unwrap();
+    let guard = Guard::start(temp.path());
+    // In any readable /proc environment (host or container), non-strict assessment
+    // never blocks solely on container/namespace visibility.
+    assert_ne!(guard.reason(), Some(GuardReason::HostVisibility));
+    assert_eq!(guard.summary().state, GuardState::Ready);
+    assert_eq!(guard.finish(false).state, GuardState::Completed);
+
+    let invalid = Guard::start(Path::new("/"));
+    assert_eq!(invalid.summary().state, GuardState::Blocked);
+    assert_eq!(invalid.reason(), Some(GuardReason::InvalidTarget));
 }
 
 #[test]
@@ -208,4 +222,17 @@ fn matches_target_detects_wine_forward_slash_z_drive_exe() {
     );
     proc.cwd = Some(PathBuf::from("/home/user/.wine/drive_c"));
     assert!(matches_target(&proc, Path::new("/games/target")));
+}
+
+#[test]
+fn non_dumpable_partial_process_with_relative_exe_and_no_cwd_fails_closed() {
+    let mut proc = process(88, 1, "", &["python3", "relative-game.exe"]);
+    proc.executable = None;
+    proc.cwd = None;
+    proc.partial = true;
+    assert!(matches_target(&proc, Path::new("/games/target")));
+
+    // Non-partial process without cwd is not treated as a match.
+    proc.partial = false;
+    assert!(!matches_target(&proc, Path::new("/games/target")));
 }

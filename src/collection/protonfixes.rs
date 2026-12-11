@@ -428,11 +428,54 @@ pub fn parse_protonfix_script(script: &str) -> ProtonfixSummary {
     let mut saw_main = false;
     let mut in_triple: Option<u8> = None;
 
+    // Join multi-line ruff/black-formatted calls across open `(` / `[` delimiters.
+    let mut logical_lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut paren_depth: usize = 0;
     for raw_line in bounded.lines().take(MAX_PROTONFIX_LINES) {
         let code = strip_multiline_strings_and_comments(raw_line, &mut in_triple);
         if code.is_empty() {
             continue;
         }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(&code);
+
+        // Track parens/brackets outside quotes on this piece.
+        let mut quote: Option<u8> = None;
+        let bytes = code.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if b == q {
+                    quote = None;
+                }
+            } else {
+                match b {
+                    b'\'' | b'"' => quote = Some(b),
+                    b'(' | b'[' => paren_depth = paren_depth.saturating_add(1),
+                    b')' | b']' => paren_depth = paren_depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+        if paren_depth == 0 || current.len() > 8192 {
+            logical_lines.push(std::mem::take(&mut current));
+            paren_depth = 0;
+        }
+    }
+    if !current.is_empty() {
+        logical_lines.push(current);
+    }
+
+    for code in logical_lines {
         if code.starts_with("def main(") || code.starts_with("def main (") {
             saw_main = true;
         }
@@ -568,18 +611,14 @@ fn classify_compat_tool(dir_name: &str) -> &'static str {
     }
 }
 
-fn probe_tool_root<H: Host>(
+fn probe_tool_root_for<H: Host>(
     c: &mut Collector<'_, H>,
     tool_root: &std::path::Path,
-    steam_app_id: u32,
+    relatives: &[String],
+    app_id: u32,
     source_kind: &'static str,
 ) -> Option<LocalProtonfix> {
-    for relative in [
-        format!("protonfixes/gamefixes-steam/{steam_app_id}.py"),
-        format!("files/share/protonfixes/gamefixes-steam/{steam_app_id}.py"),
-        format!("protonfixes/gamefixes/{steam_app_id}.py"),
-        format!("files/share/protonfixes/gamefixes/{steam_app_id}.py"),
-    ] {
+    for relative in relatives {
         let path = tool_root.join(relative);
         match c.host.read(&path, MAX_PROTONFIX_BYTES) {
             Ok(data) => {
@@ -599,7 +638,7 @@ fn probe_tool_root<H: Host>(
                     if workarounds.has_fix {
                         return Some(LocalProtonfix {
                             source_kind: source_kind.to_owned(),
-                            app_id: steam_app_id,
+                            app_id,
                             workarounds,
                         });
                     }
@@ -616,49 +655,121 @@ fn probe_tool_root<H: Host>(
     None
 }
 
+fn probe_tool_root<H: Host>(
+    c: &mut Collector<'_, H>,
+    tool_root: &std::path::Path,
+    steam_app_id: u32,
+    source_kind: &'static str,
+) -> Option<LocalProtonfix> {
+    let relatives = [
+        format!("protonfixes/gamefixes-steam/{steam_app_id}.py"),
+        format!("files/share/protonfixes/gamefixes-steam/{steam_app_id}.py"),
+        format!("protonfixes/gamefixes/{steam_app_id}.py"),
+        format!("files/share/protonfixes/gamefixes/{steam_app_id}.py"),
+    ];
+    probe_tool_root_for(c, tool_root, &relatives, steam_app_id, source_kind)
+}
+
 fn probe_umu_root<H: Host>(
     c: &mut Collector<'_, H>,
     umu_root: &std::path::Path,
     steam_app_id: u32,
 ) -> Option<LocalProtonfix> {
-    for relative in [
+    let relatives = [
         format!("gamefixes-steam/{steam_app_id}.py"),
         format!("gamefixes/{steam_app_id}.py"),
-    ] {
-        let path = umu_root.join(relative);
-        match c.host.read(&path, MAX_PROTONFIX_BYTES) {
-            Ok(data) => {
-                if !c.observations.iter().any(|o| {
-                    o.source == "runner.protonfixes"
-                        && o.sha256.as_deref() == Some(data.hash.as_str())
-                }) {
-                    c.observations.push(Observation {
-                        source: "runner.protonfixes".into(),
-                        method: Method::Configuration,
-                        kind: FactKind::Included,
-                        sha256: Some(data.hash),
-                    });
-                }
-                if let Ok(text) = std::str::from_utf8(&data.bytes) {
-                    let workarounds = parse_protonfix_script(text);
-                    if workarounds.has_fix {
-                        return Some(LocalProtonfix {
-                            source_kind: SOURCE_INSTALLED_UMU.to_owned(),
-                            app_id: steam_app_id,
-                            workarounds,
-                        });
-                    }
-                }
-                return None;
-            }
-            Err(CollectionIssue::Missing) => continue,
-            Err(issue) => {
-                gap(&mut c.gaps, Area::Runner, "runner.protonfixes", issue);
-                return None;
+    ];
+    probe_tool_root_for(c, umu_root, &relatives, steam_app_id, SOURCE_INSTALLED_UMU)
+}
+
+fn non_steam_store_dir(game: &Game) -> &'static str {
+    match game.instance.launcher {
+        Launcher::Heroic => {
+            let idx = game.index.to_string_lossy();
+            if idx.ends_with("legendaryConfig/legendary/installed.json") {
+                "gamefixes-egs"
+            } else if idx.ends_with("gog_store/installed.json") {
+                "gamefixes-gog"
+            } else if idx.contains("nile_config/") {
+                "gamefixes-amazon"
+            } else {
+                "gamefixes-umu"
             }
         }
+        Launcher::Lutris | Launcher::Faugus => "gamefixes-umu",
+        Launcher::Steam | Launcher::Manual => "gamefixes-steam",
     }
-    None
+}
+
+/// Read-only discovery of local `umu-protonfixes` for non-Steam Proton games
+/// (`gamefixes-{egs,gog,amazon,umu}`).
+pub(super) fn collect_non_steam<H: Host>(
+    c: &mut Collector<'_, H>,
+    paths: &Paths,
+    game: &Game,
+    config: &mut Configuration,
+) {
+    let id = game.local_id.strip_suffix(".yml").unwrap_or(&game.local_id);
+    if id.is_empty() || id.len() > 128 || id == "." || id == ".." || id.contains(['/', '\\', '\0'])
+    {
+        return;
+    }
+    let store_dir = non_steam_store_dir(game);
+    let numeric_id = id.parse::<u32>().ok().filter(|&n| n > 0).unwrap_or(0);
+    let tool_relatives = [
+        format!("protonfixes/{store_dir}/{id}.py"),
+        format!("files/share/protonfixes/{store_dir}/{id}.py"),
+        format!("protonfixes/gamefixes-umu/{id}.py"),
+        format!("files/share/protonfixes/gamefixes-umu/{id}.py"),
+    ];
+    let umu_relatives = [
+        format!("{store_dir}/{id}.py"),
+        format!("gamefixes-umu/{id}.py"),
+    ];
+    let mut seen_roots: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut found: Vec<LocalProtonfix> = Vec::new();
+    if let Some(runner_root) = config.runner.as_deref() {
+        let canonical = c
+            .host
+            .resolve_root(runner_root)
+            .unwrap_or_else(|_| runner_root.to_path_buf());
+        seen_roots.insert(canonical);
+        if let Some(fix) = probe_tool_root_for(
+            c,
+            runner_root,
+            &tool_relatives,
+            numeric_id,
+            SOURCE_SELECTED_RUNNER,
+        ) {
+            found.push(fix);
+        }
+    }
+    for umu_base in [
+        paths.data.join("umu/protonfixes"),
+        paths.share.join("umu/protonfixes"),
+    ] {
+        if found.len() >= MAX_LOCAL_PROTONFIXES {
+            break;
+        }
+        let resolved = match c.host.resolve_root(&umu_base) {
+            Ok(p) => p,
+            Err(CollectionIssue::Missing) => continue,
+            Err(_) => umu_base.clone(),
+        };
+        if !seen_roots.insert(resolved) {
+            continue;
+        }
+        if let Some(fix) = probe_tool_root_for(
+            c,
+            &umu_base,
+            &umu_relatives,
+            numeric_id,
+            SOURCE_INSTALLED_UMU,
+        ) {
+            found.push(fix);
+        }
+    }
+    config.local_protonfixes = found;
 }
 
 /// Read-only discovery of local `umu-protonfixes` and compatibility-tool gamefixes via `Host` and `Paths`.

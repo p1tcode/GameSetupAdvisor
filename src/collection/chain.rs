@@ -20,6 +20,8 @@ enum GsaRunMode {
 enum Step {
     Environment(Vec<String>),
     Wrapper(Wrapper, Option<PathBuf>),
+    StandardWrapper,
+    UnknownWrapper,
     Gamescope(GamescopeInvocation, Option<PathBuf>),
     Goverlay(PathBuf, bool),
     Fgmod(PathBuf, bool, FgmodInvocation),
@@ -37,10 +39,25 @@ const KNOWN_SYSTEM_BIN_PREFIXES: &[&str] = &[
     "/home/linuxbrew/.linuxbrew/bin/",
 ];
 
+const STANDARD_WRAPPERS: &[&str] = &[
+    "prime-run",
+    "switcherooctl",
+    "obs-gamecapture",
+    "taskset",
+    "nice",
+    "ionice",
+    "chrt",
+    "numactl",
+    "umu-run",
+    "lsfg-vk",
+    "vkbasalt",
+    "systemd-inhibit",
+];
+
 fn normalize_known_command(word: &str) -> &str {
     for prefix in KNOWN_SYSTEM_BIN_PREFIXES {
         if let Some(rest) = word.strip_prefix(prefix)
-            && matches!(
+            && (matches!(
                 rest,
                 "env"
                     | "gamemoderun"
@@ -48,12 +65,110 @@ fn normalize_known_command(word: &str) -> &str {
                     | "gamescope"
                     | "dlss-swapper"
                     | "game-performance"
-            )
+            ) || STANDARD_WRAPPERS.contains(&rest))
         {
             return rest;
         }
     }
+    if word.starts_with('/')
+        && let Some(base) = Path::new(word).file_name().and_then(|n| n.to_str())
+        && STANDARD_WRAPPERS.contains(&base)
+    {
+        return base;
+    }
     word
+}
+
+fn consume_standard_wrapper_args(command: &str, words: &[launch::Token], at: &mut usize) {
+    match command {
+        "prime-run" | "obs-gamecapture" | "umu-run" | "lsfg-vk" | "vkbasalt" => {}
+        "switcherooctl" => {
+            if words
+                .get(*at)
+                .is_some_and(|t| t.plain && t.text == "launch")
+            {
+                *at += 1;
+                while let Some(tok) = words.get(*at) {
+                    if !tok.plain {
+                        break;
+                    }
+                    if tok.text == "--" {
+                        *at += 1;
+                        break;
+                    }
+                    if matches!(tok.text.as_str(), "-g" | "--gpu") {
+                        *at += 1;
+                        if words.get(*at).is_some_and(|v| v.text != "%command%") {
+                            *at += 1;
+                        }
+                    } else if tok.text.starts_with("--gpu=") {
+                        *at += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        "taskset" | "nice" | "ionice" | "chrt" | "numactl" | "systemd-inhibit" => {
+            while let Some(tok) = words.get(*at) {
+                if !tok.plain || tok.text == "%command%" {
+                    break;
+                }
+                if tok.text == "--" {
+                    *at += 1;
+                    break;
+                }
+                let t = tok.text.as_str();
+                if t.starts_with('-') {
+                    *at += 1;
+                    let takes_value = matches!(
+                        (command, t),
+                        ("taskset", "-c" | "--cpu-list")
+                            | ("nice", "-n" | "--adjustment")
+                            | ("ionice", "-c" | "--class" | "-n" | "--classdata")
+                            | ("chrt", "-p" | "--pid")
+                            | (
+                                "numactl",
+                                "-N" | "--cpunodebind"
+                                    | "-C"
+                                    | "--physcpubind"
+                                    | "-m"
+                                    | "--membind"
+                                    | "-i"
+                                    | "--interleave"
+                                    | "-p"
+                                    | "--preferred"
+                            )
+                            | ("systemd-inhibit", "--what" | "--who" | "--why" | "--mode")
+                    );
+                    if takes_value && words.get(*at).is_some_and(|v| v.text != "%command%") {
+                        *at += 1;
+                    }
+                } else if command == "taskset"
+                    && !t.contains('=')
+                    && words
+                        .get(*at + 1)
+                        .is_some_and(|next| next.text != "%command%")
+                    && t.bytes()
+                        .all(|b| b.is_ascii_hexdigit() || b == b',' || b == b'-' || b == b'x')
+                {
+                    // Positional mask or CPU list before wrapped command
+                    *at += 1;
+                } else if command == "chrt"
+                    && t.bytes().all(|b| b.is_ascii_digit())
+                    && words
+                        .get(*at + 1)
+                        .is_some_and(|next| next.text != "%command%")
+                {
+                    // Positional priority before wrapped command
+                    *at += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn is_gsa_run_command(word: &str) -> Option<(Option<PathBuf>, bool)> {
@@ -296,17 +411,20 @@ fn parse_words(words: &[launch::Token], game_root: &Path) -> Option<ParsedChain>
                 omitted_trailing_args,
             });
         }
-        if assignments_allowed && token.unquoted_name && word.contains('=') {
+        if token.unquoted_name && word.contains('=') {
             let (key, _) = word.split_once('=')?;
-            if key.is_empty()
-                || key.as_bytes()[0].is_ascii_digit()
-                || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
+            let valid_ident = !key.is_empty()
+                && !key.as_bytes()[0].is_ascii_digit()
+                && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            if !valid_ident {
                 return None;
             }
-            steps.push(Step::Environment(vec![word.clone()]));
-            at += 1;
-            continue;
+            if assignments_allowed {
+                steps.push(Step::Environment(vec![word.clone()]));
+                at += 1;
+                continue;
+            }
+            return None;
         }
         let command = normalize_known_command(word.as_str());
         assignments_allowed = false;
@@ -334,6 +452,10 @@ fn parse_words(words: &[launch::Token], game_root: &Path) -> Option<ParsedChain>
                 {
                     at += 1;
                 }
+            }
+            cmd if STANDARD_WRAPPERS.contains(&cmd) => {
+                consume_standard_wrapper_args(cmd, words, &mut at);
+                steps.push(Step::StandardWrapper);
             }
             "gamescope" => {
                 steps.push(Step::Gamescope(
@@ -363,16 +485,25 @@ fn parse_words(words: &[launch::Token], game_root: &Path) -> Option<ParsedChain>
                 } else {
                     PathBuf::from(word)
                 };
-                if !crate::guard::physical_syntax(&path) {
+                if crate::guard::physical_syntax(&path)
+                    && matches!(
+                        path.file_name().and_then(|n| n.to_str()),
+                        Some("bgmod" | "fgmod")
+                    )
+                {
+                    let step = match path.file_name()?.to_str()? {
+                        "bgmod" => Step::Goverlay(path, explicit),
+                        "fgmod" => Step::Fgmod(path, explicit, invocation_kind),
+                        _ => unreachable!(),
+                    };
+                    steps.push(step);
+                    if words.get(at).is_some_and(|t| t.plain && t.text == "--") {
+                        at += 1;
+                    }
+                } else if token.plain {
+                    steps.push(Step::UnknownWrapper);
+                } else {
                     return None;
-                }
-                steps.push(match path.file_name()?.to_str()? {
-                    "bgmod" => Step::Goverlay(path, explicit),
-                    "fgmod" => Step::Fgmod(path, explicit, invocation_kind),
-                    _ => return None,
-                });
-                if words.get(at).is_some_and(|t| t.plain && t.text == "--") {
-                    at += 1;
                 }
             }
         }
@@ -405,7 +536,12 @@ fn misplaced_environment_words(
                 plain: true,
             },
         );
-        if let Some(parsed) = parse_words(&repaired, root) {
+        if let Some(parsed) = parse_words(&repaired, root)
+            && !parsed
+                .steps
+                .iter()
+                .any(|s| matches!(s, Step::UnknownWrapper))
+        {
             return Some((
                 words[index..end]
                     .iter()
@@ -640,6 +776,11 @@ pub(super) fn collect_faugus_arguments<H: Host>(
                     at += 1;
                 }
             }
+            cmd if STANDARD_WRAPPERS.contains(&cmd) => {
+                assignments_allowed = false;
+                at += 1;
+                consume_standard_wrapper_args(cmd, &words, &mut at);
+            }
             "gamescope" => {
                 assignments_allowed = false;
                 let mut gs_at = at + 1;
@@ -752,6 +893,11 @@ pub(super) fn collect_prefix_wrappers<H: Host>(
                 {
                     at += 1;
                 }
+            }
+            cmd if STANDARD_WRAPPERS.contains(&cmd) => {
+                assignments_allowed = false;
+                at += 1;
+                consume_standard_wrapper_args(cmd, words, &mut at);
             }
             "gamescope" => {
                 assignments_allowed = false;
@@ -929,8 +1075,27 @@ fn apply_parsed<H: Host>(
         );
         return;
     };
-    config.chain.status = ChainStatus::Supported;
-    if source == "steam.launch_options"
+    let has_unknown_wrapper = parsed
+        .steps
+        .iter()
+        .any(|step| matches!(step, Step::UnknownWrapper));
+    config.chain.status = if has_unknown_wrapper {
+        config
+            .profile
+            .diagnostics
+            .insert(Diagnostic::UnsupportedLaunchSyntax);
+        gap(
+            &mut c.gaps,
+            Area::Launcher,
+            "launch.unsupported_wrapper_or_arguments",
+            CollectionIssue::UnsupportedChain,
+        );
+        ChainStatus::Unsupported
+    } else {
+        ChainStatus::Supported
+    };
+    if !has_unknown_wrapper
+        && source == "steam.launch_options"
         && let Some(text) = steam_text
     {
         config.chain.steam_wrapper_argument = SteamWrapperArgument::parse(text);
@@ -940,7 +1105,17 @@ fn apply_parsed<H: Host>(
     for step in parsed.steps {
         match step {
             Step::Environment(values) => adapters::env(config, &values, source),
+            Step::StandardWrapper => {
+                config
+                    .profile
+                    .diagnostics
+                    .insert(Diagnostic::WrapperEffectsUnverified);
+            }
+            Step::UnknownWrapper => {}
             Step::Gamescope(mut invocation, explicit_path) => {
+                if has_unknown_wrapper {
+                    continue;
+                }
                 let explicit = explicit_path.is_some();
                 let path = explicit_path.unwrap_or_else(|| PathBuf::from("/usr/bin/gamescope"));
                 wrapper_file(c, config, Wrapper::Gamescope, explicit, &path);
@@ -956,6 +1131,9 @@ fn apply_parsed<H: Host>(
                 );
             }
             Step::Wrapper(wrapper, explicit_path) => {
+                if has_unknown_wrapper {
+                    continue;
+                }
                 let explicit = explicit_path.is_some();
                 let path = explicit_path.unwrap_or_else(|| {
                     PathBuf::from(format!("/usr/bin/{}", super::wrappers::name(wrapper)))
@@ -980,6 +1158,9 @@ fn apply_parsed<H: Host>(
                 }
             }
             Step::Fgmod(path, explicit, invocation_kind) => {
+                if has_unknown_wrapper {
+                    continue;
+                }
                 custom_wrapper_file(c, config, Wrapper::GoverlayFgmod, explicit, &path);
                 config.chain.wrappers.push(Wrapper::GoverlayFgmod);
                 config.chain.fgmod_invocation = Some(invocation_kind);
@@ -1000,6 +1181,9 @@ fn apply_parsed<H: Host>(
                 );
             }
             Step::Goverlay(path, explicit) => {
+                if has_unknown_wrapper {
+                    continue;
+                }
                 custom_wrapper_file(c, config, Wrapper::Goverlay, explicit, &path);
                 config.chain.wrappers.push(Wrapper::Goverlay);
                 if let Err(issue) = goverlay(c, config, &path) {
@@ -1016,6 +1200,9 @@ fn apply_parsed<H: Host>(
                 explicit,
                 mode,
             } => {
+                if has_unknown_wrapper {
+                    continue;
+                }
                 let binary_path = path.unwrap_or_else(|| {
                     c.home_dir
                         .as_ref()

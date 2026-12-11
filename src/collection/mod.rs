@@ -19,11 +19,14 @@ pub mod environment;
 pub(crate) mod fgmod;
 pub(crate) mod formats;
 pub mod frame_limits;
+mod game_tree;
 mod gamescope;
 pub(crate) use gamescope::safe_flags as safe_gamescope_flags;
 mod gpu_names;
 pub mod graphics;
 pub mod graphics_config;
+pub mod host_snapshot;
+pub use host_snapshot::HostSnapshot;
 mod io;
 pub mod low_latency;
 mod lutris_library;
@@ -56,6 +59,30 @@ pub mod vulkan_probe;
 pub mod wrappers;
 pub use discovery::{INSTANCE_IDS, Policies};
 pub use model::*;
+
+/// Cooperative cancellation token shared across discovery and batch assessments.
+#[derive(Clone, Debug, Default)]
+pub struct CancelToken(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            false,
+        )))
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn reset(&self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
 
 /// Public build context is numeric Steam manifest metadata, never an imported-log identity.
 pub fn current_build(report: &AutomaticReport) -> Option<&str> {
@@ -199,6 +226,121 @@ pub fn analyze_with_log(
     analyze_observed_with_log(game, observer, Guard::start, Some(log.for_guard()))
 }
 
+/// Analyze one game while optionally reusing a precomputed [`HostSnapshot`]
+/// and cooperative [`CancelToken`].
+pub fn analyze_with_snapshot_and_log(
+    game: &Game,
+    snapshot: Option<&HostSnapshot>,
+    log: Option<&PrivatePath>,
+    cancel: Option<&CancelToken>,
+    observer: &mut AnalysisObserver<'_>,
+) -> Result<AutomaticReport, &'static str> {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err("assessment cancelled");
+    }
+    observer(AnalysisStage::CheckingInstallation);
+    let paths = Paths::environment()?;
+    let root = ReadOnly::new(None)
+        .resolve_root(&game.installation)
+        .map_err(|_| "selected installation is unavailable")?;
+    if root == std::path::Path::new("/") {
+        return Err("invalid installation root");
+    }
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err("assessment cancelled");
+    }
+    observer(AnalysisStage::CheckingGame);
+    let guard = Guard::start(&root);
+    analyze_guarded_with_snapshot_and_log(
+        game,
+        &paths,
+        &root,
+        &guard,
+        &ReadOnly::new(Some(&guard)),
+        observer,
+        log.map(PrivatePath::for_guard),
+        snapshot,
+        cancel,
+    )
+}
+
+/// Analyze multiple games in parallel across `min(4, available_parallelism)` threads,
+/// sharing one [`HostSnapshot`] and respecting [`CancelToken`].
+pub fn analyze_batch<F>(
+    games: &[Game],
+    snapshot: Option<&HostSnapshot>,
+    cancel: &CancelToken,
+    mut on_progress: F,
+) -> Vec<(String, Result<AutomaticReport, &'static str>)>
+where
+    F: FnMut(usize, usize, &str) + Send,
+{
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    if games.is_empty() {
+        return Vec::new();
+    }
+    let owned_snapshot;
+    let effective_snapshot = if let Some(s) = snapshot {
+        Some(s)
+    } else {
+        owned_snapshot = HostSnapshot::collect_for_games(games, cancel);
+        owned_snapshot.as_ref()
+    };
+
+    let worker_count = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+        .clamp(1, 4)
+        .min(games.len());
+    type BatchSlot = Mutex<Option<(String, Result<AutomaticReport, &'static str>)>>;
+    let slots: Vec<BatchSlot> = (0..games.len()).map(|_| Mutex::new(None)).collect();
+    let next_index = AtomicUsize::new(0);
+    let completed = AtomicUsize::new(0);
+    let progress_lock = Mutex::new(&mut on_progress);
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                loop {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    let idx = next_index.fetch_add(1, Ordering::Relaxed);
+                    if idx >= games.len() {
+                        break;
+                    }
+                    let game = &games[idx];
+                    let result = analyze_with_snapshot_and_log(
+                        game,
+                        effective_snapshot,
+                        None,
+                        Some(cancel),
+                        &mut |_| {},
+                    );
+                    *slots[idx].lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some((game.key.clone(), result));
+                    let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                    if let Ok(mut cb) = progress_lock.lock() {
+                        cb(done, games.len(), &game.title);
+                    }
+                }
+            });
+        }
+    });
+
+    let mut out = Vec::with_capacity(games.len());
+    for (idx, slot) in slots.into_iter().enumerate() {
+        if let Some(item) = slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            out.push(item);
+        } else {
+            out.push((games[idx].key.clone(), Err("assessment cancelled")));
+        }
+    }
+    out
+}
+
 // Keep construction private: public entry points always use the real process guard.
 // Observer-ordering tests can supply a guard without depending on host visibility.
 fn analyze_observed_with_guard(
@@ -275,13 +417,28 @@ fn analyze_guarded_with_log(
     observer: &mut AnalysisObserver<'_>,
     log: Option<&std::path::Path>,
 ) -> Result<AutomaticReport, &'static str> {
+    analyze_guarded_with_snapshot_and_log(game, paths, root, guard, host, observer, log, None, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn analyze_guarded_with_snapshot_and_log(
+    game: &Game,
+    paths: &Paths,
+    root: &std::path::Path,
+    guard: &Guard,
+    host: &impl Host,
+    observer: &mut AnalysisObserver<'_>,
+    log: Option<&std::path::Path>,
+    snapshot: Option<&HostSnapshot>,
+    cancel: Option<&CancelToken>,
+) -> Result<AutomaticReport, &'static str> {
     let mut c = Collector::with_paths(host, paths, &game.key);
     let mut config = adapters::Configuration::default();
     let mut system = System::default();
     let mut binaries = Vec::new();
     let mut imported_log = None;
     let mut controllers = None;
-    if guard.reason().is_none() {
+    if guard.reason().is_none() && !cancel.is_some_and(CancelToken::is_cancelled) {
         // Discovery aliases must still identify the same installation.
         if host.resolve_root(&game.installation).ok().as_deref() != Some(root) {
             gap(
@@ -290,28 +447,39 @@ fn analyze_guarded_with_log(
                 "installation.identity",
                 CollectionIssue::Changed,
             );
-        } else if guard.reason().is_none() {
+        } else if guard.reason().is_none() && !cancel.is_some_and(CancelToken::is_cancelled) {
             // Root revalidation was admitted; evidence work now actually begins.
             // Observing this boundary is never a permit for the subsequent reads.
             observer(AnalysisStage::CollectingEvidence);
-            config = adapters::collect(&mut c, paths, game);
-            if guard.reason().is_none()
-                && !config.identity_changed
-                && !config.native_scope()
-                && game.instance.launcher == Launcher::Steam
-                && let Some(app_id) = game.local_id.parse::<u32>().ok().filter(|&id| id > 0)
-            {
-                if let Some(runner_root) = config.runner.clone() {
-                    runner::collect_app_defaults(&mut c, &runner_root, app_id, &mut config);
+            config = adapters::collect_with_snapshot(&mut c, paths, game, snapshot);
+            if guard.reason().is_none() && !config.identity_changed && !config.native_scope() {
+                if game.instance.launcher == Launcher::Steam
+                    && let Some(app_id) = game.local_id.parse::<u32>().ok().filter(|&id| id > 0)
+                {
+                    if let Some(runner_root) = config.runner.clone() {
+                        runner::collect_app_defaults(&mut c, &runner_root, app_id, &mut config);
+                    }
+                    protonfixes::collect(&mut c, paths, game, &mut config, app_id);
+                } else if matches!(
+                    game.instance.launcher,
+                    Launcher::Lutris | Launcher::Heroic | Launcher::Faugus
+                ) {
+                    protonfixes::collect_non_steam(&mut c, paths, game, &mut config);
                 }
-                protonfixes::collect(&mut c, paths, game, &mut config, app_id);
             }
             if guard.reason().is_none() && !config.identity_changed {
-                system = system::collect(
-                    &mut c,
-                    paths,
-                    std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
-                );
+                if let Some(snap) = snapshot {
+                    system = snap.system_report.clone();
+                    c.observations
+                        .extend(snap.system_observations.iter().cloned());
+                    c.gaps.extend(snap.system_gaps.iter().cloned());
+                } else {
+                    system = system::collect(
+                        &mut c,
+                        paths,
+                        std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+                    );
+                }
                 if system.gpus.len() == 1 {
                     config.profile.system.gpu_vendor = Fact {
                         value: Some(system.gpus[0].vendor),
@@ -323,13 +491,51 @@ fn analyze_guarded_with_log(
             if guard.reason().is_none() && !config.identity_changed {
                 let mut selected = game.clone();
                 selected.installation = root.to_owned();
+                let _windows_fs_mount = system::probe_filesystem_type(&selected.installation)
+                    .is_some_and(system::MountFilesystem::is_windows_fs);
                 tools::collect(&mut c, &selected, &mut config);
                 pacing::collect(&mut c, paths, &selected, &mut config);
                 space_marine_2::collect(&mut c, &selected, &mut config);
                 cyberpunk::collect(&mut c, &selected, &mut config);
                 cs2::collect(&mut c, &selected, &mut config);
-                binaries = selection::collect(&mut c, &selected, &mut config, guard);
-                mod_hygiene::collect(&mut c, &selected, &mut config, guard);
+
+                let game_tree = game_tree::GameTreeIndex::build(
+                    c.host,
+                    &selected.installation,
+                    Some(guard),
+                    cancel,
+                );
+                let mut runner_get = |resolved_root: &std::path::Path, rev: Option<&str>| {
+                    snapshot.and_then(|s| s.cached_runner(resolved_root, rev))
+                };
+                let mut runner_put =
+                    |resolved_root: &std::path::Path,
+                     rev: Option<&str>,
+                     entry: selection::CachedRunnerBinaries| {
+                        if let Some(s) = snapshot {
+                            s.store_runner(resolved_root, rev, entry);
+                        }
+                    };
+                let mut runner_put_opt: Option<selection::RunnerCachePut<'_>> =
+                    if snapshot.is_some() {
+                        Some(&mut runner_put)
+                    } else {
+                        None
+                    };
+                binaries = selection::collect_with_index_and_store(
+                    &mut c,
+                    &selected,
+                    &mut config,
+                    guard,
+                    &game_tree,
+                    if snapshot.is_some() {
+                        Some(&mut runner_get)
+                    } else {
+                        None
+                    },
+                    &mut runner_put_opt,
+                );
+                mod_hygiene::collect_with_index(&mut c, &selected, &mut config, guard, &game_tree);
                 crash_logs::collect(&mut c, &mut config, guard);
                 runner::identify_bundled(&mut config, &binaries);
                 if guard.reason().is_none()
@@ -338,7 +544,19 @@ fn analyze_guarded_with_log(
                     imported_log = session_log::collect(&mut c, game, path);
                 }
                 if guard.reason().is_none() {
-                    controllers = Some(controllers::collect_game(&mut c, paths, &selected));
+                    controllers = Some(if let Some(snap) = snapshot {
+                        controllers::collect_game_from_base_with_index(
+                            &mut c,
+                            paths,
+                            &selected,
+                            &snap.controllers_base,
+                            &snap.controllers_observations,
+                            &snap.controllers_gaps,
+                            &game_tree,
+                        )
+                    } else {
+                        controllers::collect_game_with_index(&mut c, paths, &selected, &game_tree)
+                    });
                 }
             }
         }

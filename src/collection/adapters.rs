@@ -11,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) const MAX_LOCALCONFIG: u64 = 32 * 1024 * 1024;
+
 #[derive(Default)]
 pub(crate) struct Configuration {
     pub identity_changed: bool,
@@ -275,7 +277,12 @@ fn map_env(value: Option<&Value>) -> Result<Vec<String>, CollectionIssue> {
         if value.is_null() {
             continue;
         }
-        let val = value.as_str().ok_or(CollectionIssue::UnsupportedFormat)?;
+        let val = match value {
+            Value::String(s) => s.clone(),
+            Value::Bool(b) => b.to_string(),
+            Value::Number(n) => n.to_string(),
+            _ => return Err(CollectionIssue::UnsupportedFormat),
+        };
         out.push(format!("{key}={val}"));
     }
     Ok(out)
@@ -292,9 +299,18 @@ pub(crate) fn collect<H: Host>(
     paths: &Paths,
     game: &Game,
 ) -> Configuration {
+    collect_with_snapshot(c, paths, game, None)
+}
+
+pub(crate) fn collect_with_snapshot<H: Host>(
+    c: &mut Collector<'_, H>,
+    paths: &Paths,
+    game: &Game,
+    snapshot: Option<&super::host_snapshot::HostSnapshot>,
+) -> Configuration {
     let mut config = Configuration::default();
     let result = match game.instance.launcher {
-        Launcher::Steam => steam(c, paths, game, &mut config),
+        Launcher::Steam => steam_with_snapshot(c, paths, game, &mut config, snapshot),
         Launcher::Faugus => faugus(c, paths, game, &mut config),
         Launcher::Lutris => lutris(c, paths, game, &mut config),
         Launcher::Heroic => heroic(c, game, &mut config),
@@ -418,11 +434,100 @@ pub(crate) fn collect<H: Host>(
     config
 }
 
-fn steam<H: Host>(
+pub(super) fn active_steam_account_from_loginusers_value(
+    doc: &Value,
+    valid_accounts: &[String],
+) -> Option<String> {
+    const STEAM_ID64_BASE: u64 = 76561197960265728;
+    let users = doc.get("users")?.as_object()?;
+    let mut best: Option<(bool, u64, String)> = None;
+    let mut most_recent_count = 0usize;
+    for (id64_str, entry) in users {
+        let Ok(id64) = id64_str.parse::<u64>() else {
+            continue;
+        };
+        let Some(id3) = id64.checked_sub(STEAM_ID64_BASE) else {
+            continue;
+        };
+        let id3_str = id3.to_string();
+        if !valid_accounts.contains(&id3_str) {
+            continue;
+        }
+        let most_recent = formats::string(entry, &["mostrecent"]) == Some("1");
+        if most_recent {
+            most_recent_count += 1;
+        }
+        let timestamp = formats::string(entry, &["timestamp"])
+            .or_else(|| formats::string(entry, &["lastplayed"]))
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let candidate = (most_recent, timestamp, id3_str);
+        if best
+            .as_ref()
+            .is_none_or(|cur| (candidate.0, candidate.1) > (cur.0, cur.1))
+        {
+            best = Some(candidate);
+        }
+    }
+    if most_recent_count == 1 || best.as_ref().is_some_and(|(mr, ts, _)| *mr && *ts > 0) {
+        best.map(|(_, _, id)| id)
+    } else {
+        None
+    }
+}
+
+pub(super) fn parse_localconfig_launch_options(
+    bytes: &[u8],
+) -> Result<Option<BTreeMap<String, Option<String>>>, CollectionIssue> {
+    let value = formats::vdf(bytes)?;
+    let apps = formats::at(
+        &value,
+        &["userlocalconfigstore", "software", "valve", "steam", "apps"],
+    );
+    let Some(apps_val) = apps else {
+        return Ok(Some(BTreeMap::new()));
+    };
+    let Some(apps_map) = apps_val.as_object() else {
+        return Ok(None);
+    };
+    let mut out = BTreeMap::new();
+    for (app_id, entry) in apps_map {
+        match entry.get("launchoptions") {
+            None => {}
+            Some(v) => match v.as_str() {
+                Some(s) => {
+                    out.insert(app_id.clone(), Some(s.to_owned()));
+                }
+                None => {
+                    out.insert(app_id.clone(), None);
+                }
+            },
+        }
+    }
+    Ok(Some(out))
+}
+
+fn active_steam_account_from_loginusers<H: Host>(
+    c: &mut Collector<'_, H>,
+    launcher_root: &Path,
+    valid_accounts: &[String],
+) -> Option<String> {
+    let doc = match c
+        .host
+        .read(&launcher_root.join("config/loginusers.vdf"), MAX_CONFIG)
+    {
+        Ok(data) => formats::vdf(&data.bytes).ok()?,
+        Err(_) => return None,
+    };
+    active_steam_account_from_loginusers_value(&doc, valid_accounts)
+}
+
+fn steam_with_snapshot<H: Host>(
     c: &mut Collector<'_, H>,
     paths: &Paths,
     game: &Game,
     config: &mut Configuration,
+    snapshot: Option<&super::host_snapshot::HostSnapshot>,
 ) -> Result<(), CollectionIssue> {
     config.identity_changed = true;
     let manifest = c.doc(&game.index, Area::Launcher, "steam.manifest", "vdf")?;
@@ -448,8 +553,7 @@ fn steam<H: Host>(
             Vec::new()
         }
     };
-    let mut choices = Vec::new();
-    let mut accounts_incomplete = false;
+    let mut valid_accounts = Vec::new();
     for account in accounts {
         if account.kind != Kind::Directory
             || account.name == "0"
@@ -461,14 +565,86 @@ fn steam<H: Host>(
         {
             continue;
         }
+        if let Some(name) = account.name.to_str() {
+            valid_accounts.push(name.to_owned());
+        }
+    }
+    let steam_snap = snapshot.and_then(|s| s.steam_roots.get(&game.launcher_root));
+    let selected_accounts = if valid_accounts.len() > 1 {
+        let active = if let Some(cached_login) = steam_snap.and_then(|s| s.loginusers_vdf.as_ref())
+        {
+            active_steam_account_from_loginusers_value(cached_login, &valid_accounts)
+        } else {
+            active_steam_account_from_loginusers(c, &game.launcher_root, &valid_accounts)
+        };
+        if let Some(active) = active {
+            vec![active]
+        } else {
+            valid_accounts
+        }
+    } else {
+        valid_accounts
+    };
+    let mut choices = Vec::new();
+    let mut accounts_incomplete = false;
+    for account_id in selected_accounts {
+        if let Some(cached) = steam_snap.and_then(|s| s.localconfig_accounts.get(&account_id)) {
+            c.observations.push(Observation {
+                source: "steam.launch_options".into(),
+                method: Method::Configuration,
+                kind: FactKind::Configured,
+                sha256: Some(cached.sha256.clone()),
+            });
+            match &cached.launch_options {
+                None => {
+                    accounts_incomplete = true;
+                    continue;
+                }
+                Some(opts) => match opts.get(&game.local_id) {
+                    Some(None) => {
+                        accounts_incomplete = true;
+                        continue;
+                    }
+                    Some(Some(s)) => choices.push(s.clone()),
+                    None => choices.push(String::new()),
+                },
+            }
+            if choices.len() > 32 {
+                accounts_incomplete = true;
+                gap(
+                    &mut c.gaps,
+                    Area::Launcher,
+                    "steam.accounts",
+                    CollectionIssue::Limit,
+                );
+                break;
+            }
+            continue;
+        }
         let file = game
             .launcher_root
             .join("userdata")
-            .join(account.name)
+            .join(&account_id)
             .join("config/localconfig.vdf");
-        let value = match c.doc(&file, Area::Launcher, "steam.launch_options", "vdf") {
-            Ok(v) => v,
-            Err(_) => {
+        let value = match c.host.read(&file, MAX_LOCALCONFIG) {
+            Ok(data) => {
+                c.observations.push(Observation {
+                    source: "steam.launch_options".into(),
+                    method: Method::Configuration,
+                    kind: FactKind::Configured,
+                    sha256: Some(data.hash),
+                });
+                match formats::vdf(&data.bytes) {
+                    Ok(v) => v,
+                    Err(issue) => {
+                        gap(&mut c.gaps, Area::Launcher, "steam.launch_options", issue);
+                        accounts_incomplete = true;
+                        continue;
+                    }
+                }
+            }
+            Err(issue) => {
+                gap(&mut c.gaps, Area::Launcher, "steam.launch_options", issue);
                 accounts_incomplete = true;
                 continue;
             }
@@ -522,25 +698,45 @@ fn steam<H: Host>(
             "steam.launch_options",
         );
     }
-    let Ok(value) = c.doc(
-        &game.launcher_root.join("config/config.vdf"),
-        Area::Launcher,
-        "steam.compatibility_mapping",
-        "vdf",
-    ) else {
-        return Ok(());
+    let owned_config_vdf;
+    let config_vdf_ref = if let Some((val, hash)) = steam_snap.and_then(|s| s.config_vdf.as_ref()) {
+        c.observations.push(Observation {
+            source: "steam.compatibility_mapping".into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some(hash.clone()),
+        });
+        val
+    } else {
+        let Ok(value) = c.doc(
+            &game.launcher_root.join("config/config.vdf"),
+            Area::Launcher,
+            "steam.compatibility_mapping",
+            "vdf",
+        ) else {
+            return Ok(());
+        };
+        owned_config_vdf = value;
+        &owned_config_vdf
     };
-    super::steam::resolve(c, paths, game, config, &value);
+    super::steam::resolve_with_cache(
+        c,
+        paths,
+        game,
+        config,
+        config_vdf_ref,
+        steam_snap.and_then(|s| s.appinfo.as_ref()),
+    );
     Ok(())
 }
 
-pub(super) fn find_runner<H: Host>(
+pub(super) fn find_runner_with_name<H: Host>(
     c: &mut Collector<'_, H>,
     paths: &Paths,
     steam_root: &Path,
     name: &str,
-) -> Result<Option<(PathBuf, LaunchPlatform)>, CollectionIssue> {
-    let mut matches = Vec::new();
+) -> Result<Option<(PathBuf, LaunchPlatform, Option<String>)>, CollectionIssue> {
+    let mut matches: Vec<(PathBuf, LaunchPlatform, Option<String>)> = Vec::new();
     for directory in [
         steam_root.join("compatibilitytools.d"),
         paths.share.join("steam/compatibilitytools.d"),
@@ -558,7 +754,12 @@ pub(super) fn find_runner<H: Host>(
             if !matches!(entry.kind, Kind::Directory | Kind::Symlink) {
                 continue;
             }
-            let root = c.host.resolve_root(&directory.join(entry.name))?;
+            let root = match c.host.resolve_root(&directory.join(entry.name)) {
+                Ok(root) => root,
+                // Tolerate dangling symlinks in compatibilitytools.d without aborting discovery.
+                Err(CollectionIssue::Missing) => continue,
+                Err(issue) => return Err(issue),
+            };
             let data = match c.host.read(&root.join("compatibilitytool.vdf"), MAX_CONFIG) {
                 Ok(data) => data,
                 Err(CollectionIssue::Missing) => continue,
@@ -584,8 +785,14 @@ pub(super) fn find_runner<H: Host>(
             } else {
                 return Err(CollectionIssue::UnsupportedFormat);
             };
-            if !matches.iter().any(|(path, _)| path == &tool_root) {
-                matches.push((tool_root, super::steam_execution::declared_platform(tool)));
+            let display_name = formats::string(tool, &["display_name"])
+                .and_then(super::steam::sanitize_runner_display_name);
+            if !matches.iter().any(|(path, _, _)| path == &tool_root) {
+                matches.push((
+                    tool_root,
+                    super::steam_execution::declared_platform(tool),
+                    display_name,
+                ));
                 c.observations.push(Observation {
                     source: "runner.compatibilitytool".into(),
                     method: Method::Configuration,
@@ -757,23 +964,107 @@ fn faugus<H: Host>(
                     .share
                     .join("steam/compatibilitytools.d/proton-cachyos-slr"),
             )
+            .or_else(|_| {
+                c.host.resolve_root(
+                    &paths
+                        .share
+                        .join("steam/compatibilitytools.d/proton-cachyos"),
+                )
+            })
             .ok()
     } else if let Some(root) = path(Some(runner)) {
         c.host.resolve_root(&root).ok()
-    } else if runner.contains("Latest") || runner.is_empty() {
+    } else if runner.is_empty() || runner == "Default" {
         None
     } else {
-        // Resolving named choices needs Faugus' native/Flatpak Steam preference
-        // and installation policy. Do not open another integration speculatively.
-        gap(
-            &mut c.gaps,
-            Area::Runner,
-            "faugus.named_runner_choice",
-            CollectionIssue::NotCollected,
-        );
-        None
+        resolve_faugus_named_runner(c, paths, runner)
     };
+    if let Some(name) = super::steam::sanitize_runner_display_name(runner)
+        && !matches!(runner, "Default" | "Steam" | "Linux-Native")
+    {
+        config.runner_selection = Some(RunnerSelection {
+            name,
+            source: if selected_runner == "Default" {
+                "faugus.global.default_runner".into()
+            } else {
+                "faugus.game.runner".into()
+            },
+            installation_found: config.runner.is_some(),
+        });
+    }
     Ok(())
+}
+
+fn resolve_faugus_named_runner<H: Host>(
+    c: &mut Collector<'_, H>,
+    paths: &Paths,
+    runner: &str,
+) -> Option<PathBuf> {
+    if runner.contains(['/', '\\', '\0']) || runner == "." || runner == ".." {
+        return None;
+    }
+    let clean = runner.strip_suffix(" (System)").unwrap_or(runner).trim();
+    let lower_clean = clean.to_ascii_lowercase();
+    let mut search_dirs = Vec::new();
+    for steam_root in super::discovery::steam_roots(paths, false)
+        .into_iter()
+        .chain(super::discovery::steam_roots(paths, true))
+        .chain([
+            paths.share.join("steam"),
+            PathBuf::from("/usr/local/share/steam"),
+        ])
+    {
+        search_dirs.push(steam_root.join("compatibilitytools.d"));
+    }
+    search_dirs.push(paths.data.join("faugus-launcher/runners"));
+    search_dirs.push(paths.data.join("umu"));
+
+    for dir in &search_dirs {
+        let Ok(resolved_dir) = c.host.resolve_root(dir) else {
+            continue;
+        };
+        let Ok(entries) = c.host.list(&resolved_dir) else {
+            continue;
+        };
+        let mut best_latest: Option<(String, PathBuf)> = None;
+        for entry in entries.into_iter().take(128) {
+            if !matches!(entry.kind, Kind::Directory | Kind::Symlink) {
+                continue;
+            }
+            let Some(name_str) = entry.name.to_str() else {
+                continue;
+            };
+            let Ok(root) = c.host.resolve_root(&resolved_dir.join(&entry.name)) else {
+                continue;
+            };
+            let is_exact = name_str.eq_ignore_ascii_case(clean)
+                || name_str.eq_ignore_ascii_case(runner)
+                || (lower_clean == "proton-cachyos" && name_str == "proton-cachyos-slr");
+            if is_exact {
+                return Some(root);
+            }
+            if lower_clean.contains("latest")
+                && let Some(prefix) = lower_clean.strip_suffix("latest").map(str::trim)
+                && !prefix.is_empty()
+                && name_str.to_ascii_lowercase().starts_with(prefix)
+                && best_latest
+                    .as_ref()
+                    .is_none_or(|(prev, _)| name_str > prev.as_str())
+            {
+                best_latest = Some((name_str.to_owned(), root));
+            }
+        }
+        if let Some((_, best)) = best_latest {
+            return Some(best);
+        }
+    }
+    gap(
+        &mut c.gaps,
+        Area::Runner,
+        "faugus.named_runner_choice",
+        CollectionIssue::NotCollected,
+    );
+    None
 }
 
 fn lutris<H: Host>(
@@ -1004,8 +1295,19 @@ fn heroic<H: Host>(
         "heroic.global",
         "json",
     )?;
-    if !matches!(formats::string(&global, &["version"]), None | Some("v0")) {
-        return Err(CollectionIssue::UnknownVersion);
+    if let Some(ver) = formats::string(&global, &["version"])
+        && !matches!(ver, "v0" | "v0.1")
+    {
+        if ver.starts_with("v0.") {
+            gap(
+                &mut c.gaps,
+                Area::Launcher,
+                "heroic.global",
+                CollectionIssue::UnknownVersion,
+            );
+        } else {
+            return Err(CollectionIssue::UnknownVersion);
+        }
     }
     let empty_game_values = serde_json::Map::new();
     let selected = match c.doc(
@@ -1018,11 +1320,19 @@ fn heroic<H: Host>(
         "json",
     ) {
         Ok(value) => {
-            if !matches!(
-                formats::string(&value, &["version"]),
-                None | Some("v0" | "v0.1")
-            ) {
-                return Err(CollectionIssue::UnknownVersion);
+            if let Some(ver) = formats::string(&value, &["version"])
+                && !matches!(ver, "v0" | "v0.1")
+            {
+                if ver.starts_with("v0.") {
+                    gap(
+                        &mut c.gaps,
+                        Area::Launcher,
+                        "heroic.game",
+                        CollectionIssue::UnknownVersion,
+                    );
+                } else {
+                    return Err(CollectionIssue::UnknownVersion);
+                }
             }
             Some(value)
         }
@@ -1160,16 +1470,125 @@ fn heroic<H: Host>(
                 .get("additionalOptions")
                 .and_then(Value::as_str)
                 .is_some_and(|s| !s.trim().is_empty());
+        let gs_source = if game_values.contains_key("gamescope") {
+            ControlSource::HeroicGame
+        } else {
+            ControlSource::HeroicGlobal
+        };
         launcher_config::control(
             config,
             LauncherControl::Gamescope,
             Some(&Value::Bool(gs_enabled)),
-            if game_values.contains_key("gamescope") {
-                ControlSource::HeroicGame
-            } else {
-                ControlSource::HeroicGlobal
-            },
+            gs_source,
         );
+        if gs_enabled {
+            let mut tokens = Vec::new();
+            for (json_key, flag) in [
+                ("w", "-w"),
+                ("h", "-h"),
+                ("W", "-W"),
+                ("H", "-H"),
+                ("r", "-r"),
+                ("fpsLimit", "-r"),
+            ] {
+                if let Some(val) = gs_obj.get(json_key).and_then(|v| {
+                    v.as_u64()
+                        .map(|n| n.to_string())
+                        .or_else(|| v.as_str().map(|s| s.trim().to_owned()))
+                }) && !val.is_empty()
+                    && val.bytes().all(|b| b.is_ascii_digit())
+                {
+                    tokens.push(crate::launch::Token {
+                        text: flag.into(),
+                        unquoted_name: true,
+                        plain: true,
+                    });
+                    tokens.push(crate::launch::Token {
+                        text: val,
+                        unquoted_name: true,
+                        plain: true,
+                    });
+                }
+            }
+            for (json_key, flag) in [
+                ("enableForceGrabCursor", "--force-grab-cursor"),
+                ("enableHDR", "--hdr-enabled"),
+                ("enableAdaptiveSync", "--adaptive-sync"),
+                ("enableUpscaling", "-F"),
+            ] {
+                if gs_obj.get(json_key).and_then(Value::as_bool) == Some(true) {
+                    tokens.push(crate::launch::Token {
+                        text: flag.into(),
+                        unquoted_name: true,
+                        plain: true,
+                    });
+                    if flag == "-F" {
+                        tokens.push(crate::launch::Token {
+                            text: "fsr".into(),
+                            unquoted_name: true,
+                            plain: true,
+                        });
+                    }
+                }
+            }
+            if let Some(extra) = gs_obj
+                .get("additionalOptions")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && let Some(extra_tokens) = crate::launch::tokens_detail(extra)
+            {
+                tokens.extend(extra_tokens);
+            }
+            tokens.push(crate::launch::Token {
+                text: "--".into(),
+                unquoted_name: true,
+                plain: true,
+            });
+            let mut at = 0usize;
+            if let Some(mut inv) = super::gamescope::parse(&tokens, &mut at) {
+                inv.wrapper_index = config.chain.wrappers.len();
+                inv.source = if game_values.contains_key("gamescope") {
+                    "heroic.game.gamescope".into()
+                } else {
+                    "heroic.global.gamescope".into()
+                };
+                config.chain.wrappers.push(Wrapper::Gamescope);
+                config.chain.gamescope.push(inv);
+            }
+        }
+    }
+    if let Some(args) = get("launcherArgs")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Some(arg_tokens) = crate::launch::tokens_detail(args)
+    {
+        for tok in arg_tokens {
+            if super::chain::safe_trailing_arg(&tok.text, tok.plain)
+                && config.chain.trailing_args.len() < 32
+                && !config.chain.trailing_args.contains(&tok.text)
+            {
+                config.chain.trailing_args.push(tok.text);
+            } else {
+                config.chain.omitted_trailing_args = true;
+            }
+        }
+    }
+    for (field, tool_key) in [
+        ("autoInstallDxvk", "heroic.autoInstallDxvk"),
+        ("autoInstallVkd3d", "heroic.autoInstallVkd3d"),
+        ("autoInstallDxvkNvapi", "heroic.autoInstallNvapi"),
+        ("autoInstallNvapi", "heroic.autoInstallNvapi"),
+        ("enableFSR", "heroic.enableFSR"),
+        ("eacRuntime", "heroic.eacRuntime"),
+        ("battlEyeRuntime", "heroic.battlEyeRuntime"),
+    ] {
+        if let Some(b) = get(field).and_then(Value::as_bool) {
+            config
+                .tools
+                .insert(tool_key.into(), SettingValue::Boolean(b));
+        }
     }
     let wine_version_obj = get("wineVersion").and_then(Value::as_object);
     config.runner = path(

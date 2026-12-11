@@ -13,8 +13,6 @@ use rustix::{
     io::Errno,
     process::{self, Pid, PidfdFlags, Signal, WaitId, WaitIdOptions},
 };
-use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     ffi::OsString,
     fs::{self, File},
@@ -138,22 +136,73 @@ fn shared_dispatch_fails_closed_and_leaves_ordinary_os_arguments_alone() {
 }
 
 #[test]
-fn all_three_binaries_accept_descriptor_fed_pe_without_any_environment() {
+fn all_three_binaries_reject_retired_worker_flag_and_inspect_pe_in_process() {
+    use gamesetupadvisor::{
+        inspection, launch,
+        model::{AnalysisStatus, GameId, Registration},
+        privacy::PrivatePath,
+    };
+
     let _serial = PROCESS_CASE.lock().unwrap();
     for binary in BINARIES {
         let output = run(binary, &parent_arguments(), false);
-        assert_eq!(output.status.code(), Some(0), "{binary}");
-        assert!(output.stdout.len() <= 65_536);
-        let packet: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(packet["protocol"], "v1");
-        assert!(packet["issue"].is_null());
-        assert_eq!(packet["identity"]["size"], PE.len());
-        assert_eq!(packet["sha256"], format!("{:x}", Sha256::digest(PE)));
-        assert_eq!(packet["evidence"]["format"], "pe32_plus");
-        assert_eq!(packet["evidence"]["runtime_use"], "unknown");
-        assert_eq!(packet["evidence"]["configured_use"], "unknown");
-        assert!(packet["evidence"]["import_count"].as_u64().unwrap() > 0);
+        assert_eq!(output.status.code(), Some(1), "{binary}");
+        assert!(output.stdout.is_empty(), "{binary}");
+        assert!(output.stderr.is_empty(), "{binary}");
     }
+
+    let dir = tempfile::tempdir().unwrap();
+    let small_path = dir.path().join("small64.dll");
+    fs::write(&small_path, PE).unwrap();
+
+    // Large PE (>= 64 MiB) parses relocated sections in-process without SHA-256 hashing.
+    let large_path = dir.path().join("large64.exe");
+    let mut header = PE[..0x200].to_vec();
+    let offset = 70 * 1024 * 1024u32;
+    header[0x188 + 20..0x188 + 24].copy_from_slice(&offset.to_le_bytes());
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = File::create(&large_path).unwrap();
+        f.write_all(&header).unwrap();
+        f.seek(SeekFrom::Start(offset.into())).unwrap();
+        f.write_all(&PE[0x200..]).unwrap();
+        f.set_len(96 * 1024 * 1024).unwrap();
+    }
+
+    let registration = Registration {
+        id: GameId::try_from("synthetic".to_owned()).unwrap(),
+        profile_id: GameId::try_from("default".to_owned()).unwrap(),
+        installation: PrivatePath::new(dir.path().to_owned()).unwrap(),
+        profile: launch::parse("", &[]),
+    };
+    let report =
+        inspection::inspect(&registration, &["small64.dll".into(), "large64.exe".into()]).unwrap();
+    assert_eq!(report.status, AnalysisStatus::Partial);
+    assert_eq!(report.guard.state, GuardState::Completed);
+    assert_eq!(report.files.len(), 2);
+
+    let small_rep = &report.files[0];
+    assert!(small_rep.issue.is_none());
+    assert_eq!(
+        small_rep
+            .sha256
+            .as_ref()
+            .map(|_| small_rep.identity.as_ref().unwrap().size),
+        Some(PE.len() as u64)
+    );
+    let ev0 = small_rep.evidence.as_ref().unwrap();
+    assert_eq!(ev0.format, inspection::PeFormat::Pe32Plus);
+    assert!(ev0.import_count > 0);
+
+    let large_rep = &report.files[1];
+    assert!(large_rep.issue.is_none());
+    assert!(
+        large_rep.sha256.is_none(),
+        ">= 64 MiB binary must skip SHA-256"
+    );
+    let ev1 = large_rep.evidence.as_ref().unwrap();
+    assert_eq!(ev1.format, inspection::PeFormat::Pe32Plus);
+    assert!(ev1.import_count > 0);
 }
 
 #[test]
@@ -397,115 +446,27 @@ fn idle_shutdown_joins_resources_but_busy_shutdown_retains_receiver_and_operatio
 }
 
 #[test]
-fn real_desktop_worker_parent_death_terminates_a_hardened_suspended_child() {
-    use std::io::{BufRead, BufReader};
-    let _serial = PROCESS_CASE.lock().unwrap();
-    let _subreaper = Subreaper::enter();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("synthetic-never-executed.exe");
-    fs::write(&path, PE).unwrap();
-    File::options()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_len(96 * 1024 * 1024)
-        .unwrap();
-    let before = fs::metadata(&path).unwrap();
-    let script = r#"import os,sys,subprocess,time,signal
-from pathlib import Path
-def identity(pid):
-    return Path(f'/proc/{pid}/stat').read_bytes().rsplit(b')',1)[1].split()
-with open(sys.argv[2],'rb') as file:
-    child = subprocess.Popen([sys.argv[1], '--__inspection-worker-v1', str(os.getpid()), identity(os.getpid())[19].decode()], stdin=file, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={}, close_fds=True)
-try:
-    end=time.monotonic()+3
-    while time.monotonic()<end and child.poll() is None:
-        if b'NoNewPrivs:\t1' in Path(f'/proc/{child.pid}/status').read_bytes():
-            os.kill(child.pid,signal.SIGSTOP)
-            while identity(child.pid)[0] != b'T':
-                assert time.monotonic()<end
-            print(child.pid, identity(child.pid)[19].decode(), flush=True)
-            sys.stdin.buffer.read(1)
-            break
-        time.sleep(.002)
-finally:
-    child.kill()
-    child.wait()
-"#;
-    let mut parent = WorkerParent(
-        Command::new("/usr/bin/python3")
-            .args([
-                "-I",
-                "-B",
-                "-c",
-                script,
-                BINARIES[2],
-                path.to_str().unwrap(),
-            ])
-            .env_clear()
-            .current_dir(dir.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
+fn in_process_inspection_detects_delay_imports_and_elf_dt_needed_without_spawning() {
+    use gamesetupadvisor::inspection::{
+        elf,
+        pe::{self, ComponentLibrary},
+    };
+    // Verify PE detailed parser recognizes standard + FSR/XeSS/VR/anti-cheat DLLs.
+    let detailed = pe::parse_detailed(PE).unwrap();
+    assert_eq!(detailed.delay_import_count, 0);
+    assert!(
+        detailed
+            .component_libraries
+            .contains(&ComponentLibrary::Standard(
+                gamesetupadvisor::inspection::Library::D3d12
+            ))
     );
-    let output = parent.0.stdout.take().unwrap();
-    let (tx, rx) = mpsc::sync_channel(1);
-    thread::spawn(move || {
-        let mut line = String::new();
-        let _ = BufReader::new(output).read_line(&mut line);
-        let _ = tx.send(line);
-    });
-    let line = rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("real hardened worker readiness");
-    let fields: Vec<_> = line.split_whitespace().collect();
-    assert_eq!(fields.len(), 2, "required live worker was not observed");
-    let pid: u32 = fields[0].parse().unwrap();
-    let start = fields[1];
-    let worker = OwnedDescendant::claim(pid, start, parent.0.id());
-    parent.0.kill().unwrap();
-    parent.0.wait().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) {
-        let values: Vec<_> = stat
-            .rsplit_once(')')
-            .unwrap()
-            .1
-            .split_whitespace()
-            .collect();
-        if values[19] != start || values[0] == "Z" {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "worker survived its actual parent's death"
-        );
-        thread::sleep(Duration::from_millis(5));
+
+    // Verify real host ELF inspection works in-process via object's elf feature.
+    if let Ok(file) = File::open("/bin/sh") {
+        let elf_ev = elf::parse_reader(file).unwrap();
+        assert!(!elf_ev.needed_libraries.is_empty());
     }
-    let after = fs::metadata(&path).unwrap();
-    assert_eq!(
-        (
-            before.len(),
-            before.mode(),
-            before.mtime(),
-            before.mtime_nsec(),
-            before.ctime(),
-            before.ctime_nsec()
-        ),
-        (
-            after.len(),
-            after.mode(),
-            after.mtime(),
-            after.mtime_nsec(),
-            after.ctime(),
-            after.ctime_nsec()
-        )
-    );
-    // The external observer reaps after independently observing production death.
-    drop(worker);
-    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
 }
 
 #[test]

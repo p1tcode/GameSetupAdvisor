@@ -230,7 +230,7 @@ class TestLifecycleTier1F6(unittest.TestCase):
                 fx.terminate_proc(running)
                 watch.close()
 
-    def test_t1_f6_desktop_rejects_cli_flags_and_worker_contract(self) -> None:
+    def test_t1_f6_desktop_rejects_cli_flags_and_removed_worker_flag(self) -> None:
         with fx.make_temp_dir("gsa-t1-desk-") as tmp:
             sandbox = Path(tmp)
             env = fx.isolated_env(sandbox)
@@ -312,11 +312,44 @@ class TestLifecycleTier2F6(unittest.TestCase):
                     running.stdout.close()
                 fx.terminate_proc(running)
 
-    def test_t2_f6_sigstop_mid_collection_abort_latency_and_zero_later_open(self) -> None:
-        with fx.make_temp_dir("gsa-t2-stop-") as tmp:
+    def _assert_zero_worker_children(self, parent_pid: int, binary: Path) -> None:
+        try:
+            tasks = list(Path(f"/proc/{parent_pid}/task").iterdir())
+        except (FileNotFoundError, ProcessLookupError):
+            return
+        child_pids: set[int] = set()
+        for task in tasks:
+            try:
+                child_pids.update(int(p) for p in (task / "children").read_bytes().split())
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+        for cpid in child_pids:
+            cur = fx.process_identity(cpid)
+            if not cur or cur["state"] == b"Z":
+                continue
+            try:
+                cmd = Path(f"/proc/{cpid}/cmdline").read_bytes()
+                self.assertNotIn(
+                    b"--__inspection-worker-v1",
+                    cmd,
+                    "Removed inspection worker flag was spawned",
+                )
+                try:
+                    same_exe = Path(f"/proc/{cpid}/exe").samefile(binary)
+                except (FileNotFoundError, ProcessLookupError, PermissionError):
+                    same_exe = False
+                self.assertFalse(
+                    same_exe,
+                    f"Unexpected self-reexec child spawned for {binary.name}",
+                )
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+
+    def test_t2_f6_inprocess_inspection_spawns_zero_workers_and_bounds_large_pe(self) -> None:
+        with fx.make_temp_dir("gsa-t2-inproc-") as tmp:
             sandbox = Path(tmp)
             env = fx.isolated_env(sandbox)
-            game, key, _ = fx.build_steam_game(sandbox)
+            game, _, _ = fx.build_steam_game(sandbox)
             pe = (fx.ROOT / "tests/fixtures/pe/pe64.bin").read_bytes()
             slow = game / "slow.dll"
             slow.write_bytes(pe)
@@ -324,94 +357,75 @@ class TestLifecycleTier2F6(unittest.TestCase):
                 f.truncate(96 * 1024 * 1024)
             second = game / "second.dll"
             second.write_bytes(pe)
-            fx.run_cli(self.gsadvisor, ["register", "stop-game", "--path", str(game)], env, sandbox)
-            sleep_bin = shutil.which("sleep")
-            assert sleep_bin is not None
-            target = game / "spawned.exe"
-            shutil.copyfile(sleep_bin, target)
-            target.chmod(0o700)
+            fx.run_cli(self.gsadvisor, ["register", "inproc-game", "--path", str(game)], env, sandbox)
+            before = fx.outside_xdg_fingerprint(sandbox)
 
-            watch = fx.ReadWatch([second])
             proc = subprocess.Popen(
-                [str(self.gsadvisor), "inspect", "stop-game", "--json", "--file", "slow.dll", "--file", "second.dll"],
+                [str(self.gsadvisor), "inspect", "inproc-game", "--json", "--file", "slow.dll", "--file", "second.dll"],
                 env=env,
                 cwd=sandbox,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
             )
-            running = None
             try:
-                worker = fx.wait_worker(proc, self.gsadvisor, timeout=3.0)
-                if worker is None:
-                    out, err = proc.communicate(timeout=10)
-                    rep = json.loads(out)
-                    if rep["guard"]["reason"] == "host_visibility":
-                        if fx.require_live_host():
-                            self.fail("GSA_REQUIRE_LIVE_HOST=1 forbids host_visibility")
-                        self.assertEqual(proc.returncode, 4)
-                        self.assertEqual(watch.opened_paths(), [])
-                        return
-                    self.fail(f"Inspection worker did not appear: rc={proc.returncode}, out={out}, err={err}")
-                try:
-                    worker.send(signal.SIGSTOP)
-                    started = time.monotonic()
-                    running = subprocess.Popen([str(target), "30"], cwd=game, env={"PATH": ""})
-                    out, err = proc.communicate(timeout=10)
-                    latency = time.monotonic() - started
-                    self.assertEqual(proc.returncode, 5, err)
-                    self.assertLess(latency, 1.0)
-                    rep = json.loads(out)
-                    self.assertEqual(rep["guard"]["state"], "aborted")
-                    self.assertEqual(rep["guard"]["reason"], "target_running")
-                    self.assertEqual(rep["files"][0]["issue"], "cancelled")
-                    self.assertTrue(worker.wait_dead(timeout=1.5))
-                    self.assertEqual(watch.opened_paths(), [], "Second file opened after abort")
-                finally:
-                    worker.close()
+                deadline = time.monotonic() + 10.0
+                while proc.poll() is None:
+                    self.assertLess(time.monotonic(), deadline, "In-process inspect timed out")
+                    self._assert_zero_worker_children(proc.pid, self.gsadvisor)
+                    time.sleep(0.002)
+                out, err = proc.communicate(timeout=5)
+                rep = json.loads(out)
+                if rep["guard"]["reason"] == "host_visibility":
+                    if fx.require_live_host():
+                        self.fail("GSA_REQUIRE_LIVE_HOST=1 forbids host_visibility")
+                    self.assertEqual(proc.returncode, 4)
+                else:
+                    self.assertEqual(proc.returncode, 3, err)
+                    self.assertEqual(len(rep["files"]), 2)
+                    self.assertEqual(rep["files"][1]["evidence"]["format"], "pe32_plus")
+                self.assertEqual(fx.outside_xdg_fingerprint(sandbox), before)
             finally:
                 fx.terminate_proc(proc)
-                fx.terminate_proc(running)
-                watch.close()
 
-    def test_t2_f6_sigkill_parent_death_worker_cleanup(self) -> None:
-        with fx.make_temp_dir("gsa-t2-kill-") as tmp:
+    def test_t2_f6_desktop_assessment_spawns_zero_gtk_workers(self) -> None:
+        bridge = _get_bridge()
+        with fx.make_temp_dir("gsa-t2-noworker-") as tmp:
             sandbox = Path(tmp)
             env = fx.isolated_env(sandbox)
-            game, _, _ = fx.build_steam_game(sandbox)
-            pe = (fx.ROOT / "tests/fixtures/pe/pe64.bin").read_bytes()
-            slow = game / "slow-kill.dll"
-            slow.write_bytes(pe)
-            with slow.open("ab") as f:
+            game, key, _ = fx.build_steam_game(sandbox, title="ZeroWorkerDesktopGame", with_xess=True)
+            with (game / "libxess.dll").open("ab") as f:
                 f.truncate(96 * 1024 * 1024)
-            fx.run_cli(self.gsadvisor, ["register", "kill-game", "--path", str(game)], env, sandbox)
-            proc = subprocess.Popen(
-                [str(self.gsadvisor), "inspect", "kill-game", "--json", "--file", "slow-kill.dll"],
-                env=env,
-                cwd=sandbox,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            before_steam = fx.fingerprint(sandbox / "data/Steam")
+            pid = None
             try:
-                worker = fx.wait_worker(proc, self.gsadvisor, timeout=3.0)
-                if worker is None:
-                    out, _ = proc.communicate(timeout=10)
-                    rep = json.loads(out)
-                    if rep["guard"]["reason"] == "host_visibility":
-                        if fx.require_live_host():
-                            self.fail("GSA_REQUIRE_LIVE_HOST=1 forbids host_visibility")
-                        self.assertEqual(proc.returncode, 4)
-                        return
-                    self.fail("Inspection worker did not appear")
-                try:
-                    proc.send_signal(signal.SIGKILL)
-                    proc.wait(timeout=3)
-                    self.assertTrue(worker.wait_dead(timeout=1.5), "Worker survived parent SIGKILL")
-                finally:
-                    worker.close()
+                pid = bridge.launch(self.desktop, env, sandbox)
+                identity = f"ZeroWorkerDesktopGame · Steam (native launcher) · {key}"
+                bridge.wait_name(pid, identity)
+                bridge.click(pid, identity)
+                bridge.wait_name(pid, "Assess")
+                bridge.click(pid, "Assess")
+                deadline = time.monotonic() + 15.0
+                terminal = False
+                while time.monotonic() < deadline:
+                    self._assert_zero_worker_children(pid, self.desktop)
+                    items = bridge.snapshot(pid)
+                    names = {it["name"] for it in items}
+                    if any(n in names for n in ("Partial result", "Assessment blocked", "Assessment aborted")):
+                        terminal = True
+                        break
+                    time.sleep(0.02)
+                self.assertTrue(terminal, "Assessment did not reach a terminal state")
+                self._assert_zero_worker_children(pid, self.desktop)
+                bridge.click(pid, "Close")
+                rc, _, stderr = bridge.wait_exit(pid)
+                pid = None
+                self.assertEqual(rc, 0)
+                fx.validate_desktop_stderr(stderr, forbidden=(str(sandbox),))
+                self.assertEqual(fx.fingerprint(sandbox / "data/Steam"), before_steam)
             finally:
-                fx.terminate_proc(proc)
+                if pid is not None:
+                    bridge.close_app(pid)
 
     def test_t2_f6_non_dumpable_and_relative_cwd_target_detected(self) -> None:
         with fx.make_temp_dir("gsa-t2-nondump-") as tmp:
@@ -614,8 +628,13 @@ class TestLifecycleTier4(unittest.TestCase):
                     env,
                     sandbox,
                 )
-                self.assertEqual(insp.returncode, 4)
-                self.assertEqual(json.loads(insp.stdout)["files"], [])
+                insp_json = json.loads(insp.stdout)
+                if insp.returncode == 4:
+                    self.assertEqual(insp_json["files"], [])
+                else:
+                    self.assertEqual(insp.returncode, 3, insp.stderr)
+                    self.assertEqual(len(insp_json["files"]), 1)
+                    self.assertEqual(insp_json["files"][0]["issue"], "unreadable_or_unsafe_path")
 
                 self.assertEqual(watch.opened_paths(), [])
                 self.assertFalse(trap_log.exists())

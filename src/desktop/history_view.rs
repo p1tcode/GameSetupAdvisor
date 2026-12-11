@@ -53,6 +53,8 @@ pub(super) struct HistoryView {
     selected: RefCell<BTreeSet<Id>>,
     checks: RefCell<Vec<(Id, gtk::CheckButton)>>,
     visible: Cell<usize>,
+    filter_query: RefCell<String>,
+    filter_game: RefCell<Option<String>>,
     changed: RefCell<Option<Box<dyn Fn()>>>,
     library_update: RefCell<Option<LibraryUpdate>>,
     library_reading: Cell<bool>,
@@ -146,6 +148,8 @@ impl HistoryView {
             selected: RefCell::new(BTreeSet::new()),
             checks: RefCell::new(Vec::new()),
             visible: Cell::new(50),
+            filter_query: RefCell::new(String::new()),
+            filter_game: RefCell::new(None),
             changed: RefCell::new(None),
             library_update: RefCell::new(None),
             library_reading: Cell::new(false),
@@ -201,6 +205,44 @@ impl HistoryView {
             }
         });
         view.sensitivity();
+        if let Some(rx) = view
+            .service
+            .borrow()
+            .as_ref()
+            .map(history::Service::subscribe)
+        {
+            let weak = Rc::downgrade(&view);
+            glib::MainContext::default().spawn_local(async move {
+                while let Ok(event) = rx.recv().await {
+                    let Some(v) = weak.upgrade() else {
+                        break;
+                    };
+                    if let Some(svc) = v.service.borrow_mut().as_mut() {
+                        svc.acknowledge_event();
+                    }
+                    v.handle_event(event);
+                }
+                if let Some(v) = weak.upgrade() {
+                    let was_busy = v
+                        .service
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(history::Service::busy);
+                    if was_busy {
+                        if let Some(svc) = v.service.borrow_mut().as_mut() {
+                            svc.acknowledge_event();
+                        }
+                        v.handle_event(history::Event {
+                            token: 0,
+                            key: String::new(),
+                            result: Err(
+                                "Local assessment history is unavailable. Reopen the application and retry.",
+                            ),
+                        });
+                    }
+                }
+            });
+        }
         view
     }
     fn sync_content_margins(&self) {
@@ -416,6 +458,8 @@ impl HistoryView {
         self.all_games.set(all_games);
         self.selected.borrow_mut().clear();
         self.entries.borrow_mut().clear();
+        self.filter_query.borrow_mut().clear();
+        self.filter_game.borrow_mut().take();
         self.visible.set(50);
         self.showing.set(true);
         self.dialog.present(Some(&parent));
@@ -501,15 +545,21 @@ impl HistoryView {
         self.changed();
         self.ensure_dialog_focus();
     }
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn poll(self: &Rc<Self>) {
-        let event = self
-            .service
-            .borrow_mut()
-            .as_mut()
-            .and_then(history::Service::receive);
-        let Some(event) = event else {
-            return;
-        };
+        loop {
+            let event = self
+                .service
+                .borrow_mut()
+                .as_mut()
+                .and_then(history::Service::receive);
+            let Some(event) = event else {
+                break;
+            };
+            self.handle_event(event);
+        }
+    }
+    fn handle_event(self: &Rc<Self>, event: history::Event) {
         let pending = self.pending.take();
         let Some(pending) = pending else {
             return;

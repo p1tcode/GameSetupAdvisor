@@ -396,7 +396,9 @@ fn snapshot_show_redacts_crafted_runner_selection_name_and_system_kernel() {
         report,
     })
     .unwrap();
-    let canonical = serde_json::to_vec(&serde_json::to_value(&snapshot).unwrap()).unwrap();
+    let mut snapshot_value = serde_json::to_value(&snapshot).unwrap();
+    gamesetupadvisor::snapshots::sort_json_keys(&mut snapshot_value);
+    let canonical = serde_json::to_vec(&snapshot_value).unwrap();
     let snap_path = snap_dir.join(format!("{}.json", snapshot.id));
     fs::write(&snap_path, canonical).unwrap();
     fs::set_permissions(&snap_path, fs::Permissions::from_mode(0o600)).unwrap();

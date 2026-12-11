@@ -1303,14 +1303,9 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
         );
 
         // Click retained unavailable button in Coverage to open unavailable installation -> banner revealed
-        let cov_exp = descendants(&controller.library.root)
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-            .find(|e| e.label().as_deref() == Some("Discovery coverage"))
-            .unwrap();
-        cov_exp.set_expanded(true);
+        controller.library.coverage_exp.set_expanded(true);
         settle();
-        let retained_btn = descendants(&controller.library.root)
+        let retained_btn = descendants(&controller.library.coverage)
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Button>().ok())
             .find(|b| {
@@ -1319,6 +1314,7 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
             })
             .expect("retained unavailable button");
         retained_btn.emit_clicked();
+        controller.library.coverage_exp.set_expanded(false);
         until(|| {
             controller
                 .nav
@@ -1585,6 +1581,8 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
         controller.history.finish();
         controller.window.close();
         until(|| !controller.window.is_visible());
+        controller.window.destroy();
+        settle();
         assert!(controller.service.take().unwrap().finish_idle().is_ok());
     });
 }

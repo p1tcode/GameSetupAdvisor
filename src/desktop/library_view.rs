@@ -18,12 +18,65 @@ use std::{
 type IntentHandler = Rc<RefCell<Option<Box<dyn Fn(SessionIntent)>>>>;
 type RowButtons = Rc<RefCell<BTreeMap<String, glib::WeakRef<gtk::Button>>>>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct GameProfileBadges {
+    pub has_profile: bool,
+    pub has_gamescope: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum LibrarySort {
+    #[default]
+    TitleAsc,
+    NeedsChanges,
+    RecentlyAssessed,
+    HasProfile,
+}
+
+impl LibrarySort {
+    pub const ALL: [Self; 4] = [
+        Self::TitleAsc,
+        Self::NeedsChanges,
+        Self::RecentlyAssessed,
+        Self::HasProfile,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::TitleAsc => "A–Z",
+            Self::NeedsChanges => "Needs changes",
+            Self::RecentlyAssessed => "Recently assessed",
+            Self::HasProfile => "Has profile",
+        }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::TitleAsc => "az",
+            Self::NeedsChanges => "needs_changes",
+            Self::RecentlyAssessed => "recent",
+            Self::HasProfile => "has_profile",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "needs_changes" => Self::NeedsChanges,
+            "recent" => Self::RecentlyAssessed,
+            "has_profile" => Self::HasProfile,
+            _ => Self::TitleAsc,
+        }
+    }
+}
+
 #[derive(Default)]
 struct LibraryFilter {
     terms: Vec<String>,
     launcher: Option<Launcher>,
     changes_only: bool,
     results: LibraryResults,
+    profile_badges: BTreeMap<String, GameProfileBadges>,
+    sort: LibrarySort,
 }
 
 impl LibraryFilter {
@@ -62,11 +115,64 @@ impl LibraryFilter {
         }
         self.matches_search(row)
     }
+
+    fn compare_rows(&self, a: &InstallationView, b: &InstallationView) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        let cmp_title = || {
+            a.title
+                .to_ascii_lowercase()
+                .cmp(&b.title.to_ascii_lowercase())
+                .then_with(|| a.title.cmp(&b.title))
+                .then_with(|| a.key.cmp(&b.key))
+        };
+        match self.sort {
+            LibrarySort::TitleAsc => cmp_title(),
+            LibrarySort::NeedsChanges => {
+                let score =
+                    |row: &InstallationView| match self.results.get(&row.key).map(|r| r.advice) {
+                        Some(LibraryAdvice::Changes(n)) if n > 0 => (2u8, n),
+                        Some(LibraryAdvice::Changes(0)) => (1u8, 0),
+                        _ => (0u8, 0),
+                    };
+                match score(b).cmp(&score(a)) {
+                    Ordering::Equal => cmp_title(),
+                    other => other,
+                }
+            }
+            LibrarySort::RecentlyAssessed => {
+                let ts = |row: &InstallationView| {
+                    self.results.get(&row.key).map_or(0, |r| r.captured_ms)
+                };
+                match ts(b).cmp(&ts(a)) {
+                    Ordering::Equal => cmp_title(),
+                    other => other,
+                }
+            }
+            LibrarySort::HasProfile => {
+                let score = |row: &InstallationView| {
+                    let b = self
+                        .profile_badges
+                        .get(&row.key)
+                        .copied()
+                        .unwrap_or_default();
+                    (b.has_profile || b.has_gamescope, b.has_gamescope)
+                };
+                match score(b).cmp(&score(a)) {
+                    Ordering::Equal => cmp_title(),
+                    other => other,
+                }
+            }
+        }
+    }
 }
+
+type SortCallback = RefCell<Option<Box<dyn Fn(LibrarySort)>>>;
 
 struct LibrarySearch {
     root: gtk::Box,
+    search_row: gtk::Box,
     entry: gtk::SearchEntry,
+    sort_dropdown: gtk::DropDown,
     launchers: launchers::LauncherFilters,
     changes: gtk::CheckButton,
     changes_count: gtk::Label,
@@ -74,21 +180,37 @@ struct LibrarySearch {
     filter: Rc<RefCell<LibraryFilter>>,
     predicate: gtk::CustomFilter,
     filtered: gtk::FilterListModel,
+    sorter: gtk::CustomSorter,
+    sorted: gtk::SortListModel,
     count: gtk::Label,
     empty: gtk::Box,
+    sort_callback: SortCallback,
+    suppress_sort: Cell<bool>,
 }
 
 impl LibrarySearch {
     fn new(model: &gtk::gio::ListStore) -> Rc<Self> {
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let search_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let entry = gtk::SearchEntry::builder()
             .placeholder_text("Search games or launchers")
+            .width_chars(10)
             .hexpand(true)
             .build();
         entry.set_widget_name("library-search");
         entry.set_sensitive(false);
         entry.update_property(&[Property::Label("Search game library")]);
-        root.append(&entry);
+        search_row.append(&entry);
+
+        let sort_labels: Vec<&str> = LibrarySort::ALL.iter().map(|s| s.label()).collect();
+        let sort_dropdown = gtk::DropDown::from_strings(&sort_labels);
+        sort_dropdown.set_widget_name("library-sort");
+        sort_dropdown.set_valign(gtk::Align::Center);
+        sort_dropdown.set_tooltip_text(Some("Sort discovered games"));
+        sort_dropdown.update_property(&[Property::Label("Sort game library")]);
+        search_row.append(&sort_dropdown);
+        root.append(&search_row);
+
         let launchers = launchers::LauncherFilters::new();
         root.append(&launchers.row);
         let changes = gtk::CheckButton::new();
@@ -128,6 +250,7 @@ impl LibrarySearch {
         empty.set_visible(false);
         empty.set_widget_name("library-no-matches");
         root.append(&empty);
+
         let filter = Rc::new(RefCell::new(LibraryFilter::default()));
         let criteria = filter.clone();
         let predicate = gtk::CustomFilter::new(move |object| {
@@ -137,9 +260,32 @@ impl LibrarySearch {
             criteria.borrow().matches(&row.borrow::<InstallationView>())
         });
         let filtered = gtk::FilterListModel::new(Some(model.clone()), Some(predicate.clone()));
+
+        let sort_criteria = filter.clone();
+        let sorter = gtk::CustomSorter::new(move |obj_a, obj_b| {
+            let a = obj_a
+                .downcast_ref::<glib::BoxedAnyObject>()
+                .expect("installation a");
+            let b = obj_b
+                .downcast_ref::<glib::BoxedAnyObject>()
+                .expect("installation b");
+            let ord = sort_criteria.borrow().compare_rows(
+                &a.borrow::<InstallationView>(),
+                &b.borrow::<InstallationView>(),
+            );
+            match ord {
+                std::cmp::Ordering::Less => gtk::Ordering::Smaller,
+                std::cmp::Ordering::Equal => gtk::Ordering::Equal,
+                std::cmp::Ordering::Greater => gtk::Ordering::Larger,
+            }
+        });
+        let sorted = gtk::SortListModel::new(Some(filtered.clone()), Some(sorter.clone()));
+
         let search = Rc::new(Self {
             root,
+            search_row,
             entry,
+            sort_dropdown,
             launchers,
             changes,
             changes_count,
@@ -147,8 +293,12 @@ impl LibrarySearch {
             filter,
             predicate,
             filtered,
+            sorter,
+            sorted,
             count,
             empty,
+            sort_callback: RefCell::new(None),
+            suppress_sort: Cell::new(false),
         });
         let weak = Rc::downgrade(&search);
         search.entry.connect_changed(move |entry| {
@@ -162,6 +312,23 @@ impl LibrarySearch {
             }
         });
         search.entry.connect_stop_search(|entry| entry.set_text(""));
+        let weak = Rc::downgrade(&search);
+        search.sort_dropdown.connect_selected_notify(move |dd| {
+            if let Some(search) = weak.upgrade() {
+                if search.suppress_sort.get() {
+                    return;
+                }
+                let sort = LibrarySort::ALL
+                    .get(dd.selected() as usize)
+                    .copied()
+                    .unwrap_or_default();
+                search.filter.borrow_mut().sort = sort;
+                search.sorter.changed(gtk::SorterChange::Different);
+                if let Some(cb) = search.sort_callback.borrow().as_ref() {
+                    cb(sort);
+                }
+            }
+        });
         let weak = Rc::downgrade(&search);
         search.changes.connect_toggled(move |button| {
             if let Some(search) = weak.upgrade() {
@@ -235,7 +402,6 @@ impl LibrarySearch {
                 }
             }
         }
-        // Removing a launcher can select All and call back into the filter.
         self.launchers.update_counts(&matches);
         self.update_changes_count();
     }
@@ -259,51 +425,135 @@ fn search_text(value: &str) -> String {
     glib::normalize(glib::casefold(value), glib::NormalizeMode::AllCompose).replace(['-', '_'], " ")
 }
 
-fn decorate_result(tile: &gtk::Box, button: &gtk::Button, result: Option<LibraryResult>) {
-    if let Some(previous) = tile
-        .last_child()
-        .filter(|w| w.has_css_class("gsa-library-result"))
-    {
-        tile.remove(&previous);
+struct RecycledCard {
+    button: gtk::Button,
+    cover: covers::CoverSlot,
+    title_lbl: gtk::Label,
+    tags: launchers::CardTagsSlot,
+    result_group: gtk::Box,
+    result_badge: gtk::Label,
+    result_stamp: gtk::Label,
+}
+
+impl RecycledCard {
+    fn new() -> Self {
+        let button = gtk::Button::new();
+        button.set_has_frame(false);
+        button.set_hexpand(true);
+        button.set_valign(gtk::Align::Start);
+        // Prevent left-click focus grabs from causing GtkGridView/GtkListBase to snap
+        // back to its stale focus tracker (position 0) and jump scroll to the top.
+        button.set_focus_on_click(false);
+        button.add_css_class("gsa-game-card");
+
+        let tile = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let cover = covers::CoverSlot::new();
+        tile.append(&cover.box_);
+
+        let caption = gtk::Box::new(gtk::Orientation::Vertical, 5);
+        caption.add_css_class("gsa-game-caption");
+        let title_lbl = label("", "gsa-game-title");
+        title_lbl.set_yalign(0.0);
+        title_lbl.set_lines(2);
+        title_lbl.set_max_width_chars(16);
+        title_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        caption.append(&title_lbl);
+
+        let tags = launchers::CardTagsSlot::new();
+        caption.append(&tags.row);
+        tile.append(&caption);
+
+        let result_group = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        result_group.add_css_class("gsa-library-result");
+        let result_badge = label("", "gsa-library-badge");
+        result_badge.set_halign(gtk::Align::Start);
+        let result_stamp = label("", "metadata");
+        result_group.append(&result_badge);
+        result_group.append(&result_stamp);
+        result_group.set_visible(false);
+        tile.append(&result_group);
+
+        button.set_child(Some(&tile));
+        Self {
+            button,
+            cover,
+            title_lbl,
+            tags,
+            result_group,
+            result_badge,
+            result_stamp,
+        }
     }
-    let Some(result) = result else {
-        button.update_property(&[Property::Description("")]);
-        button.set_tooltip_text(None);
-        return;
-    };
-    let title = match result.advice {
-        LibraryAdvice::Changes(0) => "No suggested changes".into(),
-        LibraryAdvice::Changes(1) => "1 suggested change".into(),
-        LibraryAdvice::Changes(n) => format!("{n} suggested changes"),
-        LibraryAdvice::Interrupted => "Assessment interrupted".into(),
-        LibraryAdvice::Assessing => "Assessing…".into(),
-    };
-    let source = if result.saved {
-        "Saved"
-    } else {
-        "This session"
-    };
-    let time = glib::DateTime::from_unix_local((result.captured_ms / 1000) as i64).ok();
-    let stamp = time
-        .as_ref()
-        .and_then(|t| t.format("%d %b %Y").ok())
-        .map_or_else(|| source.to_owned(), |d| format!("{source} · {d}"));
-    let full = time
-        .and_then(|t| t.format("%d %b %Y %H:%M:%S %Z").ok())
-        .map_or_else(|| source.to_owned(), |d| format!("{source} · {d}"));
-    let description = format!("{title}. {full}");
-    button.update_property(&[Property::Description(&description)]);
-    button.set_tooltip_text(Some(&description));
-    let group = gtk::Box::new(gtk::Orientation::Vertical, 3);
-    group.add_css_class("gsa-library-result");
-    let badge = label(&title, "gsa-library-badge");
-    badge.set_halign(gtk::Align::Start);
-    if result.has_changes() {
-        badge.add_css_class("needs-change");
+
+    fn update_result(&self, result: Option<LibraryResult>) {
+        let Some(result) = result else {
+            self.result_group.set_visible(false);
+            self.button.update_property(&[Property::Description("")]);
+            self.button.set_tooltip_text(None);
+            return;
+        };
+        let title = match result.advice {
+            LibraryAdvice::Changes(0) => "No suggested changes".into(),
+            LibraryAdvice::Changes(1) => "1 suggested change".into(),
+            LibraryAdvice::Changes(n) => format!("{n} suggested changes"),
+            LibraryAdvice::Interrupted => "Assessment interrupted".into(),
+            LibraryAdvice::Assessing => "Assessing…".into(),
+        };
+        let source = if result.saved {
+            "Saved"
+        } else {
+            "This session"
+        };
+        let time = glib::DateTime::from_unix_local((result.captured_ms / 1000) as i64).ok();
+        let stamp = time
+            .as_ref()
+            .and_then(|t| t.format("%d %b %Y").ok())
+            .map_or_else(|| source.to_owned(), |d| format!("{source} · {d}"));
+        let full = time
+            .and_then(|t| t.format("%d %b %Y %H:%M:%S %Z").ok())
+            .map_or_else(|| source.to_owned(), |d| format!("{source} · {d}"));
+        let description = format!("{title}. {full}");
+        self.button
+            .update_property(&[Property::Description(&description)]);
+        self.button.set_tooltip_text(Some(&description));
+        self.result_badge.set_label(&title);
+        if result.has_changes() {
+            self.result_badge.add_css_class("needs-change");
+        } else {
+            self.result_badge.remove_css_class("needs-change");
+        }
+        self.result_stamp.set_label(&stamp);
+        self.result_group.set_visible(true);
     }
-    group.append(&badge);
-    group.append(&label(&stamp, "metadata"));
-    tile.append(&group);
+
+    fn bind(
+        &self,
+        installation: &InstallationView,
+        cover_cache: &Rc<RefCell<covers::CoverCache>>,
+        result: Option<LibraryResult>,
+        badges: GameProfileBadges,
+    ) {
+        self.title_lbl.set_label(&installation.title);
+        self.title_lbl.set_tooltip_text(Some(&installation.title));
+        self.cover.bind(installation, cover_cache);
+        self.tags
+            .bind(installation, badges.has_profile, badges.has_gamescope);
+        self.update_result(result);
+        self.button
+            .update_property(&[Property::Label(&installation.label())]);
+    }
+}
+
+fn area_title(area: crate::collection::Area) -> &'static str {
+    match area {
+        crate::collection::Area::Discovery => "Discovery",
+        crate::collection::Area::Launcher => "Launcher",
+        crate::collection::Area::Runner => "Runner / compatibility",
+        crate::collection::Area::Prefix => "Wine / Proton prefix",
+        crate::collection::Area::Game => "Game settings",
+        crate::collection::Area::System => "System / display",
+        crate::collection::Area::Tools => "Tools / wrappers",
+    }
 }
 
 pub struct LibraryView {
@@ -314,6 +564,9 @@ pub struct LibraryView {
     pub(super) global_gamescope: gtk::Button,
     global_gamescope_label: gtk::Label,
     pub(super) history: gtk::Button,
+    pub(super) coverage: gtk::Box,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) coverage_exp: gtk::Expander,
     pub root: adw::Clamp,
     content: gtk::Box,
     batch_card: gtk::Box,
@@ -325,6 +578,7 @@ pub struct LibraryView {
     scroller: gtk::ScrolledWindow,
     empty_library: gtk::Box,
     onboarding_card: gtk::Box,
+    dismiss_onb: gtk::Button,
     onboarding_available: Cell<bool>,
     onboarding_dismissed: Rc<Cell<bool>>,
     generation: Cell<Option<AttemptToken>>,
@@ -332,46 +586,34 @@ pub struct LibraryView {
     model: gtk::gio::ListStore,
     heading: gtk::Label,
     explanation: gtk::Label,
-    coverage: gtk::Box,
     search: Rc<LibrarySearch>,
     handler: IntentHandler,
     buttons: RowButtons,
+    cards: Rc<RefCell<Vec<Rc<RecycledCard>>>>,
 }
+
 impl Default for LibraryView {
     fn default() -> Self {
         Self::new()
     }
 }
+
 impl LibraryView {
     pub fn new() -> Self {
         let page = column();
         page.set_widget_name("library");
         page.update_property(&[Property::Label("Game library")]);
-        page.set_spacing(12);
-        let masthead = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let titles = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        titles.set_hexpand(true);
-        titles.append(&super::heading("Game library", "title-1", 1));
-        masthead.append(&titles);
-        page.append(&masthead);
-        let heading = label("Discovering games…", "dim-label");
-        let explanation = label(
-            "Looking for installations through supported launchers.",
-            "body",
-        );
-        titles.append(&heading);
-        let actions_wrap = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        actions_wrap.set_halign(gtk::Align::Start);
-        actions_wrap.set_valign(gtk::Align::Center);
+        page.set_spacing(10);
+        page.set_margin_top(12);
+
+        // Header-bar action buttons (owned by LibraryView and packed into library_header by DesktopController)
         let assess_all = gtk::Button::new();
         assess_all.set_widget_name("library-assess-all");
         assess_all.add_css_class("suggested-action");
-        assess_all.add_css_class("gsa-library-primary");
         let assess_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         assess_row.append(&gtk::Image::from_icon_name("system-search-symbolic"));
         let assess_name = label("Assess all", "gsa-card-action");
         assess_name.set_wrap(false);
-        assess_name.set_hexpand(true);
         assess_row.append(&assess_name);
         assess_all.set_child(Some(&assess_row));
         assess_all.update_property(&[Property::Label("Assess all")]);
@@ -379,36 +621,55 @@ impl LibraryView {
             "Assess every discovered game one at a time without launching any game or changing settings.",
         ));
         assess_all.set_sensitive(false);
-        let primary_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        primary_actions.set_halign(gtk::Align::Start);
-        primary_actions.append(&assess_all);
-        actions_wrap.append(&primary_actions);
-        let tools = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        tools.set_halign(gtk::Align::Start);
-        let shortcut = |caption: &str, icon: &str| {
-            let button = gtk::Button::new();
-            button.add_css_class("gsa-library-shortcut");
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            row.append(&gtk::Image::from_icon_name(icon));
-            let name = label(caption, "gsa-card-action");
-            name.set_wrap(false);
-            name.set_hexpand(true);
-            row.append(&name);
-            button.set_child(Some(&row));
-            button.update_property(&[Property::Label(caption)]);
-            tools.append(&button);
-            button
-        };
-        let history = shortcut("Saved assessments", "document-open-recent-symbolic");
-        tools.set_valign(gtk::Align::Center);
-        actions_wrap.append(&tools);
-        masthead.append(&actions_wrap);
-        page.append(&explanation);
 
-        // Prominent Global launch & Gamescope shortcuts bar right on the main game list window
-        let global_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let history = gtk::Button::new();
+        history.add_css_class("flat");
+        let hist_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        hist_row.append(&gtk::Image::from_icon_name("document-open-recent-symbolic"));
+        let hist_name = label("Saved assessments", "gsa-card-action");
+        hist_name.set_wrap(false);
+        hist_row.append(&hist_name);
+        history.set_child(Some(&hist_row));
+        history.update_property(&[Property::Label("Saved assessments")]);
+        history.set_tooltip_text(Some("Browse and compare saved assessment snapshots"));
+
+        let coverage = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        coverage.set_widget_name("library-coverage");
+        let coverage_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .propagate_natural_height(true)
+            .max_content_height(180)
+            .child(&coverage)
+            .build();
+        let coverage_exp = super::expander("Discovery coverage");
+        coverage_exp.set_child(Some(&coverage_scroll));
+
+        let masthead = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let titles = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        titles.set_hexpand(true);
+        titles.set_valign(gtk::Align::Center);
+        let lib_heading = super::heading("Game library", "title-2", 1);
+        lib_heading.set_wrap(false);
+        titles.append(&lib_heading);
+        let heading = label("Discovering games…", "dim-label");
+        heading.set_wrap(false);
+        heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        heading.set_valign(gtk::Align::Center);
+        titles.append(&heading);
+        masthead.append(&titles);
+
+        let tools = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        tools.set_widget_name("library-tools");
+        tools.set_valign(gtk::Align::Center);
+        tools.append(&assess_all);
+        tools.append(&history);
+        masthead.append(&tools);
+
+        let global_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         global_bar.add_css_class("gsa-global-shortcuts-bar");
         global_bar.set_widget_name("library-global-shortcuts");
+        global_bar.set_valign(gtk::Align::Center);
 
         let global_profile = gtk::Button::new();
         global_profile.set_widget_name("library-global-profile");
@@ -442,18 +703,14 @@ impl LibraryView {
         ));
         global_bar.append(&global_gamescope);
 
-        let global_bar_hint = gtk::Label::builder()
-            .label("Shared gsa-run baseline inherited by every game")
-            .xalign(1.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .width_chars(0)
-            .hexpand(true)
-            .valign(gtk::Align::Center)
-            .build();
-        global_bar_hint.add_css_class("dim-label");
-        global_bar_hint.add_css_class("caption");
-        global_bar.append(&global_bar_hint);
+        page.append(&masthead);
         page.append(&global_bar);
+
+        let explanation = label(
+            "Looking for installations through supported launchers.",
+            "body",
+        );
+        page.append(&explanation);
 
         let onboarding_card = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         onboarding_card.set_widget_name("library-onboarding-banner");
@@ -504,6 +761,7 @@ impl LibraryView {
         assess_stop.set_widget_name("library-assess-stop");
         assess_stop.set_valign(gtk::Align::Center);
         assess_stop.set_halign(gtk::Align::Start);
+        assess_stop.update_property(&[Property::Description("Stop batch assessment")]);
         assess_stop.set_tooltip_text(Some("Stop after the current game finishes assessing"));
         batch_header.append(&batch_title_row);
         batch_header.append(&assess_stop);
@@ -514,10 +772,14 @@ impl LibraryView {
         batch_card.append(&batch_progress);
         batch_card.append(&batch_detail);
         page.append(&batch_card);
+
         let model = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
         let buttons: RowButtons = Rc::default();
+        let cards: Rc<RefCell<Vec<Rc<RecycledCard>>>> = Rc::default();
+        let cover_cache: Rc<RefCell<covers::CoverCache>> = Rc::default();
         let search = LibrarySearch::new(&model);
         page.append(&search.root);
+
         let empty_global_btn = gtk::Button::with_label("Open Global Tweaks Profile");
         empty_global_btn.set_widget_name("empty-open-global-profile");
         empty_global_btn.add_css_class("pill");
@@ -536,101 +798,121 @@ impl LibraryView {
         );
         empty_library.set_visible(false);
         page.append(&empty_library);
-        let selection = gtk::NoSelection::new(Some(search.filtered.clone()));
+
+        let selection = gtk::NoSelection::new(Some(search.sorted.clone()));
         let handler: IntentHandler = Rc::default();
         let factory = gtk::SignalListItemFactory::new();
-        let focus_handler = handler.clone();
-        let click_handler = handler.clone();
-        factory.connect_setup(move |_, item| {
-            let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
-            item.set_focusable(false);
-            item.set_selectable(false);
-            item.set_activatable(false);
-            let button = gtk::Button::new();
-            button.set_has_frame(false);
-            button.set_hexpand(true);
-            button.set_valign(gtk::Align::Start);
-            // Prevent left-click focus grabs from causing GtkGridView/GtkListBase to snap
-            // back to its stale focus tracker (position 0) and jump scroll to the top.
-            button.set_focus_on_click(false);
-            button.add_css_class("gsa-game-card");
-            let weak_click = item.downgrade();
-            let on_click = click_handler.clone();
-            button.connect_clicked(move |btn| {
-                if let Some(item) = weak_click.upgrade()
-                    && let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>()
-                    && let Some(handler) = on_click.borrow().as_ref()
-                {
-                    let key = object.borrow::<InstallationView>().key.clone();
-                    let scroll_y = btn
-                        .ancestor(gtk::ScrolledWindow::static_type())
-                        .and_downcast::<gtk::ScrolledWindow>()
-                        .map_or(0.0, |scroller| scroller.vadjustment().value());
-                    handler(SessionIntent::RememberLibrary(ViewAnchor {
-                        focused_key: Some(key.clone()),
-                        scroll_y,
-                    }));
-                    handler(SessionIntent::Activate(key));
-                }
-            });
-            let focus = gtk::EventControllerFocus::new();
-            let weak = item.downgrade();
-            let handler = focus_handler.clone();
-            focus.connect_enter(move |_| {
-                if let Some(item) = weak.upgrade()
-                    && let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>()
-                    && let Some(handler) = handler.borrow().as_ref()
-                {
-                    handler(SessionIntent::Focus(
-                        object.borrow::<InstallationView>().key.clone(),
-                    ));
-                }
-            });
-            button.add_controller(focus);
-            item.set_child(Some(&button));
-        });
-        let bound_buttons = buttons.clone();
-        let criteria = search.filter.clone();
-        factory.connect_bind(move |_, item| {
-            let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
-            let object = item
-                .item()
-                .and_downcast::<glib::BoxedAnyObject>()
-                .expect("installation");
-            let installation = object.borrow::<InstallationView>();
-            let button = item
-                .child()
-                .and_downcast::<gtk::Button>()
-                .expect("row button");
-            let text = installation.label();
-            let tile = covers::tile(&installation);
-            let result = criteria.borrow().results.get(&installation.key).copied();
-            decorate_result(&tile, &button, result);
-            button.set_child(Some(&tile));
-            button.update_property(&[Property::Label(&text)]);
-            bound_buttons
-                .borrow_mut()
-                .insert(installation.key.clone(), button.downgrade());
-        });
-        let unbound_buttons = buttons.clone();
-        factory.connect_unbind(move |_, item| {
-            let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
-            if let Some(button) = item.child().and_downcast::<gtk::Button>() {
-                button.set_child(gtk::Widget::NONE);
-                if let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>() {
-                    let row = object.borrow::<InstallationView>();
-                    let mut bound = unbound_buttons.borrow_mut();
-                    if bound
-                        .get(&row.key)
-                        .and_then(glib::WeakRef::upgrade)
-                        .as_ref()
-                        == Some(&button)
+
+        {
+            let focus_handler = handler.clone();
+            let click_handler = handler.clone();
+            let cards_setup = cards.clone();
+            factory.connect_setup(move |_, item| {
+                let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
+                item.set_focusable(false);
+                item.set_selectable(false);
+                item.set_activatable(false);
+
+                let card = Rc::new(RecycledCard::new());
+                let weak_click = item.downgrade();
+                let on_click = click_handler.clone();
+                card.button.connect_clicked(move |btn| {
+                    if let Some(item) = weak_click.upgrade()
+                        && let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>()
+                        && let Some(handler) = on_click.borrow().as_ref()
                     {
-                        bound.remove(&row.key);
+                        let key = object.borrow::<InstallationView>().key.clone();
+                        let scroll_y = btn
+                            .ancestor(gtk::ScrolledWindow::static_type())
+                            .and_downcast::<gtk::ScrolledWindow>()
+                            .map_or(0.0, |scroller| scroller.vadjustment().value());
+                        handler(SessionIntent::RememberLibrary(ViewAnchor {
+                            focused_key: Some(key.clone()),
+                            scroll_y,
+                        }));
+                        handler(SessionIntent::Activate(key));
+                    }
+                });
+                let focus = gtk::EventControllerFocus::new();
+                let weak = item.downgrade();
+                let handler = focus_handler.clone();
+                focus.connect_enter(move |_| {
+                    if let Some(item) = weak.upgrade()
+                        && let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>()
+                        && let Some(handler) = handler.borrow().as_ref()
+                    {
+                        handler(SessionIntent::Focus(
+                            object.borrow::<InstallationView>().key.clone(),
+                        ));
+                    }
+                });
+                card.button.add_controller(focus);
+                item.set_child(Some(&card.button));
+                cards_setup.borrow_mut().push(card);
+            });
+        }
+        {
+            let bound_buttons = buttons.clone();
+            let criteria = search.filter.clone();
+            let cards_bind = cards.clone();
+            let cache_bind = cover_cache.clone();
+            factory.connect_bind(move |_, item| {
+                let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
+                let object = item
+                    .item()
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    .expect("installation");
+                let installation = object.borrow::<InstallationView>();
+                let button = item
+                    .child()
+                    .and_downcast::<gtk::Button>()
+                    .expect("row button");
+                let card = cards_bind
+                    .borrow()
+                    .iter()
+                    .find(|c| c.button == button)
+                    .cloned();
+                if let Some(card) = card {
+                    let f = criteria.borrow();
+                    let result = f.results.get(&installation.key).copied();
+                    let badges = f
+                        .profile_badges
+                        .get(&installation.key)
+                        .copied()
+                        .unwrap_or_default();
+                    drop(f);
+                    card.bind(&installation, &cache_bind, result, badges);
+                }
+                bound_buttons
+                    .borrow_mut()
+                    .insert(installation.key.clone(), button.downgrade());
+            });
+        }
+        {
+            let unbound_buttons = buttons.clone();
+            let cards_unbind = cards.clone();
+            factory.connect_unbind(move |_, item| {
+                let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
+                if let Some(button) = item.child().and_downcast::<gtk::Button>() {
+                    if let Some(card) = cards_unbind.borrow().iter().find(|c| c.button == button) {
+                        card.cover.unbind();
+                    }
+                    if let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>() {
+                        let row = object.borrow::<InstallationView>();
+                        let mut bound = unbound_buttons.borrow_mut();
+                        if bound
+                            .get(&row.key)
+                            .and_then(glib::WeakRef::upgrade)
+                            .as_ref()
+                            == Some(&button)
+                        {
+                            bound.remove(&row.key);
+                        }
                     }
                 }
-            }
-        });
+            });
+        }
+
         let list = gtk::GridView::new(Some(selection), Some(factory));
         list.set_min_columns(1);
         list.set_max_columns(5);
@@ -651,23 +933,8 @@ impl LibraryView {
                 }
             });
         page.append(&scroller);
-        let footer = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        let coverage = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        coverage.set_widget_name("library-coverage");
-        coverage.update_property(&[Property::Label("Discovery coverage")]);
-        let coverage_card = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        coverage_card.add_css_class("card");
-        coverage_card.add_css_class("gsa-evidence-card");
-        let coverage_details = super::expander("Discovery coverage");
-        coverage_details.add_css_class("gsa-evidence");
-        coverage_details.set_child(Some(&coverage));
-        coverage_card.append(&coverage_details);
-        footer.append(&coverage_card);
-        let footer_scroll = scroll(&footer);
-        footer_scroll.set_vexpand(false);
-        footer_scroll.set_propagate_natural_height(true);
-        footer_scroll.set_max_content_height(420);
-        page.append(&footer_scroll);
+        page.append(&coverage_exp);
+
         let responsive = adw::BreakpointBin::builder()
             .width_request(300)
             .height_request(360)
@@ -694,7 +961,7 @@ impl LibraryView {
             Some(&gtk::Orientation::Vertical.to_value()),
         );
         compact_actions.add_setter(
-            &actions_wrap,
+            &search.search_row,
             "orientation",
             Some(&gtk::Orientation::Vertical.to_value()),
         );
@@ -710,7 +977,6 @@ impl LibraryView {
         );
         compact_actions.add_setter(&global_bar, "spacing", Some(&4i32.to_value()));
         compact_actions.add_setter(&page, "spacing", Some(&8i32.to_value()));
-        compact_actions.add_setter(&global_bar_hint, "visible", Some(&false.to_value()));
         let compact_tools = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
             378.0,
@@ -722,17 +988,17 @@ impl LibraryView {
             Some(&gtk::Orientation::Vertical.to_value()),
         );
         compact_tools.add_setter(
-            &actions_wrap,
-            "orientation",
-            Some(&gtk::Orientation::Vertical.to_value()),
-        );
-        compact_tools.add_setter(
-            &tools,
+            &search.search_row,
             "orientation",
             Some(&gtk::Orientation::Vertical.to_value()),
         );
         compact_tools.add_setter(
             &batch_header,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        compact_tools.add_setter(
+            &tools,
             "orientation",
             Some(&gtk::Orientation::Vertical.to_value()),
         );
@@ -743,13 +1009,13 @@ impl LibraryView {
         );
         compact_tools.add_setter(&global_bar, "spacing", Some(&4i32.to_value()));
         compact_tools.add_setter(&page, "spacing", Some(&6i32.to_value()));
-        compact_tools.add_setter(&global_bar_hint, "visible", Some(&false.to_value()));
         responsive.add_breakpoint(narrow);
         responsive.add_breakpoint(compact_actions);
         responsive.add_breakpoint(compact_tools);
+
         let root = super::clamp(&responsive);
         let activation_handler = handler.clone();
-        let rows = search.filtered.clone();
+        let rows = search.sorted.clone();
         let adjustment = scroller.vadjustment();
         list.connect_activate(move |_, position| {
             if let Some(object) = rows.item(position).and_downcast::<glib::BoxedAnyObject>()
@@ -763,10 +1029,10 @@ impl LibraryView {
                 handler(SessionIntent::Activate(key));
             }
         });
+
         let onboarding_available = Cell::new(false);
         let onboarding_dismissed = Rc::new(Cell::new(false));
         let view = Self {
-            root,
             assess_all,
             assess_stop,
             global_profile,
@@ -774,6 +1040,9 @@ impl LibraryView {
             global_gamescope,
             global_gamescope_label,
             history,
+            coverage,
+            coverage_exp,
+            root,
             content: page,
             batch_card,
             batch_spinner,
@@ -784,6 +1053,7 @@ impl LibraryView {
             scroller,
             empty_library,
             onboarding_card,
+            dismiss_onb: dismiss_onb.clone(),
             onboarding_available,
             onboarding_dismissed: onboarding_dismissed.clone(),
             generation: Cell::new(None),
@@ -791,10 +1061,10 @@ impl LibraryView {
             model,
             heading,
             explanation,
-            coverage,
             search,
             handler,
             buttons,
+            cards,
         };
         let card_w = view.onboarding_card.downgrade();
         dismiss_onb.connect_clicked(move |_| {
@@ -805,15 +1075,83 @@ impl LibraryView {
         });
         view
     }
+
+    pub(super) fn focus_search(&self) -> bool {
+        self.search.entry.is_sensitive() && self.search.entry.grab_focus()
+    }
+
+    pub(super) fn set_sort(&self, sort: LibrarySort) {
+        let idx = LibrarySort::ALL
+            .iter()
+            .position(|s| *s == sort)
+            .unwrap_or(0) as u32;
+        self.search.suppress_sort.set(true);
+        self.search.sort_dropdown.set_selected(idx);
+        self.search.suppress_sort.set(false);
+        self.search.filter.borrow_mut().sort = sort;
+        self.search.sorter.changed(gtk::SorterChange::Different);
+    }
+
+    pub(super) fn connect_sort_changed(&self, f: impl Fn(LibrarySort) + 'static) {
+        self.search.sort_callback.replace(Some(Box::new(f)));
+    }
+
+    pub(super) fn set_onboarding_dismissed(&self, dismissed: bool) {
+        self.onboarding_dismissed.set(dismissed);
+        self.onboarding_card.set_visible(
+            self.onboarding_available.get() && !dismissed && !self.empty_library.is_visible(),
+        );
+    }
+
+    pub(super) fn connect_onboarding_dismissed(&self, f: impl Fn() + 'static) {
+        self.dismiss_onb.connect_clicked(move |_| f());
+    }
+
+    pub(super) fn set_profile_badges(&self, badges: BTreeMap<String, GameProfileBadges>) {
+        let old = std::mem::replace(&mut self.search.filter.borrow_mut().profile_badges, badges);
+        let sort_by_profile = self.search.filter.borrow().sort == LibrarySort::HasProfile;
+        if sort_by_profile {
+            self.search.sorter.changed(gtk::SorterChange::Different);
+        }
+        let buttons = self.buttons.borrow();
+        let cards = self.cards.borrow();
+        let filter = self.search.filter.borrow();
+        for index in 0..self.model.n_items() {
+            let Some(obj) = self
+                .model
+                .item(index)
+                .and_downcast::<glib::BoxedAnyObject>()
+            else {
+                continue;
+            };
+            let inst = obj.borrow::<InstallationView>();
+            let cur = filter
+                .profile_badges
+                .get(&inst.key)
+                .copied()
+                .unwrap_or_default();
+            if old.get(&inst.key).copied().unwrap_or_default() == cur {
+                continue;
+            }
+            if let Some(btn) = buttons.get(&inst.key).and_then(glib::WeakRef::upgrade)
+                && let Some(card) = cards.iter().find(|c| c.button == btn)
+            {
+                card.tags.bind(&inst, cur.has_profile, cur.has_gamescope);
+            }
+        }
+    }
+
     pub(super) fn set_onboarding_available(&self, available: bool) {
         self.onboarding_available.set(available);
         self.onboarding_card.set_visible(
             available && !self.onboarding_dismissed.get() && !self.empty_library.is_visible(),
         );
     }
+
     pub(super) fn prepend_status(&self, status: &gtk::Box) {
         self.content.prepend(status);
     }
+
     pub(super) fn set_global_profile_count(&self, active_count: usize) {
         let text = if active_count > 0 {
             format!("Global Tweaks Profile ({active_count})")
@@ -822,6 +1160,7 @@ impl LibraryView {
         };
         self.global_profile_label.set_label(&text);
     }
+
     pub(super) fn set_global_gamescope_status(&self, enabled: bool, has_defaults: bool) {
         let text = if enabled {
             "Global Gamescope Config · On"
@@ -832,6 +1171,7 @@ impl LibraryView {
         };
         self.global_gamescope_label.set_label(text);
     }
+
     pub(super) fn render_batch(&self, progress: Option<&BatchProgress>, stage: Option<&str>) {
         let Some(progress) = progress else {
             self.batch_spinner.set_spinning(false);
@@ -857,9 +1197,11 @@ impl LibraryView {
         self.batch_spinner.update_state(&[State::Busy(true)]);
         self.batch_card.set_visible(true);
     }
+
     pub fn connect_intent(&self, handler: impl Fn(SessionIntent) + 'static) {
         self.handler.replace(Some(Box::new(handler)));
     }
+
     pub(super) fn set_saved(&self, result: Result<LibraryResults, &'static str>) {
         self.search.history_notice.set_label(if result.is_err() {
             "Saved assessment badges are unavailable. Refresh the library to retry."
@@ -869,10 +1211,9 @@ impl LibraryView {
         self.search.history_notice.set_visible(result.is_err());
         self.saved_results.replace(result.unwrap_or_default());
     }
+
     pub fn render(&self, session: &WorkspaceSession) {
-        // The pending library can receive focus before a searchable grid exists.
         self.root.set_focusable(session.discovery().is_none());
-        // Do not replace stable row objects on navigation, progress or failed refresh.
         let automatic: Vec<_> = session
             .installations()
             .iter()
@@ -910,8 +1251,6 @@ impl LibraryView {
             self.model.splice(0, self.model.n_items(), &items);
         }
         if badges_changed {
-            // Keep the cover and focusable button alive when a result arrives.
-            // A recycled or newly visible card reads the latest result when bound.
             for row in session
                 .installations()
                 .iter()
@@ -923,11 +1262,17 @@ impl LibraryView {
                     .get(&row.key)
                     .and_then(glib::WeakRef::upgrade);
                 if let Some(button) = button
-                    && let Some(tile) = button.child().and_downcast::<gtk::Box>()
+                    && let Some(card) = self.cards.borrow().iter().find(|c| c.button == button)
                 {
                     let result = self.search.filter.borrow().results.get(&row.key).copied();
-                    decorate_result(&tile, &button, result);
+                    card.update_result(result);
                 }
+            }
+            if matches!(
+                self.search.filter.borrow().sort,
+                LibrarySort::NeedsChanges | LibrarySort::RecentlyAssessed
+            ) {
+                self.search.sorter.changed(gtk::SorterChange::Different);
             }
         }
         if refreshed || !unchanged || badges_changed {
@@ -957,6 +1302,7 @@ impl LibraryView {
             session.discovery_state(),
             DiscoveryState::Pending | DiscoveryState::Refreshing
         ))]);
+
         clear(&self.coverage);
         self.coverage
             .append(&super::heading("Discovery coverage", "title-4", 2));
@@ -995,7 +1341,12 @@ impl LibraryView {
             }
             for gap in &view.gaps {
                 let row = super::action_row(
-                    &format!("Gap {} · {:?} · {}", gap.index + 1, gap.area, gap.source),
+                    &format!(
+                        "Gap {} · {} · {}",
+                        gap.index + 1,
+                        area_title(gap.area),
+                        gap.source
+                    ),
                     Some(issue_text(gap.issue)),
                 );
                 row.set_activatable(false);
@@ -1078,10 +1429,11 @@ impl LibraryView {
             }
         }
     }
+
     pub fn restore(&self, anchor: &ViewAnchor) {
-        let position = (0..self.search.filtered.n_items()).find(|position| {
+        let position = (0..self.search.sorted.n_items()).find(|position| {
             self.search
-                .filtered
+                .sorted
                 .item(*position)
                 .and_downcast::<glib::BoxedAnyObject>()
                 .is_some_and(|object| {
@@ -1092,7 +1444,7 @@ impl LibraryView {
         if let Some(position) = position {
             self.list
                 .scroll_to(position, gtk::ListScrollFlags::FOCUS, None);
-        } else if self.search.filtered.n_items() != 0 {
+        } else if self.search.sorted.n_items() != 0 {
             self.list.grab_focus();
         } else if self.search.entry.is_sensitive() {
             self.search.entry.grab_focus();
@@ -1105,8 +1457,6 @@ impl LibraryView {
         let buttons = self.buttons.clone();
         let key = anchor.focused_key.clone();
         glib::idle_add_local_once(move || {
-            // ListItem itself is deliberately non-focusable; restore the real
-            // focusable action child after page visibility and row binding settle.
             let button = key
                 .as_ref()
                 .and_then(|key| buttons.borrow().get(key).and_then(glib::WeakRef::upgrade));
@@ -1226,11 +1576,31 @@ mod tests {
 
         let changes_filter = LibraryFilter {
             changes_only: true,
-            results,
+            results: results.clone(),
             ..Default::default()
         };
         assert!(changes_filter.matches(&steam_row));
         assert!(!changes_filter.matches(&lutris_row));
         assert!(!changes_filter.matches(&manual_row));
+
+        let sort_changes = LibraryFilter {
+            sort: LibrarySort::NeedsChanges,
+            results: results.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            sort_changes.compare_rows(&steam_row, &lutris_row),
+            std::cmp::Ordering::Less
+        );
+
+        let sort_recent = LibraryFilter {
+            sort: LibrarySort::RecentlyAssessed,
+            results,
+            ..Default::default()
+        };
+        assert_eq!(
+            sort_recent.compare_rows(&lutris_row, &steam_row),
+            std::cmp::Ordering::Less
+        );
     }
 }

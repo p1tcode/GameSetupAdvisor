@@ -7,10 +7,11 @@ use e2e_common::*;
 use gamesetupadvisor::{
     collection::AutomaticReport,
     network::{
-        MockTransport, NetworkError, NetworkPreferences, ProtonDbResult, TITLE_ONLY_NOTE,
-        UpstreamProtonfixResult, load_preferences_from_config_dir, lookup_online,
-        protondb_summary_url, save_preferences_to_config_dir, upstream_protonfix_fallback_url,
-        upstream_protonfix_steam_url,
+        MockTransport, NetworkError, NetworkPreferences, ProtonDbResult, ProtonfixStore,
+        TITLE_ONLY_NOTE, UpstreamProtonfixResult, load_preferences_from_config_dir, lookup_online,
+        lookup_online_for_store, lookup_online_with_cache_dir, protondb_summary_url,
+        save_preferences_to_config_dir, upstream_protonfix_fallback_url,
+        upstream_protonfix_steam_url, upstream_protonfix_url,
     },
     workspace::{
         AttemptToken, DiscoveryView, JobEvent, JobRequest, ReportView, WorkspaceService,
@@ -429,14 +430,18 @@ fn network_preferences_default_off_and_mock_transport_enforces_opt_in() {
     let res = lookup_online(&transport2, true, Some(2183900)).unwrap();
     assert_eq!(res.app_id, Some(2183900));
     assert!(res.note.is_none());
-    assert_eq!(
-        transport2.calls(),
-        vec![
-            protondb_summary_url(2183900),
-            upstream_protonfix_steam_url(2183900),
-            upstream_protonfix_fallback_url(2183900),
-        ]
-    );
+    let calls = transport2.calls();
+    assert_eq!(calls.len(), 3);
+    assert!(calls.contains(&protondb_summary_url(2183900)));
+    let steam_idx = calls
+        .iter()
+        .position(|u| u == &upstream_protonfix_steam_url(2183900))
+        .unwrap();
+    let fallback_idx = calls
+        .iter()
+        .position(|u| u == &upstream_protonfix_fallback_url(2183900))
+        .unwrap();
+    assert!(steam_idx < fallback_idx);
     let Some(ProtonDbResult::Found(pdb)) = res.protondb else {
         panic!("expected ProtonDbResult::Found");
     };
@@ -643,4 +648,79 @@ fn workspace_service_and_snapshot_builder_expose_local_protonfixes_and_links() {
     assert!(show_txt.contains("Local umu-protonfixes workarounds (read-only):"));
     assert!(show_txt.contains("Workspace links:"));
     let _ = Path::new(&snap_id);
+}
+
+#[test]
+fn network_xdg_0755_config_dir_disk_ttl_negative_cache_and_non_steam_protonfix_stores() {
+    // 1. Standard 0o755 ~/.config/gamesetupadvisor directory must be accepted while 0o777 is rejected.
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let app_cfg = cfg_dir.path().join("gamesetupadvisor");
+    fs::create_dir_all(&app_cfg).unwrap();
+    fs::set_permissions(&app_cfg, fs::Permissions::from_mode(0o755)).unwrap();
+    save_preferences_to_config_dir(
+        cfg_dir.path(),
+        &NetworkPreferences {
+            schema_version: 1,
+            enabled: true,
+        },
+    )
+    .unwrap();
+    assert!(
+        load_preferences_from_config_dir(cfg_dir.path())
+            .unwrap()
+            .enabled
+    );
+    fs::set_permissions(&app_cfg, fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(matches!(
+        load_preferences_from_config_dir(cfg_dir.path()),
+        Err(NetworkError::Config(_))
+    ));
+    fs::set_permissions(&app_cfg, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 2. Bounded XDG disk cache stores both hits and 404 negative results across invocations.
+    let cache_dir = tempfile::tempdir().unwrap();
+    let transport = MockTransport::new();
+    transport.insert_ok(
+        &protondb_summary_url(730),
+        200,
+        br#"{"tier":"native","total":500}"#,
+    );
+    transport.insert_err(&upstream_protonfix_steam_url(730), NetworkError::NotFound);
+    transport.insert_err(
+        &upstream_protonfix_fallback_url(730),
+        NetworkError::NotFound,
+    );
+
+    let first =
+        lookup_online_with_cache_dir(&transport, Some(cache_dir.path()), true, Some(730), None)
+            .unwrap();
+    assert!(matches!(first.protondb, Some(ProtonDbResult::Found(_))));
+    assert!(matches!(
+        first.upstream_protonfix,
+        Some(UpstreamProtonfixResult::NotFound)
+    ));
+    assert_eq!(transport.calls().len(), 3);
+
+    // Subsequent lookup hits XDG disk cache with zero transport requests.
+    let second =
+        lookup_online_with_cache_dir(&transport, Some(cache_dir.path()), true, Some(730), None)
+            .unwrap();
+    assert_eq!(second, first);
+    assert_eq!(transport.calls().len(), 3);
+
+    // 3. Non-Steam umu-protonfixes stores (EGS, GOG, Amazon, UMU) resolve cleanly.
+    for (store, id) in [
+        (ProtonfixStore::Egs, "Sugar"),
+        (ProtonfixStore::Gog, "1207658924"),
+        (ProtonfixStore::Amazon, "amzn1.adg.product.demo"),
+        (ProtonfixStore::Umu, "umu-42"),
+    ] {
+        let url = upstream_protonfix_url(store, id).unwrap();
+        transport.insert_ok(&url, 200, b"def main():\n    util.disable_nvapi()\n");
+        let res = lookup_online_for_store(&transport, true, None, Some((store, id))).unwrap();
+        assert!(matches!(
+            res.upstream_protonfix,
+            Some(UpstreamProtonfixResult::Found(ref f)) if f.flags == vec!["disable_nvapi"]
+        ));
+    }
 }

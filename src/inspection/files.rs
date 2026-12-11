@@ -5,7 +5,8 @@ use super::{
 use crate::guard::{CollectionLevel, Guard, PermitError};
 use rustix::{
     fd::OwnedFd,
-    fs::{Mode, OFlags, open, openat},
+    fs::{CWD, Mode, OFlags, ResolveFlags, open, openat, openat2},
+    io::Errno,
 };
 use std::{
     fs::{File, Metadata},
@@ -70,6 +71,39 @@ pub(super) fn open_selected(
     if !crate::guard::physical_syntax(root) || !selection(relative) {
         return Err(FileIssue::UnreadableOrUnsafePath);
     }
+    let full = root.join(relative);
+    let file_flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let mut openat2_unsupported = false;
+    let file = match guard.permit(CollectionLevel::Files, || {
+        openat2(
+            CWD,
+            &full,
+            file_flags,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        )
+        .map(File::from)
+        .map_err(|err| {
+            if matches!(err, Errno::NOSYS | Errno::PERM | Errno::OPNOTSUPP) {
+                openat2_unsupported = true;
+            }
+            io::Error::from(err)
+        })
+    }) {
+        Ok(file) => file,
+        Err(PermitError::Guard(_)) => return Err(FileIssue::Cancelled),
+        Err(PermitError::Io) if openat2_unsupported => open_selected_walk(guard, root, relative)?,
+        Err(PermitError::Io) => return Err(FileIssue::UnreadableOrUnsafePath),
+    };
+    identity(
+        &file
+            .metadata()
+            .map_err(|_| FileIssue::UnreadableOrUnsafePath)?,
+    )?;
+    Ok(file)
+}
+
+fn open_selected_walk(guard: &Guard, root: &Path, relative: &Path) -> Result<File, FileIssue> {
     let directory_flags =
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let mut directory: OwnedFd = admitted(guard, || {
@@ -85,7 +119,7 @@ pub(super) fn open_selected(
             })?;
         }
     }
-    let file = admitted(guard, || {
+    admitted(guard, || {
         openat(
             &directory,
             relative.file_name().ok_or(io::ErrorKind::InvalidInput)?,
@@ -94,11 +128,5 @@ pub(super) fn open_selected(
         )
         .map(File::from)
         .map_err(Into::into)
-    })?;
-    identity(
-        &file
-            .metadata()
-            .map_err(|_| FileIssue::UnreadableOrUnsafePath)?,
-    )?;
-    Ok(file)
+    })
 }

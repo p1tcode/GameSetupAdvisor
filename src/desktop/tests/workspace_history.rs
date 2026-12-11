@@ -268,6 +268,8 @@ fn desktop_controller_restores_result_anchor_across_games_and_history_switches()
         controller.history.finish();
         controller.window.close();
         until(|| !controller.window.is_visible());
+        controller.window.destroy();
+        settle();
         assert!(controller.service.take().unwrap().finish_idle().is_ok());
     });
 }
@@ -507,6 +509,8 @@ fn desktop_controller_back_pop_followed_immediately_by_prepare_settles_on_new_wo
         controller.history.finish();
         controller.window.close();
         until(|| !controller.window.is_visible());
+        controller.window.destroy();
+        settle();
         assert!(controller.service.take().unwrap().finish_idle().is_ok());
     });
 }

@@ -1,5 +1,6 @@
 //! Single-operation service. Only this module owns production private Game handles.
 use super::{AttemptToken, DiscoveryView, JobProgress, ProgressSlot, ReportView};
+pub use crate::collection::CancelToken;
 use crate::{
     collection::{self, AnalysisObserver, AutomaticReport, DiscoveryReport, Game},
     launch_profile::GsaLookupEntry,
@@ -105,12 +106,16 @@ pub trait Backend: Send {
 pub struct ProductionBackend {
     games: Vec<Game>,
     lookup_slot: LookupSlot,
+    cancel: CancelToken,
+    host_snapshot: Option<Arc<collection::HostSnapshot>>,
 }
 impl ProductionBackend {
-    fn with_lookup_slot(lookup_slot: LookupSlot) -> Self {
+    fn with_lookup_slot_and_cancel(lookup_slot: LookupSlot, cancel: CancelToken) -> Self {
         Self {
             games: Vec::new(),
             lookup_slot,
+            cancel,
+            host_snapshot: None,
         }
     }
 }
@@ -147,6 +152,8 @@ impl Backend for ProductionBackend {
             }
         }
         self.games = games;
+        // Refreshing library invalidates any cached host/Steam/runner snapshot.
+        self.host_snapshot = None;
         Ok(report)
     }
     #[cfg(feature = "desktop")]
@@ -186,12 +193,20 @@ impl Backend for ProductionBackend {
             .iter()
             .find(|game| game.key == key)
             .ok_or(ServiceError::Unavailable)?;
+        if self.host_snapshot.is_none()
+            && let Some(snap) =
+                collection::HostSnapshot::collect_for_games(&self.games, &self.cancel)
+        {
+            self.host_snapshot = Some(Arc::new(snap));
+        }
         // Existing collection still revalidates root and launcher membership under its guard.
-        let result = if let Some(log) = log {
-            collection::analyze_with_log(game, log, observer)
-        } else {
-            collection::analyze_with_observer(game, observer)
-        };
+        let result = collection::analyze_with_snapshot_and_log(
+            game,
+            self.host_snapshot.as_deref(),
+            log,
+            Some(&self.cancel),
+            observer,
+        );
         result.map_err(|error| match error {
             "selected installation is unavailable" | "invalid installation root" => {
                 ServiceError::Unavailable
@@ -205,8 +220,10 @@ impl Backend for ProductionBackend {
 /// One worker, one bounded request, one reliable terminal; no deferred job queue.
 pub struct WorkspaceService {
     pub(super) requests: mpsc::SyncSender<JobRequest>,
-    pub(super) events: mpsc::Receiver<JobEvent>,
+    pub(super) events: async_channel::Receiver<JobEvent>,
     pub(super) progress: ProgressSlot,
+    pub(super) progress_events: async_channel::Receiver<JobProgress>,
+    pub(super) cancel: CancelToken,
     pub(super) busy: bool,
     pub(super) available: BTreeSet<String>,
     pub(super) worker: Option<thread::JoinHandle<()>>,
@@ -215,8 +232,11 @@ pub struct WorkspaceService {
 impl WorkspaceService {
     pub fn spawn() -> Result<Self, ServiceError> {
         let lookup_slot = LookupSlot::default();
-        let mut service =
-            Self::with_backend(ProductionBackend::with_lookup_slot(lookup_slot.clone()))?;
+        let cancel = CancelToken::new();
+        let mut service = Self::with_backend_and_cancel(
+            ProductionBackend::with_lookup_slot_and_cancel(lookup_slot.clone(), cancel.clone()),
+            cancel,
+        )?;
         service.lookup_slot = lookup_slot;
         Ok(service)
     }
@@ -284,20 +304,36 @@ impl WorkspaceService {
         .map_err(|e| e.to_string())
     }
 
-    pub fn with_backend(mut backend: impl Backend + 'static) -> Result<Self, ServiceError> {
+    pub fn with_backend(backend: impl Backend + 'static) -> Result<Self, ServiceError> {
+        Self::with_backend_and_cancel(backend, CancelToken::new())
+    }
+
+    fn with_backend_and_cancel(
+        mut backend: impl Backend + 'static,
+        cancel: CancelToken,
+    ) -> Result<Self, ServiceError> {
         let (requests, receiver) = mpsc::sync_channel(1);
-        let (sender, events) = mpsc::sync_channel(1);
+        let (sender, events) = async_channel::unbounded();
+        let (progress_tx, progress_events) = async_channel::bounded(16);
+        let progress_drain = progress_events.clone();
         let progress = ProgressSlot::default();
         let publisher = progress.clone();
         let worker = thread::Builder::new()
             .name("workspace".into())
             .spawn(move || {
+                let emit_progress = |p: JobProgress| {
+                    publisher.publish(p.clone());
+                    if progress_tx.is_full() {
+                        let _ = progress_drain.try_recv();
+                    }
+                    let _ = progress_tx.try_send(p);
+                };
                 while let Ok(request) = receiver.recv() {
                     let event = match request {
                         JobRequest::Discover { token } => {
                             let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
                                 backend.discover_view(&mut |stage| {
-                                    publisher.publish(JobProgress {
+                                    emit_progress(JobProgress {
                                         token,
                                         key: None,
                                         stage,
@@ -311,7 +347,7 @@ impl WorkspaceService {
                             let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
                                 let report =
                                     backend.assess_with_log(&key, log.as_ref(), &mut |stage| {
-                                        publisher.publish(JobProgress {
+                                        emit_progress(JobProgress {
                                             token,
                                             key: Some(key.clone()),
                                             stage,
@@ -327,7 +363,7 @@ impl WorkspaceService {
                         }
                     };
                     // Independent of the coalesced progress slot, even when it is contended.
-                    if sender.send(event).is_err() {
+                    if sender.try_send(event).is_err() {
                         break;
                     }
                 }
@@ -337,20 +373,105 @@ impl WorkspaceService {
             requests,
             events,
             progress,
+            progress_events,
+            cancel,
             busy: false,
             available: BTreeSet::new(),
             worker: Some(worker),
             lookup_slot: LookupSlot::default(),
         })
     }
+
+    #[cfg(test)]
+    pub(super) fn from_test_channels(
+        requests: mpsc::SyncSender<JobRequest>,
+        events: async_channel::Receiver<JobEvent>,
+        progress: ProgressSlot,
+        available: BTreeSet<String>,
+    ) -> Self {
+        let (_, progress_events) = async_channel::bounded(16);
+        Self {
+            requests,
+            events,
+            progress,
+            progress_events,
+            cancel: CancelToken::new(),
+            busy: false,
+            available,
+            worker: None,
+            lookup_slot: LookupSlot::default(),
+        }
+    }
+
+    /// Subscribe to terminal job events for event-driven UI loops (0% idle polling).
+    pub fn subscribe(&self) -> async_channel::Receiver<JobEvent> {
+        self.events.clone()
+    }
+
+    /// Subscribe to live assessment/discovery stage progress updates.
+    pub fn subscribe_progress(&self) -> async_channel::Receiver<JobProgress> {
+        self.progress_events.clone()
+    }
+
+    /// Request cooperative cancellation of the currently active operation.
+    pub fn cancel_active(&self) {
+        self.cancel.cancel();
+    }
+
+    /// Synchronize service admission and installation availability after receiving `event`
+    /// from [`Self::subscribe`].
+    pub fn acknowledge_event(&mut self, event: &JobEvent) {
+        self.busy = false;
+        let _ = self.progress.take();
+        match event {
+            JobEvent::Discovered {
+                result: Ok(view), ..
+            } => {
+                self.available = view
+                    .installations
+                    .iter()
+                    .map(|row| row.key.clone())
+                    .collect();
+            }
+            JobEvent::Finished {
+                key,
+                result: Err(ServiceError::Unavailable),
+                ..
+            } => {
+                self.available.remove(key);
+            }
+            JobEvent::Finished {
+                key,
+                result: Ok(view),
+                ..
+            } if view.installation_unavailable() => {
+                self.available.remove(key);
+            }
+            _ => {}
+        }
+    }
+
+    /// Cooperatively cancel active work, close channels, and join the worker thread.
+    pub fn shutdown(mut self) {
+        self.cancel_active();
+        drop(self.requests);
+        let _ = self.events.close();
+        let _ = self.progress_events.close();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+
     /// Release idle resources normally, ONLY after leaving the native main loop.
     /// Active ownership is returned unchanged: dropping a receiver is not cancellation.
+    #[allow(clippy::result_large_err)]
     pub fn finish_idle(self) -> Result<(), Self> {
         if self.busy {
             return Err(self);
         }
         drop(self.requests);
-        drop(self.events);
+        let _ = self.events.close();
+        let _ = self.progress_events.close();
         if let Some(worker) = self.worker {
             // Idle means no queued/in-flight operation; closing the request channel
             // lets the worker release its backend and return without more work.
@@ -367,6 +488,7 @@ impl WorkspaceService {
         {
             return Err(ServiceError::Unavailable);
         }
+        self.cancel.reset();
         let _ = self.progress.take();
         self.requests
             .try_send(request)
@@ -380,38 +502,11 @@ impl WorkspaceService {
     pub fn try_recv(&mut self) -> Result<Option<JobEvent>, ServiceError> {
         match self.events.try_recv() {
             Ok(event) => {
-                self.busy = false;
-                let _ = self.progress.take();
-                match &event {
-                    JobEvent::Discovered {
-                        result: Ok(view), ..
-                    } => {
-                        self.available = view
-                            .installations
-                            .iter()
-                            .map(|row| row.key.clone())
-                            .collect();
-                    }
-                    JobEvent::Finished {
-                        key,
-                        result: Err(ServiceError::Unavailable),
-                        ..
-                    } => {
-                        self.available.remove(key);
-                    }
-                    JobEvent::Finished {
-                        key,
-                        result: Ok(view),
-                        ..
-                    } if view.installation_unavailable() => {
-                        self.available.remove(key);
-                    }
-                    _ => {}
-                }
+                self.acknowledge_event(&event);
                 Ok(Some(event))
             }
-            Err(mpsc::TryRecvError::Empty) => Ok(None),
-            Err(mpsc::TryRecvError::Disconnected) => {
+            Err(async_channel::TryRecvError::Empty) => Ok(None),
+            Err(async_channel::TryRecvError::Closed) => {
                 self.busy = false;
                 Err(ServiceError::Failed)
             }
@@ -482,5 +577,102 @@ mod tests {
             .remediate_mods_with_preview("missing-key", RemediationAction::Restore, None, true)
             .unwrap_err();
         assert!(preview_err.contains("Installation unavailable"));
+    }
+
+    #[test]
+    fn subscribe_progress_acknowledge_cancel_and_shutdown_work_cooperatively() {
+        struct MockBackend {
+            cancel: CancelToken,
+            saw_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl Backend for MockBackend {
+            fn discover(
+                &mut self,
+                observer: &mut AnalysisObserver<'_>,
+            ) -> Result<DiscoveryReport, ServiceError> {
+                observer(collection::AnalysisStage::DiscoveringGames);
+                Ok(DiscoveryReport {
+                    schema_version: crate::model::SchemaVersion::V1,
+                    envelope: collection::DiscoveryEnvelope::Discovery,
+                    tool: crate::model::Tool::Gamesetupadvisor,
+                    tool_version: crate::VERSION.into(),
+                    instances: vec![collection::Instance {
+                        id: "steam-native".into(),
+                        launcher: collection::Launcher::Steam,
+                        installation: collection::InstallationKind::Native,
+                        policy: collection::IntegrationPolicy::Enabled,
+                        detected: true,
+                        format: "vdf".into(),
+                    }],
+                    games: vec![collection::GameSummary {
+                        key: collection::steam_wrapper_report("mangohud %command%")
+                            .game
+                            .key,
+                        title: "Mock Game".into(),
+                        instance: "steam-native".into(),
+                        build: None,
+                    }],
+                    support_tools: Vec::new(),
+                    coverage: Vec::new(),
+                })
+            }
+            fn assess(
+                &mut self,
+                _key: &str,
+                observer: &mut AnalysisObserver<'_>,
+            ) -> Result<AutomaticReport, ServiceError> {
+                observer(collection::AnalysisStage::CollectingEvidence);
+                self.saw_cancel.store(
+                    self.cancel.is_cancelled(),
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+                Err(ServiceError::Unavailable)
+            }
+        }
+
+        let cancel = CancelToken::new();
+        let saw_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut service = WorkspaceService::with_backend_and_cancel(
+            MockBackend {
+                cancel: cancel.clone(),
+                saw_cancel: saw_cancel.clone(),
+            },
+            cancel,
+        )
+        .unwrap();
+
+        let key = collection::steam_wrapper_report("mangohud %command%")
+            .game
+            .key;
+        let events_rx = service.subscribe();
+        let progress_rx = service.subscribe_progress();
+
+        service
+            .try_submit(JobRequest::Discover {
+                token: AttemptToken(1),
+            })
+            .unwrap();
+        let event = events_rx.recv_blocking().unwrap();
+        assert!(progress_rx.try_recv().is_ok());
+        service.acknowledge_event(&event);
+        assert!(service.available.contains(&key));
+
+        service.cancel_active();
+        assert!(service.cancel.is_cancelled());
+        service
+            .try_submit(JobRequest::Assess {
+                token: AttemptToken(2),
+                key: key.clone(),
+                log: None,
+            })
+            .unwrap();
+        // `try_submit` resets CancelToken for the new request.
+        let event2 = events_rx.recv_blocking().unwrap();
+        assert!(!saw_cancel.load(std::sync::atomic::Ordering::SeqCst));
+        service.acknowledge_event(&event2);
+        // `ServiceError::Unavailable` removes key from `available`.
+        assert!(!service.available.contains(&key));
+
+        service.shutdown();
     }
 }

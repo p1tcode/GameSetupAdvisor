@@ -5,7 +5,7 @@ use super::{
 };
 use rustix::{
     fd::OwnedFd,
-    fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, renameat, unlinkat},
+    fs::{AtFlags, FlockOperation, Mode, OFlags, flock, mkdirat, open, openat, renameat, unlinkat},
     io::Errno,
 };
 use std::{
@@ -78,14 +78,16 @@ pub fn set(instance: &str, policy: IntegrationPolicy) -> Result<(), &'static str
         return Err("unknown integration instance; use integrations --help");
     }
     let directory = directory()?;
-    // Exclusive lock also prevents lost updates from concurrent CLI invocations.
+    // Kernel-managed advisory flock automatically reclaims on process crash/exit.
     let lock = openat(
         &directory,
         ".integrations.lock",
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        OFlags::RDWR | OFlags::CREATE | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::RUSR | Mode::WUSR,
     )
-    .map_err(|_| "integration policy update already active (or stale lock)")?;
+    .map_err(|_| "cannot open integration policy lock")?;
+    flock(&lock, FlockOperation::LockExclusive)
+        .map_err(|_| "cannot lock integration policy file")?;
     let result = (|| {
         let mut policies = load()?;
         policies.insert(instance.into(), policy);
@@ -122,6 +124,5 @@ pub fn set(instance: &str, policy: IntegrationPolicy) -> Result<(), &'static str
         result
     })();
     drop(lock);
-    let _ = unlinkat(&directory, ".integrations.lock", AtFlags::empty());
     result
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::library_view::LibrarySort;
 
 #[test]
 #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
@@ -214,6 +215,141 @@ fn appearance_theme_palettes_sync_and_render_cleanly() {
         controller.history.finish();
         controller.window.close();
         until(|| !controller.window.is_visible());
+        controller.window.destroy();
+        settle();
         assert!(controller.service.take().unwrap().finish_idle().is_ok());
+    });
+}
+
+#[test]
+fn desktop_preferences_roundtrip_and_invalid_json_fallback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("desktop.json");
+    assert_eq!(
+        DesktopPreferences::load_from(&path),
+        DesktopPreferences::default()
+    );
+
+    std::fs::write(&path, "{not valid json").unwrap();
+    assert_eq!(
+        DesktopPreferences::load_from(&path),
+        DesktopPreferences::default()
+    );
+
+    let prefs = DesktopPreferences {
+        color_scheme: "dark".into(),
+        palette: "cachyos-teal".into(),
+        library_sort: "recent".into(),
+        default_tweaks_filter: "compatible".into(),
+        onboarding_dismissed: true,
+        online_lookups_enabled: false,
+    };
+    prefs.save_to(&path).unwrap();
+    let loaded = DesktopPreferences::load_from(&path);
+    assert_eq!(loaded, prefs);
+    assert_eq!(loaded.resolved_color_scheme(), adw::ColorScheme::ForceDark);
+    assert_eq!(loaded.resolved_palette(), ThemePalette::CachyOsTeal);
+    assert_eq!(loaded.resolved_sort(), LibrarySort::RecentlyAssessed);
+}
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn preferences_and_shortcuts_dialogs_present_and_persist_cleanly() {
+    on_gtk_thread(|| {
+        struct StaticBackend;
+        impl Backend for StaticBackend {
+            fn discover(
+                &mut self,
+                observer: &mut AnalysisObserver<'_>,
+            ) -> Result<DiscoveryReport, ServiceError> {
+                observer(AnalysisStage::DiscoveringGames);
+                Ok(multi_launcher_discovery())
+            }
+            fn assess(
+                &mut self,
+                _key: &str,
+                observer: &mut AnalysisObserver<'_>,
+            ) -> Result<AutomaticReport, ServiceError> {
+                observer(AnalysisStage::CheckingGame);
+                Ok(rich_steam_report())
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let prefs_path = tmp.path().join("desktop.json");
+        let app = adw::Application::builder()
+            .application_id("io.github.p1tcode.GameSetupAdvisor.PrefsTest")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let service = WorkspaceService::with_backend(StaticBackend).unwrap();
+        let history = history::Service::with_store(Store::testing(
+            tmp.path().join("history"),
+            tmp.path().join("state"),
+        ))
+        .unwrap();
+        let controller = DesktopController::with_services_and_prefs(
+            &app,
+            "Display backend: X11",
+            false,
+            Some(service),
+            Some(history),
+            Some(prefs_path.clone()),
+        );
+        until(|| {
+            controller.window.is_mapped()
+                && !controller.session.borrow().busy()
+                && controller.library.assess_all.is_sensitive()
+        });
+        settle();
+
+        controller.show_preferences();
+        until(|| {
+            controller
+                .prefs_dialog
+                .borrow()
+                .as_ref()
+                .is_some_and(|d| d.is_mapped())
+        });
+        settle();
+
+        let prefs_dlg = controller.prefs_dialog.borrow().clone().unwrap();
+        assert_eq!(prefs_dlg.widget_name(), "desktop-preferences-dialog");
+        let sort_row = descendants(&prefs_dlg)
+            .into_iter()
+            .filter_map(|w| w.downcast::<adw::ComboRow>().ok())
+            .find(|r| r.title() == "Library sort order")
+            .expect("Library sort order ComboRow");
+        sort_row.set_selected(2); // Recently assessed
+        settle();
+        until(|| prefs_path.exists());
+        let saved = DesktopPreferences::load_from(&prefs_path);
+        assert_eq!(saved.library_sort, "recent");
+
+        prefs_dlg.close();
+        until(|| controller.prefs_dialog.borrow().is_none());
+
+        controller.show_shortcuts();
+        until(|| {
+            controller
+                .shortcuts_dialog
+                .borrow()
+                .as_ref()
+                .is_some_and(|d| d.is_mapped())
+        });
+        settle();
+        let sc_dlg = controller.shortcuts_dialog.borrow().clone().unwrap();
+        assert_eq!(sc_dlg.widget_name(), "keyboard-shortcuts-dialog");
+        sc_dlg.close();
+        until(|| controller.shortcuts_dialog.borrow().is_none());
+
+        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::Default);
+        controller.remove_source();
+        controller.history.finish();
+        controller.window.close();
+        until(|| !controller.window.is_visible());
+        controller.window.destroy();
+        settle();
+        controller.service.take().unwrap().shutdown();
     });
 }

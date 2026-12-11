@@ -20,12 +20,38 @@ use std::{
 const MAX_ENTRIES: usize = 16_384;
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 
-/// Public for the standalone fuzz target. Production calls this only in a worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ComponentLibrary {
+    Standard(Library),
+    Fsr,
+    Xess,
+    Vr,
+    AntiCheat,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetailedPeEvidence {
+    pub evidence: PeEvidence,
+    pub component_libraries: BTreeSet<ComponentLibrary>,
+    pub delay_import_count: u32,
+}
+
+/// Public for the standalone fuzz target and in-process inspection.
 pub fn parse(bytes: &[u8]) -> Result<PeEvidence, FileIssue> {
-    parse_reader(Cursor::new(bytes))
+    parse_detailed(bytes).map(|d| d.evidence)
+}
+
+pub fn parse_detailed(bytes: &[u8]) -> Result<DetailedPeEvidence, FileIssue> {
+    parse_reader_detailed(Cursor::new(bytes))
 }
 
 pub(super) fn parse_reader<R: Read + Seek>(source: R) -> Result<PeEvidence, FileIssue> {
+    parse_reader_detailed(source).map(|d| d.evidence)
+}
+
+pub(super) fn parse_reader_detailed<R: Read + Seek>(
+    source: R,
+) -> Result<DetailedPeEvidence, FileIssue> {
     let issue = Cell::new(None);
     let reader = super::reader::Reader::new(source, &issue)?;
     let result = parse_read(&reader);
@@ -34,7 +60,7 @@ pub(super) fn parse_reader<R: Read + Seek>(source: R) -> Result<PeEvidence, File
     issue.get().map_or(result, Err)
 }
 
-fn parse_read<'a, R: ReadRef<'a>>(bytes: R) -> Result<PeEvidence, FileIssue> {
+fn parse_read<'a, R: ReadRef<'a>>(bytes: R) -> Result<DetailedPeEvidence, FileIssue> {
     match object::FileKind::parse(bytes).map_err(|_| FileIssue::UnsupportedFormat)? {
         object::FileKind::Pe32 => inspect(
             PeFile::<object::pe::ImageNtHeaders32, R>::parse(bytes).map_err(malformed)?,
@@ -54,38 +80,42 @@ fn malformed(_: object::Error) -> FileIssue {
 fn inspect<'a, Pe: ImageNtHeaders, R: ReadRef<'a>>(
     pe: PeFile<'a, Pe, R>,
     format: PeFormat,
-) -> Result<PeEvidence, FileIssue> {
-    let mut result = PeEvidence {
-        format,
-        architecture: match pe.architecture() {
-            object::Architecture::I386 => Architecture::X86,
-            object::Architecture::X86_64 => Architecture::X86_64,
-            object::Architecture::Arm => Architecture::Arm,
-            object::Architecture::Aarch64 => Architecture::Aarch64,
-            _ => Architecture::Unknown,
+) -> Result<DetailedPeEvidence, FileIssue> {
+    let mut detailed = DetailedPeEvidence {
+        evidence: PeEvidence {
+            format,
+            architecture: match pe.architecture() {
+                object::Architecture::I386 => Architecture::X86,
+                object::Architecture::X86_64 => Architecture::X86_64,
+                object::Architecture::Arm => Architecture::Arm,
+                object::Architecture::Aarch64 => Architecture::Aarch64,
+                _ => Architecture::Unknown,
+            },
+            kind: EvidenceKind::Included,
+            import_count: 0,
+            export_count: 0,
+            imported_libraries: BTreeSet::new(),
+            imported_symbols: BTreeSet::new(),
+            exported_symbols: BTreeSet::new(),
+            fixed_version: None,
+            configured_use: Unknown::Unknown,
+            runtime_use: Unknown::Unknown,
+            component_identity: Unknown::Unknown,
         },
-        kind: EvidenceKind::Included,
-        import_count: 0,
-        export_count: 0,
-        imported_libraries: BTreeSet::new(),
-        imported_symbols: BTreeSet::new(),
-        exported_symbols: BTreeSet::new(),
-        fixed_version: None,
-        configured_use: Unknown::Unknown,
-        runtime_use: Unknown::Unknown,
-        component_identity: Unknown::Unknown,
+        component_libraries: BTreeSet::new(),
+        delay_import_count: 0,
     };
-    imports::inspect(&pe, &mut result)?;
+    imports::inspect(&pe, &mut detailed)?;
     for (index, export) in pe.exports().map_err(malformed)?.enumerate() {
         if index >= MAX_ENTRIES {
             return Err(FileIssue::ParserLimit);
         }
         let export = export.map_err(malformed)?;
-        result.export_count += 1;
+        detailed.evidence.export_count += 1;
         if let NameOrOrdinal::Name(name) = export.name()
             && let Some(symbol) = symbol(name)
         {
-            result.exported_symbols.insert(symbol);
+            detailed.evidence.exported_symbols.insert(symbol);
         }
     }
     if let Some(directory) = pe
@@ -103,12 +133,12 @@ fn inspect<'a, Pe: ImageNtHeaders, R: ReadRef<'a>>(
                     entry,
                     0,
                     &mut budget,
-                    &mut result.fixed_version,
+                    &mut detailed.evidence.fixed_version,
                 )?;
             }
         }
     }
-    Ok(result)
+    Ok(detailed)
 }
 
 fn spend(budget: &mut usize) -> Result<(), FileIssue> {
@@ -193,6 +223,44 @@ fn fixed_version(bytes: &[u8]) -> Result<FixedVersion, FileIssue> {
         file: version(48)?,
         product: version(56)?,
     })
+}
+
+pub(crate) fn component_library(bytes: &[u8]) -> Option<ComponentLibrary> {
+    if let Some(standard) = library(bytes) {
+        return Some(ComponentLibrary::Standard(standard));
+    }
+    [
+        (b"amd_fidelityfx_dx12.dll".as_slice(), ComponentLibrary::Fsr),
+        (b"amd_fidelityfx_vk.dll", ComponentLibrary::Fsr),
+        (b"amd_fidelityfx_upscaler_dx12.dll", ComponentLibrary::Fsr),
+        (
+            b"amd_fidelityfx_framegeneration_dx12.dll",
+            ComponentLibrary::Fsr,
+        ),
+        (b"amd_fidelityfx_dx12_x64.dll", ComponentLibrary::Fsr),
+        (b"ffx_fsr2_api_dx12_x64.dll", ComponentLibrary::Fsr),
+        (b"ffx_fsr2_api_vk_x64.dll", ComponentLibrary::Fsr),
+        (b"ffx_fsr3upscaler_x64.dll", ComponentLibrary::Fsr),
+        (b"ffx_fsr3_x64.dll", ComponentLibrary::Fsr),
+        (b"libxess.dll", ComponentLibrary::Xess),
+        (b"libxess_fg.dll", ComponentLibrary::Xess),
+        (b"libxess_dx11.dll", ComponentLibrary::Xess),
+        (b"openvr_api.dll", ComponentLibrary::Vr),
+        (b"openxr_loader.dll", ComponentLibrary::Vr),
+        (b"libovrrt64_1.dll", ComponentLibrary::Vr),
+        (b"libovrrt32_1.dll", ComponentLibrary::Vr),
+        (b"easyanticheat_x64.dll", ComponentLibrary::AntiCheat),
+        (b"easyanticheat_x86.dll", ComponentLibrary::AntiCheat),
+        (b"easyanticheat_eos_x64.dll", ComponentLibrary::AntiCheat),
+        (b"beclient_x64.dll", ComponentLibrary::AntiCheat),
+        (b"beclient.dll", ComponentLibrary::AntiCheat),
+        (b"ace_loader.dll", ComponentLibrary::AntiCheat),
+        (b"vac.dll", ComponentLibrary::AntiCheat),
+        (b"vac64.dll", ComponentLibrary::AntiCheat),
+    ]
+    .into_iter()
+    .find(|(name, _)| bytes.eq_ignore_ascii_case(name))
+    .map(|(_, component)| component)
 }
 
 fn library(bytes: &[u8]) -> Option<Library> {

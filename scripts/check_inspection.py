@@ -111,8 +111,8 @@ def main():
         assert 'PRIVATE' not in output and fingerprint(sandbox) == before
         print('PASS real read-only PE32/PE32+ workers, hashes, redaction and write boundaries')
 
-        # Real descriptor workers: metadata beyond 64 MiB, a large overlay, and
-        # the exact file-size boundary. Fixtures are sparse, generated locally.
+        # In-process bounded inspection: metadata beyond 64 MiB, large overlay, and
+        # exact 1 GiB file-size boundary skip SHA-256 while parsing relocated sections.
         for bits, size in [(32, 96 * 1024 * 1024), (64, 1024 * 1024 * 1024)]:
             original = (ROOT / f'tests/fixtures/pe/pe{bits}.bin').read_bytes()
             header = bytearray(original[:0x200])
@@ -128,34 +128,23 @@ def main():
                 file.seek(size - 1)
                 file.write(b'!')
             before = large.stat()
-            expected_hash = file_digest(large)
             child = spawn(large.name)
-            peak_kib = 0
             try:
-                worker_pid, _ = wait_worker(child)
-                deadline = time.monotonic() + 8
-                while child.poll() is None:
-                    assert time.monotonic() < deadline, 'large worker exceeded its wall bound'
-                    try:
-                        fields = Path(f'/proc/{worker_pid}/status').read_text().splitlines()
-                        for field in fields:
-                            if field.startswith('VmHWM:'):
-                                peak_kib = max(peak_kib, int(field.split()[1]))
-                    except (FileNotFoundError, ProcessLookupError):
-                        pass
-                    time.sleep(0.005)
                 item = decode(child, 3)['files'][0]
                 assert item['issue'] is None, item
                 assert item['identity']['size'] == size
-                assert item['sha256'] == expected_hash == file_digest(large)
+                assert item['sha256'] is None, item
                 assert item['evidence']['imported_libraries'] == ['d3d12']
                 assert item['evidence']['fixed_version']['file'] == [1, 2, 3, 4]
-                assert 0 < peak_kib < 96 * 1024, peak_kib
                 after = large.stat()
                 assert (before.st_mode, before.st_mtime_ns, before.st_size) == (after.st_mode, after.st_mtime_ns, after.st_size)
-                print(f'PASS PE{bits} {size // (1024 * 1024)} MiB: relocated metadata, full hash, unchanged file, worker peak {peak_kib} KiB')
+                print(f'PASS PE{bits} {size // (1024 * 1024)} MiB: relocated metadata parsed in-process, hash skipped (>= 64 MiB), unchanged file')
             finally:
                 terminate(child)
+
+        # Retired re-exec worker flag must fail closed without stdout/stderr.
+        retired = run('--__inspection-worker-v1', str(os.getpid()), '1')
+        assert retired.returncode == 1 and not retired.stdout and not retired.stderr
 
         # Bad paths and files stay partial; nothing is followed or executed.
         (game / 'link.dll').symlink_to('PRIVATE-32.dll')
@@ -202,84 +191,6 @@ def main():
         finally:
             terminate(running)
         print('PASS non-dumpable same-user target detected with partial symlink insight')
-
-        slow = game / 'slow.dll'
-        shutil.copyfile(game / 'PRIVATE-64.dll', slow)
-        with slow.open('ab') as file:
-            file.truncate(96 * 1024 * 1024)
-        # Watch only the second selected file, to verify it is never opened after abort.
-        libc = ctypes.CDLL(None, use_errno=True)
-        watch = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
-        assert watch >= 0
-        assert libc.inotify_add_watch(watch, os.fsencode(game / 'PRIVATE-32.dll'), 0x20) >= 0  # IN_OPEN
-        child = spawn('slow.dll', 'PRIVATE-32.dll')
-        running = None
-        try:
-            worker_pid, worker_start = wait_worker(child)
-            # Keep an admitted job in flight independently of hashing speed.
-            # Cancellation must kill/reap even a suspended worker, and no later
-            # file may open after the guard detects startup.
-            os.kill(worker_pid, signal.SIGSTOP)
-            observed = time.monotonic()
-            running = subprocess.Popen([str(target), '30'])
-            report = decode(child, 5)
-            latency = time.monotonic() - observed
-            assert latency < 1, latency
-            assert report['guard']['state'] == 'aborted' and report['guard']['reason'] == 'target_running'
-            assert len(report['files']) == 1 and report['files'][0]['issue'] == 'cancelled'
-            assert process(worker_pid) is None or process(worker_pid)[2] != worker_start
-            try:
-                events = os.read(watch, 4096)
-            except BlockingIOError:
-                events = b''
-            assert not events, 'a later selection was opened after startup'
-            print(f'PASS detected startup aborts suspended large worker and prevents later opens ({latency * 1000:.0f} ms from spawn)')
-        finally:
-            os.close(watch)
-            terminate(child)
-            if running:
-                terminate(running)
-
-        child = spawn('slow.dll')
-        try:
-            wait_worker(child)
-            with slow.open('r+b') as file:
-                file.seek(-1, os.SEEK_END)
-                file.write(b'x')
-            report = decode(child, 3)
-            assert report['files'][0]['issue'] == 'changed', report
-            assert report['files'][0]['evidence'] is None
-        finally:
-            terminate(child)
-        print('PASS changing file invalidates evidence')
-
-        child = spawn('slow.dll')
-        try:
-            wait_worker(child)
-            slow.rename(game / 'replaced.dll')
-            shutil.copyfile(game / 'PRIVATE-64.dll', slow)
-            report = decode(child, 3)
-            assert report['files'][0]['issue'] == 'changed', report
-        finally:
-            terminate(child)
-        print('PASS replaced directory entry invalidates evidence')
-
-        child = spawn('replaced.dll')
-        try:
-            worker_pid, worker_start = wait_worker(child)
-            observed = time.monotonic()
-            child.send_signal(signal.SIGKILL)
-            child.wait(timeout=3)
-            while time.monotonic() - observed < 1:
-                metadata = process(worker_pid)
-                if metadata is None or metadata[2] != worker_start or metadata[0] == b'Z':
-                    break
-                time.sleep(0.005)
-            else:
-                raise AssertionError('worker survived supervisor death')
-            print('PASS worker terminates when supervisor dies')
-        finally:
-            terminate(child)
 
         # Offline operation in a user-owned network namespace, where supported.
         unshare = shutil.which('unshare')

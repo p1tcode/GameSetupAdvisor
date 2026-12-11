@@ -12,12 +12,19 @@ case "${1:-desktop}" in
             echo "Desktop launch does not accept arguments." >&2
             exit 2
         fi
+        if ! command -v pkg-config >/dev/null 2>&1; then
+            echo "pkg-config is required to build the desktop app (gtk4 >= 4.14, libadwaita-1 >= 1.5)." >&2
+            exit 1
+        fi
+        if ! pkg-config --atleast-version=4.14 gtk4 || ! pkg-config --atleast-version=1.5 libadwaita-1; then
+            echo "Missing native desktop libraries: gtk4 >= 4.14 and libadwaita-1 >= 1.5 are required." >&2
+            exit 1
+        fi
         case "${CARGO_TARGET_DIR:-}" in
             "") bin_dir="$project_root/target/debug" ;;
             /*) bin_dir="$CARGO_TARGET_DIR/debug" ;;
             *) bin_dir="$project_root/$CARGO_TARGET_DIR/debug" ;;
         esac
-        cargo build --locked --features desktop --bin gsadvisor-desktop --bin gsa-run
         PATH="$bin_dir${PATH:+:$PATH}"
         export PATH
         exec cargo run --locked --features desktop --bin gsadvisor-desktop

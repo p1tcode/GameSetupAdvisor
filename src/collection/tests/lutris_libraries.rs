@@ -246,11 +246,15 @@ fn lutris_ambiguous_or_unsupported_indexes_do_not_fall_back_to_orphan_files() {
         "runner: wine\ngame:\n  exe: /fixture/game/Game.exe\n",
     );
     host.put(db, lutris_database(&[("Current", "active", 1)]));
-    for suffix in ["-wal", "-shm", "-journal"] {
+    // Empty WAL/SHM/journal sidecars allow read-only sqlite reads; dirty WAL sidecars fall back to games/*.yml.
+    for suffix in ["-wal", "-journal"] {
         let sidecar = PathBuf::from(format!("{}{suffix}", db.display()));
         host.put(&sidecar, b"");
+        let (games, _) = discovery::discover(&host, &paths(), &enabled("lutris-native"));
+        assert_eq!(games.len(), 1);
+        host.put(&sidecar, b"dirty-wal");
         let (games, report) = discovery::discover(&host, &paths(), &enabled("lutris-native"));
-        assert!(games.is_empty());
+        assert_eq!(games.len(), 1);
         assert!(
             report.coverage.iter().any(
                 |g| g.source == "lutris.library_index" && g.issue == CollectionIssue::Ambiguous
@@ -260,7 +264,7 @@ fn lutris_ambiguous_or_unsupported_indexes_do_not_fall_back_to_orphan_files() {
     }
     host.put(db, b"not sqlite");
     let (games, report) = discovery::discover(&host, &paths(), &enabled("lutris-native"));
-    assert!(games.is_empty());
+    assert_eq!(games.len(), 1);
     assert!(
         report
             .coverage
@@ -282,9 +286,10 @@ fn lutris_ambiguous_or_unsupported_indexes_do_not_fall_back_to_orphan_files() {
     }
     let mut wal = lutris_database(&[("A", "active", 1)]);
     wal[18..20].copy_from_slice(&[2, 2]);
-    assert_eq!(
-        super::super::lutris_library::decode(&wal),
-        Err(CollectionIssue::UnsupportedFormat)
+    assert!(
+        super::super::lutris_library::decode(&wal)
+            .unwrap()
+            .contains_key("active.yml")
     );
     for ddl in [
         "CREATE VIEW games AS SELECT 'A' AS name,'active' AS configpath,1 AS installed",

@@ -45,28 +45,50 @@ fn name<'a>(value: &'a Value, id: &str) -> Result<Option<&'a str>, CollectionIss
         ],
     )
 }
+pub(super) fn sanitize_runner_display_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()
+        && trimmed.len() <= 96
+        && !trimmed
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | '@' | '$' | '=' | '<' | '>')))
+    .then(|| trimmed.to_owned())
+}
+
 fn label(name: &str) -> String {
     match name.to_ascii_lowercase().as_str() {
-        "proton-cachyos-slr" => "Proton-CachyOS SLR",
-        "proton-cachyos" => "Proton-CachyOS",
-        "proton_experimental" => "Proton Experimental",
-        "proton_hotfix" => "Proton Hotfix",
-        "proton-stable" => "Proton stable",
-        "native" => "Native (no compatibility tool)",
-        "steamlinuxruntime" => "Steam Linux Runtime 1.0 (scout)",
-        "steamlinuxruntime_soldier" => "Steam Linux Runtime 2.0 (soldier)",
-        "steamlinuxruntime_sniper" => "Steam Linux Runtime 3.0 (sniper)",
-        "steamlinuxruntime_4" => "Steam Linux Runtime 4.0",
-        _ => "Custom/other compatibility tool",
+        "proton-cachyos-slr" => "Proton-CachyOS SLR".into(),
+        "proton-cachyos" => "Proton-CachyOS".into(),
+        "proton_experimental" => "Proton Experimental".into(),
+        "proton_hotfix" => "Proton Hotfix".into(),
+        "proton-stable" => "Proton stable".into(),
+        "native" => "Native (no compatibility tool)".into(),
+        "steamlinuxruntime" => "Steam Linux Runtime 1.0 (scout)".into(),
+        "steamlinuxruntime_soldier" => "Steam Linux Runtime 2.0 (soldier)".into(),
+        "steamlinuxruntime_sniper" => "Steam Linux Runtime 3.0 (sniper)".into(),
+        "steamlinuxruntime_4" => "Steam Linux Runtime 4.0".into(),
+        _ => sanitize_runner_display_name(name)
+            .unwrap_or_else(|| "Custom/other compatibility tool".into()),
     }
-    .into()
 }
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn resolve<H: Host>(
     c: &mut Collector<'_, H>,
     paths: &Paths,
     game: &Game,
     config: &mut Configuration,
     settings: &Value,
+) {
+    resolve_with_cache(c, paths, game, config, settings, None);
+}
+
+pub(super) fn resolve_with_cache<H: Host>(
+    c: &mut Collector<'_, H>,
+    paths: &Paths,
+    game: &Game,
+    config: &mut Configuration,
+    settings: &Value,
+    cached_appinfo: Option<&(BTreeMap<u32, Value>, String)>,
 ) {
     let result = (|| {
         let explicit = name(settings, &game.local_id)?;
@@ -82,9 +104,14 @@ pub fn resolve<H: Host>(
                 super::steam_execution::native(config, "steam.per_game_mapping");
                 return Ok(None);
             }
-            if let Some((root, platform)) =
-                adapters::find_runner(c, paths, &game.launcher_root, tool)?
+            if let Some((root, platform, display_name)) =
+                adapters::find_runner_with_name(c, paths, &game.launcher_root, tool)?
             {
+                if let Some(display_name) = display_name
+                    && let Some(selection) = &mut config.runner_selection
+                {
+                    selection.name = display_name;
+                }
                 super::steam_execution::apply_platform(config, platform, "steam.per_game_mapping");
                 return Ok(Some(root));
             }
@@ -93,16 +120,26 @@ pub fn resolve<H: Host>(
             .local_id
             .parse::<u32>()
             .map_err(|_| CollectionIssue::UnsupportedFormat)?;
-        let (cache, data) = appinfo::read(
-            c.host,
-            &game.launcher_root.join("appcache/appinfo.vdf"),
-            &BTreeSet::from([id, appinfo::PLAY_MANIFEST]),
-        )?;
+        let owned_cache;
+        let (cache, sha) = if let Some((cache, hash)) = cached_appinfo
+            && cache.contains_key(&appinfo::PLAY_MANIFEST)
+            && (explicit.is_some() || cache.contains_key(&id))
+        {
+            (cache, hash.clone())
+        } else {
+            let (cache, data) = appinfo::read(
+                c.host,
+                &game.launcher_root.join("appcache/appinfo.vdf"),
+                &BTreeSet::from([id, appinfo::PLAY_MANIFEST]),
+            )?;
+            owned_cache = cache;
+            (&owned_cache, data.hash)
+        };
         c.observations.push(Observation {
             source: "steam.appinfo".into(),
             method: Method::Configuration,
             kind: FactKind::Configured,
-            sha256: Some(data.hash),
+            sha256: Some(sha),
         });
         let manifest = cache
             .get(&appinfo::PLAY_MANIFEST)
@@ -126,9 +163,14 @@ pub fn resolve<H: Host>(
         let custom = if explicit.is_some() {
             None
         } else {
-            adapters::find_runner(c, paths, &game.launcher_root, &tool)?
+            adapters::find_runner_with_name(c, paths, &game.launcher_root, &tool)?
         };
-        let root = if let Some((root, platform)) = custom {
+        let root = if let Some((root, platform, display_name)) = custom {
+            if let Some(display_name) = display_name
+                && let Some(selection) = &mut config.runner_selection
+            {
+                selection.name = display_name;
+            }
             super::steam_execution::apply_platform(config, platform, source);
             Some(root)
         } else {

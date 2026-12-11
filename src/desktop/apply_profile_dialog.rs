@@ -1,6 +1,6 @@
 //! Native GTK4/Adwaita dialogs for applying recommendations to GSA cascading launch profiles
 //! (`global.json` -> `games/<key>.json`) and managing saved profiles.
-use super::{expander, label, preferences_group, show_toast};
+use super::{expander, label, preferences_group, show_toast, show_undo_toast};
 use crate::{
     launch_profile::{
         ApplyOperation, GsaApplyOutcome, GsaApplyPlan, GsaLaunchProfile, GsaLookupEntry,
@@ -18,7 +18,7 @@ use adw::prelude::*;
 use gtk::glib;
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct ApplyDialogOutcome {
     pub profile: Option<GsaApplyOutcome>,
     pub launcher: Option<LauncherSetupOutcome>,
@@ -537,9 +537,10 @@ pub(super) fn open_with_store(
         let l_enable_w = enable_launcher_w;
         let l_global_w = launcher_global_w;
         let err_w = error_label.downgrade();
+        let cancel_w = cancel_btn.downgrade();
         let dlg_w = dialog.downgrade();
         let on_applied = Rc::new(on_applied);
-        apply_btn.connect_clicked(move |_| {
+        apply_btn.connect_clicked(move |btn| {
             let plan_opt = plan_slot.borrow().clone();
             let do_launcher = l_enable_w
                 .as_ref()
@@ -555,45 +556,120 @@ pub(super) fn open_with_store(
                 LauncherWriteScope::PerGame
             };
 
-            let profile_outcome = if let Some(plan) = plan_opt {
-                match apply_plan_with_lookup(&store_rc, &plan, lookup_rc.as_ref().as_ref()) {
-                    Ok(outcome) => Some(outcome),
-                    Err(err) => {
-                        if let Some(err_lbl) = err_w.upgrade() {
-                            err_lbl.set_label(&err);
-                            err_lbl.set_visible(true);
-                        }
-                        return;
-                    }
-                }
-            } else {
-                None
-            };
-
-            let launcher_outcome = if do_launcher && let Some(target) = l_target_rc.as_ref() {
-                match enable_gsa_run(target, launcher_scope) {
-                    Ok(outcome) => Some(outcome),
-                    Err(err) => {
-                        if let Some(err_lbl) = err_w.upgrade() {
-                            err_lbl.set_label(&err);
-                            err_lbl.set_visible(true);
-                        }
-                        return;
-                    }
-                }
-            } else {
-                None
-            };
-
-            if profile_outcome.is_none() && launcher_outcome.is_none() {
+            if plan_opt.is_none() && !(do_launcher && l_target_rc.is_some()) {
                 return;
             }
-            if let Some(dlg) = dlg_w.upgrade() {
-                dlg.close();
+
+            btn.set_sensitive(false);
+            if let Some(c) = cancel_w.upgrade() {
+                c.set_sensitive(false);
             }
-            on_applied(ApplyDialogOutcome {
-                profile: profile_outcome,
-                launcher: launcher_outcome,
+
+            let store_bg = (*store_rc).clone();
+            let lookup_bg = (*lookup_rc).clone();
+            let target_bg = do_launcher
+                .then(|| l_target_rc.as_ref().as_ref().cloned())
+                .flatten();
+            let plan_slot_c = plan_slot.clone();
+            let err_c = err_w.clone();
+            let apply_c = btn.downgrade();
+            let cancel_c = cancel_w.clone();
+            let dlg_c = dlg_w.clone();
+            let on_applied_c = on_applied.clone();
+
+            glib::MainContext::default().spawn_local(async move {
+                enum ApplyStepResult {
+                    Done {
+                        profile: Option<GsaApplyOutcome>,
+                        launcher: Option<LauncherSetupOutcome>,
+                    },
+                    ProfileFailed(String),
+                    LauncherFailedAfterProfile {
+                        profile: Option<GsaApplyOutcome>,
+                        error: String,
+                    },
+                }
+
+                let res = gtk::gio::spawn_blocking(move || {
+                    let profile_outcome = if let Some(plan) = plan_opt {
+                        match apply_plan_with_lookup(&store_bg, &plan, lookup_bg.as_ref()) {
+                            Ok(outcome) => Some(outcome),
+                            Err(err) => return ApplyStepResult::ProfileFailed(err),
+                        }
+                    } else {
+                        None
+                    };
+
+                    let launcher_outcome = if let Some(target) = target_bg {
+                        match enable_gsa_run(&target, launcher_scope) {
+                            Ok(outcome) => Some(outcome),
+                            Err(error) => {
+                                return ApplyStepResult::LauncherFailedAfterProfile {
+                                    profile: profile_outcome,
+                                    error,
+                                };
+                            }
+                        }
+                    } else {
+                        None
+                    };
+
+                    ApplyStepResult::Done {
+                        profile: profile_outcome,
+                        launcher: launcher_outcome,
+                    }
+                })
+                .await
+                .unwrap_or_else(|e| ApplyStepResult::ProfileFailed(format!("Apply failed: {e:?}")));
+
+                if let Some(a) = apply_c.upgrade() {
+                    a.set_sensitive(true);
+                }
+                if let Some(c) = cancel_c.upgrade() {
+                    c.set_sensitive(true);
+                }
+
+                match res {
+                    ApplyStepResult::ProfileFailed(err) => {
+                        if let Some(err_lbl) = err_c.upgrade() {
+                            err_lbl.set_label(&err);
+                            err_lbl.set_visible(true);
+                        }
+                    }
+                    ApplyStepResult::LauncherFailedAfterProfile { profile, error } => {
+                        let saved_profile = profile.is_some();
+                        if saved_profile {
+                            *plan_slot_c.borrow_mut() = None;
+                            on_applied_c(ApplyDialogOutcome {
+                                profile,
+                                launcher: None,
+                            });
+                        }
+                        if let Some(err_lbl) = err_c.upgrade() {
+                            let msg = if saved_profile {
+                                format!("Profile saved, but launcher setup failed: {error}")
+                            } else {
+                                error
+                            };
+                            err_lbl.set_label(&msg);
+                            err_lbl.set_visible(true);
+                        }
+                        if let Some(a) = apply_c.upgrade()
+                            && saved_profile
+                        {
+                            show_toast(&a, "Profile saved; launcher setup failed");
+                        }
+                    }
+                    ApplyStepResult::Done { profile, launcher } => {
+                        if profile.is_none() && launcher.is_none() {
+                            return;
+                        }
+                        if let Some(dlg) = dlg_c.upgrade() {
+                            dlg.close();
+                        }
+                        on_applied_c(ApplyDialogOutcome { profile, launcher });
+                    }
+                }
             });
         });
     }
@@ -1032,15 +1108,41 @@ fn populate_profile_group(
     del_btn.set_widget_name("gsa-delete-global-profile");
     let ctx_c = ctx.clone();
     let body_w = body.downgrade();
-    del_btn.connect_clicked(move |btn| match ctx_c.store.delete_global() {
-        Ok(_) => {
-            (ctx_c.on_changed)();
-            if let Some(b) = body_w.upgrade() {
-                rebuild_manager_body(&b, &ctx_c);
+    del_btn.connect_clicked(move |btn| {
+        let backup = ctx_c.store.load_global().ok().flatten();
+        match ctx_c.store.delete_global() {
+            Ok(_) => {
+                (ctx_c.on_changed)();
+                if let Some(b) = body_w.upgrade() {
+                    rebuild_manager_body(&b, &ctx_c);
+                    if let Some(saved) = backup {
+                        let ctx_u = ctx_c.clone();
+                        let b_u = b.downgrade();
+                        show_undo_toast(&b, "Deleted Global profile", move || {
+                            let store_u = (*ctx_u.store).clone();
+                            let saved_u = saved.clone();
+                            let ctx_done = ctx_u.clone();
+                            let b_done = b_u.clone();
+                            glib::MainContext::default().spawn_local(async move {
+                                let res =
+                                    gtk::gio::spawn_blocking(move || store_u.save_global(&saved_u))
+                                        .await
+                                        .unwrap_or_else(|e| Err(format!("Restore failed: {e:?}")));
+                                if res.is_ok() {
+                                    (ctx_done.on_changed)();
+                                    if let Some(body) = b_done.upgrade() {
+                                        rebuild_manager_body(&body, &ctx_done);
+                                        show_toast(&body, "Restored Global profile");
+                                    }
+                                }
+                            });
+                        });
+                    }
+                }
             }
-        }
-        Err(err) => {
-            show_toast(btn, &format!("Could not delete global profile: {err}"));
+            Err(err) => {
+                show_toast(btn, &format!("Could not delete global profile: {err}"));
+            }
         }
     });
     del_row.add_suffix(&del_btn);
@@ -1217,15 +1319,44 @@ fn populate_profile_expander(
     let ctx_c = ctx.clone();
     let id_c = game_id.to_owned();
     let body_w = body.downgrade();
-    del_btn.connect_clicked(move |btn| match ctx_c.store.delete_game(&id_c) {
-        Ok(_) => {
-            (ctx_c.on_changed)();
-            if let Some(b) = body_w.upgrade() {
-                rebuild_manager_body(&b, &ctx_c);
+    del_btn.connect_clicked(move |btn| {
+        let backup = ctx_c.store.load_game(&id_c).ok().flatten();
+        match ctx_c.store.delete_game(&id_c) {
+            Ok(_) => {
+                (ctx_c.on_changed)();
+                if let Some(b) = body_w.upgrade() {
+                    rebuild_manager_body(&b, &ctx_c);
+                    if let Some(saved) = backup {
+                        let ctx_u = ctx_c.clone();
+                        let id_u = id_c.clone();
+                        let b_u = b.downgrade();
+                        show_undo_toast(&b, "Deleted per-game profile", move || {
+                            let store_u = (*ctx_u.store).clone();
+                            let id_r = id_u.clone();
+                            let saved_u = saved.clone();
+                            let ctx_done = ctx_u.clone();
+                            let b_done = b_u.clone();
+                            glib::MainContext::default().spawn_local(async move {
+                                let res = gtk::gio::spawn_blocking(move || {
+                                    store_u.save_game(&id_r, &saved_u)
+                                })
+                                .await
+                                .unwrap_or_else(|e| Err(format!("Restore failed: {e:?}")));
+                                if res.is_ok() {
+                                    (ctx_done.on_changed)();
+                                    if let Some(body) = b_done.upgrade() {
+                                        rebuild_manager_body(&body, &ctx_done);
+                                        show_toast(&body, "Restored per-game profile");
+                                    }
+                                }
+                            });
+                        });
+                    }
+                }
             }
-        }
-        Err(err) => {
-            show_toast(btn, &format!("Could not delete profile: {err}"));
+            Err(err) => {
+                show_toast(btn, &format!("Could not delete profile: {err}"));
+            }
         }
     });
     del_row.add_suffix(&del_btn);
@@ -1690,9 +1821,10 @@ pub(super) fn open_staged_with_store(
         let l_enable_w = enable_launcher_w;
         let l_global_w = launcher_global_w;
         let err_w = error_label.downgrade();
+        let cancel_w = cancel_btn.downgrade();
         let dlg_w = dialog.downgrade();
         let on_applied = Rc::new(on_applied);
-        confirm_btn.connect_clicked(move |_| {
+        confirm_btn.connect_clicked(move |btn| {
             let plan_opt = plan_slot.borrow().clone();
             let do_launcher = l_enable_w
                 .as_ref()
@@ -1708,45 +1840,122 @@ pub(super) fn open_staged_with_store(
                 LauncherWriteScope::PerGame
             };
 
-            let profile_outcome = if let Some(plan) = plan_opt {
-                match apply_plan_with_lookup(&store_rc, &plan, ctx_rc.lookup.as_ref()) {
-                    Ok(out) => Some(out),
-                    Err(err) => {
-                        if let Some(lbl) = err_w.upgrade() {
-                            lbl.set_label(&err);
-                            lbl.set_visible(true);
-                        }
-                        return;
-                    }
-                }
-            } else {
-                None
-            };
-
-            let launcher_outcome = if do_launcher && let Some(target) = &ctx_rc.launcher_target {
-                match enable_gsa_run(target, l_scope) {
-                    Ok(out) => Some(out),
-                    Err(err) => {
-                        if let Some(lbl) = err_w.upgrade() {
-                            lbl.set_label(&err);
-                            lbl.set_visible(true);
-                        }
-                        return;
-                    }
-                }
-            } else {
-                None
-            };
-
-            if profile_outcome.is_none() && launcher_outcome.is_none() {
+            if plan_opt.is_none() && !(do_launcher && ctx_rc.launcher_target.is_some()) {
                 return;
             }
-            if let Some(dlg) = dlg_w.upgrade() {
-                dlg.close();
+
+            btn.set_sensitive(false);
+            if let Some(c) = cancel_w.upgrade() {
+                c.set_sensitive(false);
             }
-            on_applied(ApplyDialogOutcome {
-                profile: profile_outcome,
-                launcher: launcher_outcome,
+
+            let store_bg = (*store_rc).clone();
+            let lookup_bg = ctx_rc.lookup.clone();
+            let target_bg = do_launcher
+                .then(|| ctx_rc.launcher_target.clone())
+                .flatten();
+            let plan_slot_c = plan_slot.clone();
+            let err_c = err_w.clone();
+            let confirm_c = btn.downgrade();
+            let cancel_c = cancel_w.clone();
+            let dlg_c = dlg_w.clone();
+            let on_applied_c = on_applied.clone();
+
+            glib::MainContext::default().spawn_local(async move {
+                enum StagedApplyStepResult {
+                    Done {
+                        profile: Option<GsaApplyOutcome>,
+                        launcher: Option<LauncherSetupOutcome>,
+                    },
+                    ProfileFailed(String),
+                    LauncherFailedAfterProfile {
+                        profile: Option<GsaApplyOutcome>,
+                        error: String,
+                    },
+                }
+
+                let res = gtk::gio::spawn_blocking(move || {
+                    let profile_outcome = if let Some(plan) = plan_opt {
+                        match apply_plan_with_lookup(&store_bg, &plan, lookup_bg.as_ref()) {
+                            Ok(out) => Some(out),
+                            Err(err) => return StagedApplyStepResult::ProfileFailed(err),
+                        }
+                    } else {
+                        None
+                    };
+
+                    let launcher_outcome = if let Some(target) = target_bg {
+                        match enable_gsa_run(&target, l_scope) {
+                            Ok(out) => Some(out),
+                            Err(error) => {
+                                return StagedApplyStepResult::LauncherFailedAfterProfile {
+                                    profile: profile_outcome,
+                                    error,
+                                };
+                            }
+                        }
+                    } else {
+                        None
+                    };
+
+                    StagedApplyStepResult::Done {
+                        profile: profile_outcome,
+                        launcher: launcher_outcome,
+                    }
+                })
+                .await
+                .unwrap_or_else(|e| {
+                    StagedApplyStepResult::ProfileFailed(format!("Apply failed: {e:?}"))
+                });
+
+                if let Some(c) = confirm_c.upgrade() {
+                    c.set_sensitive(true);
+                }
+                if let Some(c) = cancel_c.upgrade() {
+                    c.set_sensitive(true);
+                }
+
+                match res {
+                    StagedApplyStepResult::ProfileFailed(err) => {
+                        if let Some(lbl) = err_c.upgrade() {
+                            lbl.set_label(&err);
+                            lbl.set_visible(true);
+                        }
+                    }
+                    StagedApplyStepResult::LauncherFailedAfterProfile { profile, error } => {
+                        let saved_profile = profile.is_some();
+                        if saved_profile {
+                            *plan_slot_c.borrow_mut() = None;
+                            on_applied_c(ApplyDialogOutcome {
+                                profile,
+                                launcher: None,
+                            });
+                        }
+                        if let Some(lbl) = err_c.upgrade() {
+                            let msg = if saved_profile {
+                                format!("Profile saved, but launcher setup failed: {error}")
+                            } else {
+                                error
+                            };
+                            lbl.set_label(&msg);
+                            lbl.set_visible(true);
+                        }
+                        if let Some(c) = confirm_c.upgrade()
+                            && saved_profile
+                        {
+                            show_toast(&c, "Profile saved; launcher setup failed");
+                        }
+                    }
+                    StagedApplyStepResult::Done { profile, launcher } => {
+                        if profile.is_none() && launcher.is_none() {
+                            return;
+                        }
+                        if let Some(dlg) = dlg_c.upgrade() {
+                            dlg.close();
+                        }
+                        on_applied_c(ApplyDialogOutcome { profile, launcher });
+                    }
+                }
             });
         });
     }
@@ -2004,6 +2213,90 @@ mod tests {
             staged_dlg.close();
             until(|| !staged_dlg.is_mapped());
 
+            window.close();
+            settle();
+        });
+    }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn open_staged_partial_apply_failure_invokes_on_applied_for_saved_profile() {
+        use crate::desktop::tests::{descendants, on_gtk_thread, settle, until};
+
+        on_gtk_thread(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+            let game_key = "lutris-native-abcd1234";
+
+            // Non-existent Lutris YAML target so enable_gsa_run fails AFTER profile saves cleanly.
+            let missing_yaml = tmp.path().join("missing/lutris/game.yml");
+            let window = adw::Window::builder()
+                .default_width(800)
+                .default_height(700)
+                .build();
+            window.add_css_class("gsa-workspace");
+            window.present();
+            until(|| window.is_mapped());
+            settle();
+
+            let mut draft = StagedProfileDraft::default();
+            draft.game_env.insert(
+                "PROTON_USE_NTSYNC".into(),
+                crate::tweak_catalog::StagedEnvAction::Set("1".into()),
+            );
+
+            let outcomes: Rc<RefCell<Vec<ApplyDialogOutcome>>> = Rc::new(RefCell::new(Vec::new()));
+            let outcomes_c = outcomes.clone();
+            let staged_dlg = open_staged_with_store(
+                store.clone(),
+                StagedReviewContext {
+                    launcher: "Lutris".into(),
+                    game_title: Some("Demo Game".into()),
+                    game_key: Some(game_key.into()),
+                    lookup: None,
+                    launcher_target: Some(LauncherTarget::Lutris {
+                        game_yaml: missing_yaml,
+                        system_yaml: tmp.path().join("missing/system.yml"),
+                    }),
+                    gsa_wrapper_active: false,
+                    setup_label: None,
+                    setup_command: None,
+                    setup_note: None,
+                },
+                draft,
+                move |out| outcomes_c.borrow_mut().push(out),
+            );
+            staged_dlg.present(Some(&window));
+            until(|| staged_dlg.is_mapped());
+            settle();
+
+            let confirm = descendants(&staged_dlg)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-staged-confirm")
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .expect("staged confirm");
+            let err_lbl = descendants(&staged_dlg)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-staged-error")
+                .and_then(|w| w.downcast::<gtk::Label>().ok())
+                .expect("staged error label");
+            confirm.emit_clicked();
+            until(|| err_lbl.is_visible() && !outcomes.borrow().is_empty());
+
+            let recorded = outcomes.borrow();
+            assert_eq!(recorded.len(), 1);
+            assert!(recorded[0].profile.is_some());
+            assert!(recorded[0].launcher.is_none());
+            assert!(
+                err_lbl
+                    .text()
+                    .contains("Profile saved, but launcher setup failed")
+            );
+            assert!(store.load_game(game_key).unwrap().is_some());
+            assert!(staged_dlg.is_mapped());
+
+            staged_dlg.close();
+            until(|| !staged_dlg.is_mapped());
             window.close();
             settle();
         });

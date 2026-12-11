@@ -8,6 +8,7 @@ use std::{
     fs::File,
     io::{self, Read},
     os::unix::ffi::OsStringExt,
+    thread,
 };
 
 const MAX_PROC_BYTES: u64 = 65536;
@@ -89,17 +90,18 @@ fn exiting_thread_group(dir: &OwnedFd, pid: u32, leader: &Stat) -> bool {
     verify().is_some()
 }
 
-pub(super) struct ProcFs {
+#[derive(Clone)]
+pub(super) struct ProcFsConfig {
     root: PathBuf,
     uid: u32,
     self_pid: u32,
     parent: u32,
+    strict: bool,
     host_checks: bool,
-    last_failure: Option<InsightDetail>,
 }
 
-impl ProcFs {
-    pub(super) fn real() -> Self {
+impl ProcFsConfig {
+    pub(super) fn real(strict: bool) -> Self {
         Self {
             root: "/proc".into(),
             uid: rustix::process::getuid().as_raw(),
@@ -107,44 +109,28 @@ impl ProcFs {
             parent: rustix::process::getppid()
                 .map(|p| p.as_raw_pid() as u32)
                 .unwrap_or(0),
+            strict,
             host_checks: true,
-            last_failure: None,
         }
     }
 
-    fn visibility(&self, proc: &OwnedFd) -> Result<(), GuardReason> {
+    fn visibility(&self, proc: &OwnedFd) -> Result<bool, GuardReason> {
         if self.uid == 0 || rustix::process::geteuid().as_raw() == 0 || self.parent == 0 {
             return Err(GuardReason::HostVisibility);
         }
+        let mut container_isolated = false;
         if self.host_checks {
             for marker in ["/.flatpak-info", "/.dockerenv", "/run/.containerenv"] {
-                if Path::new(marker)
-                    .try_exists()
-                    .map_err(|_| GuardReason::HostVisibility)?
-                {
-                    return Err(GuardReason::HostVisibility);
+                match Path::new(marker).try_exists() {
+                    Ok(true) => container_isolated = true,
+                    Ok(false) => {}
+                    Err(_) => {
+                        if self.strict {
+                            return Err(GuardReason::HostVisibility);
+                        }
+                        container_isolated = true;
+                    }
                 }
-            }
-            let init = directory(proc, "1").map_err(|_| GuardReason::HostVisibility)?;
-            let stat = read(&init, "stat").map_err(|_| GuardReason::HostVisibility)?;
-            let start = stat
-                .iter()
-                .position(|b| *b == b'(')
-                .ok_or(GuardReason::HostVisibility)?;
-            let end = stat
-                .iter()
-                .rposition(|b| *b == b')')
-                .ok_or(GuardReason::HostVisibility)?;
-            if ![
-                b"systemd".as_slice(),
-                b"init",
-                b"runit",
-                b"s6-svscan",
-                b"openrc-init",
-            ]
-            .contains(&&stat[start + 1..end])
-            {
-                return Err(GuardReason::HostVisibility);
             }
         }
         for pid in [self.self_pid, self.parent] {
@@ -160,10 +146,13 @@ impl ProcFs {
                         > 2
                 })
             {
-                return Err(GuardReason::HostVisibility);
+                container_isolated = true;
             }
         }
-        Ok(())
+        if container_isolated && self.strict {
+            return Err(GuardReason::HostVisibility);
+        }
+        Ok(container_isolated)
     }
 
     fn process(&self, dir: &OwnedFd, pid: u32) -> Result<Option<Process>, ReadFailure> {
@@ -282,33 +271,24 @@ impl ProcFs {
     }
 }
 
-impl Scanner for ProcFs {
-    fn scan(&mut self) -> Result<Snapshot, GuardReason> {
-        self.last_failure = None;
-        self.read_scan().map_err(|failure| {
-            self.last_failure = failure.detail;
-            failure.reason
-        })
+impl ProcFsConfig {
+    pub(super) fn scan_once(&self) -> Result<ScanOutcome, (GuardReason, Option<InsightDetail>)> {
+        self.read_scan()
+            .map_err(|failure| (failure.reason, failure.detail))
     }
-    fn failure_detail(&self) -> Option<InsightDetail> {
-        self.last_failure
-    }
-}
 
-impl ProcFs {
-    fn read_scan(&mut self) -> Result<Snapshot, ReadFailure> {
-        let started = Instant::now();
+    fn read_scan(&self) -> Result<ScanOutcome, ReadFailure> {
         let root = open(
             &self.root,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(|e| ReadFailure::io(InsightStage::ProcessList, e.into()))?;
-        self.visibility(&root)?;
+        .map_err(|_| ReadFailure::from(GuardReason::HostVisibility))?;
+        let container_isolated = self.visibility(&root)?;
         let mut processes = Vec::new();
         let mut argument_bytes = 0;
         for (index, entry) in Dir::read_from(&root)
-            .map_err(|e| ReadFailure::io(InsightStage::ProcessList, e.into()))?
+            .map_err(|_| ReadFailure::from(GuardReason::HostVisibility))?
             .enumerate()
         {
             if index > 16384 {
@@ -316,9 +296,6 @@ impl ProcFs {
                     InsightStage::ScanBudget,
                     InsightIssue::LimitExceeded,
                 ));
-            }
-            if started.elapsed() > Duration::from_millis(STALE_MS) {
-                return Err(GuardReason::MonitorStale.into());
             }
             let entry = entry.map_err(|e| ReadFailure::io(InsightStage::ProcessList, e.into()))?;
             let Some(pid) = entry
@@ -348,7 +325,10 @@ impl ProcFs {
                 Err(error) => return Err(error),
             }
         }
-        Ok(Snapshot { processes })
+        Ok(ScanOutcome {
+            snapshot: Snapshot { processes },
+            container_isolated,
+        })
     }
 }
 
@@ -441,7 +421,7 @@ mod tests {
         fs::write(path, stat.replacen(") S ", ") Z ", 1)).unwrap();
         fs::write(temp.path().join("20/cmdline"), b"").unwrap();
         assert!(
-            ProcFs::process_after_stat(&dir, 20, before)
+            ProcFsConfig::process_after_stat(&dir, 20, before)
                 .unwrap()
                 .is_none()
         );
@@ -482,17 +462,17 @@ mod tests {
             .unwrap();
             fs::write(temp.path().join("20/cmdline"), b"").unwrap();
             // Cover both initial state filtering and a transition after that read.
-            let scanner = ProcFs {
+            let scanner = ProcFsConfig {
                 root: temp.path().into(),
                 uid: 1000,
                 self_pid: 20,
                 parent: 1,
+                strict: false,
                 host_checks: false,
-                last_failure: None,
             };
             let from_initial_state = scanner.process(&dir, 20);
             assert_eq!(from_initial_state.is_ok(), ignored);
-            let result = ProcFs::process_after_stat(&dir, 20, before);
+            let result = ProcFsConfig::process_after_stat(&dir, 20, before);
             if ignored {
                 assert!(result.unwrap().is_none(), "{state}/{flags}/{threads}");
             } else {
@@ -533,7 +513,7 @@ mod tests {
                 threads: 2,
             };
             let mut reads = 0;
-            let result = ProcFs::confirm_empty_command_exit(
+            let result = ProcFsConfig::confirm_empty_command_exit(
                 before,
                 || {
                     let (state, flags, threads) = samples[reads];
@@ -564,7 +544,7 @@ mod tests {
             threads: 2,
         };
         let mut reads = 0;
-        let error = ProcFs::confirm_empty_command_exit(
+        let error = ProcFsConfig::confirm_empty_command_exit(
             before,
             || {
                 reads += 1;
@@ -634,7 +614,7 @@ mod tests {
                 7 => state(&temp.path().join("20/stat"), "Z", PF_EXITING, 65, 100),
                 _ => fixture(&task, 22, 1000, "S"),
             }
-            let result = ProcFs::process_after_stat(&dir, 20, before);
+            let result = ProcFsConfig::process_after_stat(&dir, 20, before);
             if case == 0 {
                 assert!(result.unwrap().is_none());
             } else {
@@ -674,7 +654,7 @@ mod tests {
                 _ => fs::write(temp.path().join("20/cmdline"), b"x\0".repeat(1025)).unwrap(),
             }
             assert!(
-                ProcFs::process_after_stat(&dir, 20, before).is_err(),
+                ProcFsConfig::process_after_stat(&dir, 20, before).is_err(),
                 "case {case}"
             );
         }
@@ -713,7 +693,7 @@ mod tests {
         }
         assert!(read(&dir, "cmdline").unwrap().is_empty());
         assert!(
-            ProcFs::process_after_stat(&dir, pid, before)
+            ProcFsConfig::process_after_stat(&dir, pid, before)
                 .unwrap()
                 .is_none()
         );
@@ -728,13 +708,13 @@ mod tests {
         );
         let temp = tempfile::tempdir().unwrap();
         let uid = rustix::process::getuid().as_raw();
-        let mut scanner = ProcFs {
+        let scanner = ProcFsConfig {
             root: temp.path().into(),
             uid,
             self_pid: 10,
             parent: 11,
+            strict: false,
             host_checks: false,
-            last_failure: None,
         };
         fixture(temp.path(), 10, uid, "S");
         fixture(temp.path(), 11, uid, "S");
@@ -743,14 +723,15 @@ mod tests {
         // Different user's metadata beyond status must never be needed.
         fs::remove_file(temp.path().join("12/stat")).unwrap();
         fs::create_dir(temp.path().join("14")).unwrap(); // vanished status is ignored
-        assert_eq!(scanner.scan().unwrap().processes.len(), 2);
+        assert_eq!(scanner.scan_once().unwrap().snapshot.processes.len(), 2);
         fs::set_permissions(
             temp.path().join("10/cmdline"),
             fs::Permissions::from_mode(0o0),
         )
         .unwrap();
-        assert!(matches!(scanner.scan(), Err(GuardReason::MissingInsight)));
-        let detail = scanner.failure_detail().unwrap();
+        let (reason, detail) = scanner.scan_once().err().unwrap();
+        assert_eq!(reason, GuardReason::MissingInsight);
+        let detail = detail.unwrap();
         assert_eq!(detail.stage, InsightStage::CommandLine);
         assert_eq!(detail.issue, InsightIssue::PermissionDenied);
         assert_eq!(detail.os_error, Some(13));
@@ -759,13 +740,24 @@ mod tests {
             fs::Permissions::from_mode(0o600),
         )
         .unwrap();
-        assert!(scanner.scan().is_ok());
-        assert_eq!(scanner.failure_detail(), None);
+        let outcome = scanner.scan_once().unwrap();
+        assert!(!outcome.container_isolated);
+        // Nested PID namespace: non-strict assessment notes isolation instead of blocking;
+        // strict mode fails closed with HostVisibility.
         fs::write(
             temp.path().join("10/status"),
             format!("Uid:\t{uid}\nNSpid:\t10\t2\n"),
         )
         .unwrap();
-        assert!(matches!(scanner.scan(), Err(GuardReason::HostVisibility)));
+        let non_strict = scanner.scan_once().unwrap();
+        assert!(non_strict.container_isolated);
+        let strict_scanner = ProcFsConfig {
+            strict: true,
+            ..scanner
+        };
+        assert!(matches!(
+            strict_scanner.scan_once(),
+            Err((GuardReason::HostVisibility, None))
+        ));
     }
 }

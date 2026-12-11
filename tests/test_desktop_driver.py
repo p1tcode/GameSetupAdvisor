@@ -941,44 +941,53 @@ class AccountingContracts(unittest.TestCase):
         for error in (driver.RequiredUnavailable(SECRET), FileNotFoundError(SECRET), PermissionError(SECRET)):
             code, counts, binary, launch, _ = self.run_main(preflight=error)
             self.assertEqual(code, 1)
-            self.assertEqual(counts, dict(exercised=0, failed=0, unavailable=5))
+            self.assertEqual(counts, dict(exercised=0, failed=0, unavailable=4))
             binary.assert_not_called()
             launch.assert_not_called()
 
     def test_unexpected_preflight_errors_are_visible_failures_not_only_unavailable(self):
         code, counts, _, launch, _ = self.run_main(preflight=AssertionError(SECRET))
         self.assertEqual(code, 1)
-        self.assertEqual(counts, dict(exercised=0, failed=1, unavailable=5))
+        self.assertEqual(counts, dict(exercised=0, failed=1, unavailable=4))
         launch.assert_not_called()
 
     def test_case_unavailable_failure_success_and_skip_have_distinct_fail_closed_counts(self):
         outcomes = [None, driver.RequiredUnavailable(SECRET), AssertionError('assertion'),
-                    RuntimeError('API error'), unittest.SkipTest('cannot skip mandatory positive')]
+                    unittest.SkipTest('cannot skip mandatory positive')]
         code, counts, binary, launch, text = self.run_main(outcomes=outcomes)
         self.assertEqual(code, 1)
-        self.assertEqual(counts, dict(exercised=3, failed=2, unavailable=2))
-        self.assertEqual(launch.call_count, 5)
+        self.assertEqual(counts, dict(exercised=2, failed=1, unavailable=2))
+        self.assertEqual(launch.call_count, 4)
         binary.assert_called_once()
         self.assertNotIn('OK (skipped', text)
 
     def test_zero_cases_cannot_pass_and_required_positive_absence_is_not_exercised(self):
         code, counts, _, _, _ = self.run_main(empty=True)
-        self.assertEqual((code, counts), (1, dict(exercised=0, failed=0, unavailable=5)))
+        self.assertEqual((code, counts), (1, dict(exercised=0, failed=0, unavailable=4)))
         code, counts, _, _, _ = self.run_main(suite='guard', case='positive',
                                              outcomes=driver.RequiredUnavailable('positive absent'))
         self.assertEqual((code, counts), (1, dict(exercised=0, failed=0, unavailable=1)))
 
-    def test_missing_active_worker_flows_to_unavailable_count_and_nonzero_exit(self):
+    def test_unexpected_worker_spawn_fails_assessment_boundary(self):
         child = Mock(pid=PID)
-        child.poll.return_value = 0
+        child.poll.return_value = None
+        child_pid = PID + 1
+        tasks, task, children, cmdline, exe = [Mock() for _ in range(5)]
+        tasks.iterdir.return_value = [task]
+        task.__truediv__ = Mock(return_value=children)
+        children.read_bytes.return_value = str(child_pid).encode()
+        cmdline.open.return_value = io.BytesIO(b'/synthetic-bin\0--__inspection-worker-v1\0')
+        exe.samefile.return_value = True
+        paths = {f'/proc/{PID}/task': tasks, f'/proc/{child_pid}/cmdline': cmdline, f'/proc/{child_pid}/exe': exe}
         def observe(*args, **kwargs):
-            driver.wait_worker(child, SOURCE)
-        with patch.object(driver, 'process_identity', return_value={'start': 1}):
-            code, counts, _, _, _ = self.run_main(case='assessment-keep', outcomes=observe)
-        self.assertEqual((code, counts), (1, dict(exercised=0, failed=0, unavailable=1)))
+            with patch.object(driver, 'Path', side_effect=paths.__getitem__), \
+                    patch.object(driver, 'process_identity', side_effect=[{'start': 10}, {'start': 20, 'state': b'R'}, {'start': 20, 'state': b'R'}]):
+                driver.assert_no_worker_spawn(child, '/synthetic-bin')
+        code, counts, _, _, _ = self.run_main(case='assessment-keep', outcomes=observe)
+        self.assertEqual((code, counts), (1, dict(exercised=1, failed=1, unavailable=0)))
 
     def test_negative_guard_and_backend_rejection_cases_are_exercised_not_unavailable(self):
-        for suite, count in [('guard', 7), ('tracer', 3), ('lifecycle', 5)]:
+        for suite, count in [('guard', 7), ('tracer', 3), ('lifecycle', 4)]:
             code, counts, _, launch, _ = self.run_main(suite=suite)
             self.assertEqual((code, counts), (0, dict(exercised=count, failed=0, unavailable=0)))
             self.assertEqual(launch.call_count, count)
@@ -1213,148 +1222,55 @@ class GuardOutcomeContracts(unittest.TestCase):
         self.assertFalse(self.sleeps)
 
 
-class WorkerTransitionContracts(unittest.TestCase):
+class NoWorkerSpawnContracts(unittest.TestCase):
     binary, pid = '/synthetic-bin', PID + 1
-    worker_argv = b'/synthetic-bin\0--__inspection-worker-v1\0' + str(PID).encode() + b'\0' + b'10\0'
 
     @contextmanager
-    def observation(self, payloads, *, before=None, after=None, same_exe=True, hardened=True):
-        phase = dict(index=0, read=False, now=0.0)
+    def observation(self, payload, *, same_exe=False, state=b'R', children_bytes=None):
         child = Mock(pid=PID)
         child.poll.return_value = None
-        tasks, task, children, cmdline, exe, status = [Mock() for _ in range(6)]
+        tasks, task, children, cmdline, exe = [Mock() for _ in range(5)]
         tasks.iterdir.return_value = [task]
         task.__truediv__ = Mock(return_value=children)
-        children.read_bytes.return_value = str(self.pid).encode()
-        def opened(*args, **kwargs):
-            phase['read'] = True
-            return io.BytesIO(payloads[min(phase['index'], len(payloads) - 1)])
-        cmdline.open.side_effect = opened
+        children.read_bytes.return_value = (
+            str(self.pid).encode() if children_bytes is None else children_bytes
+        )
+        cmdline.open.side_effect = lambda *a, **kw: io.BytesIO(payload)
         exe.samefile.return_value = same_exe
-        if isinstance(hardened, list):
-            status.read_bytes.side_effect = [b'NoNewPrivs:\t1' if value else b'NoNewPrivs:\t0' for value in hardened]
-        else:
-            status.read_bytes.return_value = b'NoNewPrivs:\t1' if hardened else b'NoNewPrivs:\t0'
-        base = dict(start=20, state=b'R', parent=PID, group=self.pid)
-        def identity(pid):
-            if pid == PID:
-                return dict(start=10, group=100)
-            changes = after if phase['read'] else before
-            return dict(base, **(changes or {}))
-        def advance(seconds):
-            phase.update(index=phase['index'] + 1, read=False, now=phase['now'] + seconds)
         paths = {f'/proc/{PID}/task': tasks, f'/proc/{self.pid}/cmdline': cmdline,
-                 f'/proc/{self.pid}/exe': exe, f'/proc/{self.pid}/status': status}
-        with ExitStack() as stack:
-            stack.enter_context(patch.object(driver, 'Path', side_effect=paths.__getitem__))
-            stack.enter_context(patch.object(driver, 'process_identity', side_effect=identity))
-            stack.enter_context(patch.object(driver.time, 'monotonic', lambda: phase['now']))
-            stack.enter_context(patch.object(driver.time, 'sleep', side_effect=advance))
-            stack.enter_context(patch.object(driver, 'STATE_SECONDS', .006))
-            owned = stack.enter_context(patch.object(driver, 'OwnedWorker'))
-            yield child, owned, cmdline, status, phase
+                 f'/proc/{self.pid}/exe': exe}
+        identities = [dict(start=10), dict(start=20, state=state), dict(start=20, state=state)]
+        with patch.object(driver, 'Path', side_effect=paths.__getitem__), \
+                patch.object(driver, 'process_identity', side_effect=identities):
+            yield child
 
-    def test_empty_exec_sample_never_hands_off_until_exact_hardened_worker(self):
-        with self.observation([b'', self.worker_argv]) as (child, owned, cmdline, status, phase):
-            self.assertIs(driver.wait_worker(child, self.binary), owned.return_value)
-            self.assertEqual(cmdline.open.call_count, 2)
-            status.read_bytes.assert_called_once()
-            owned.assert_called_once_with(self.pid, dict(start=20, state=b'R', parent=PID, group=self.pid))
-            self.assertEqual(phase['index'], 1)
+    def test_zero_children_and_inert_vulkaninfo_pass(self):
+        with self.observation(b'', children_bytes=b'') as child:
+            driver.assert_no_worker_spawn(child, self.binary)
+        with self.observation(b'/usr/bin/vulkaninfo\0--text\0', same_exe=False) as child:
+            driver.assert_no_worker_spawn(child, self.binary)
+        with self.observation(b'/synthetic-bin\0--__inspection-worker-v1\0', same_exe=True, state=b'Z') as child:
+            driver.assert_no_worker_spawn(child, self.binary)
 
-    def test_persistent_empty_and_unhardened_worker_exhaust_original_deadline(self):
-        for payload, hardened in [(b'', True), (self.worker_argv, False)]:
-            with self.subTest(empty=not payload), self.observation([payload], hardened=hardened) as state:
-                child, owned, _, status, phase = state
-                with self.assertRaises(driver.RequiredUnavailable):
-                    driver.wait_worker(child, self.binary)
-                owned.assert_not_called()
-                self.assertAlmostEqual(phase['now'], .006)
-                if not payload:
-                    status.read_bytes.assert_not_called()
+    def test_legacy_worker_flag_or_gtk_self_reexec_fails(self):
+        with self.observation(b'/synthetic-bin\0--__inspection-worker-v1\0', same_exe=False) as child:
+            with self.assertRaisesRegex(AssertionError, 'worker flag'):
+                driver.assert_no_worker_spawn(child, self.binary)
+        with self.observation(b'/synthetic-bin\0', same_exe=True) as child:
+            with self.assertRaisesRegex(AssertionError, 'self-reexec'):
+                driver.assert_no_worker_spawn(child, self.binary)
 
-    def test_empty_transition_rejects_identity_image_and_group_mismatch(self):
-        for options in [dict(before={'parent': PID + 2}), dict(after={'parent': PID + 2}),
-                        dict(before={'group': 999}), dict(after={'group': 999}), dict(after={'group': 100}),
-                        dict(after={'start': 21}), dict(same_exe=False)]:
-            with self.subTest(options=options), self.observation([b'', self.worker_argv], **options) as state:
-                child, owned, cmdline, status, _ = state
-                with self.assertRaises(AssertionError):
-                    driver.wait_worker(child, self.binary)
-                cmdline.open.assert_called_once()  # reject THIS phase, not a later bad worker
-                owned.assert_not_called()
-                status.read_bytes.assert_not_called()
-
-    def test_nonempty_partial_unexpected_or_overbound_argv_stays_fatal(self):
-        for payload in [b'\0', b'/synthetic-bi', self.worker_argv[:-4], b'x' * 65537,
-                        b'/other\0' + self.worker_argv.split(b'\0', 1)[1],
-                        self.worker_argv + b'extra\0']:
-            with self.subTest(size=len(payload)), self.observation([b'', payload]) as state:
-                child, owned, cmdline, _, _ = state
-                with self.assertRaises(AssertionError):
-                    driver.wait_worker(child, self.binary)
-                self.assertEqual(cmdline.open.call_count, 2)
-                owned.assert_not_called()
-
-    def test_valid_worker_identity_is_rechecked_before_pidfd_handoff(self):
-        for after in [dict(start=21), dict(parent=PID + 2), dict(group=999), dict(group=100)]:
-            with self.subTest(after=after), self.observation([self.worker_argv], after=after) as state:
-                child, owned, _, _, _ = state
-                with self.assertRaises(AssertionError):
-                    driver.wait_worker(child, self.binary)
-                owned.assert_not_called()
-
-    def test_exec_group_transition_and_hardening_are_observed_before_admission(self):
-        with self.observation([b'', self.worker_argv, self.worker_argv],
-                              before={'group': 100}, hardened=[False, True]) as state:
-            child, owned, cmdline, status, _ = state
-            self.assertIs(driver.wait_worker(child, self.binary), owned.return_value)
-            self.assertEqual(cmdline.open.call_count, 3)
-            self.assertEqual(status.read_bytes.call_count, 2)
-            owned.assert_called_once_with(self.pid, dict(start=20, state=b'R', parent=PID, group=self.pid))
+    def test_dead_widgets_suite_is_rejected(self):
+        with patch.object(driver.sys, 'argv', ['check_desktop.py', '--suite', 'widgets']), \
+                redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as raised:
+                driver.main()
+            self.assertEqual(raised.exception.code, 2)
 
 
 class LifecycleContracts(unittest.TestCase):
-    def test_worker_observation_waits_through_only_the_known_fork_image(self):
-        binary, pid = '/synthetic-bin', PID + 1
-        worker_argv = b'/synthetic-bin\0--__inspection-worker-v1\0' + str(PID).encode() + b'\0' + b'10\0'
-        for first, parent_pid, group, same_exe, valid in [
-            (b'/synthetic-bin\0', PID, 100, True, True),
-            (b'/synthetic-bin\0', PID, pid, True, True),
-            (b'/synthetic-bin\0--unexpected\0', PID, pid, True, False),
-            (b'/synthetic-bin\0', PID + 2, pid, True, False),
-            (b'/synthetic-bin\0', PID, 999, True, False),
-            (b'/synthetic-bin\0', PID, pid, False, False),
-        ]:
-            with self.subTest(first=first, parent=parent_pid, group=group, exe=same_exe):
-                child = Mock(pid=PID)
-                child.poll.return_value = None
-                tasks, task, children, cmdline, exe, status = [Mock() for _ in range(6)]
-                tasks.iterdir.return_value = [task]
-                task.__truediv__ = Mock(return_value=children)
-                children.read_bytes.return_value = str(pid).encode()
-                cmdline.open.side_effect = [io.BytesIO(first), io.BytesIO(worker_argv)]
-                exe.samefile.return_value = same_exe
-                status.read_bytes.return_value = b'NoNewPrivs:\t1'
-                paths = {f'/proc/{PID}/task': tasks, f'/proc/{pid}/cmdline': cmdline,
-                         f'/proc/{pid}/exe': exe, f'/proc/{pid}/status': status}
-                identities = [dict(start=10, group=100), dict(start=20, state=b'S', parent=parent_pid, group=group),
-                              dict(start=20, state=b'S', parent=PID, group=pid)]
-                reads = [identities[0], identities[1], identities[1], identities[2], identities[2]]
-                with patch.object(driver, 'Path', side_effect=paths.__getitem__), \
-                        patch.object(driver, 'process_identity', side_effect=reads), \
-                        patch.object(driver.time, 'sleep'), patch.object(driver, 'OwnedWorker') as owned:
-                    if valid:
-                        self.assertIs(driver.wait_worker(child, binary), owned.return_value)
-                        owned.assert_called_once_with(pid, identities[-1])
-                        self.assertEqual(cmdline.open.call_count, 2)
-                    else:
-                        with self.assertRaises(AssertionError):
-                            driver.wait_worker(child, binary)
-                        owned.assert_not_called()
-
     def test_all_production_suites_resolve_the_real_binary_not_a_widget_harness(self):
-        for suite in ('tracer', 'lifecycle', 'guard'):
+        for suite in ('tracer', 'lifecycle', 'guard', 'keyboard'):
             with self.subTest(suite=suite), patch.object(driver, 'cargo_artifact', return_value=SOURCE) as build:
                 self.assertEqual(driver.resolve_binary(None, suite), SOURCE)
                 build.assert_called_once_with('gsadvisor-desktop', 'bin')
@@ -1369,20 +1285,6 @@ class LifecycleContracts(unittest.TestCase):
                         watch.opened()
                 else:
                     self.assertEqual(watch.opened(), expected)
-
-    def test_pid_reuse_or_dead_worker_is_never_signalled(self):
-        worker = driver.OwnedWorker.__new__(driver.OwnedWorker)
-        worker.pid, worker.fd, worker.identity = 1234, 5678, {'start': 10}
-        for current in (None, {'start': 11, 'state': b'S'}, {'start': 10, 'state': b'Z'}):
-            with self.subTest(current=current), patch.object(driver, 'process_identity', return_value=current), \
-                    patch.object(driver.signal, 'pidfd_send_signal') as send:
-                with self.assertRaises(AssertionError):
-                    worker.send(signal.SIGSTOP)
-                send.assert_not_called()
-        with patch.object(driver, 'process_identity', return_value={'start': 10, 'state': b'T'}), \
-                patch.object(driver.signal, 'pidfd_send_signal') as send:
-            worker.send(signal.SIGKILL)
-            send.assert_called_once_with(5678, signal.SIGKILL)
 
     def test_button_presence_never_activates_an_insensitive_control(self):
         node = Mock()

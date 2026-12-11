@@ -70,37 +70,19 @@ impl Sandbox {
     }
 
     pub fn run_with_env(&self, binary: &str, args: &[&str], extra_env: &[(&str, &str)]) -> Output {
-        let is_analyze = args.first().copied() == Some("analyze");
-        let max_attempts = if is_analyze { 4 } else { 1 };
-        let mut last = None;
-        for attempt in 0..max_attempts {
-            let mut cmd = Command::new(binary);
-            cmd.args(args)
-                .env_clear()
-                .env("HOME", self.home())
-                .env("XDG_CONFIG_HOME", self.config_home())
-                .env("XDG_DATA_HOME", self.data_home())
-                .env("XDG_STATE_HOME", self.state_home())
-                .env("PATH", "")
-                .current_dir(self.root());
-            for (k, v) in extra_env {
-                cmd.env(k, v);
-            }
-            let out = cmd.output().expect("execute compiled CLI binary");
-            if is_analyze && attempt + 1 < max_attempts && out.status.code() == Some(5) {
-                let text = String::from_utf8_lossy(&out.stdout);
-                let is_stale = text.contains("\"monitor_stale\"")
-                    || text.contains("monitor_stale")
-                    || text.contains("game monitoring timed out");
-                if is_stale {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                    last = Some(out);
-                    continue;
-                }
-            }
-            return out;
+        let mut cmd = Command::new(binary);
+        cmd.args(args)
+            .env_clear()
+            .env("HOME", self.home())
+            .env("XDG_CONFIG_HOME", self.config_home())
+            .env("XDG_DATA_HOME", self.data_home())
+            .env("XDG_STATE_HOME", self.state_home())
+            .env("PATH", "")
+            .current_dir(self.root());
+        for (k, v) in extra_env {
+            cmd.env(k, v);
         }
-        last.expect("at least one attempt")
+        cmd.output().expect("execute compiled CLI binary")
     }
 
     pub fn run_raw_env(&self, binary: &str, args: &[&str], env_vars: &[(&str, &str)]) -> Output {
@@ -184,10 +166,31 @@ pub fn assert_matches_schema(schema_name: &str, instance: &Value) {
     );
 }
 
+fn sort_json_keys(value: &mut Value) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                sort_json_keys(item);
+            }
+        }
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
+            entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+            for (key, mut child) in entries {
+                sort_json_keys(&mut child);
+                map.insert(key, child);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn canonical_json_bytes(value: &Value) -> Vec<u8> {
-    // serde_json::Value uses BTreeMap by default (no preserve_order), so
-    // serde_json::to_vec yields recursively key-sorted compact canonical JSON.
-    serde_json::to_vec(value).expect("serialize canonical JSON")
+    // Recursively sort object keys so canonical bytes match `snapshots::canonical()`
+    // and Python `sort_keys=True` even with `serde_json/preserve_order` enabled.
+    let mut sorted = value.clone();
+    sort_json_keys(&mut sorted);
+    serde_json::to_vec(&sorted).expect("serialize canonical JSON")
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {

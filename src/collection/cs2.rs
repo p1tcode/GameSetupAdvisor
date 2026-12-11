@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 const SOURCE: &str = "cs2.saved_video";
 
 pub(super) fn parse(bytes: &[u8]) -> Result<BTreeMap<String, SettingValue>, CollectionIssue> {
-    let doc = formats::vdf(bytes)?;
+    let doc = formats::vdf_strict(bytes)?;
     let video = doc
         .get("video.cfg")
         .and_then(|v| v.as_object())

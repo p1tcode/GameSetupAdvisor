@@ -1,7 +1,73 @@
 use crate::workspace::InstallationView;
 use adw::prelude::*;
 use gtk::{gdk, gdk_pixbuf::PixbufLoader, gio, glib};
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    rc::Rc,
+};
+
+const MAX_COVER_CACHE: usize = 160;
+
+#[derive(Clone)]
+struct CachedCover<T> {
+    key: String,
+    source: crate::collection::artwork::CoverSource,
+    texture: T,
+}
+
+pub(super) struct CoverCache<T = gdk::Texture> {
+    entries: VecDeque<CachedCover<T>>,
+}
+
+impl<T> Default for CoverCache<T> {
+    fn default() -> Self {
+        Self {
+            entries: VecDeque::new(),
+        }
+    }
+}
+
+impl<T: Clone> CoverCache<T> {
+    pub fn get(
+        &mut self,
+        key: &str,
+        source: &crate::collection::artwork::CoverSource,
+    ) -> Option<T> {
+        let pos = self
+            .entries
+            .iter()
+            .position(|entry| entry.key == key && &entry.source == source)?;
+        let entry = self.entries.remove(pos)?;
+        let tex = entry.texture.clone();
+        self.entries.push_back(entry);
+        Some(tex)
+    }
+
+    pub fn insert(
+        &mut self,
+        key: String,
+        source: crate::collection::artwork::CoverSource,
+        texture: T,
+    ) {
+        if let Some(pos) = self.entries.iter().position(|e| e.key == key) {
+            self.entries.remove(pos);
+        }
+        while self.entries.len() >= MAX_COVER_CACHE {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(CachedCover {
+            key,
+            source,
+            texture,
+        });
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
 
 mod layout {
     use super::*;
@@ -111,44 +177,113 @@ fn thumbnail(bytes: &[u8]) -> Option<Thumbnail> {
     })
 }
 
-pub(super) fn tile(game: &InstallationView) -> gtk::Box {
-    let tile = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let cover = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    cover.set_layout_manager(Some(glib::Object::new::<PosterLayout>()));
-    cover.set_overflow(gtk::Overflow::Hidden);
-    cover.add_css_class("gsa-cover");
-    let colors = [
-        "gsa-cover-blue",
-        "gsa-cover-plum",
-        "gsa-cover-teal",
-        "gsa-cover-ink",
-    ];
-    let color = game.key.bytes().fold(0u8, u8::wrapping_add);
-    cover.add_css_class(colors[usize::from(color) % colors.len()]);
-    let initials: String = game
-        .title
-        .split_whitespace()
-        .filter_map(|s| s.chars().find(|c| c.is_alphanumeric()))
-        .take(2)
-        .flat_map(char::to_uppercase)
-        .collect();
-    let monogram = gtk::Label::new(Some(&initials));
-    monogram.add_css_class("gsa-cover-monogram");
-    cover.append(&monogram);
-    if let Some(source) = game.cover.clone() {
+const COVER_COLORS: [&str; 4] = [
+    "gsa-cover-blue",
+    "gsa-cover-plum",
+    "gsa-cover-teal",
+    "gsa-cover-ink",
+];
+
+pub(super) struct CoverSlot {
+    pub box_: gtk::Box,
+    monogram: gtk::Label,
+    picture: gtk::Picture,
+    bound_key: Rc<RefCell<Option<String>>>,
+    cancel: Rc<RefCell<Option<gio::Cancellable>>>,
+}
+
+impl CoverSlot {
+    pub fn new() -> Self {
+        let box_ = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        box_.set_layout_manager(Some(glib::Object::new::<PosterLayout>()));
+        box_.set_overflow(gtk::Overflow::Hidden);
+        box_.add_css_class("gsa-cover");
+
+        let monogram = gtk::Label::new(None);
+        monogram.add_css_class("gsa-cover-monogram");
+        box_.append(&monogram);
+
         let picture = gtk::Picture::new();
         picture.set_content_fit(gtk::ContentFit::Cover);
-        picture.update_property(&[gtk::accessible::Property::Label(&format!(
-            "Cover for {}",
-            game.title
-        ))]);
         picture.set_visible(false);
-        cover.append(&picture);
+        box_.append(&picture);
+
+        Self {
+            box_,
+            monogram,
+            picture,
+            bound_key: Rc::new(RefCell::new(None)),
+            cancel: Rc::new(RefCell::new(None)),
+        }
+    }
+
+    pub fn unbind(&self) {
+        if let Some(c) = self.cancel.borrow_mut().take() {
+            c.cancel();
+        }
+        self.bound_key.borrow_mut().take();
+        self.picture.set_paintable(gtk::gdk::Paintable::NONE);
+        self.picture.set_visible(false);
+        self.monogram.set_visible(true);
+    }
+
+    pub fn bind(&self, game: &InstallationView, cache: &Rc<RefCell<CoverCache>>) {
+        if let Some(c) = self.cancel.borrow_mut().take() {
+            c.cancel();
+        }
+        *self.bound_key.borrow_mut() = Some(game.key.clone());
+
+        let color_idx =
+            usize::from(game.key.bytes().fold(0u8, u8::wrapping_add)) % COVER_COLORS.len();
+        for (idx, cls) in COVER_COLORS.iter().enumerate() {
+            if idx == color_idx {
+                self.box_.add_css_class(cls);
+            } else {
+                self.box_.remove_css_class(cls);
+            }
+        }
+
+        let initials: String = game
+            .title
+            .split_whitespace()
+            .filter_map(|s| s.chars().find(|c| c.is_alphanumeric()))
+            .take(2)
+            .flat_map(char::to_uppercase)
+            .collect();
+        self.monogram.set_label(&initials);
+        self.picture
+            .update_property(&[gtk::accessible::Property::Label(&format!(
+                "Cover for {}",
+                game.title
+            ))]);
+
+        let Some(source) = game.cover.clone() else {
+            self.picture.set_paintable(gtk::gdk::Paintable::NONE);
+            self.picture.set_visible(false);
+            self.monogram.set_visible(true);
+            return;
+        };
+
+        if let Some(cached) = cache.borrow_mut().get(&game.key, &source) {
+            self.picture.set_paintable(Some(&cached));
+            self.picture.set_visible(true);
+            self.monogram.set_visible(false);
+            return;
+        }
+
+        self.picture.set_paintable(gtk::gdk::Paintable::NONE);
+        self.picture.set_visible(false);
+        self.monogram.set_visible(true);
+
         let cancel = gio::Cancellable::new();
-        let token = cancel.clone();
-        picture.connect_destroy(move |_| token.cancel());
-        let weak = picture.downgrade();
-        let fallback = monogram.downgrade();
+        *self.cancel.borrow_mut() = Some(cancel.clone());
+        let expected_key = game.key.clone();
+        let bound_key = self.bound_key.clone();
+        let weak_pic = self.picture.downgrade();
+        let weak_mono = self.monogram.downgrade();
+        let cache_rc = Rc::downgrade(cache);
+        let src_for_cache = source.clone();
+
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || {
                 if cancel.is_cancelled() {
@@ -157,30 +292,28 @@ pub(super) fn tile(game: &InstallationView) -> gtk::Box {
                 source.load(thumbnail)
             })
             .await;
-            if let (Ok(Some(t)), Some(picture)) = (result, weak.upgrade()) {
-                let texture =
-                    gdk::MemoryTexture::new(t.width, t.height, t.format, &t.bytes, t.stride);
+            let Ok(Some(t)) = result else {
+                return;
+            };
+            let texture: gdk::Texture =
+                gdk::MemoryTexture::new(t.width, t.height, t.format, &t.bytes, t.stride).upcast();
+            if let Some(cache) = cache_rc.upgrade() {
+                cache
+                    .borrow_mut()
+                    .insert(expected_key.clone(), src_for_cache, texture.clone());
+            }
+            if bound_key.borrow().as_deref() != Some(expected_key.as_str()) {
+                return;
+            }
+            if let Some(picture) = weak_pic.upgrade() {
                 picture.set_paintable(Some(&texture));
                 picture.set_visible(true);
-                if let Some(fallback) = fallback.upgrade() {
+                if let Some(fallback) = weak_mono.upgrade() {
                     fallback.set_visible(false);
                 }
             }
         });
     }
-    tile.append(&cover);
-    let caption = gtk::Box::new(gtk::Orientation::Vertical, 5);
-    caption.add_css_class("gsa-game-caption");
-    let title = crate::desktop::label(&game.title, "gsa-game-title");
-    title.set_tooltip_text(Some(&game.title));
-    title.set_yalign(0.0);
-    title.set_lines(2);
-    title.set_max_width_chars(16);
-    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    caption.append(&title);
-    caption.append(&super::launchers::tags(game));
-    tile.append(&caption);
-    tile
 }
 
 #[cfg(test)]
@@ -203,5 +336,42 @@ mod tests {
         let oversized = Pixbuf::new(Colorspace::Rgb, false, 8, 9000, 1).unwrap();
         oversized.fill(0);
         assert!(thumbnail(&oversized.save_to_bufferv("png", &[]).unwrap()).is_none());
+    }
+
+    #[test]
+    fn cover_cache_enforces_lru_bound() {
+        let mut cache = CoverCache::<usize>::default();
+        let temp = tempfile::tempdir().unwrap();
+        let game = crate::collection::Game {
+            key: "steam-native-100-0123456789ab".into(),
+            title: "Test".into(),
+            instance: crate::collection::Instance {
+                id: "steam-native".into(),
+                launcher: crate::collection::Launcher::Steam,
+                installation: crate::collection::InstallationKind::Native,
+                policy: crate::collection::IntegrationPolicy::Enabled,
+                detected: true,
+                format: "steam-vdf".into(),
+            },
+            installation: temp.path().to_path_buf(),
+            launcher_root: temp.path().to_path_buf(),
+            config_root: temp.path().to_path_buf(),
+            index: temp.path().to_path_buf(),
+            local_id: "100".into(),
+            executable: None,
+            build: None,
+            support_tool: false,
+            library_index: None,
+        };
+        let src = crate::collection::artwork::CoverSource::for_game(&game).unwrap();
+        for i in 0..(MAX_COVER_CACHE + 25) {
+            cache.insert(format!("key-{i}"), src.clone(), i);
+        }
+        assert_eq!(cache.len(), MAX_COVER_CACHE);
+        assert!(cache.get("key-0", &src).is_none());
+        assert_eq!(
+            cache.get(&format!("key-{}", MAX_COVER_CACHE + 24), &src),
+            Some(MAX_COVER_CACHE + 24)
+        );
     }
 }

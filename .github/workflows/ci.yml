@@ -13,7 +13,7 @@ permissions:
 jobs:
   quality:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       RUST_TEST_THREADS: "1"
     steps:
@@ -23,7 +23,7 @@ jobs:
           toolchain: 1.99.1
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install native build prerequisites
+      - name: Install native build and GUI test prerequisites
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -31,8 +31,31 @@ jobs:
             libgtk-4-dev \
             libadwaita-1-dev \
             desktop-file-utils \
-            appstream
-      - run: python3 scripts/validate.py --group fast
+            appstream \
+            xvfb \
+            xauth \
+            dbus-x11 \
+            at-spi2-core \
+            python3-gi \
+            gir1.2-atspi-2.0 \
+            gir1.2-gtk-4.0
+      - name: Headless build & lint (--no-default-features)
+        run: |
+          cargo check --locked --workspace --no-default-features
+          cargo clippy --locked --workspace --no-default-features --all-targets -- -D warnings
+      - name: Fast validation checks
+        run: python3 -I -B scripts/validate.py --group fast
+      - name: Run GTK widget tests under Xvfb
+        run: GTK_A11Y=none xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" cargo test --locked --workspace --all-features -- --ignored --test-threads=1
+      - name: Bounded desktop E2E smoke check
+        run: |
+          cargo build --locked --workspace --all-features --bins
+          python3 -I -B -m unittest discover -s tests -p "test_e2e_desktop.py" \
+            -k test_t1_f9_library_discovery_search_and_launcher_filter_pills \
+            -k test_t1_f10_attempt_view_status_and_recovery_ui \
+            -k test_t2_desktop_tweaks_filter_stage_and_clear \
+            -k test_t2_desktop_gamescope_presets_and_toggle \
+            -v
 
   dependencies:
     runs-on: ubuntu-24.04
@@ -45,7 +68,7 @@ jobs:
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
           tool: cargo-deny@0.20.2
-      - run: python3 scripts/validate.py --group dependencies
+      - run: python3 -I -B scripts/validate.py --group dependencies
 
   desktop-e2e:
     if: github.event_name == 'workflow_dispatch'
@@ -68,10 +91,11 @@ jobs:
             desktop-file-utils \
             appstream \
             xvfb \
+            xauth \
             dbus-x11 \
             at-spi2-core \
             python3-gi \
             gir1.2-atspi-2.0 \
             gir1.2-gtk-4.0 \
             imagemagick
-      - run: python3 scripts/validate.py --group code
+      - run: python3 -I -B scripts/validate.py --group code --lsp

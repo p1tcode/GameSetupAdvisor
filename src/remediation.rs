@@ -380,14 +380,17 @@ struct ActiveGuard {
 
 impl ActiveGuard {
     fn start(game_root: &Path, policy: GuardPolicy) -> Result<Self, RemediationError> {
-        let guard = Guard::start(game_root);
+        let guard = match policy {
+            GuardPolicy::Strict => Guard::start_strict(game_root),
+            GuardPolicy::TestAllowHostVisibility => Guard::start(game_root),
+        };
         let session = Self { guard, policy };
         session.check()?;
         Ok(session)
     }
 
     fn check(&self) -> Result<(), RemediationError> {
-        if let Some(reason) = self.guard.reason() {
+        if let Some(reason) = self.guard.recheck() {
             return map_guard_reason(reason, self.policy);
         }
         Ok(())
@@ -1436,7 +1439,7 @@ mod tests {
             Some(&["dxgi.dll".into()]),
             true,
         );
-        let guard = Guard::start(root);
+        let guard = Guard::start_strict(root);
         let summary = guard.finish(false);
         if summary.reason == Some(GuardReason::HostVisibility) {
             assert!(matches!(live_res, Err(RemediationError::GuardBlocked(_))));

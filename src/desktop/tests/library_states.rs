@@ -18,12 +18,7 @@ fn library_view_empty_error_coverage_and_retained_states() {
         let mut session = WorkspaceSession::default();
         let discover_1 = session.intent(SessionIntent::Refresh).unwrap();
         library.render(&session);
-        let cov_exp = descendants(&library.root)
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-            .find(|e| e.label().as_deref() == Some("Discovery coverage"))
-            .unwrap();
-        let cov_child = cov_exp.child().unwrap();
+        let cov_child = library.coverage.clone();
         let labels = all_labels(&cov_child).join("\n");
         assert!(
             labels.contains("Discovery coverage is pending."),
@@ -158,14 +153,9 @@ fn library_view_empty_error_coverage_and_retained_states() {
                 out.replace(Some(k));
             }
         });
-        let cov_exp = descendants(&library.root)
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-            .find(|e| e.label().as_deref() == Some("Discovery coverage"))
-            .unwrap();
-        cov_exp.set_expanded(true);
+        library.coverage_exp.set_expanded(true);
         settle();
-        let retained_btn = descendants(&library.root)
+        let retained_btn = descendants(&library.coverage)
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Button>().ok())
             .find(|b| {
@@ -377,6 +367,8 @@ fn library_assess_all_updates_badges_filters_and_supports_stop() {
         controller.history.finish();
         controller.window.close();
         until(|| !controller.window.is_visible());
+        controller.window.destroy();
+        settle();
         assert!(controller.service.take().unwrap().finish_idle().is_ok());
 
         // Second controller with a gated backend to verify mid-batch progress card, compact layout & Stop.
@@ -467,6 +459,8 @@ fn library_assess_all_updates_badges_filters_and_supports_stop() {
         controller2.history.finish();
         controller2.window.close();
         until(|| !controller2.window.is_visible());
+        controller2.window.destroy();
+        settle();
         assert!(controller2.service.take().unwrap().finish_idle().is_ok());
     });
 }

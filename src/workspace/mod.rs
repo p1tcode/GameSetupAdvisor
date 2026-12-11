@@ -1961,16 +1961,13 @@ pub(crate) mod tests {
         assert_eq!(view.guard, "Guard: Monitoring completed");
         // No test invokes live discovery: exercise admission with owned channels only.
         let (requests, receiver) = mpsc::sync_channel(1);
-        let (sender, events) = mpsc::sync_channel(1);
-        let mut service = WorkspaceService {
+        let (sender, events) = async_channel::unbounded();
+        let mut service = WorkspaceService::from_test_channels(
             requests,
             events,
-            progress: ProgressSlot::default(),
-            busy: false,
-            available: Default::default(),
-            worker: None,
-            lookup_slot: Default::default(),
-        };
+            ProgressSlot::default(),
+            Default::default(),
+        );
         service
             .try_submit(JobRequest::Discover {
                 token: AttemptToken(1),
@@ -2253,17 +2250,14 @@ mod progress_tests {
     #[test]
     fn service_delivers_terminal_with_full_or_locked_progress_and_discards_late_stage() {
         let (requests, receiver) = mpsc::sync_channel(1);
-        let (sender, events) = mpsc::sync_channel(1);
+        let (sender, events) = async_channel::unbounded();
         let slot = ProgressSlot::default();
-        let mut service = WorkspaceService {
+        let mut service = WorkspaceService::from_test_channels(
             requests,
             events,
-            progress: slot.clone(),
-            busy: false,
-            available: [event(AnalysisStage::CheckingGame).key.unwrap()].into(),
-            worker: None,
-            lookup_slot: Default::default(),
-        };
+            slot.clone(),
+            [event(AnalysisStage::CheckingGame).key.unwrap()].into(),
+        );
         service
             .try_submit(JobRequest::Assess {
                 log: None,
@@ -2283,7 +2277,7 @@ mod progress_tests {
         let worker = thread::spawn(move || {
             publisher.publish(event(AnalysisStage::AssessingResults));
             sender
-                .send(JobEvent::Finished {
+                .try_send(JobEvent::Finished {
                     token: AttemptToken(7),
                     key: event(AnalysisStage::CheckingGame).key.unwrap(),
                     result: Err(ServiceError::Failed),

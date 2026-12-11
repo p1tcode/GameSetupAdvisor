@@ -96,6 +96,7 @@ pub struct Controllers {
     pub falcond: Option<falcond::FalcondSetup>,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn collect_game<H: Host>(
     c: &mut Collector<'_, H>,
     paths: &Paths,
@@ -104,6 +105,35 @@ pub(super) fn collect_game<H: Host>(
     let mut result = collect(c, paths);
     result.game_rules = rules::collect(c, paths, game, &result);
     result.falcond = falcond::collect(c, paths, game);
+    result
+}
+
+pub(super) fn collect_game_with_index<H: Host>(
+    c: &mut Collector<'_, H>,
+    paths: &Paths,
+    game: &Game,
+    game_tree: &super::game_tree::GameTreeIndex,
+) -> Controllers {
+    let mut result = collect(c, paths);
+    result.game_rules = rules::collect_with_index(c, paths, game, &result, Some(game_tree));
+    result.falcond = falcond::collect_with_index(c, paths, game, Some(game_tree));
+    result
+}
+
+pub(super) fn collect_game_from_base_with_index<H: Host>(
+    c: &mut Collector<'_, H>,
+    paths: &Paths,
+    game: &Game,
+    base: &Controllers,
+    base_observations: &[Observation],
+    base_gaps: &[Gap],
+    game_tree: &super::game_tree::GameTreeIndex,
+) -> Controllers {
+    c.observations.extend(base_observations.iter().cloned());
+    c.gaps.extend(base_gaps.iter().cloned());
+    let mut result = base.clone();
+    result.game_rules = rules::collect_with_index(c, paths, game, &result, Some(game_tree));
+    result.falcond = falcond::collect_with_index(c, paths, game, Some(game_tree));
     result
 }
 
@@ -204,14 +234,14 @@ pub(super) fn collect<H: Host>(c: &mut Collector<'_, H>, paths: &Paths) -> Contr
                     .and_then(|s| s.parse::<u32>().ok())
                     .unwrap_or(u32::MAX)
             });
-            if pids.len() > 512 {
+            if pids.len() > 8192 {
                 result.scan_issue = Some(CollectionIssue::Limit);
             }
             for entry in pids {
                 if sampled.contains(&entry.name) {
                     continue;
                 }
-                if sampled.len() >= 512 {
+                if sampled.len() >= 8192 {
                     result.scan_issue = Some(CollectionIssue::Limit);
                     break;
                 }

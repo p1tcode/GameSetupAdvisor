@@ -5,7 +5,7 @@
 use super::{
     apply_profile_dialog::{self, ApplyDialogOutcome},
     detail_view::DetailContent,
-    label, launch_splash, show_toast,
+    label, launch_splash, show_toast, show_undo_toast,
     tweaks_view::{TweaksContext, TweaksView},
 };
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
     tweak_catalog::RelevanceContext,
 };
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{accessible::Property, glib};
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +55,7 @@ impl GlobalProfilePage {
             .tooltip_text("Back to Game library")
             .build();
         back.set_widget_name("global-profile-back");
+        back.update_property(&[Property::Label("Back to Game library")]);
         back.connect_clicked(move |_| on_back());
         header.pack_start(&back);
 
@@ -75,12 +76,14 @@ impl GlobalProfilePage {
         let overrides_btn = gtk::Button::with_label("Saved per-game overrides…");
         overrides_btn.add_css_class("flat");
         overrides_btn.set_widget_name("global-saved-overrides");
+        overrides_btn.update_property(&[Property::Label("Saved per-game overrides")]);
         more_box.append(&overrides_btn);
 
         let delete_btn = gtk::Button::with_label("Delete global.json");
         delete_btn.add_css_class("flat");
         delete_btn.add_css_class("destructive-action");
         delete_btn.set_widget_name("global-delete-file");
+        delete_btn.update_property(&[Property::Label("Delete global.json")]);
         more_box.append(&delete_btn);
 
         let more_menu = gtk::MenuButton::builder()
@@ -89,6 +92,7 @@ impl GlobalProfilePage {
             .popover(&more_popover)
             .build();
         more_menu.set_widget_name("global-profile-more");
+        more_menu.update_property(&[Property::Label("Global profile actions")]);
         header.pack_end(&more_menu);
         toolbar.add_top_bar(&header);
 
@@ -115,6 +119,7 @@ impl GlobalProfilePage {
         let copy_steam_btn = gtk::Button::with_label("Copy Steam command");
         copy_steam_btn.set_valign(gtk::Align::Center);
         copy_steam_btn.set_widget_name("global-copy-steam-cmd");
+        copy_steam_btn.update_property(&[Property::Label("Copy Steam command")]);
         let steam_cmd = format!("{gsa_cmd} %command%");
         copy_steam_btn.connect_clicked(move |btn| {
             btn.clipboard().set_text(&steam_cmd);
@@ -122,7 +127,11 @@ impl GlobalProfilePage {
         });
         readiness_card.append(&copy_steam_btn);
 
-        let tweaks = TweaksView::new(None, TweaksContext::default(), on_detail, on_saved);
+        let on_saved_cb: Rc<dyn Fn(ApplyDialogOutcome)> = Rc::new(on_saved);
+        let on_saved_tw = on_saved_cb.clone();
+        let tweaks = TweaksView::new(None, TweaksContext::default(), on_detail, move |out| {
+            on_saved_tw(out);
+        });
 
         // Opt-in Launch Summary Popup card (persists `show_launch_splash` in global.json)
         let splash_card = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -141,40 +150,54 @@ impl GlobalProfilePage {
         preview_btn.add_css_class("flat");
         preview_btn.set_valign(gtk::Align::Center);
         preview_btn.set_widget_name("global-splash-preview");
+        preview_btn.update_property(&[Property::Description("Preview launch summary popup")]);
         preview_btn.set_tooltip_text(Some(
             "Preview the launch summary popup with your current Global Launch Profile",
         ));
         preview_btn.connect_clicked(move |btn| {
-            let eff = GsaProfileStore::from_environment()
-                .and_then(|s| s.load_effective(None))
+            let btn_w = btn.downgrade();
+            btn.set_sensitive(false);
+            glib::MainContext::default().spawn_local(async move {
+                let eff = gtk::gio::spawn_blocking(|| {
+                    GsaProfileStore::from_environment()
+                        .and_then(|s| s.load_effective(None))
+                        .unwrap_or_default()
+                })
+                .await
                 .unwrap_or_default();
-            let preview_receipt = GsaLaunchReceipt {
-                schema_version: RECEIPT_SCHEMA_VERSION,
-                timestamp_ms: 0,
-                mode: "preview".into(),
-                profile_id: None,
-                env: eff.env,
-                unset: eff.unset,
-                wrappers: eff.wrappers,
-                skipped_wrappers: Vec::new(),
-                gamescope_args: eff
-                    .gamescope
-                    .as_ref()
-                    .map(|g| g.to_argv())
-                    .unwrap_or_default(),
-                gamescope_scope: eff.gamescope.as_ref().map(|g| g.scope),
-            };
-            launch_splash::present_preview(
-                btn,
-                "Preview · Global Launch Profile",
-                &preview_receipt,
-            );
+                let Some(btn) = btn_w.upgrade() else {
+                    return;
+                };
+                btn.set_sensitive(true);
+                let preview_receipt = GsaLaunchReceipt {
+                    schema_version: RECEIPT_SCHEMA_VERSION,
+                    timestamp_ms: 0,
+                    mode: "preview".into(),
+                    profile_id: None,
+                    env: eff.env,
+                    unset: eff.unset,
+                    wrappers: eff.wrappers,
+                    skipped_wrappers: Vec::new(),
+                    gamescope_args: eff
+                        .gamescope
+                        .as_ref()
+                        .map(|g| g.to_argv())
+                        .unwrap_or_default(),
+                    gamescope_scope: eff.gamescope.as_ref().map(|g| g.scope),
+                };
+                launch_splash::present_preview(
+                    &btn,
+                    "Preview · Global Launch Profile",
+                    &preview_receipt,
+                );
+            });
         });
         splash_card.append(&preview_btn);
 
         let splash_switch = gtk::Switch::new();
         splash_switch.set_valign(gtk::Align::Center);
         splash_switch.set_widget_name("global-splash-switch");
+        splash_switch.update_property(&[Property::Label("Launch summary popup")]);
         let suppress_splash = Rc::new(Cell::new(false));
         {
             let suppress_c = suppress_splash.clone();
@@ -183,32 +206,52 @@ impl GlobalProfilePage {
                 if suppress_c.get() {
                     return glib::Propagation::Proceed;
                 }
-                let res = GsaProfileStore::from_environment().and_then(|store| {
-                    let mut profile = store
-                        .load_global()?
-                        .unwrap_or_else(GsaLaunchProfile::new_empty);
-                    profile.show_launch_splash = active;
-                    store.save_global(&profile)?;
-                    Ok(())
+                let sw_w = sw.downgrade();
+                let suppress_done = suppress_c.clone();
+                let tw_done = tw_c.clone();
+                sw.set_sensitive(false);
+                glib::MainContext::default().spawn_local(async move {
+                    let res = gtk::gio::spawn_blocking(move || {
+                        GsaProfileStore::from_environment().and_then(|store| {
+                            let mut profile = store
+                                .load_global()?
+                                .unwrap_or_else(GsaLaunchProfile::new_empty);
+                            profile.show_launch_splash = active;
+                            store.save_global(&profile)?;
+                            Ok(())
+                        })
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(format!("background save failed: {e:?}")));
+                    let Some(sw) = sw_w.upgrade() else {
+                        return;
+                    };
+                    sw.set_sensitive(true);
+                    match res {
+                        Ok(()) => {
+                            suppress_done.set(true);
+                            sw.set_state(active);
+                            suppress_done.set(false);
+                            tw_done.reload_from_store();
+                            show_toast(
+                                &sw,
+                                if active {
+                                    "Enabled gsa-run launch summary popup"
+                                } else {
+                                    "Disabled gsa-run launch summary popup"
+                                },
+                            );
+                        }
+                        Err(err) => {
+                            suppress_done.set(true);
+                            sw.set_active(!active);
+                            sw.set_state(!active);
+                            suppress_done.set(false);
+                            show_toast(&sw, &format!("Could not update setting: {err}"));
+                        }
+                    }
                 });
-                match res {
-                    Ok(()) => {
-                        tw_c.reload_from_store();
-                        show_toast(
-                            sw,
-                            if active {
-                                "Enabled gsa-run launch summary popup"
-                            } else {
-                                "Disabled gsa-run launch summary popup"
-                            },
-                        );
-                        glib::Propagation::Proceed
-                    }
-                    Err(err) => {
-                        show_toast(sw, &format!("Could not update setting: {err}"));
-                        glib::Propagation::Stop
-                    }
-                }
+                glib::Propagation::Stop
             });
         }
         splash_card.append(&splash_switch);
@@ -242,6 +285,7 @@ impl GlobalProfilePage {
             .build();
         tab_tweaks_btn.add_css_class("gsa-tab-tweaks");
         tab_tweaks_btn.set_widget_name("global-tab-tweaks");
+        tab_tweaks_btn.update_property(&[Property::Label("Tweaks Profile")]);
 
         let tab_gamescope_btn = gtk::ToggleButton::builder()
             .child(&make_tab("video-display-symbolic", "Gamescope Config"))
@@ -250,6 +294,7 @@ impl GlobalProfilePage {
             .build();
         tab_gamescope_btn.add_css_class("gsa-tab-gamescope");
         tab_gamescope_btn.set_widget_name("global-tab-gamescope");
+        tab_gamescope_btn.update_property(&[Property::Label("Gamescope Config")]);
 
         tabs_group.append(&tab_tweaks_btn);
         tabs_group.append(&tab_gamescope_btn);
@@ -367,25 +412,113 @@ impl GlobalProfilePage {
             let pop_w = more_popover.downgrade();
             let sw_del = splash_switch.clone();
             let sup_del = suppress_splash.clone();
-            delete_btn.connect_clicked(move |btn| {
+            let on_saved_del = on_saved_cb;
+            delete_btn.connect_clicked(move |_btn| {
                 if let Some(p) = pop_w.upgrade() {
                     p.popdown();
                 }
-                match GsaProfileStore::from_environment().and_then(|s| s.delete_global()) {
-                    Ok(true) => {
-                        sup_del.set(true);
-                        sw_del.set_active(false);
-                        sup_del.set(false);
-                        tw.reload_from_store();
-                        show_toast(btn, "Deleted global.json");
+                let dialog = adw::AlertDialog::builder()
+                    .heading("Delete Global Launch Profile?")
+                    .body("This removes your saved global Tweaks, Gamescope defaults, and splash setting from global.json.")
+                    .default_response("cancel")
+                    .close_response("cancel")
+                    .build();
+                dialog.add_response("cancel", "Cancel");
+                dialog.add_response("delete", "Delete");
+                dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+
+                let anchor_w = tw.root.downgrade();
+                let tw_c = tw.clone();
+                let sw_c = sw_del.clone();
+                let sup_c = sup_del.clone();
+                let on_saved_c = on_saved_del.clone();
+                let parent = tw.root.clone();
+                dialog.choose(Some(&parent), gtk::gio::Cancellable::NONE, move |resp| {
+                    if resp != "delete" {
+                        return;
                     }
-                    Ok(false) => {
-                        show_toast(btn, "No global.json file saved");
-                    }
-                    Err(err) => {
-                        show_toast(btn, &format!("Could not delete global.json: {err}"));
-                    }
-                }
+                    let anchor_c = anchor_w.clone();
+                    let tw_d = tw_c.clone();
+                    let sw_d = sw_c.clone();
+                    let sup_d = sup_c.clone();
+                    let on_saved_d = on_saved_c.clone();
+                    glib::MainContext::default().spawn_local(async move {
+                        let res = gtk::gio::spawn_blocking(|| {
+                            let store = GsaProfileStore::from_environment()?;
+                            let backup = store.load_global()?;
+                            let deleted = store.delete_global()?;
+                            Ok::<_, String>((deleted, backup))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("background delete failed: {e:?}")));
+
+                        let Some(anchor) = anchor_c.upgrade() else {
+                            return;
+                        };
+                        match res {
+                            Ok((true, backup)) => {
+                                sup_d.set(true);
+                                sw_d.set_active(false);
+                                sup_d.set(false);
+                                tw_d.reload_from_store();
+                                on_saved_d(ApplyDialogOutcome::default());
+                                if let Some(saved_backup) = backup {
+                                    let anchor_u = anchor.downgrade();
+                                    let tw_u = tw_d.clone();
+                                    let sw_u = sw_d.clone();
+                                    let sup_u = sup_d.clone();
+                                    let on_saved_u = on_saved_d.clone();
+                                    show_undo_toast(&anchor, "Deleted global.json", move || {
+                                        let restored = saved_backup.clone();
+                                        let splash_was_on = restored.show_launch_splash;
+                                        let anchor_r = anchor_u.clone();
+                                        let tw_r = tw_u.clone();
+                                        let sw_r = sw_u.clone();
+                                        let sup_r = sup_u.clone();
+                                        let on_saved_r = on_saved_u.clone();
+                                        glib::MainContext::default().spawn_local(async move {
+                                            let res = gtk::gio::spawn_blocking(move || {
+                                                let store = GsaProfileStore::from_environment()?;
+                                                store.save_global(&restored)?;
+                                                Ok::<_, String>(())
+                                            })
+                                            .await
+                                            .unwrap_or_else(|e| {
+                                                Err(format!("background restore failed: {e:?}"))
+                                            });
+                                            if let Some(a) = anchor_r.upgrade() {
+                                                match res {
+                                                    Ok(()) => {
+                                                        sup_r.set(true);
+                                                        sw_r.set_active(splash_was_on);
+                                                        sup_r.set(false);
+                                                        tw_r.reload_from_store();
+                                                        on_saved_r(ApplyDialogOutcome::default());
+                                                        show_toast(&a, "Restored global.json");
+                                                    }
+                                                    Err(err) => {
+                                                        show_toast(
+                                                            &a,
+                                                            &format!("Could not restore: {err}"),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
+                                } else {
+                                    show_toast(&anchor, "Deleted global.json");
+                                }
+                            }
+                            Ok((false, _)) => {
+                                show_toast(&anchor, "No global.json file saved");
+                            }
+                            Err(err) => {
+                                show_toast(&anchor, &format!("Could not delete global.json: {err}"));
+                            }
+                        }
+                    });
+                });
             });
         }
 

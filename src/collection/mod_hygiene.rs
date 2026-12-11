@@ -1,19 +1,16 @@
 //! Read-only detection of leftover mod/proxy DLLs and injectors alongside anti-cheat markers.
 use super::{
     adapters::{Collector, Configuration},
-    io::{Entry, Host, Kind, ReadOnly},
+    game_tree::{GameTreeIndex, IndexedEntry, is_disabled_name, is_gsa_internal_dir},
+    io::{Host, Kind, ReadOnly},
     model::*,
-    selection::{anti_cheat_hint, is_disabled_name, is_gsa_internal_dir},
 };
 use crate::{guard::Guard, model::SettingValue};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     path::{Component, Path, PathBuf},
 };
 
-const MAX_SCAN_DIRS: usize = 256;
-const MAX_SCAN_ENTRIES: usize = 8192;
-const MAX_SCAN_DEPTH: usize = 4;
 const MAX_ARTIFACTS: usize = 64;
 
 /// Validate a relative path label stored in reports or surfaced to UI/CLI.
@@ -170,7 +167,7 @@ fn explicit_exe_rel_dir<H: Host>(
 
 struct ScannedDir {
     abs_path: PathBuf,
-    entries: Vec<Entry>,
+    entries: Vec<IndexedEntry>,
 }
 
 struct ScanState {
@@ -179,69 +176,36 @@ struct ScanState {
     gaps: Vec<(String, CollectionIssue)>,
 }
 
-fn scan_tree<H: Host>(host: &H, install_root: &Path, guard: Option<&Guard>) -> ScanState {
-    let mut dirs = BTreeMap::new();
-    let mut anti_cheat_hints = Vec::new();
-    let mut gaps = Vec::new();
-    let mut pending = VecDeque::from([(install_root.to_path_buf(), String::new(), 0usize)]);
-    let mut dir_count = 0usize;
-    let mut entry_count = 0usize;
-
-    while let Some((abs_dir, rel_dir, depth)) = pending.pop_front() {
-        if guard.is_some_and(|g| g.reason().is_some()) {
-            break;
+impl ScanState {
+    fn from_index(index: &GameTreeIndex) -> Self {
+        let mut dirs = BTreeMap::new();
+        for (rel_dir, dir) in &index.dirs {
+            dirs.insert(
+                rel_dir.clone(),
+                ScannedDir {
+                    abs_path: dir.abs_path.clone(),
+                    entries: dir.entries.clone(),
+                },
+            );
         }
-        dir_count += 1;
-        if dir_count > MAX_SCAN_DIRS || entry_count > MAX_SCAN_ENTRIES {
+        let mut gaps = Vec::new();
+        if index.truncated_by_count {
             gaps.push(("mod_hygiene".into(), CollectionIssue::SelectionLimit));
-            break;
         }
-        let entries = match host.list(&abs_dir) {
-            Ok(v) => v,
-            Err(issue) => {
-                gaps.push(("mod_hygiene".into(), issue));
-                continue;
-            }
-        };
-        for entry in &entries {
-            entry_count += 1;
-            let Some(name_str) = entry.name.to_str() else {
-                continue;
-            };
-            let lower = name_str.to_ascii_lowercase();
-            if entry.kind == Kind::Directory && is_gsa_internal_dir(&lower) {
-                continue;
-            }
-            if entry.kind == Kind::File && is_disabled_name(&lower) {
-                continue;
-            }
-            if let Some(hint) = anti_cheat_hint(&lower)
-                && !anti_cheat_hints.contains(&hint)
-            {
-                anti_cheat_hints.push(hint);
-                anti_cheat_hints.sort();
-            }
-            if entry.kind == Kind::Directory
-                && depth < MAX_SCAN_DEPTH
-                && let Some(child_rel) = join_rel(&rel_dir, name_str)
-            {
-                pending.push_back((abs_dir.join(&entry.name), child_rel, depth + 1));
-            }
+        for &issue in &index.list_gaps {
+            gaps.push(("mod_hygiene".into(), issue));
         }
-        dirs.insert(
-            rel_dir,
-            ScannedDir {
-                abs_path: abs_dir,
-                entries,
-            },
-        );
+        Self {
+            dirs,
+            anti_cheat_hints: index.anti_cheat_hints.clone(),
+            gaps,
+        }
     }
+}
 
-    ScanState {
-        dirs,
-        anti_cheat_hints,
-        gaps,
-    }
+fn scan_tree<H: Host>(host: &H, install_root: &Path, guard: Option<&Guard>) -> ScanState {
+    let index = GameTreeIndex::build(host, install_root, guard, None);
+    ScanState::from_index(&index)
 }
 
 fn evaluate_artifacts<H: Host>(
@@ -479,6 +443,7 @@ fn evaluate_artifacts<H: Host>(
     primary_artifacts
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn collect<H: Host>(
     c: &mut Collector<'_, H>,
     game: &Game,
@@ -489,8 +454,23 @@ pub(crate) fn collect<H: Host>(
         config.mod_hygiene = None;
         return;
     }
+    let game_tree = GameTreeIndex::build(c.host, &game.installation, Some(guard), None);
+    collect_with_index(c, game, config, guard, &game_tree);
+}
 
-    let mut scan = scan_tree(c.host, &game.installation, Some(guard));
+pub(crate) fn collect_with_index<H: Host>(
+    c: &mut Collector<'_, H>,
+    game: &Game,
+    config: &mut Configuration,
+    guard: &Guard,
+    game_tree: &GameTreeIndex,
+) {
+    if config.native_scope() || config.anti_cheat_hints.is_empty() || guard.reason().is_some() {
+        config.mod_hygiene = None;
+        return;
+    }
+
+    let mut scan = ScanState::from_index(game_tree);
     let launcher_mod_indicator = has_optiscaler_or_fgmod_indicator(config);
     let artifacts = evaluate_artifacts(
         c.host,

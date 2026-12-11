@@ -96,9 +96,17 @@ fn build_splash_window(
     window.add_css_class("gsa-workspace");
     window.add_css_class("gsa-launch-splash-win");
     window.set_widget_name("gsa-launch-splash-window");
+    window.set_focus_on_click(false);
+    window.set_focus_visible(false);
+    if app.is_some() {
+        window.set_can_focus(false);
+    }
 
     let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
     card.add_css_class("gsa-launch-splash-card");
+    card.update_property(&[gtk::accessible::Property::Label(
+        "gsa-run launch profile summary",
+    )]);
 
     // Header strip
     let head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -233,10 +241,20 @@ fn build_splash_window(
 
     window.set_content(Some(&card));
 
-    // Dismiss on click or Escape
+    // Dismiss on click (released) unless interacting with a scrollbar, or on Escape
     let click = gtk::GestureClick::new();
     let win_click = window.downgrade();
-    click.connect_pressed(move |_, _, _, _| {
+    let card_pick = card.downgrade();
+    click.connect_released(move |_, n_press, x, y| {
+        if n_press != 1 {
+            return;
+        }
+        if let Some(card_w) = card_pick.upgrade()
+            && let Some(hit) = card_w.pick(x, y, gtk::PickFlags::DEFAULT)
+            && (hit.is::<gtk::Scrollbar>() || hit.ancestor(gtk::Scrollbar::static_type()).is_some())
+        {
+            return;
+        }
         if let Some(w) = win_click.upgrade() {
             w.close();
         }

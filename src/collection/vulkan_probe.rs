@@ -124,6 +124,57 @@ impl VulkanDevice {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExtendedVulkanExtension {
+    ExtDescriptorHeap,
+    ExtDescriptorBuffer,
+    NvLowLatency2,
+    ExtGraphicsPipelineLibrary,
+    ExtHdrMetadata,
+    KhrPresentWait,
+    KhrRayTracingPipeline,
+    KhrAccelerationStructure,
+    NvOpticalFlow,
+}
+
+impl ExtendedVulkanExtension {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ExtDescriptorHeap => "VK_EXT_descriptor_heap",
+            Self::ExtDescriptorBuffer => "VK_EXT_descriptor_buffer",
+            Self::NvLowLatency2 => "VK_NV_low_latency2",
+            Self::ExtGraphicsPipelineLibrary => "VK_EXT_graphics_pipeline_library",
+            Self::ExtHdrMetadata => "VK_EXT_hdr_metadata",
+            Self::KhrPresentWait => "VK_KHR_present_wait",
+            Self::KhrRayTracingPipeline => "VK_KHR_ray_tracing_pipeline",
+            Self::KhrAccelerationStructure => "VK_KHR_acceleration_structure",
+            Self::NvOpticalFlow => "VK_NV_optical_flow",
+        }
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "VK_EXT_descriptor_heap" => Some(Self::ExtDescriptorHeap),
+            "VK_EXT_descriptor_buffer" => Some(Self::ExtDescriptorBuffer),
+            "VK_NV_low_latency2" => Some(Self::NvLowLatency2),
+            "VK_EXT_graphics_pipeline_library" => Some(Self::ExtGraphicsPipelineLibrary),
+            "VK_EXT_hdr_metadata" => Some(Self::ExtHdrMetadata),
+            "VK_KHR_present_wait" => Some(Self::KhrPresentWait),
+            "VK_KHR_ray_tracing_pipeline" => Some(Self::KhrRayTracingPipeline),
+            "VK_KHR_acceleration_structure" => Some(Self::KhrAccelerationStructure),
+            "VK_NV_optical_flow" => Some(Self::NvOpticalFlow),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtendedVulkanDevice {
+    pub device: VulkanDevice,
+    pub driver_info_version: Option<String>,
+    pub extended_extensions: Vec<ExtendedVulkanExtension>,
+}
+
 #[derive(Default)]
 struct DeviceBuilder {
     vendor: Option<GpuVendor>,
@@ -131,20 +182,32 @@ struct DeviceBuilder {
     api_version: Option<String>,
     driver_id: Option<VulkanDriverId>,
     driver_version: Option<String>,
+    driver_info_version: Option<String>,
     extensions: Vec<VulkanExtension>,
+    extended_extensions: Vec<ExtendedVulkanExtension>,
 }
 
 impl DeviceBuilder {
-    fn finish(mut self) -> Option<VulkanDevice> {
+    fn finish(mut self) -> Option<ExtendedVulkanDevice> {
         self.extensions.sort();
         self.extensions.dedup();
-        Some(VulkanDevice {
+        self.extended_extensions.sort();
+        self.extended_extensions.dedup();
+        let driver_version = self
+            .driver_version
+            .or_else(|| self.driver_info_version.clone());
+        let device = VulkanDevice {
             vendor: self.vendor?,
             pci_device: self.pci_device?,
             api_version: self.api_version?,
             driver_id: self.driver_id.unwrap_or(VulkanDriverId::Other),
-            driver_version: self.driver_version,
+            driver_version,
             extensions: self.extensions,
+        };
+        Some(ExtendedVulkanDevice {
+            device,
+            driver_info_version: self.driver_info_version,
+            extended_extensions: self.extended_extensions,
         })
     }
 }
@@ -156,6 +219,43 @@ fn dotted_version(text: &str) -> Option<String> {
         && token.bytes().all(|b| b.is_ascii_digit() || b == b'.')
         && token.contains('.'))
     .then(|| token.to_owned())
+}
+
+pub(crate) fn hex_driver_version(text: &str) -> Option<String> {
+    for token in text.split_whitespace() {
+        let stripped = token.trim_matches(|c| matches!(c, '(' | ')' | ','));
+        if let Some(hex) = stripped
+            .strip_prefix("0x")
+            .or_else(|| stripped.strip_prefix("0X"))
+            && let Ok(raw) = u32::from_str_radix(hex, 16)
+        {
+            let major = raw >> 22;
+            let minor = (raw >> 12) & 0x3ff;
+            let patch = raw & 0xfff;
+            return Some(format!("{major}.{minor}.{patch}"));
+        }
+    }
+    None
+}
+
+pub(crate) fn extract_driver_info_version(text: &str) -> Option<String> {
+    for token in text.split_whitespace() {
+        let clean = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.');
+        // Extract leading dotted version like "25.0.1" from "25.0.1-cachyos1.2" or "Mesa 25.0.1"
+        let numeric_prefix: String = clean
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        let trimmed = numeric_prefix.trim_matches('.');
+        if !trimmed.is_empty()
+            && trimmed.len() <= 40
+            && trimmed.contains('.')
+            && trimmed.split('.').all(|part| !part.is_empty())
+        {
+            return Some(trimmed.to_owned());
+        }
+    }
+    None
 }
 
 fn hex_u16(text: &str) -> Option<u16> {
@@ -171,9 +271,18 @@ fn is_gpu_header(line: &str) -> bool {
 
 /// Pure streaming parser for `vulkaninfo --text` stdout.
 /// Retains only allowlisted driver/extension facts; discards names and host paths.
-pub fn parse_vulkaninfo_text<R: BufRead>(
+pub fn parse_vulkaninfo_text<R: BufRead>(reader: R) -> Result<Vec<VulkanDevice>, CollectionIssue> {
+    let extended = parse_vulkaninfo_extended(reader)?;
+    let mut devices: Vec<VulkanDevice> = extended.into_iter().map(|d| d.device).collect();
+    devices.sort();
+    devices.dedup();
+    Ok(devices)
+}
+
+/// Extended streaming parser retaining additional Vulkan extensions and Mesa/Intel `driverInfo`.
+pub fn parse_vulkaninfo_extended<R: BufRead>(
     mut reader: R,
-) -> Result<Vec<VulkanDevice>, CollectionIssue> {
+) -> Result<Vec<ExtendedVulkanDevice>, CollectionIssue> {
     let mut devices = Vec::new();
     let mut current: Option<DeviceBuilder> = None;
     let mut in_device_extensions = false;
@@ -220,10 +329,13 @@ pub fn parse_vulkaninfo_text<R: BufRead>(
         if in_device_extensions {
             if trimmed.is_empty() || !trimmed.starts_with('\t') {
                 in_device_extensions = false;
-            } else if let Some((name, _rest)) = trimmed.split_once(':')
-                && let Some(ext) = VulkanExtension::parse(name)
-            {
-                builder.extensions.push(ext);
+            } else if let Some((name, _rest)) = trimmed.split_once(':') {
+                if let Some(ext) = VulkanExtension::parse(name) {
+                    builder.extensions.push(ext);
+                }
+                if let Some(ext) = ExtendedVulkanExtension::parse(name) {
+                    builder.extended_extensions.push(ext);
+                }
                 continue;
             } else {
                 continue;
@@ -240,7 +352,11 @@ pub fn parse_vulkaninfo_text<R: BufRead>(
                 builder.api_version = dotted_version(value);
             }
             "driverVersion" if builder.driver_version.is_none() => {
-                builder.driver_version = dotted_version(value);
+                builder.driver_version =
+                    dotted_version(value).or_else(|| hex_driver_version(value));
+            }
+            "driverInfo" if builder.driver_info_version.is_none() => {
+                builder.driver_info_version = extract_driver_info_version(value);
             }
             "vendorID" if builder.vendor.is_none() => {
                 if let Some(id) = hex_u16(value) {
@@ -276,8 +392,8 @@ pub fn parse_vulkaninfo_text<R: BufRead>(
     if devices.is_empty() {
         return Err(CollectionIssue::UnsupportedFormat);
     }
-    devices.sort();
-    devices.dedup();
+    devices.sort_by(|a, b| a.device.cmp(&b.device));
+    devices.dedup_by(|a, b| a.device == b.device);
     Ok(devices)
 }
 
@@ -380,6 +496,19 @@ impl Drop for ChildGuard {
 /// Run `vulkaninfo --text` with stripped environment, layers disabled,
 /// wall-clock timeout, and bounded streaming output. Never requires elevation.
 pub(crate) fn probe_host(guard: Option<&Guard>) -> Result<Vec<VulkanDevice>, CollectionIssue> {
+    probe_host_extended(guard).map(|devices| {
+        let mut out: Vec<VulkanDevice> = devices.into_iter().map(|d| d.device).collect();
+        out.sort();
+        out.dedup();
+        out
+    })
+}
+
+/// Extended `vulkaninfo --text` probe returning both schema-compatible `VulkanDevice`s
+/// and extra extensions / `driverInfo` metadata for `HostSnapshot`.
+pub(crate) fn probe_host_extended(
+    guard: Option<&Guard>,
+) -> Result<Vec<ExtendedVulkanDevice>, CollectionIssue> {
     if guard.is_some_and(|g| g.reason().is_some()) {
         return Err(CollectionIssue::Cancelled);
     }
@@ -424,7 +553,7 @@ pub(crate) fn probe_host(guard: Option<&Guard>) -> Result<Vec<VulkanDevice>, Col
     let (tx, rx) = mpsc::channel();
     let reader_handle = thread::spawn(move || {
         let capped = stdout.take((MAX_OUTPUT_BYTES as u64) + 1);
-        let result = parse_vulkaninfo_text(BufReader::new(capped));
+        let result = parse_vulkaninfo_extended(BufReader::new(capped));
         let _ = tx.send(result);
     });
 

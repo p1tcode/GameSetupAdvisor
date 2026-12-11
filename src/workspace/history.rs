@@ -9,10 +9,37 @@ pub use comparison::{ComparisonView, Difference, DifferenceArea};
 use std::{
     collections::BTreeMap,
     panic::AssertUnwindSafe,
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
     time::UNIX_EPOCH,
 };
+
+const MAX_META_CACHE: usize = 2048;
+
+#[derive(Clone)]
+struct CompactSnapshotMeta {
+    game_key: String,
+    advice: LibraryAdvice,
+}
+
+static META_CACHE: OnceLock<Mutex<BTreeMap<String, CompactSnapshotMeta>>> = OnceLock::new();
+
+fn meta_cache() -> &'static Mutex<BTreeMap<String, CompactSnapshotMeta>> {
+    META_CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn cached_meta(id: &str) -> Option<CompactSnapshotMeta> {
+    meta_cache().lock().ok()?.get(id).cloned()
+}
+
+fn record_meta(id: &str, meta: CompactSnapshotMeta) {
+    if let Ok(mut cache) = meta_cache().lock() {
+        if cache.len() >= MAX_META_CACHE && !cache.contains_key(id) {
+            cache.pop_first();
+        }
+        cache.insert(id.to_owned(), meta);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LibraryAdvice {
@@ -63,26 +90,65 @@ impl LibraryResult {
     }
 }
 
-/// Project only the newest capture per full installation key. Listing validates
-/// captures and bounds total input. Reading history never starts an assessment.
+/// Project only the newest capture per full installation key in a single store pass,
+/// caching immutable snapshot advice metadata by SHA-256 ID to avoid double reads,
+/// double deserialization, and repeated `ReportView` projections.
 pub fn library_results(store: &Store) -> Result<LibraryResults, &'static str> {
-    let mut latest = BTreeMap::new();
-    for entry in store.list(None)? {
-        latest.insert(entry.key.game.to_string(), entry);
+    enum Latest {
+        Cached(CompactSnapshotMeta),
+        Uncached(Id, Box<crate::collection::AutomaticReport>),
     }
-    let mut results = LibraryResults::new();
-    for (key, entry) in latest {
-        let snapshot = store.load(&entry.id)?;
-        let view = ReportView::project(snapshot.capture.report, AttemptToken(0))
-            .map_err(|_| "A saved result cannot be displayed.")?;
-        if view.installation.key != key {
-            return Err("Saved installation identity changed.");
+    let mut latest: BTreeMap<String, (u64, String, Latest)> = BTreeMap::new();
+    store.list_visiting(None, |snapshot| {
+        let key = snapshot.capture.key.game.to_string();
+        let finished_ms = snapshot.capture.finished_unix_ms;
+        let id_str = snapshot.id.to_string();
+        let is_newer = latest.get(&key).is_none_or(|(prev_ms, prev_id, _)| {
+            finished_ms > *prev_ms || (finished_ms == *prev_ms && id_str > *prev_id)
+        });
+        if is_newer {
+            let entry = if let Some(meta) = cached_meta(&id_str) {
+                Latest::Cached(meta)
+            } else {
+                Latest::Uncached(
+                    snapshot.id.clone(),
+                    Box::new(snapshot.capture.report.clone()),
+                )
+            };
+            latest.insert(key, (finished_ms, id_str, entry));
         }
+    })?;
+    let mut results = LibraryResults::new();
+    for (key, (captured_ms, _, entry)) in latest {
+        let advice = match entry {
+            Latest::Cached(meta) => {
+                if meta.game_key != key {
+                    return Err("Saved installation identity changed.");
+                }
+                meta.advice
+            }
+            Latest::Uncached(id, report) => {
+                let view = ReportView::project(*report, AttemptToken(0))
+                    .map_err(|_| "A saved result cannot be displayed.")?;
+                if view.installation.key != key {
+                    return Err("Saved installation identity changed.");
+                }
+                let advice = library_advice(&view);
+                record_meta(
+                    &id.to_string(),
+                    CompactSnapshotMeta {
+                        game_key: view.installation.key,
+                        advice,
+                    },
+                );
+                advice
+            }
+        };
         results.insert(
             key,
             LibraryResult {
-                captured_ms: entry.finished_unix_ms,
-                advice: library_advice(&view),
+                captured_ms,
+                advice,
                 saved: true,
             },
         );
@@ -253,7 +319,7 @@ pub struct Service {
     #[cfg(feature = "desktop")]
     pub(crate) store: Arc<Store>,
     requests: mpsc::SyncSender<Request>,
-    events: mpsc::Receiver<Event>,
+    events: async_channel::Receiver<Event>,
     worker: thread::JoinHandle<()>,
     busy: bool,
 }
@@ -265,7 +331,7 @@ impl Service {
         let store = Arc::new(store);
         let worker_store = store.clone();
         let (requests, receiver) = mpsc::sync_channel::<Request>(1);
-        let (sender, events) = mpsc::sync_channel(1);
+        let (sender, events) = async_channel::unbounded();
         let worker = thread::Builder::new()
             .name("assessment-history".into())
             .spawn(move || {
@@ -275,7 +341,7 @@ impl Service {
                     }))
                     .unwrap_or(Err("The local history operation could not finish."));
                     if sender
-                        .send(Event {
+                        .try_send(Event {
                             token: request.token,
                             key: request.key,
                             result,
@@ -296,6 +362,12 @@ impl Service {
             busy: false,
         })
     }
+    pub fn subscribe(&self) -> async_channel::Receiver<Event> {
+        self.events.clone()
+    }
+    pub fn acknowledge_event(&mut self) {
+        self.busy = false;
+    }
     pub fn busy(&self) -> bool {
         self.busy
     }
@@ -312,12 +384,12 @@ impl Service {
     pub fn receive(&mut self) -> Option<Event> {
         match self.events.try_recv() {
             Ok(event) => {
-                self.busy = false;
+                self.acknowledge_event();
                 Some(event)
             }
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) if self.busy => {
-                self.busy = false;
+            Err(async_channel::TryRecvError::Empty) => None,
+            Err(async_channel::TryRecvError::Closed) if self.busy => {
+                self.acknowledge_event();
                 Some(Event {
                     token: 0,
                     key: String::new(),
@@ -332,7 +404,7 @@ impl Service {
     /// Called after the native main loop. Let an explicit save finish atomically.
     pub fn finish(self) {
         drop(self.requests);
-        drop(self.events);
+        let _ = self.events.close();
         let _ = self.worker.join();
     }
 }

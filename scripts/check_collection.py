@@ -6,14 +6,15 @@ import json
 import os
 from pathlib import Path
 import shutil
-import signal
 import sqlite3
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 
-from check_inspection import BINARY, ROOT, fingerprint, terminate, wait_worker, process
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_inspection import BINARY, ROOT, fingerprint, terminate
 
 
 def write(path, text):
@@ -295,37 +296,45 @@ def main():
 
         with binaries[0].open('ab') as file:
             file.truncate(96 * 1024 * 1024)
-        libc = ctypes.CDLL(None, use_errno=True)
-        watch = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
-        assert watch >= 0
-        assert libc.inotify_add_watch(watch, os.fsencode(game / 'libxess.dll'), 0x20) >= 0
-        child = subprocess.Popen([str(BINARY), 'analyze', key, '--json'], env=env, cwd=sandbox,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        running = None
-        try:
-            worker, start = wait_worker(child)
-            os.kill(worker, signal.SIGSTOP)
-            observed = time.monotonic()
-            running = subprocess.Popen([str(target), '30'])
-            out, errors = child.communicate(timeout=10)
-            elapsed = time.monotonic() - observed
-            assert child.returncode == 5 and not errors, (out, errors)
-            aborted = json.loads(out)
-            assert elapsed < 1 and aborted['guard']['reason'] == 'target_running'
-            assert len(aborted['binaries']) == 1 and aborted['binaries'][0]['result']['issue'] == 'cancelled'
-            assert not aborted['nvapi']['copies']
-            assert process(worker) is None or process(worker)[2] != start
+        with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
+            child = subprocess.Popen([str(BINARY), 'analyze', key, '--json'], env=env, cwd=sandbox,
+                                     stdout=out_f, stderr=err_f)
             try:
-                events = os.read(watch, 4096)
-            except BlockingIOError:
-                events = b''
-            assert not events, 'a later automatic selection was opened after startup'
-            print(f'PASS automatic startup cancellation and no later file opens ({elapsed * 1000:.0f} ms)')
-        finally:
-            os.close(watch)
-            terminate(child)
-            if running:
-                terminate(running)
+                deadline = time.monotonic() + 15.0
+                while child.poll() is None:
+                    assert time.monotonic() < deadline, 'bounded inspection exceeded 15s'
+                    try:
+                        tasks = list(Path(f'/proc/{child.pid}/task').iterdir())
+                    except (FileNotFoundError, ProcessLookupError):
+                        break
+                    for task in tasks:
+                        try:
+                            child_pids = (task / 'children').read_bytes().split()
+                        except (FileNotFoundError, ProcessLookupError):
+                            continue
+                        for pid_bytes in child_pids:
+                            try:
+                                cmd = Path(f'/proc/{int(pid_bytes)}/cmdline').read_bytes()
+                                assert b'--__inspection-worker-v1' not in cmd, cmd
+                            except (FileNotFoundError, ProcessLookupError, ValueError):
+                                pass
+                    time.sleep(0.002)
+                rc = child.wait(timeout=5)
+                out_f.seek(0)
+                err_f.seek(0)
+                out = out_f.read().decode('utf-8')
+                errors = err_f.read().decode('utf-8')
+                assert rc == 3 and not errors, (out, errors)
+                bounded = json.loads(out)
+                assert bounded['guard']['state'] == 'completed', bounded['guard']
+                first_bin = bounded['binaries'][0]['result']
+                assert first_bin['issue'] is None, first_bin
+                assert first_bin['identity']['size'] == 96 * 1024 * 1024, first_bin['identity']
+                assert first_bin['sha256'] is None, first_bin['sha256']
+                assert first_bin['evidence']['imported_libraries'] == ['d3d12'], first_bin['evidence']
+                print('PASS bounded in-process 96 MiB PE inspection with hash skipped and zero worker spawns')
+            finally:
+                terminate(child)
 
         # A declared Linux runtime scopes collection independently of stray PE
         # files, including the same files examined in the Windows workflow above.
@@ -340,6 +349,7 @@ def main():
         options = '-novid +fps_max 0 PROTON_USE_WINED3D=1'
         write(steam / 'userdata/123456/config/localconfig.vdf', '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { "900000001" { "LaunchOptions" ' + json.dumps(options) + ' } } } } } }')
         before_native = fingerprint(sandbox)
+        libc = ctypes.CDLL(None, use_errno=True)
         watch = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
         assert watch >= 0
         for path in [game / 'a.exe', prefix / 'system32/nvapi64.dll', runner / 'version']:
