@@ -494,7 +494,7 @@ pub(super) fn summary_text(state: Option<&InstallationSession>) -> String {
                 .iter()
                 .map(|c| format!("{}: {} · {}", c.name, c.value, c.file_identity)),
         );
-        parts.push("Version labels are runner build records; DLL matches are separate checks of installed files. Use during gameplay is not verified. Open Evidence and choose a Graphics components tile for revisions and sources.".into());
+        parts.push("Version labels are runner build records; DLL matches are separate checks of installed files. Use during gameplay is not verified. Open Diagnostics & Evidence and choose a Graphics components tile for revisions and sources.".into());
     }
     parts.join("\n")
 }

@@ -99,6 +99,14 @@ impl DesktopPreferences {
     fn resolved_sort(&self) -> library_view::LibrarySort {
         library_view::LibrarySort::from_key(&self.library_sort)
     }
+
+    fn resolved_tweaks_filter(&self) -> tweaks_view::CatalogFilter {
+        match self.default_tweaks_filter.as_str() {
+            "compatible" => tweaks_view::CatalogFilter::Compatible,
+            "all" => tweaks_view::CatalogFilter::All,
+            _ => tweaks_view::CatalogFilter::RecommendedAndActive,
+        }
+    }
 }
 
 fn default_preferences_path() -> Option<PathBuf> {
@@ -855,11 +863,39 @@ impl DesktopController {
             "Inspect, toggle, or delete saved Global and per-game GSA launch profiles",
         ));
 
+        let more_prefs_btn = gtk::Button::with_label("Preferences…");
+        more_prefs_btn.set_widget_name("workspace-more-preferences");
+        more_prefs_btn.add_css_class("flat");
+        more_prefs_btn.set_tooltip_text(Some("Open Preferences (Ctrl+,)"));
+
+        let more_shortcuts_btn = gtk::Button::with_label("Keyboard Shortcuts");
+        more_shortcuts_btn.set_widget_name("workspace-more-shortcuts");
+        more_shortcuts_btn.add_css_class("flat");
+        more_shortcuts_btn.set_tooltip_text(Some("View keyboard shortcuts (Ctrl+?)"));
+
+        let more_profile_active_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        more_profile_active_row.set_margin_start(6);
+        more_profile_active_row.set_margin_end(6);
+        more_profile_active_row.set_margin_top(2);
+        more_profile_active_row.set_margin_bottom(2);
+        let more_pa_lbl = label("Profile active", "body");
+        more_pa_lbl.set_hexpand(true);
+        more_pa_lbl.set_valign(gtk::Align::Center);
+        let more_pa_switch = gtk::Switch::new();
+        more_pa_switch.set_valign(gtk::Align::Center);
+        more_pa_switch.set_widget_name("workspace-more-profile-active");
+        more_pa_switch
+            .update_property(&[Property::Label("Apply GSA launch profile for this game")]);
+        more_profile_active_row.append(&more_pa_lbl);
+        more_profile_active_row.append(&more_pa_switch);
+
         let more_content = gtk::Box::new(gtk::Orientation::Vertical, 4);
         more_content.set_margin_top(8);
         more_content.set_margin_bottom(8);
         more_content.set_margin_start(8);
         more_content.set_margin_end(8);
+        more_content.append(&more_profile_active_row);
+        more_content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         more_content.append(&launch_game);
         more_content.append(&open_folder);
         more_content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -869,6 +905,8 @@ impl DesktopController {
         more_content.append(&saved_overrides);
         more_content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         more_content.append(&collection_details);
+        more_content.append(&more_prefs_btn);
+        more_content.append(&more_shortcuts_btn);
         more_content.append(&history.status);
 
         let more_popover = gtk::Popover::new();
@@ -916,6 +954,11 @@ impl DesktopController {
         outcome.set_visible(false);
         banners.append(&outcome);
 
+        let banners_clamp = adw::Clamp::builder()
+            .maximum_size(980)
+            .tightening_threshold(780)
+            .child(&banners)
+            .build();
         let banners_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
@@ -924,7 +967,7 @@ impl DesktopController {
             .hexpand(true)
             .vexpand(false)
             .focusable(false)
-            .child(&banners)
+            .child(&banners_clamp)
             .build();
         banners_scroll.set_widget_name("workspace-banners-scroll");
         let sync_banners = {
@@ -958,6 +1001,7 @@ impl DesktopController {
         workspace.append(&banners_scroll);
 
         let settings = settings_view::SettingsView::new();
+        settings.set_default_tweaks_filter(initial_prefs.resolved_tweaks_filter());
         settings.root.set_vexpand(true);
         workspace.append(&settings.root);
         let detail = detail_view::DetailView::new();
@@ -994,9 +1038,10 @@ impl DesktopController {
                     .as_ref()
                     .and_then(std::rc::Weak::upgrade)
                 {
-                    c.settings.reload_active_tweaks();
+                    c.settings.reload_active_tweaks_after_gamescope();
                     c.refresh_global_profile_badge();
                     if was_wrapper_active
+                        && !c.settings.has_unsaved_edits()
                         && !c.session.borrow().busy()
                         && !c.history.busy()
                         && c.batch.borrow().is_none()
@@ -1016,6 +1061,17 @@ impl DesktopController {
                 }
             },
         );
+        workspace_rail
+            .profile_active_switch()
+            .bind_property("active", &more_pa_switch, "active")
+            .bidirectional()
+            .sync_create()
+            .build();
+        workspace_rail
+            .profile_active_switch()
+            .bind_property("sensitive", &more_pa_switch, "sensitive")
+            .sync_create()
+            .build();
         {
             let pending_slot = controller_slot.clone();
             settings.set_on_pending_changed(move |count| {
@@ -1025,6 +1081,21 @@ impl DesktopController {
                     .and_then(std::rc::Weak::upgrade)
                 {
                     c.workspace_rail.set_tweaks_staged_count(count);
+                }
+            });
+        }
+        {
+            let saved_slot = controller_slot.clone();
+            settings.set_on_profile_saved(move |launcher_enabled| {
+                if let Some(c) = saved_slot
+                    .borrow()
+                    .as_ref()
+                    .and_then(std::rc::Weak::upgrade)
+                {
+                    if launcher_enabled {
+                        c.workspace_rail.set_wrapper_active(true);
+                    }
+                    c.refresh_global_profile_badge();
                 }
             });
         }
@@ -1113,6 +1184,7 @@ impl DesktopController {
 
         let add_narrow_rail_setters = |bp: &adw::Breakpoint| {
             bp.add_setter(&workspace_rail.root, "visible", Some(&false.to_value()));
+            bp.add_setter(&workspace_about_slot, "visible", Some(&false.to_value()));
             bp.add_setter(&back, "visible", Some(&true.to_value()));
             bp.add_setter(&workspace_title, "visible", Some(&true.to_value()));
             bp.add_setter(&compact_bar, "visible", Some(&true.to_value()));
@@ -1163,9 +1235,27 @@ impl DesktopController {
             "orientation",
             Some(&gtk::Orientation::Vertical.to_value()),
         );
+        let wide_tweaks_bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MinWidth,
+            1160.0,
+            adw::LengthUnit::Sp,
+        ));
         window.add_breakpoint(narrow_tabs);
         window.add_breakpoint(compact);
         window.add_breakpoint(narrow_header);
+        window.add_breakpoint(wide_tweaks_bp.clone());
+        {
+            let wide_slot = controller_slot.clone();
+            window.connect_current_breakpoint_notify(move |win| {
+                let is_wide = win.current_breakpoint().as_ref() == Some(&wide_tweaks_bp);
+                let slot = wide_slot.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(c) = slot.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
+                        c.settings.set_wide_tweaks(is_wide);
+                    }
+                });
+            });
+        }
 
         let nav = adw::NavigationView::new();
         nav.set_pop_on_escape(false);
@@ -1218,10 +1308,7 @@ impl DesktopController {
                     .as_ref()
                     .and_then(std::rc::Weak::upgrade)
                 {
-                    if c.nav.navigation_stack().n_items() > 1 {
-                        c.nav.pop();
-                    }
-                    c.start_batch();
+                    c.request_pop_page_then(|ctrl| ctrl.start_batch());
                 }
             },
         );
@@ -1366,10 +1453,25 @@ impl DesktopController {
                     titles,
                     move || {
                         if let Some(c) = owner.upgrade() {
+                            c.settings.reload_active_tweaks();
                             c.refresh_global_profile_badge();
                         }
                     },
                 );
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        more_prefs_btn.connect_clicked(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.more_popover.popdown();
+                c.show_preferences();
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        more_shortcuts_btn.connect_clicked(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.more_popover.popdown();
+                c.show_shortcuts();
             }
         });
         let weak = Rc::downgrade(&controller);
@@ -1480,10 +1582,12 @@ impl DesktopController {
                 c.open_selected_game_folder();
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller.window.connect_default_width_notify(move |w| {
-            if let Some(c) = weak.upgrade() {
-                c.settings.set_wide_tweaks(w.width() >= 1020);
+        controller.window.connect_default_width_notify({
+            let weak = Rc::downgrade(&controller);
+            move |w| {
+                if let Some(c) = weak.upgrade() {
+                    c.settings.set_wide_tweaks(w.width() >= 1160);
+                }
             }
         });
         let weak = Rc::downgrade(&controller);
@@ -1693,6 +1797,9 @@ impl DesktopController {
         settings_view::discard_pending_bar(&self.global_profile.tweaks.pending_bar);
     }
     fn request_pop_page(self: &Rc<Self>) {
+        self.request_pop_page_then(|_| {});
+    }
+    fn request_pop_page_then(self: &Rc<Self>, after_pop: impl Fn(&Rc<Self>) + 'static) {
         let tag = self
             .nav
             .visible_page()
@@ -1704,7 +1811,10 @@ impl DesktopController {
             _ => false,
         };
         if !has_unsaved {
-            self.nav.pop();
+            if self.nav.navigation_stack().n_items() > 1 {
+                self.nav.pop();
+            }
+            after_pop(self);
             return;
         }
         if self.discard_dialog.borrow().is_some() || self.quit_dialog.borrow().is_some() {
@@ -1732,7 +1842,10 @@ impl DesktopController {
                     }
                     _ => {}
                 }
-                c.nav.pop();
+                if c.nav.navigation_stack().n_items() > 1 {
+                    c.nav.pop();
+                }
+                after_pop(&c);
             }
         });
         let weak = Rc::downgrade(self);
@@ -2494,8 +2607,11 @@ impl DesktopController {
                             c.show_detail(content);
                         }
                     })),
-                    on_saved: Some(Rc::new(move |_| {
+                    on_saved: Some(Rc::new(move |outcome| {
                         if let Some(c) = saved_weak.upgrade() {
+                            if outcome.launcher.is_some() {
+                                c.workspace_rail.set_wrapper_active(true);
+                            }
                             c.refresh_global_profile_badge();
                         }
                     })),
@@ -2741,6 +2857,7 @@ impl DesktopController {
                 }
             }
             Some("global-profile") => {
+                self.refresh_global_profile_page();
                 self.refresh_global_profile_badge();
             }
             _ => {
@@ -2912,10 +3029,9 @@ impl DesktopController {
         }
         defaults_group.add(&sort_row);
 
-        let tweaks_filter_model =
-            gtk::StringList::new(&["Recommended + Active", "Compatible", "All"]);
+        let tweaks_filter_model = gtk::StringList::new(&["Active", "Compatible", "All"]);
         let tweaks_filter_row = adw::ComboRow::builder()
-            .title("Default Tweaks tab")
+            .title("Default Tweaks filter")
             .model(&tweaks_filter_model)
             .build();
         let cur_tf = match self.prefs.borrow().default_tweaks_filter.as_str() {
@@ -2930,12 +3046,16 @@ impl DesktopController {
                 let Some(c) = weak.upgrade() else {
                     return;
                 };
-                let key = match row.selected() {
-                    1 => "compatible",
-                    2 => "all",
-                    _ => "recommended_active",
+                let (key, filter) = match row.selected() {
+                    1 => ("compatible", tweaks_view::CatalogFilter::Compatible),
+                    2 => ("all", tweaks_view::CatalogFilter::All),
+                    _ => (
+                        "recommended_active",
+                        tweaks_view::CatalogFilter::RecommendedAndActive,
+                    ),
                 };
                 c.prefs.borrow_mut().default_tweaks_filter = key.to_owned();
+                c.settings.set_default_tweaks_filter(filter);
                 c.save_preferences();
             });
         }
@@ -2962,15 +3082,13 @@ impl DesktopController {
         defaults_group.add(&guide_row);
         page.add(&defaults_group);
 
-        // Online lookups
+        // Online lookups (synced with NetworkPreferences via OnlineController)
         let network_group = preferences_group("Online Lookups", None);
         let online_row = adw::SwitchRow::builder()
             .title("Allow ProtonDB / Protonfixes checks")
-            .subtitle(
-                "Only contacted when you click Check ProtonDB and Protonfixes inside a Steam game.",
-            )
+            .subtitle("Only contacted when you click Check Online Sources inside a game.")
             .use_markup(false)
-            .active(self.prefs.borrow().online_lookups_enabled)
+            .active(self.settings.online_opted_in())
             .build();
         {
             let weak = Rc::downgrade(self);
@@ -2978,7 +3096,10 @@ impl DesktopController {
                 let Some(c) = weak.upgrade() else {
                     return;
                 };
-                c.prefs.borrow_mut().online_lookups_enabled = row.is_active();
+                let enabled = row.is_active();
+                c.settings
+                    .set_online_opted_in(enabled, Some(c.window.upcast_ref()));
+                c.prefs.borrow_mut().online_lookups_enabled = enabled;
                 c.save_preferences();
             });
         }
@@ -3092,6 +3213,7 @@ impl DesktopController {
                             suppress_done.set(false);
                             if let Some(c) = ctrl_done.upgrade() {
                                 c.global_profile.tweaks.reload_from_store();
+                                c.refresh_global_profile_badge();
                             }
                             if let Some(d) = dlg_done.upgrade() {
                                 let toast = adw::Toast::builder()
@@ -3214,11 +3336,12 @@ impl DesktopController {
                 if let Some(store) = &store {
                     for id in game_ids {
                         if let Ok(Some(profile)) = store.load_game(&id) {
-                            let has_profile = !profile.is_empty() || !profile.enabled;
-                            let has_gamescope = profile
-                                .gamescope
-                                .as_ref()
-                                .is_some_and(|g| g.enabled == Some(true) || !g.is_empty());
+                            let has_profile = profile.enabled && !profile.is_empty();
+                            let has_gamescope = profile.enabled
+                                && profile
+                                    .gamescope
+                                    .as_ref()
+                                    .is_some_and(|g| g.enabled == Some(true));
                             if has_profile || has_gamescope {
                                 badges.insert(
                                     id,
@@ -3240,17 +3363,24 @@ impl DesktopController {
                 return;
             };
             let (global, has_any_game_profile, badges) = snapshot;
-            let count = global
-                .as_ref()
-                .map_or(0, |p| p.env.len() + p.wrappers.len());
-            let gs_enabled = global
-                .as_ref()
-                .and_then(|p| p.gamescope.as_ref())
-                .is_some_and(|g| g.enabled == Some(true));
-            let gs_defaults = global
-                .as_ref()
-                .and_then(|p| p.gamescope.as_ref())
-                .is_some_and(|g| !g.is_empty());
+            let global_active = global.as_ref().is_some_and(|p| p.enabled);
+            let count = if global_active {
+                global
+                    .as_ref()
+                    .map_or(0, |p| p.env.len() + p.wrappers.len())
+            } else {
+                0
+            };
+            let gs_enabled = global_active
+                && global
+                    .as_ref()
+                    .and_then(|p| p.gamescope.as_ref())
+                    .is_some_and(|g| g.enabled == Some(true));
+            let gs_defaults = global_active
+                && global
+                    .as_ref()
+                    .and_then(|p| p.gamescope.as_ref())
+                    .is_some_and(|g| !g.is_empty());
             c.library.set_global_profile_count(count);
             c.library
                 .set_global_gamescope_status(gs_enabled, gs_defaults);
@@ -3270,6 +3400,7 @@ impl DesktopController {
         gsa_launch::tweak_catalog::RelevanceContext,
         Option<String>,
         Vec<tweaks_view::DiscoveredGpuOption>,
+        Option<HostWrappersDiagnostic>,
         tweaks_view::GlobalAdviceSummary,
     ) {
         let session = self.session.borrow();
@@ -3288,6 +3419,9 @@ impl DesktopController {
             .collect();
         let rel = tweaks_view::aggregate_host_relevance(reports.iter().copied());
         let gpus = tweaks_view::aggregate_host_gpus(reports.iter().copied());
+        let host_wrappers = reports
+            .iter()
+            .find_map(|r| r.diagnostics.system.wrappers.clone());
         let advice =
             tweaks_view::aggregate_global_recommendations(reports.iter().copied(), total_games);
         let summary = if rel.known_gpus {
@@ -3308,13 +3442,13 @@ impl DesktopController {
         } else {
             None
         };
-        (rel, summary, gpus, advice)
+        (rel, summary, gpus, host_wrappers, advice)
     }
     fn refresh_global_recommendations_bar(
         &self,
         saved_global: Option<&gsa_launch::launch_profile::GsaLaunchProfile>,
     ) {
-        let (_, _, _, advice) = self.collect_global_advice();
+        let (_, _, _, _, advice) = self.collect_global_advice();
         let loaded;
         let global_ref = match saved_global {
             Some(g) => Some(g),
@@ -3330,10 +3464,27 @@ impl DesktopController {
         self.library
             .set_global_recommendations(unapplied.len(), advice.assessed_games, &names);
     }
+    fn refresh_global_profile_page(&self) {
+        let (host_rel, host_summary, host_gpus, host_wrappers, global_advice) =
+            self.collect_global_advice();
+        let initial_filter = match self.prefs.borrow().resolved_tweaks_filter() {
+            tweaks_view::CatalogFilter::RecommendedAndActive => {
+                tweaks_view::CatalogFilter::Compatible
+            }
+            other => other,
+        };
+        self.global_profile.refresh(
+            host_rel,
+            host_summary,
+            host_gpus,
+            host_wrappers,
+            global_advice,
+            initial_filter,
+        );
+    }
     fn open_global_profile(self: &Rc<Self>, tab: global_profile_view::GlobalProfileTab) {
-        let (host_rel, host_summary, host_gpus, global_advice) = self.collect_global_advice();
-        self.global_profile
-            .refresh(host_rel, host_summary, host_gpus, global_advice);
+        self.library.dismiss_narrow_sidebar();
+        self.refresh_global_profile_page();
         self.global_profile.select_tab(tab);
         self.nav.push_by_tag("global-profile");
     }

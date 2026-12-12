@@ -494,7 +494,7 @@ class TestLifecycleTier2F6(unittest.TestCase):
                 bridge.wait_name(pid, "Ready to assess")
                 time.sleep(0.25)
                 bridge.click(pid, "Library")
-                bridge.wait_name(pid, "Game library")
+                bridge.wait_name(pid, "Search game library")
                 bridge.click(pid, "Close")
                 rc, _, stderr = bridge.wait_exit(pid)
                 pid = None

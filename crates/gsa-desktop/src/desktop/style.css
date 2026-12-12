@@ -487,7 +487,14 @@
   background: mix(@card_bg_color, @warning_bg_color, 0.22);
   color: @gsa_medium_ink;
 }
-.gsa-notice-banner.gsa-error {
+.gsa-notice-banner.success {
+  border-bottom-color: alpha(@success_color, 0.38);
+  border-left-color: @success_color;
+  background: mix(@card_bg_color, @success_bg_color, 0.18);
+  color: @gsa_low_ink;
+}
+.gsa-notice-banner.gsa-error,
+.gsa-notice-banner.error {
   border-bottom-color: alpha(@error_color, 0.38);
   border-left-color: @error_color;
   background: mix(@card_bg_color, @error_bg_color, 0.20);

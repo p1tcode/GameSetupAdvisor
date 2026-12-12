@@ -28,6 +28,7 @@ use workspace_view::suggested_launch_card;
 
 type Filters = Rc<RefCell<BTreeMap<String, ViewFilters>>>;
 type PendingChangedSlot = Rc<RefCell<Option<Rc<dyn Fn(usize)>>>>;
+type ProfileSavedSlot = Rc<RefCell<Option<Rc<dyn Fn(bool)>>>>;
 type OpenDetail = Rc<dyn Fn(DetailContent)>;
 pub(super) type RecheckAction = Rc<dyn Fn(AttemptToken, String)>;
 pub(super) type RemediateCallback =
@@ -146,6 +147,8 @@ pub(super) struct SettingsView {
     advice_view: Rc<RefCell<Option<workspace_view::WorkspaceAdvice>>>,
     active_tweaks: Rc<RefCell<Option<TweaksView>>>,
     on_pending_changed: PendingChangedSlot,
+    on_profile_saved: ProfileSavedSlot,
+    default_tweaks_filter: Rc<Cell<CatalogFilter>>,
     diagnostics_notes: Rc<RefCell<Vec<String>>>,
     narrow_diagnostics: Rc<Cell<bool>>,
     wide_tweaks: Rc<Cell<bool>>,
@@ -221,7 +224,7 @@ impl SettingsView {
             &tweaks_scroll,
             Some("tweaks"),
             "Tweaks",
-            "applications-system-symbolic",
+            "preferences-system-symbolic",
         );
 
         stack.add_titled_with_icon(
@@ -263,7 +266,7 @@ impl SettingsView {
             let wide_tw = wide_tweaks.clone();
             root.connect_map(move |w| {
                 if let Some(win) = w.root().and_then(|r| r.downcast::<gtk::Window>().ok()) {
-                    let is_wide = win.width() >= 1020;
+                    let is_wide = win.width() >= 1160;
                     wide_tw.set(is_wide);
                     if let Some(tw) = active_tw.borrow().as_ref() {
                         tw.set_two_columns(is_wide);
@@ -286,6 +289,8 @@ impl SettingsView {
             advice_view: Rc::default(),
             active_tweaks,
             on_pending_changed: Rc::default(),
+            on_profile_saved: Rc::default(),
+            default_tweaks_filter: Rc::new(Cell::new(CatalogFilter::RecommendedAndActive)),
             diagnostics_notes: Rc::default(),
             narrow_diagnostics,
             wide_tweaks,
@@ -359,6 +364,28 @@ impl SettingsView {
         if let Some(tw) = self.active_tweaks.borrow().as_ref() {
             tw.reload_from_store();
         }
+    }
+
+    pub fn reload_active_tweaks_after_gamescope(&self) {
+        if let Some(tw) = self.active_tweaks.borrow().as_ref() {
+            tw.reload_after_external_gamescope();
+        }
+    }
+
+    pub fn set_default_tweaks_filter(&self, filter: CatalogFilter) {
+        self.default_tweaks_filter.set(filter);
+    }
+
+    pub fn online_opted_in(&self) -> bool {
+        self.online.is_opted_in()
+    }
+
+    pub fn set_online_opted_in(&self, enabled: bool, host: Option<&gtk::Widget>) {
+        self.online.set_opted_in(enabled, host);
+    }
+
+    pub fn set_on_profile_saved(&self, cb: impl Fn(bool) + 'static) {
+        *self.on_profile_saved.borrow_mut() = Some(Rc::new(cb));
     }
 
     pub fn set_on_pending_changed(&self, cb: impl Fn(usize) + 'static) {
@@ -601,7 +628,10 @@ impl SettingsView {
 
         let tweaks_ctx = TweaksContext {
             is_global_page: false,
-            initial_filter: CatalogFilter::Compatible,
+            initial_filter: match self.default_tweaks_filter.get() {
+                CatalogFilter::RecommendedAndActive => CatalogFilter::Compatible,
+                other => other,
+            },
             launcher: installation.launcher.to_owned(),
             game_title: Some(installation.title.clone()),
             game_key: Some(installation.key.clone()),
@@ -655,7 +685,7 @@ impl SettingsView {
         self.diagnostics_content.append(&super::empty_state(
             "document-properties-symbolic",
             "Assessment required for detailed diagnostics",
-            "Click Assess Setup in the Advice tab or header to populate system diagnostics, collected settings, and technical evidence.",
+            "Click Assess in the left rail or Advice tab to populate system diagnostics, collected settings, and technical evidence.",
             gtk::Widget::NONE,
         ));
         self.stack.set_visible_child_name("advice");
@@ -749,6 +779,8 @@ impl SettingsView {
             recheck,
             on_switch_tab,
             on_reassess,
+            self.on_profile_saved.borrow().clone(),
+            self.default_tweaks_filter.get(),
             lookup,
             launcher_target,
             self.quick_apply_modes.clone(),

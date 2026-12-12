@@ -3,15 +3,20 @@
 //! Uses a clean Option A left navigation rail (`Tweaks Profile`, `Gamescope Config`)
 //! and surfaces host-wide global recommendations aggregated from assessed games.
 use super::{
-    apply_profile_dialog::{self, ApplyDialogOutcome},
+    apply_profile_dialog::{self, ApplyDialogOutcome, ProfileChangeSet, StagedReviewContext},
     clear,
     detail_view::DetailContent,
     heading, label, show_toast, show_undo_toast,
-    tweaks_view::{DiscoveredGpuOption, GlobalAdviceSummary, TweaksContext, TweaksView},
+    tweaks_view::{
+        CatalogFilter, DiscoveredGpuOption, GlobalAdviceSummary, TweaksContext, TweaksView,
+    },
 };
 use crate::{
-    launch_profile::{GsaProfileStore, display_compact_command, resolve_gsa_run_command},
+    launch_profile::{
+        ApplyOperation, GsaProfileStore, display_compact_command, resolve_gsa_run_command,
+    },
     tweak_catalog::RelevanceContext,
+    workspace::HostWrappersDiagnostic,
 };
 use adw::prelude::*;
 use gtk::{accessible::Property, glib};
@@ -85,13 +90,32 @@ impl GlobalProfilePage {
         compact_header.set_title_widget(Some(&compact_title));
         toolbar.add_top_bar(&compact_header);
 
-        // More popover: Saved per-game overrides... + Delete global profile
+        // More popover: Profile active (accessible on narrow screens too) + Saved per-game overrides… + Delete global profile
         let more_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
         more_box.set_margin_top(6);
         more_box.set_margin_bottom(6);
         more_box.set_margin_start(6);
         more_box.set_margin_end(6);
         let more_popover = gtk::Popover::builder().child(&more_box).build();
+
+        let more_active_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        more_active_row.set_margin_start(6);
+        more_active_row.set_margin_end(6);
+        more_active_row.set_margin_top(2);
+        more_active_row.set_margin_bottom(4);
+        let more_active_lbl = label("Profile active", "body");
+        more_active_lbl.set_hexpand(true);
+        more_active_lbl.set_valign(gtk::Align::Center);
+        let more_active_switch = gtk::Switch::new();
+        more_active_switch.set_valign(gtk::Align::Center);
+        more_active_switch.set_widget_name("global-more-profile-active-switch");
+        more_active_switch.update_property(&[Property::Label(
+            "Apply Global GSA launch profile to all games",
+        )]);
+        more_active_row.append(&more_active_lbl);
+        more_active_row.append(&more_active_switch);
+        more_box.append(&more_active_row);
+        more_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
         let overrides_btn = gtk::Button::with_label("Saved per-game overrides…");
         overrides_btn.add_css_class("flat");
@@ -113,6 +137,7 @@ impl GlobalProfilePage {
             .build();
         more_menu.set_widget_name("global-profile-more");
         more_menu.update_property(&[Property::Label("Global profile actions")]);
+        compact_header.pack_end(&more_menu);
 
         // Global Recommendations card (populated dynamically in refresh())
         let recs_card = gtk::Box::new(gtk::Orientation::Vertical, 10);
@@ -131,7 +156,7 @@ impl GlobalProfilePage {
             "heading",
         );
         let readiness_detail = label(
-            "Run Assess all from the Game Library to populate host GPU & global tweak hints. Steam uses `gsa-run %command%`; Lutris, Heroic, and Faugus can enable `gsa-run` automatically.",
+            "Run Assess all from the Game Library to populate host GPU & global tweak hints. Steam uses gsa-run %command%; Lutris, Heroic, and Faugus can enable gsa-run automatically.",
             "metadata",
         );
         readiness_text.append(&readiness_title);
@@ -155,8 +180,14 @@ impl GlobalProfilePage {
         let assess_on_save = on_assess_all_rc.clone();
         let tweaks_slot: Rc<RefCell<Option<TweaksView>>> = Rc::new(RefCell::new(None));
         let tweaks_slot_save = tweaks_slot.clone();
+        type SyncRailSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+        let sync_rail_slot: SyncRailSlot = Rc::new(RefCell::new(None));
+        let sync_rail_on_save = sync_rail_slot.clone();
         let tweaks = TweaksView::new(None, TweaksContext::default(), on_detail, move |out| {
             on_saved_tw(out);
+            if let Some(sync_fn) = sync_rail_on_save.borrow().as_ref() {
+                sync_fn();
+            }
             if let (Some(card), Some(tw)) = (
                 recs_card_on_save.upgrade(),
                 tweaks_slot_save.borrow().as_ref(),
@@ -226,7 +257,7 @@ impl GlobalProfilePage {
         let rail = gtk::Box::new(gtk::Orientation::Vertical, 0);
         rail.add_css_class("gsa-nav-rail");
         rail.set_widget_name("global-profile-nav-rail");
-        rail.set_width_request(232);
+        rail.set_width_request(240);
         rail.set_hexpand(false);
         rail.set_vexpand(true);
 
@@ -242,10 +273,12 @@ impl GlobalProfilePage {
         back.set_halign(gtk::Align::Start);
         let back_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         back_row.append(&gtk::Image::from_icon_name("go-previous-symbolic"));
-        back_row.append(&label("Library", "body"));
+        let back_lbl = label("Library", "body");
+        back_lbl.set_wrap(false);
+        back_row.append(&back_lbl);
         back.set_child(Some(&back_row));
         back.set_widget_name("global-profile-back");
-        back.set_tooltip_text(Some("Back to Game library"));
+        back.set_tooltip_text(Some("Back to Game library (Esc / Alt+Left)"));
         back.update_property(&[Property::Label("Back to Game library")]);
         {
             let cb = on_back_rc;
@@ -328,25 +361,102 @@ impl GlobalProfilePage {
         rail_bottom.append(&active_row);
 
         let rail_footer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let footer_hint = label("Shared defaults", "metadata");
+        let footer_hint = label("Shared defaults for all gsa-run games", "metadata");
         footer_hint.set_hexpand(true);
         footer_hint.set_valign(gtk::Align::Center);
         rail_footer.append(&footer_hint);
-        rail_footer.append(&more_menu);
         rail_bottom.append(&rail_footer);
         rail.append(&rail_bottom);
 
+        let unapplied_rec_count = Rc::new(Cell::new(0usize));
+        let staged_count = Rc::new(Cell::new(0usize));
         let suppress_active = Rc::new(Cell::new(false));
         let active_in_flight = Rc::new(Cell::new(false));
+
+        // Keep rail & narrow More popover Profile active switches synced
+        profile_active_switch
+            .bind_property("active", &more_active_switch, "active")
+            .bidirectional()
+            .sync_create()
+            .build();
+        profile_active_switch
+            .bind_property("sensitive", &more_active_switch, "sensitive")
+            .sync_create()
+            .build();
+
+        let sync_rail_fn: Rc<dyn Fn()> = {
+            let badge_w = nav_tweaks_badge.downgrade();
+            let dot_w = nav_gamescope_dot.downgrade();
+            let sw_w = profile_active_switch.downgrade();
+            let sup = suppress_active.clone();
+            let in_flight = active_in_flight.clone();
+            let sum_rc = last_summary.clone();
+            let rec_c = unapplied_rec_count.clone();
+            let staged_c = staged_count.clone();
+            Rc::new(move || {
+                let saved_global = GsaProfileStore::from_environment()
+                    .and_then(|s| s.load_global())
+                    .ok()
+                    .flatten();
+                let unapplied = sum_rc.borrow().unapplied_items(saved_global.as_ref()).len();
+                rec_c.set(unapplied);
+                if let Some(badge) = badge_w.upgrade() {
+                    sync_global_tweaks_badge(&badge, staged_c.get(), unapplied);
+                }
+                let gs_active = saved_global.as_ref().is_some_and(|p| {
+                    p.enabled
+                        && p.gamescope
+                            .as_ref()
+                            .is_some_and(|g| g.enabled == Some(true))
+                });
+                if let Some(dot) = dot_w.upgrade() {
+                    dot.set_visible(gs_active);
+                }
+                if !in_flight.get()
+                    && let Some(sw) = sw_w.upgrade()
+                {
+                    let enabled = saved_global.as_ref().is_none_or(|p| p.enabled);
+                    sup.set(true);
+                    sw.set_active(enabled);
+                    sw.set_state(enabled);
+                    sup.set(false);
+                }
+            })
+        };
+        sync_rail_slot.replace(Some(sync_rail_fn.clone()));
+
         {
             let sup = suppress_active.clone();
             let in_flight = active_in_flight.clone();
             let tw_act = tweaks.clone();
             let on_saved_act = on_saved_cb.clone();
+            let sync_act = sync_rail_fn.clone();
             profile_active_switch.connect_state_set(move |switch, active| {
                 if sup.get() || in_flight.get() {
                     return glib::Propagation::Proceed;
                 }
+                let review_ctx = StagedReviewContext {
+                    launcher: "All launchers".into(),
+                    game_title: None,
+                    game_key: None,
+                    lookup: None,
+                    launcher_target: None,
+                    gsa_wrapper_active: true,
+                    setup_label: None,
+                    setup_command: None,
+                    setup_note: None,
+                };
+                let change_set = ProfileChangeSet::from_ops(
+                    &review_ctx,
+                    vec![ApplyOperation::SetProfileEnabled { enabled: active }],
+                    vec![],
+                );
+                let summary = if active {
+                    "Global Launch Profile resumed".to_owned()
+                } else {
+                    "Global Launch Profile paused".to_owned()
+                };
+
                 in_flight.set(true);
                 switch.set_sensitive(false);
                 let sw_w = switch.downgrade();
@@ -354,57 +464,46 @@ impl GlobalProfilePage {
                 let flight_done = in_flight.clone();
                 let tw_done = tw_act.clone();
                 let cb_done = on_saved_act.clone();
-                glib::MainContext::default().spawn_local(async move {
-                    let res = gtk::gio::spawn_blocking(move || {
-                        let store = GsaProfileStore::from_environment()?;
-                        let mut profile = store.load_global()?.unwrap_or_default();
-                        profile.enabled = active;
-                        profile.validate()?;
-                        store.save_global(&profile)?;
-                        Ok::<_, String>(())
-                    })
-                    .await
-                    .unwrap_or_else(|_| Err("Background save failed.".to_owned()));
+                let sync_done = sync_act.clone();
 
-                    flight_done.set(false);
-                    if let Some(s) = sw_w.upgrade() {
-                        s.set_sensitive(true);
-                        match res {
-                            Ok(()) => {
-                                sup_done.set(true);
-                                s.set_active(active);
-                                s.set_state(active);
-                                sup_done.set(false);
-                                tw_done.reload_from_store();
-                                cb_done(ApplyDialogOutcome::default());
-                                show_toast(
-                                    &s,
-                                    if active {
-                                        "Global Launch Profile resumed"
-                                    } else {
-                                        "Global Launch Profile paused"
-                                    },
-                                );
-                            }
-                            Err(err) => {
-                                sup_done.set(true);
-                                s.set_active(!active);
-                                s.set_state(!active);
-                                sup_done.set(false);
+                apply_profile_dialog::apply_change_set_direct(
+                    switch,
+                    change_set,
+                    summary,
+                    move |res| {
+                        flight_done.set(false);
+                        if let Some(s) = sw_w.upgrade() {
+                            s.set_sensitive(true);
+                        }
+                        let actual = GsaProfileStore::from_environment()
+                            .and_then(|st| st.load_global())
+                            .ok()
+                            .flatten()
+                            .is_none_or(|p| p.enabled);
+                        if let Some(s) = sw_w.upgrade() {
+                            sup_done.set(true);
+                            s.set_active(actual);
+                            s.set_state(actual);
+                            sup_done.set(false);
+                            if let Err(err) = res {
                                 show_toast(
                                     &s,
                                     &format!("Could not update global profile state: {err}"),
                                 );
+                                return;
                             }
+                        } else if res.is_err() {
+                            return;
                         }
-                    }
-                });
+                        tw_done.reload_from_store();
+                        sync_done();
+                        cb_done(ApplyDialogOutcome::default());
+                    },
+                );
                 glib::Propagation::Stop
             });
         }
 
-        let unapplied_rec_count = Rc::new(Cell::new(0usize));
-        let staged_count = Rc::new(Cell::new(0usize));
         {
             let badge_w = nav_tweaks_badge.downgrade();
             let rec_c = unapplied_rec_count.clone();
@@ -498,11 +597,21 @@ impl GlobalProfilePage {
         {
             let tw = tweaks.clone();
             let pop_w = more_popover.downgrade();
+            let on_saved_mgr = on_saved_cb.clone();
+            let sync_mgr = sync_rail_fn.clone();
+            let recs_mgr = recs_card.downgrade();
+            let sum_mgr = last_summary.clone();
+            let assess_mgr = on_assess_all_rc.clone();
             overrides_btn.connect_clicked(move |btn| {
                 if let Some(p) = pop_w.upgrade() {
                     p.popdown();
                 }
                 let tw_reload = tw.clone();
+                let on_saved_r = on_saved_mgr.clone();
+                let sync_r = sync_mgr.clone();
+                let recs_r = recs_mgr.clone();
+                let sum_r = sum_mgr.clone();
+                let assess_r = assess_mgr.clone();
                 let titles = discovered_titles();
                 apply_profile_dialog::present_manager_with_titles(
                     btn,
@@ -511,6 +620,12 @@ impl GlobalProfilePage {
                     titles,
                     move || {
                         tw_reload.reload_from_store();
+                        sync_r();
+                        on_saved_r(ApplyDialogOutcome::default());
+                        if let Some(card) = recs_r.upgrade() {
+                            let sum = sum_r.borrow().clone();
+                            render_global_recs_card(&card, &sum, &tw_reload, &assess_r);
+                        }
                     },
                 );
             });
@@ -519,6 +634,7 @@ impl GlobalProfilePage {
             let tw = tweaks.clone();
             let pop_w = more_popover.downgrade();
             let on_saved_del = on_saved_cb;
+            let sync_del = sync_rail_fn.clone();
             let recs_del = recs_card.downgrade();
             let sum_del = last_summary.clone();
             let assess_del = on_assess_all_rc.clone();
@@ -539,6 +655,7 @@ impl GlobalProfilePage {
                 let anchor_w = tw.root.downgrade();
                 let tw_c = tw.clone();
                 let on_saved_c = on_saved_del.clone();
+                let sync_c = sync_del.clone();
                 let recs_c = recs_del.clone();
                 let sum_c = sum_del.clone();
                 let assess_c = assess_del.clone();
@@ -550,6 +667,7 @@ impl GlobalProfilePage {
                     let anchor_c = anchor_w.clone();
                     let tw_d = tw_c.clone();
                     let on_saved_d = on_saved_c.clone();
+                    let sync_d = sync_c.clone();
                     let recs_d = recs_c.clone();
                     let sum_d = sum_c.clone();
                     let assess_d = assess_c.clone();
@@ -569,6 +687,7 @@ impl GlobalProfilePage {
                         match res {
                             Ok((true, backup)) => {
                                 tw_d.reload_from_store();
+                                sync_d();
                                 on_saved_d(ApplyDialogOutcome::default());
                                 if let Some(card) = recs_d.upgrade() {
                                     let sum = sum_d.borrow().clone();
@@ -578,6 +697,7 @@ impl GlobalProfilePage {
                                     let anchor_u = anchor.downgrade();
                                     let tw_u = tw_d.clone();
                                     let on_saved_u = on_saved_d.clone();
+                                    let sync_u = sync_d.clone();
                                     let recs_u = recs_d.clone();
                                     let sum_u = sum_d.clone();
                                     let assess_u = assess_d.clone();
@@ -586,6 +706,7 @@ impl GlobalProfilePage {
                                         let anchor_r = anchor_u.clone();
                                         let tw_r = tw_u.clone();
                                         let on_saved_r = on_saved_u.clone();
+                                        let sync_r = sync_u.clone();
                                         let recs_r = recs_u.clone();
                                         let sum_r = sum_u.clone();
                                         let assess_r = assess_u.clone();
@@ -603,6 +724,7 @@ impl GlobalProfilePage {
                                                 match res {
                                                     Ok(()) => {
                                                         tw_r.reload_from_store();
+                                                        sync_r();
                                                         on_saved_r(ApplyDialogOutcome::default());
                                                         if let Some(card) = recs_r.upgrade() {
                                                             let sum = sum_r.borrow().clone();
@@ -689,18 +811,20 @@ impl GlobalProfilePage {
         host_relevance: RelevanceContext,
         host_summary: Option<String>,
         host_gpus: Vec<DiscoveredGpuOption>,
+        host_wrappers: Option<HostWrappersDiagnostic>,
         global_advice: GlobalAdviceSummary,
+        initial_filter: CatalogFilter,
     ) {
         let gsa_cmd_display = display_compact_command(&resolve_gsa_run_command());
         self.readiness_title
             .set_label(&format!("gsa-run wrapper command: {gsa_cmd_display}"));
         if let Some(summary) = host_summary {
             self.readiness_detail.set_label(&format!(
-                "{summary} · Steam uses `{gsa_cmd_display} %command%`; Lutris, Heroic, and Faugus can enable `gsa-run` automatically."
+                "{summary} · Steam uses {gsa_cmd_display} %command%; Lutris, Heroic, and Faugus can enable gsa-run automatically."
             ));
         } else {
             self.readiness_detail.set_label(
-                "Run Assess all from the Game Library to populate host GPU & global tweak hints. Steam uses `gsa-run %command%`; Lutris, Heroic, and Faugus can enable `gsa-run` automatically.",
+                "Run Assess all from the Game Library to populate host GPU & global tweak hints. Steam uses gsa-run %command%; Lutris, Heroic, and Faugus can enable gsa-run automatically.",
             );
         }
 
@@ -722,17 +846,21 @@ impl GlobalProfilePage {
             self.profile_active_switch.set_state(enabled);
             self.suppress_active.set(false);
         }
-        let gs_active = saved_global
-            .as_ref()
-            .and_then(|p| p.gamescope.as_ref())
-            .is_some_and(|g| g.enabled == Some(true) || !g.is_empty());
+        let gs_active = saved_global.as_ref().is_some_and(|p| {
+            p.enabled
+                && p.gamescope
+                    .as_ref()
+                    .is_some_and(|g| g.enabled == Some(true))
+        });
         self.nav_gamescope_dot.set_visible(gs_active);
 
         *self.last_summary.borrow_mut() = global_advice.clone();
         self.tweaks.set_context(TweaksContext {
             is_global_page: true,
+            initial_filter,
             relevance: host_relevance,
             gpus: host_gpus,
+            host_wrappers,
             advice_by_id: global_advice.advice_by_id.clone(),
             ..Default::default()
         });
@@ -927,7 +1055,7 @@ fn render_global_recs_card(
         if count > 0 {
             show_toast(
                 btn,
-                &format!("Staged {count} global recommendations — click Apply below"),
+                &format!("Staged {count} global recommendations — click Apply Changes below"),
             );
         } else {
             show_toast(
@@ -975,7 +1103,10 @@ fn render_global_recs_card(
             if tw_one.stage_single_item(&item_one) {
                 show_toast(
                     btn,
-                    &format!("Staged {} — click Apply below to save", item_one.name),
+                    &format!(
+                        "Staged {} — click Apply Changes below to save",
+                        item_one.name
+                    ),
                 );
             } else {
                 show_toast(

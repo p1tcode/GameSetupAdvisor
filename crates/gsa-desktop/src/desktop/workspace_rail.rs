@@ -66,7 +66,7 @@ impl WorkspaceRail {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("gsa-nav-rail");
         root.set_widget_name("workspace-nav-rail");
-        root.set_width_request(236);
+        root.set_width_request(240);
         root.set_hexpand(false);
         root.set_vexpand(true);
 
@@ -143,7 +143,7 @@ impl WorkspaceRail {
             "workspace-nav-advice",
         );
         let (tweaks_btn, tweaks_badge) = build_nav_badge_item(
-            "applications-system-symbolic",
+            "preferences-system-symbolic",
             "Tweaks",
             "workspace-nav-tweaks",
         );
@@ -324,6 +324,8 @@ impl WorkspaceRail {
                 let sup_done = sup.clone();
                 let flight_done = in_flight.clone();
                 let cb_done = on_saved_cb.clone();
+                let ctx_done = ctx_rc.clone();
+                let saved_key = ctx.game_key.clone();
 
                 apply_profile_dialog::apply_change_set_direct(
                     switch,
@@ -336,19 +338,26 @@ impl WorkspaceRail {
                         }
                         match res {
                             Ok(_) => {
-                                if let Some(s) = sw_w.upgrade() {
+                                let actual = read_game_profile_enabled(&saved_key);
+                                if ctx_done
+                                    .borrow()
+                                    .as_ref()
+                                    .is_some_and(|cur| cur.game_key == saved_key)
+                                    && let Some(s) = sw_w.upgrade()
+                                {
                                     sup_done.set(true);
-                                    s.set_active(active);
-                                    s.set_state(active);
+                                    s.set_active(actual);
+                                    s.set_state(actual);
                                     sup_done.set(false);
                                 }
                                 cb_done();
                             }
                             Err(err) => {
+                                let actual = read_game_profile_enabled(&saved_key);
                                 if let Some(s) = sw_w.upgrade() {
                                     sup_done.set(true);
-                                    s.set_active(!active);
-                                    s.set_state(!active);
+                                    s.set_active(actual);
+                                    s.set_state(actual);
                                     sup_done.set(false);
                                     show_toast(
                                         &s,
@@ -431,6 +440,8 @@ impl WorkspaceRail {
                 let flight_done = in_flight.clone();
                 let wrap_done = on_wrap_w.clone();
                 let cb_done = on_saved_cb.clone();
+                let ctx_done = ctx_rc.clone();
+                let saved_key = ctx.game_key.clone();
                 let was_wrapper_active = ctx.wrapper_active;
 
                 apply_profile_dialog::apply_change_set_direct(
@@ -444,22 +455,30 @@ impl WorkspaceRail {
                         }
                         match res {
                             Ok(_) => {
-                                if let Some(s) = sw_w.upgrade() {
-                                    sup_done.set(true);
-                                    s.set_active(active);
-                                    s.set_state(active);
-                                    sup_done.set(false);
-                                }
-                                if let Some(w) = wrap_done.upgrade() {
-                                    w.set_visible(active);
+                                let actual = read_effective_gamescope_enabled(&saved_key);
+                                if ctx_done
+                                    .borrow()
+                                    .as_ref()
+                                    .is_some_and(|cur| cur.game_key == saved_key)
+                                {
+                                    if let Some(s) = sw_w.upgrade() {
+                                        sup_done.set(true);
+                                        s.set_active(actual);
+                                        s.set_state(actual);
+                                        sup_done.set(false);
+                                    }
+                                    if let Some(w) = wrap_done.upgrade() {
+                                        w.set_visible(actual);
+                                    }
                                 }
                                 cb_done(was_wrapper_active);
                             }
                             Err(err) => {
+                                let actual = read_effective_gamescope_enabled(&saved_key);
                                 if let Some(s) = sw_w.upgrade() {
                                     sup_done.set(true);
-                                    s.set_active(!active);
-                                    s.set_state(!active);
+                                    s.set_active(actual);
+                                    s.set_state(actual);
                                     sup_done.set(false);
                                     show_toast(&s, &format!("Could not update Gamescope: {err}"));
                                 }
@@ -576,14 +595,38 @@ impl WorkspaceRail {
         self.refresh_gamescope_state(&installation.key);
     }
 
+    pub fn set_wrapper_active(&self, active: bool) {
+        if let Some(ctx) = self.game_ctx.borrow_mut().as_mut() {
+            if !ctx.editable_native {
+                return;
+            }
+            ctx.wrapper_active = active;
+        } else {
+            return;
+        }
+        self.gsa_dot.remove_css_class("gsa-rail-green-dot");
+        self.gsa_dot.remove_css_class("gsa-rail-muted-dot");
+        self.gsa_status_lbl
+            .remove_css_class("gsa-rail-status-active");
+        if active {
+            self.gsa_dot.add_css_class("gsa-rail-green-dot");
+            self.gsa_status_lbl.add_css_class("gsa-rail-status-active");
+            self.gsa_status_lbl.set_label("gsa-run active");
+        } else {
+            self.gsa_dot.add_css_class("gsa-rail-muted-dot");
+            self.gsa_status_lbl.set_label("gsa-run not active");
+        }
+    }
+
+    pub fn profile_active_switch(&self) -> &gtk::Switch {
+        &self.profile_active_switch
+    }
+
     pub fn refresh_profile_state(&self, game_key: &str) {
         if self.active_in_flight.get() {
             return;
         }
-        let is_enabled = GsaProfileStore::from_environment()
-            .ok()
-            .and_then(|s| s.load_game(game_key).ok().flatten())
-            .is_none_or(|p| p.enabled);
+        let is_enabled = read_game_profile_enabled(game_key);
         self.suppress_active.set(true);
         self.profile_active_switch.set_active(is_enabled);
         self.profile_active_switch.set_state(is_enabled);
@@ -594,24 +637,7 @@ impl WorkspaceRail {
         if self.gs_in_flight.get() {
             return;
         }
-        let is_on = GsaProfileStore::from_environment()
-            .ok()
-            .map(|s| {
-                let g = s
-                    .load_global()
-                    .ok()
-                    .flatten()
-                    .and_then(|p| p.gamescope)
-                    .unwrap_or_default();
-                let p = s
-                    .load_game(game_key)
-                    .ok()
-                    .flatten()
-                    .and_then(|p| p.gamescope)
-                    .unwrap_or_default();
-                g.merge_with(&p).enabled == Some(true)
-            })
-            .unwrap_or(false);
+        let is_on = read_effective_gamescope_enabled(game_key);
 
         self.suppress_gs.set(true);
         self.gamescope_switch.set_active(is_on);
@@ -619,6 +645,20 @@ impl WorkspaceRail {
         self.suppress_gs.set(false);
         self.gamescope_on_wrap.set_visible(is_on);
     }
+}
+
+fn read_game_profile_enabled(game_key: &str) -> bool {
+    GsaProfileStore::from_environment()
+        .ok()
+        .and_then(|s| s.load_game(game_key).ok().flatten())
+        .is_none_or(|p| p.enabled)
+}
+
+fn read_effective_gamescope_enabled(game_key: &str) -> bool {
+    GsaProfileStore::from_environment()
+        .ok()
+        .and_then(|s| s.load_effective(Some(game_key)).ok())
+        .is_some_and(|eff| eff.gamescope.is_some())
 }
 
 fn build_nav_badge_item(

@@ -984,7 +984,7 @@ fn build_import_banner(
     btn.set_widget_name("gsa-gamescope-import");
     btn.update_property(&[Property::Label("Import Steam Gamescope flags")]);
     btn.set_tooltip_text(Some(
-        "Copy your current Steam Gamescope flags into this game's GSA profile so you can shorten Steam Launch Options to `gsa-run %command%`",
+        "Copy your current Steam Gamescope flags into this game's GSA profile so you can shorten Steam Launch Options to gsa-run %command%",
     ));
     {
         let slot = ext_cfg_slot.clone();
@@ -994,7 +994,7 @@ fn build_import_banner(
                 on_upd(Some(ext_cfg));
                 show_toast(
                     b,
-                    "Imported Steam Gamescope flags — click Apply below, then simplify Steam to `gsa-run %command%`",
+                    "Imported Steam Gamescope flags — click Apply Changes below, then simplify Steam to gsa-run %command%",
                 );
             }
         });

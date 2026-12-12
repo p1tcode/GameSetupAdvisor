@@ -47,6 +47,7 @@ struct InspectorApplyCtx {
     editable_native: bool,
     tweaks: TweaksView,
     on_reassess: Option<Rc<dyn Fn()>>,
+    on_profile_saved: Option<Rc<dyn Fn(bool)>>,
 }
 
 pub(super) struct WorkspaceAdvice {
@@ -98,6 +99,8 @@ pub(super) fn build(
     recheck: Option<(RecheckAction, &gtk::Button)>,
     on_switch_tab: Rc<dyn Fn(&'static str)>,
     on_reassess: Option<Rc<dyn Fn()>>,
+    on_profile_saved: Option<Rc<dyn Fn(bool)>>,
+    default_tweaks_filter: crate::desktop::tweaks_view::CatalogFilter,
     lookup: Option<gsa_launch::launch_profile::GsaLookupEntry>,
     launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
     quick_apply_modes: super::QuickApplyModes,
@@ -178,6 +181,7 @@ pub(super) fn build(
 
     let tweaks_ctx = build_tweaks_context(
         view,
+        default_tweaks_filter,
         lookup.clone(),
         launcher_target.clone(),
         editable_native,
@@ -189,12 +193,17 @@ pub(super) fn build(
 
     let open_for_tweaks = open.clone();
     let reassess_for_tweaks = on_reassess.clone();
+    let saved_for_tweaks = on_profile_saved.clone();
     let tweaks = TweaksView::new(
         None,
         tweaks_ctx,
         move |content| open_for_tweaks(content),
         move |outcome| {
-            if (wrapper_active || outcome.launcher.is_some())
+            let launcher_enabled = outcome.launcher.is_some();
+            if let Some(cb) = &saved_for_tweaks {
+                cb(launcher_enabled);
+            }
+            if (wrapper_active || launcher_enabled)
                 && let Some(cb) = &reassess_for_tweaks
             {
                 cb();
@@ -319,6 +328,7 @@ pub(super) fn build(
         editable_native,
         tweaks: tweaks.clone(),
         on_reassess: on_reassess.clone(),
+        on_profile_saved: on_profile_saved.clone(),
     });
     let recheck_action = recheck.as_ref().map(|(action, _)| action.clone());
     let assess_btn_ref = recheck.as_ref().map(|(_, btn)| *btn);
@@ -353,10 +363,15 @@ pub(super) fn build(
                 let count = tw_stage.stage_recommended(&items_stage);
                 switch_tw("tweaks");
                 if count > 0 {
+                    let apply_cta = if wrapper_active {
+                        "Apply Changes"
+                    } else {
+                        "Review & Apply…"
+                    };
                     show_toast(
                         btn,
                         &format!(
-                            "Staged {count} tweak{} (not saved yet) — review highlighted rows and click Apply Changes",
+                            "Staged {count} tweak{} (not saved yet) — review highlighted rows and click {apply_cta}",
                             if count == 1 { "" } else { "s" }
                         ),
                     );
@@ -466,7 +481,7 @@ pub(super) fn build(
                 || (s.state != FindingState::Keep && s.reviewed_change().is_some())
         });
     if let Some(launch) = &view.suggested_launch
-        && !wrapper_active
+        && (!wrapper_active || !editable_native)
         && (has_actionable || !editable_native)
     {
         advice_col.append(&quick_apply_card(
@@ -477,6 +492,7 @@ pub(super) fn build(
             lookup,
             launcher_target,
             on_reassess,
+            on_profile_saved,
             Some(quick_apply_modes),
             discovered_titles,
         ));
@@ -569,6 +585,7 @@ pub(super) fn build(
 #[allow(clippy::too_many_arguments)]
 fn build_tweaks_context(
     view: &ReportView,
+    initial_filter: crate::desktop::tweaks_view::CatalogFilter,
     lookup: Option<gsa_launch::launch_profile::GsaLookupEntry>,
     launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
     editable_native: bool,
@@ -607,7 +624,7 @@ fn build_tweaks_context(
     }
     TweaksContext {
         is_global_page: false,
-        initial_filter: crate::desktop::tweaks_view::CatalogFilter::RecommendedAndActive,
+        initial_filter,
         launcher: view.installation.launcher.to_owned(),
         game_title: Some(view.installation.title.clone()),
         game_key: Some(view.installation.key.clone()),
@@ -1140,9 +1157,14 @@ fn build_gsa_status_strip(
         strip.append(&enable_btn);
     } else {
         let display_cmd = display_compact_command(&cmd);
+        let launcher_place = if launcher == "Steam" {
+            "Steam Launch Options".to_owned()
+        } else {
+            format!("{launcher} launch settings")
+        };
         let msg = if saved_game_overrides > 0 {
             format!(
-                "You have {saved_game_overrides} saved GSA {} for this game, but {launcher} Launch Options doesn't include `{display_cmd}` yet — recommendations won't update until you add it and reassess.",
+                "You have {saved_game_overrides} saved GSA {} for this game, but {launcher_place} doesn't include {display_cmd} yet — recommendations won't update until you add it and reassess.",
                 if saved_game_overrides == 1 {
                     "override"
                 } else {
@@ -1151,7 +1173,7 @@ fn build_gsa_status_strip(
             )
         } else {
             format!(
-                "Add `{display_cmd}` once in {launcher} Launch Options so GSA profiles apply automatically."
+                "Add {display_cmd} once in {launcher_place} so GSA profiles apply automatically."
             )
         };
         text_col.append(&label(&msg, "metadata"));
@@ -1361,13 +1383,18 @@ fn build_advice_card(
             let p_item = profile_item.clone();
             let sel = selected.clone();
             let id = setting.detail.id.clone();
+            let apply_cta = if apply_ctx.wrapper_active {
+                "Apply Changes"
+            } else {
+                "Review & Apply…"
+            };
             stage_btn.connect_clicked(move |btn| {
                 *sel.borrow_mut() = Some(id.clone());
                 if tw.stage_single_item(&p_item) {
                     show_toast(
                         btn,
                         &format!(
-                            "Staged {} (not saved yet) — click Apply Changes below",
+                            "Staged {} (not saved yet) — click {apply_cta} below",
                             p_item.name
                         ),
                     );
@@ -1407,10 +1434,15 @@ fn build_advice_card(
                 );
                 let tw_reload = ctx_a.tweaks.clone();
                 let reassess_cb = ctx_a.on_reassess.clone();
+                let saved_cb = ctx_a.on_profile_saved.clone();
                 let was_active = ctx_a.wrapper_active;
                 apply_profile_dialog::present_change_set(btn, change_set, move |outcome| {
                     tw_reload.reload_from_store();
-                    if (was_active || outcome.launcher.is_some())
+                    let launcher_enabled = outcome.launcher.is_some();
+                    if let Some(cb) = &saved_cb {
+                        cb(launcher_enabled);
+                    }
+                    if (was_active || launcher_enabled)
                         && let Some(cb) = &reassess_cb
                     {
                         cb();
@@ -1453,9 +1485,10 @@ fn build_advice_card(
     details_btn.set_widget_name("gsa-advice-card-details");
     details_btn.add_css_class("flat");
     details_btn.add_css_class("gsa-action-btn");
-    details_btn.set_tooltip_text(Some(
-        "Inspect setup steps, undo notes, technical evidence, and pinned upstream sources",
-    ));
+    details_btn.set_tooltip_text(Some(&format!(
+        "Inspect setup steps, undo notes, and evidence for {}",
+        setting.headline(false)
+    )));
     {
         let open_c = open.clone();
         let setting_c = setting.clone();
@@ -1531,6 +1564,7 @@ pub(super) fn suggested_launch_card(launch: &SuggestedLaunch, launcher: &str) ->
         None,
         None,
         None,
+        None,
         BTreeMap::new(),
     )
 }
@@ -1544,6 +1578,7 @@ fn quick_apply_card(
     lookup: Option<gsa_launch::launch_profile::GsaLookupEntry>,
     launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
     on_reassess: Option<Rc<dyn Fn()>>,
+    on_profile_saved: Option<Rc<dyn Fn(bool)>>,
     saved_modes: Option<super::QuickApplyModes>,
     discovered_titles: BTreeMap<String, String>,
 ) -> gtk::Box {
@@ -1738,8 +1773,10 @@ fn quick_apply_card(
         let reassess_apply = on_reassess.clone();
         let lookup_apply = lookup;
         let launcher_target_apply = launcher_target;
+        let saved_apply = on_profile_saved.clone();
         apply_btn.connect_clicked(move |btn| {
             let reassess_cb = reassess_apply.clone();
+            let saved_cb = saved_apply.clone();
             super::super::apply_profile_dialog::present(
                 btn,
                 &launcher_owned,
@@ -1754,6 +1791,9 @@ fn quick_apply_card(
                 items_owned.clone(),
                 move |outcome| {
                     let launcher_enabled = outcome.launcher.is_some();
+                    if let Some(cb) = &saved_cb {
+                        cb(launcher_enabled);
+                    }
                     if (wrapper_active || launcher_enabled)
                         && let Some(cb) = &reassess_cb
                     {
@@ -1793,9 +1833,11 @@ fn quick_apply_card(
         let key_mgr = game_key.to_owned();
         let title_mgr = game_title.to_owned();
         let reassess_mgr = on_reassess;
+        let saved_mgr = on_profile_saved;
         manage_btn.connect_clicked(move |btn| {
             let host = btn.clone();
             let reassess_cb = reassess_mgr.clone();
+            let saved_cb = saved_mgr.clone();
             let titles_cb = discovered_titles.clone();
             super::super::apply_profile_dialog::present_manager_with_titles(
                 btn,
@@ -1804,6 +1846,9 @@ fn quick_apply_card(
                 titles_cb,
                 move || {
                     show_toast(&host, "Updated GSA launch profiles");
+                    if let Some(cb) = &saved_cb {
+                        cb(false);
+                    }
                     if wrapper_active && let Some(cb) = &reassess_cb {
                         cb();
                     }

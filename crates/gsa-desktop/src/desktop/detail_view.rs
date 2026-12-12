@@ -199,26 +199,20 @@ fn render_catalog_tweak(root: &gtk::Box, tweak: &CatalogTweakDetail) {
 }
 
 fn render_setting(root: &gtk::Box, setting: &SettingView, preview: bool) {
-    let tags = gtk::FlowBox::builder()
-        .focusable(false)
-        .can_focus(false)
-        .selection_mode(gtk::SelectionMode::None)
-        .min_children_per_line(1)
-        .max_children_per_line(2)
-        .column_spacing(8)
-        .row_spacing(8)
-        .build();
+    let tags = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    tags.set_halign(gtk::Align::Start);
     if setting.priority != FindingPriority::None {
         let (tone, icon) = settings_view::priority_style(setting);
-        settings_view::flow_item(
-            &tags,
-            &settings_view::priority_badge(setting.priority.label(), tone, icon),
-        );
+        tags.append(&settings_view::priority_badge(
+            setting.priority.label(),
+            tone,
+            icon,
+        ));
     }
     let status = label(setting.state.label(), "gsa-badge");
     status.add_css_class("gsa-neutral");
-    status.set_halign(gtk::Align::Start);
-    settings_view::flow_item(&tags, &status);
+    status.set_valign(gtk::Align::Center);
+    tags.append(&status);
     root.append(&tags);
     root.append(&super::heading(setting.headline(preview), "title-2", 1));
     if setting.state == FindingState::Draft {

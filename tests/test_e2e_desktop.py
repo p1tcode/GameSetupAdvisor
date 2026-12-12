@@ -63,6 +63,54 @@ def _open_more_menu(bridge: fx.XvfbBridge, pid: int) -> list[dict]:
     return items
 
 
+def _ensure_library_rail_open(bridge: fx.XvfbBridge, pid: int, *, wait_compact: bool = False) -> list[dict]:
+    if wait_compact:
+        bridge.wait_name(pid, "Library navigation", timeout=3.0)
+    items = bridge.snapshot(pid)
+    toggle = next(
+        (
+            it
+            for it in items
+            if it["name"] == "Library navigation"
+            and it["role"] == "ATSPI_ROLE_TOGGLE_BUTTON"
+            and it.get("sensitive")
+        ),
+        None,
+    )
+    if toggle is not None and not (toggle.get("pressed") or toggle.get("checked")):
+        bridge.activate(pid, "Library navigation", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
+        items = bridge.wait_name(pid, "Appearance", timeout=3.0)
+    return items
+
+
+def _ensure_library_rail_closed(bridge: fx.XvfbBridge, pid: int) -> list[dict]:
+    items = bridge.snapshot(pid)
+    toggle = next(
+        (
+            it
+            for it in items
+            if it["name"] == "Library navigation"
+            and it["role"] == "ATSPI_ROLE_TOGGLE_BUTTON"
+            and it.get("sensitive")
+        ),
+        None,
+    )
+    if toggle is not None and (toggle.get("pressed") or toggle.get("checked")):
+        bridge.activate(pid, "Library navigation", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
+        time.sleep(0.15)
+        items = bridge.snapshot(pid)
+    return items
+
+
+def _open_advice_details(bridge: fx.XvfbBridge, pid: int, title: str) -> list[dict]:
+    bridge.click(
+        pid,
+        "Details",
+        description=f"Inspect setup steps, undo notes, and evidence for {title}",
+    )
+    return bridge.wait_name(pid, "Close details")
+
+
 def _open_saved_report(
     bridge: fx.XvfbBridge,
     pid: int,
@@ -74,6 +122,7 @@ def _open_saved_report(
         _open_more_menu(bridge, pid)
         bridge.click(pid, "Saved assessments", index=-1)
     else:
+        _ensure_library_rail_open(bridge, pid)
         bridge.click(pid, "Saved assessments")
     bridge.wait_name(pid, "Open saved assessment")
     if title is not None:
@@ -445,26 +494,25 @@ class TestDesktopTier1Workspace(unittest.TestCase):
         self.assertIn("Medium priority", text)
         self.assertIn("Recommended", text)
         self.assertIn("Current", text)
-        self.assertIn("Selected launch settings", text)
+        self.assertIn("PROTON_USE_NTSYNC=1", text)
+        self.assertIn("Details", text)
 
     def test_t1_f10_detail_view_modal_undo_evidence_and_copy_all(self) -> None:
         self._ensure_advice_tab()
-        self.bridge.activate(self.pid, "Enable kernel NTSync synchronization", roles=["ATSPI_ROLE_LIST_ITEM"])
-        items = self.bridge.wait_name(self.pid, "Where to change")
-        text = _all_text(items)
-        self.assertIn("Before you change & undo", text)
-        self.assertIn("Technical evidence & sources", text)
-        items = _ensure_expander_open(self.bridge, self.pid, "Before you change & undo", "Remove PROTON_USE_NTSYNC=1")
+        items = _open_advice_details(self.bridge, self.pid, "Enable kernel NTSync synchronization")
         text = _all_text(items)
         self.assertIn("Manual change", text)
         self.assertIn("Undo if needed", text)
         self.assertIn("Remove PROTON_USE_NTSYNC=1", text)
         self.assertIn("Steam Properties → General → Launch Options", text)
-        _ensure_expander_open(self.bridge, self.pid, "Technical evidence & sources", "Copy all")
+        self.assertIn("Full evidence & sources", text)
+        _ensure_expander_open(self.bridge, self.pid, "Full evidence & sources", "Copy all")
         self.bridge.wait_name(self.pid, "Copy all")
         clip = _click_copy(self.bridge, self.pid, "Copy all")
         self.assertIn("PROTON_USE_NTSYNC", clip)
         self.assertGreater(len(clip), 10)
+        self.bridge.click(self.pid, "Close details")
+        self.bridge.wait_absent(self.pid, "Close details")
 
     def test_t1_f10_settings_tab_filters_search_and_reset(self) -> None:
         _ensure_inspect_tab(self.bridge, self.pid, "Settings")
@@ -561,7 +609,7 @@ class TestDesktopTier1Workspace(unittest.TestCase):
             fx.build_synthetic_snapshot(self.gsadvisor, env2, sb2, key2)
             pid2 = self.bridge.launch(self.desktop, env2, sb2)
             try:
-                self.bridge.wait_name(pid2, "Game library")
+                self.bridge.wait_name(pid2, "Search game library")
                 self.bridge.resize(1280, 900)
                 lib_shot = sb2 / "library-wide.png"
                 self.bridge.screenshot(lib_shot, window_only=True)
@@ -636,7 +684,7 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
                 # Launcher filter pill -> Lutris
                 self.bridge.activate(pid, "Lutris", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
                 self.bridge.wait_absent(pid, steam_id)
-                self.bridge.activate(pid, "All launchers", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
+                self.bridge.activate(pid, "All Games", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
                 self.bridge.wait_name(pid, steam_id)
 
                 self.bridge.click(pid, "Close")
@@ -694,18 +742,23 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
                 self.bridge.wait_name(pid, identity)
                 self.bridge.click(pid, identity)
                 items = self.bridge.wait_name(pid, "Ready to assess")
-                # S3-M1: 4-tab ViewSwitcher replaces Inspect toggle & Back to Advice
+                # Option A Left Navigation Rail: Advice, Tweaks, Gamescope, Diagnostics
                 names = {it["name"] for it in items}
-                for tab_name in ("Advice", "Tweaks", "Gamescope", "Diagnostics & Evidence"):
+                for tab_name in ("Advice", "Tweaks", "Gamescope", "Diagnostics"):
                     self.assertIn(tab_name, names)
-                tab_roles = ["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_RADIO_BUTTON", "ATSPI_ROLE_PAGE_TAB"]
-                self.bridge.activate(pid, "Diagnostics & Evidence", roles=tab_roles)
+                tab_roles = [
+                    "ATSPI_ROLE_BUTTON",
+                    "ATSPI_ROLE_TOGGLE_BUTTON",
+                    "ATSPI_ROLE_RADIO_BUTTON",
+                    "ATSPI_ROLE_PAGE_TAB",
+                ]
+                self.bridge.activate(pid, "Diagnostics", roles=tab_roles)
                 self.bridge.wait_name(pid, "Export Diagnostics Bundle…")
                 self.bridge.activate(pid, "Advice", roles=tab_roles)
                 self.bridge.wait_name(pid, "Ready to assess")
                 self.bridge.click(pid, "Library")
                 self.bridge.wait_absent(pid, "More")
-                self.bridge.wait_name(pid, "Game library")
+                self.bridge.wait_name(pid, "Search game library")
                 self.bridge.click(pid, "Close")
                 rc, _, stderr = self.bridge.wait_exit(pid)
                 pid = None
@@ -728,19 +781,24 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
                 self.bridge.click(pid, identity)
                 self.bridge.wait_name(pid, "Ready to assess")
 
+                rail_roles = [
+                    "ATSPI_ROLE_BUTTON",
+                    "ATSPI_ROLE_TOGGLE_BUTTON",
+                    "ATSPI_ROLE_RADIO_BUTTON",
+                    "ATSPI_ROLE_PAGE_TAB",
+                ]
                 tab_roles = ["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_RADIO_BUTTON", "ATSPI_ROLE_PAGE_TAB"]
-                # S3-M1: Wide Workspace 4-tab ViewSwitcher -> Tweaks / Gamescope / Diagnostics & Evidence -> Advice
-                self.bridge.activate(pid, "Tweaks", roles=tab_roles)
-                self.bridge.wait_name(pid, "Gamescope")
-                self.bridge.activate(pid, "Gamescope", roles=tab_roles)
+                # Option A Left Navigation Rail -> Tweaks / Gamescope / Diagnostics -> Advice
+                self.bridge.activate(pid, "Tweaks", roles=rail_roles)
+                self.bridge.wait_name(pid, "Search tweaks and environment variables")
+                self.bridge.activate(pid, "Gamescope", roles=rail_roles)
                 self.bridge.wait_name(pid, "Gamescope Compositor")
-                self.bridge.activate(pid, "Diagnostics & Evidence", roles=tab_roles)
+                self.bridge.activate(pid, "Diagnostics", roles=rail_roles)
                 self.bridge.wait_name(pid, "Assessment required for detailed diagnostics")
                 self.bridge.wait_name(pid, "Export Diagnostics Bundle…")
-                self.bridge.activate(pid, "Advice", roles=tab_roles)
-                items = self.bridge.wait_name(pid, "Assess Setup")
-                advice_toggles = [it for it in items if it["name"] == "Advice" and it["role"] in tab_roles]
-                self.assertTrue(advice_toggles and (advice_toggles[0].get("pressed") or advice_toggles[0].get("checked")))
+                self.bridge.activate(pid, "Advice", roles=rail_roles)
+                self.bridge.wait_name(pid, "Assess Setup")
+                self.bridge.wait_name(pid, "Ready to assess")
 
                 # Narrow 390x800 compact ViewSwitcherBar (shortens tab title to "Diagnostics")
                 self.bridge.resize(390, 800)
@@ -819,10 +877,10 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
                 # Return to Library and select Steam game
                 self.bridge.click(pid, "Library")
                 self.bridge.wait_absent(pid, "More")
-                self.bridge.wait_name(pid, "Game library")
+                self.bridge.wait_name(pid, "Search game library")
                 self.bridge.wait_name(pid, steam_id)
                 self.bridge.click(pid, steam_id)
-                self.bridge.wait_absent(pid, "Game library")
+                self.bridge.wait_absent(pid, "Search game library")
                 self.bridge.wait_name(pid, "MoreSteamGame")
                 self.bridge.wait_name(pid, "Ready to assess")
 
@@ -1436,7 +1494,7 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
             env = fx.isolated_env(sb)
             pid = self.bridge.launch(self.desktop, env, sb)
             try:
-                items = self.bridge.wait_name(pid, "Game library")
+                items = self.bridge.wait_name(pid, "No games found")
                 text = _all_text(items)
                 self.assertTrue("0" in text or "No " in text or "Looking" in text)
                 self.bridge.click(pid, "Close")
@@ -1491,7 +1549,7 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
             fx.build_synthetic_snapshot(self.gsadvisor, env, sb, key)
             pid = self.bridge.launch(self.desktop, env, sb)
             try:
-                self.bridge.wait_name(pid, "Game library")
+                self.bridge.wait_name(pid, "Search game library")
                 w, h = self.bridge.resize(390, 800)
                 self.assertLessEqual(w, 480)
                 self.assertEqual(h, 800)
@@ -1499,7 +1557,7 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
                 self.bridge.wait_name(pid, "Ready to assess")
                 self.bridge.click(pid, "Library")
                 self.bridge.wait_absent(pid, "More")
-                self.bridge.wait_name(pid, "Game library")
+                self.bridge.wait_name(pid, "Search game library")
                 _open_saved_report(self.bridge, pid)
                 ws_items = self.bridge.wait_name(pid, "Apply to GSA Profile…")
                 self.assertIn("Enable kernel NTSync synchronization", _all_text(ws_items))
@@ -1533,7 +1591,7 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
             (cfg / "integrations.json").write_text("{not valid json")
             pid = self.bridge.launch(self.desktop, env, sb)
             try:
-                self.bridge.wait_name(pid, "Game library")
+                self.bridge.wait_name(pid, "Could not load the game library")
                 self.bridge.click(pid, "Close")
                 rc, _, stderr = self.bridge.wait_exit(pid)
                 pid = None
@@ -1687,9 +1745,7 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
                 self.bridge.wait_name(pid, "Saved assessments")
                 _open_saved_report(self.bridge, pid)
                 self.bridge.resize(390, 800)
-                self.bridge.wait_absent(pid, "Where to change")
-                self.bridge.activate(pid, "Enable kernel NTSync synchronization", roles=["ATSPI_ROLE_LIST_ITEM"])
-                self.bridge.wait_name(pid, "Close details")
+                _open_advice_details(self.bridge, pid, "Enable kernel NTSync synchronization")
                 self.bridge.activate(pid, "Full evidence & sources", roles=["ATSPI_ROLE_BUTTON", "ATSPI_ROLE_TOGGLE_BUTTON"])
                 items = self.bridge.wait_name(pid, "Evidence text")
                 ev = [it for it in items if it["name"] == "Evidence text" and it["text"] is not None]
@@ -1804,36 +1860,29 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
                 # Collapsed Already good (1) keeps its Keep row hidden until expanded
                 self.assertTrue(any(it["name"] == "Already good (1)" for it in items))
                 self.assertFalse(any(it["name"] == "Keep kernel NTSync enabled" for it in items))
-                self.assertIn("Where to change", {it["name"] for it in items})
 
-                # Identify Recommended list items and verify Down/Up updates Right Pane headline live
-                list_items = [it for it in items if it["role"] == "ATSPI_ROLE_LIST_ITEM"]
-                self.assertGreaterEqual(len(list_items), 2)
-                first_name = list_items[0]["name"]
-                second_name = list_items[1]["name"]
-                self.bridge.activate(pid, first_name, roles=["ATSPI_ROLE_LIST_ITEM"])
-                items_first = _wait_heading(self.bridge, pid, first_name, level="2", timeout=2.0)
-                self.assertTrue(
-                    any(it["role"] == "ATSPI_ROLE_HEADING" and it["level"] == "2" and it["name"] == first_name for it in items_first)
-                )
-                self.bridge.send_key("Down")
-                items_second = _wait_heading(self.bridge, pid, second_name, level="2", timeout=2.0)
-                self.assertTrue(
-                    any(it["role"] == "ATSPI_ROLE_HEADING" and it["level"] == "2" and it["name"] == second_name for it in items_second)
-                )
-                self.bridge.send_key("Up")
-                items_back = _wait_heading(self.bridge, pid, first_name, level="2", timeout=2.0)
-                self.assertTrue(
-                    any(it["role"] == "ATSPI_ROLE_HEADING" and it["level"] == "2" and it["name"] == first_name for it in items_back)
-                )
+                # Single-column Advice cards open full Details modal on click
+                detail_btns = [
+                    it
+                    for it in items
+                    if it["name"] == "Details" and it["role"] == "ATSPI_ROLE_BUTTON"
+                ]
+                self.assertGreaterEqual(len(detail_btns), 2)
+                self.bridge.click(pid, "Details", index=0)
+                modal_items = self.bridge.wait_name(pid, "Close details")
+                self.assertIn("Manual change", _all_text(modal_items))
+                self.bridge.click(pid, "Close details")
+                self.bridge.wait_absent(pid, "Close details")
 
-                # Expand Already good (1) -> select Keep item -> Right Pane shows Keep details
+                # Expand Already good (1) -> select Keep item -> Detail modal shows Keep details
                 _ensure_expander_open(self.bridge, pid, "Already good (1)", "Keep kernel NTSync enabled")
                 self.bridge.activate(pid, "Keep kernel NTSync enabled", roles=["ATSPI_ROLE_LIST_ITEM"])
-                keep_items = self.bridge.wait_name(pid, "When this applies & setup")
+                keep_items = self.bridge.wait_name(pid, "Close details")
                 keep_text = _all_text(keep_items)
                 self.assertIn("Keep", keep_text)
                 self.assertIn("PROTON_USE_NTSYNC=1", keep_text)
+                self.bridge.click(pid, "Close details")
+                self.bridge.wait_absent(pid, "Close details")
 
                 self.bridge.click(pid, "Close history")
                 self.bridge.click(pid, "Close")
@@ -1865,25 +1914,23 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
                 self.bridge.wait_name(pid, "FilterNoSnap")
                 items = self.bridge.snapshot(pid)
                 self.assertTrue(
-                    any(it["name"] == "Has suggested changes" and it["role"] == "ATSPI_ROLE_CHECK_BOX" for it in items)
+                    any(it["name"] == "Needs Changes" and it["role"] == "ATSPI_ROLE_CHECK_BOX" for it in items)
                 )
 
-                # Toggle Has suggested changes filter ON -> NoSnap disappears, FilterHasChanges stays
-                self.bridge.activate(pid, "Has suggested changes", roles=["ATSPI_ROLE_CHECK_BOX"])
+                # Toggle Needs Changes filter ON -> NoSnap disappears, FilterHasChanges stays
+                self.bridge.activate(pid, "Needs Changes", roles=["ATSPI_ROLE_CHECK_BOX"])
                 self.bridge.wait_absent(pid, "FilterNoSnap")
                 self.assertIn("FilterHasChanges", _all_text(self.bridge.snapshot(pid)))
-                self.bridge.activate(pid, "Has suggested changes", roles=["ATSPI_ROLE_CHECK_BOX"])
+                self.bridge.activate(pid, "Needs Changes", roles=["ATSPI_ROLE_CHECK_BOX"])
                 self.bridge.wait_name(pid, "FilterNoSnap")
 
-                # Open saved report, resize to 390x800, verify Right Pane hidden and row activation opens DetailView
+                # Open saved report, resize to 390x800, verify Details opens DetailView
                 _open_saved_report(self.bridge, pid, title="FilterHasChanges")
                 w, h = self.bridge.resize(390, 800)
                 self.assertLessEqual(w, 480)
                 self.assertEqual(h, 800)
-                compact_items = self.bridge.wait_absent(pid, "Where to change")
-                list_items = [it for it in compact_items if it["role"] == "ATSPI_ROLE_LIST_ITEM"]
-                self.assertTrue(list_items, "Expected checklist rows in compact 390x800 view")
-                self.bridge.activate(pid, list_items[0]["name"], roles=["ATSPI_ROLE_LIST_ITEM"])
+                self.bridge.wait_name(pid, "Details")
+                self.bridge.click(pid, "Details", index=0)
                 detail_items = self.bridge.wait_name(pid, "Close details")
                 self.assertIn("Full evidence & sources", _all_text(detail_items))
                 shot = sb / "narrow-390x800-detail.png"
@@ -1918,8 +1965,9 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
             fx.build_synthetic_snapshot(self.gsadvisor, env, sb, key)
             pid = self.bridge.launch(self.desktop, env, sb)
             try:
-                self.bridge.wait_name(pid, "Game library")
+                self.bridge.wait_name(pid, "Search game library")
                 self.bridge.resize(390, 800)
+                _ensure_library_rail_open(self.bridge, pid, wait_compact=True)
                 self.bridge.activate(pid, "Appearance", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
                 self.bridge.wait_name(pid, "Light")
                 time.sleep(0.15)
@@ -1930,11 +1978,13 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
                     actions=["click", "activate", "toggle"],
                 )
                 self.bridge.send_key("Escape")
+                _ensure_library_rail_closed(self.bridge, pid)
                 time.sleep(0.2)
                 shot_light = sb / "compact-light.png"
                 self.bridge.screenshot(shot_light, window_only=True)
                 fx.validate_png_file(shot_light, min_width=300, min_height=600)
 
+                _ensure_library_rail_open(self.bridge, pid)
                 self.bridge.activate(pid, "Appearance", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
                 self.bridge.wait_name(pid, "Dark")
                 time.sleep(0.15)
@@ -1945,6 +1995,7 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
                     actions=["click", "activate", "toggle"],
                 )
                 self.bridge.send_key("Escape")
+                _ensure_library_rail_closed(self.bridge, pid)
                 time.sleep(0.2)
                 shot_dark = sb / "compact-dark.png"
                 self.bridge.screenshot(shot_dark, window_only=True)
@@ -1995,7 +2046,7 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
             fx.build_steam_game(sb, title="CtrlQGame")
             pid = self.bridge.launch(self.desktop, env, sb)
             try:
-                self.bridge.wait_name(pid, "Game library")
+                self.bridge.wait_name(pid, "Search game library")
                 self.bridge.send_key("q", control=True)
                 rc, _, stderr = self.bridge.wait_exit(pid, timeout=6.0)
                 pid = None
@@ -2012,7 +2063,7 @@ class TestDesktopTier2Boundaries(unittest.TestCase):
             fx.build_steam_game(sb, title="StderrBoundGame")
             pid = self.bridge.launch(self.desktop, env, sb)
             try:
-                self.bridge.wait_name(pid, "Game library")
+                self.bridge.wait_name(pid, "Search game library")
                 self.bridge.click(pid, "Close")
                 rc, stdout, stderr = self.bridge.wait_exit(pid)
                 pid = None
@@ -2116,7 +2167,7 @@ class TestDesktopTier3Pairwise(unittest.TestCase):
                 self.bridge.wait_absent(pid, "Close history")
                 self.bridge.click(pid, "Library")
                 self.bridge.wait_absent(pid, "More")
-                self.bridge.wait_name(pid, "Game library")
+                self.bridge.wait_name(pid, "Search game library")
                 items = self.bridge.wait_name(pid, steam_id)
                 self.assertNotIn("PairF8F9Lutris", _all_text(items))
                 self.bridge.click(pid, "Close")
@@ -2139,10 +2190,12 @@ class TestDesktopTier3Pairwise(unittest.TestCase):
             try:
                 self.bridge.wait_name(pid, "Appearance")
                 self.bridge.resize(390, 800)
+                _ensure_library_rail_open(self.bridge, pid, wait_compact=True)
                 self.bridge.activate(pid, "Appearance", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
                 self.bridge.wait_name(pid, "Dark")
                 self.bridge.activate(pid, "Dark", roles=["ATSPI_ROLE_RADIO_BUTTON", "ATSPI_ROLE_CHECK_BOX"], actions=["click", "activate", "toggle"])
                 self.bridge.send_key("Escape")
+                _ensure_library_rail_open(self.bridge, pid)
                 self.bridge.click(pid, "Saved assessments")
                 items = self.bridge.wait_name(pid, "Compare selected (0/2)")
                 for chk in [it["name"] for it in items if it["role"] == "ATSPI_ROLE_CHECK_BOX" and it["description"] == "Select this saved assessment for comparison"]:
@@ -2391,7 +2444,7 @@ class TestDesktopTier4Scenarios(unittest.TestCase):
                 self.bridge.wait_name(pid, "Lutris FSR Title")
                 self.bridge.activate(pid, "Heroic", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
                 self.bridge.wait_name(pid, "Heroic Secondary")
-                self.bridge.activate(pid, "All launchers", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
+                self.bridge.activate(pid, "All Games", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
                 self.bridge.click(pid, "Saved assessments")
                 self.bridge.wait_name(pid, "Open saved assessment")
                 self.bridge.click(pid, "Open saved assessment")
@@ -2405,9 +2458,10 @@ class TestDesktopTier4Scenarios(unittest.TestCase):
                 self.assertIn("Remove PROTON_NO_FSYNC", text)
                 clip = _click_copy(self.bridge, pid, "Copy Lutris environment variables")
                 self.assertIn("PROTON_USE_NTSYNC=1", clip)
-                self.bridge.activate(pid, "Remove conflicting FSync or ESync overrides", roles=["ATSPI_ROLE_LIST_ITEM"])
-                conflict_items = _ensure_expander_open(self.bridge, pid, "Before you change & undo", "PROTON_USE_NTSYNC=1")
+                conflict_items = _open_advice_details(self.bridge, pid, "Remove conflicting FSync or ESync overrides")
                 self.assertIn("PROTON_USE_NTSYNC=1", _all_text(conflict_items))
+                self.bridge.click(pid, "Close details")
+                self.bridge.wait_absent(pid, "Close details")
                 self.bridge.click(pid, "Close history")
                 self.bridge.click(pid, "Close")
                 rc, _, stderr = self.bridge.wait_exit(pid)
@@ -2527,14 +2581,15 @@ class TestDesktopTier4Scenarios(unittest.TestCase):
                 self.bridge.wait_name(pid, "Flatpak HDR Adventure")
                 self.bridge.activate(pid, "Faugus", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
                 self.bridge.wait_name(pid, "Faugus Flatpak Twin")
-                self.bridge.activate(pid, "All launchers", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
+                self.bridge.activate(pid, "All Games", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
                 _open_saved_report(self.bridge, pid)
                 # M1/M2/M4 F3: Flatpak games receive safe container-aware edit_location & launch synthesis
-                self.bridge.activate(pid, "Enable Wayland driver for Proton HDR", roles=["ATSPI_ROLE_LIST_ITEM"])
-                items = self.bridge.wait_substring(pid, "PROTON_ENABLE_WAYLAND=1")
+                items = _open_advice_details(self.bridge, pid, "Enable Wayland driver for Proton HDR")
                 text = _all_text(items)
                 self.assertIn("PROTON_ENABLE_WAYLAND=1", text)
-                self.assertIn("Where to change", text)
+                self.assertIn("Manual change", text)
+                self.bridge.click(pid, "Close details")
+                self.bridge.wait_absent(pid, "Close details")
                 self.bridge.click(pid, "Close history")
                 self.bridge.click(pid, "Close")
                 rc, _, stderr = self.bridge.wait_exit(pid)
@@ -2584,25 +2639,26 @@ class TestDesktopTier4Scenarios(unittest.TestCase):
 
                 # 2. Select game -> verify Ready to assess -> navigate back
                 self.bridge.click(pid, steam_id)
-                self.bridge.wait_absent(pid, "Game library")
+                self.bridge.wait_absent(pid, "Search game library")
                 self.bridge.wait_name(pid, "Ready to assess")
                 self.bridge.click(pid, "Library")
                 self.bridge.wait_absent(pid, "More")
-                self.bridge.wait_name(pid, "Game library")
+                self.bridge.wait_name(pid, "Search game library")
                 self.bridge.wait_name(pid, steam_id)
 
-                # 3. Open saved assessment -> inspect Advice, Launch Copy, Right Pane evidence
+                # 3. Open saved assessment -> inspect Advice, Launch Copy, Details modal evidence
                 _open_saved_report(self.bridge, pid)
                 self.bridge.wait_name(pid, "Apply to GSA Profile…")
                 _ensure_quick_apply_mode(self.bridge, pid, "Steam")
                 self.assertIn("%command%", _click_copy(self.bridge, pid, "Copy Steam launch options"))
 
-                self.bridge.activate(pid, "Upgrade the game's bundled DLSS library", roles=["ATSPI_ROLE_LIST_ITEM"])
-                self.bridge.wait_name(pid, "Where to change")
-                _ensure_expander_open(self.bridge, pid, "Technical evidence & sources", "Copy all")
+                _open_advice_details(self.bridge, pid, "Upgrade the game's bundled DLSS library")
+                _ensure_expander_open(self.bridge, pid, "Full evidence & sources", "Copy all")
                 self.bridge.wait_name(pid, "Copy all")
                 detail_clip = _click_copy(self.bridge, pid, "Copy all")
                 self.assertIn("PROTON_DLSS_UPGRADE", detail_clip)
+                self.bridge.click(pid, "Close details")
+                self.bridge.wait_absent(pid, "Close details")
 
                 # 4. Wide Light screenshot
                 self.bridge.resize(1280, 900)
@@ -2680,9 +2736,9 @@ class TestDesktopTier2V010Coverage(unittest.TestCase):
                 )
                 self.bridge.wait_name(pid, "Default (1)")
                 self.bridge.click(pid, "Default (1)")
-                self.bridge.wait_name(pid, "1 pending change")
+                self.bridge.wait_name(pid, "1 staged change (unsaved)")
                 self.bridge.click(pid, "Discard")
-                self.bridge.wait_absent(pid, "1 pending change")
+                self.bridge.wait_absent(pid, "1 staged change (unsaved)")
 
                 # Re-stage DXVK_HUD=1 and clear via the popover Clear button.
                 self.bridge.activate(
@@ -2692,7 +2748,7 @@ class TestDesktopTier2V010Coverage(unittest.TestCase):
                 )
                 self.bridge.wait_name(pid, "Default (1)")
                 self.bridge.click(pid, "Default (1)")
-                self.bridge.wait_name(pid, "1 pending change")
+                self.bridge.wait_name(pid, "1 staged change (unsaved)")
                 self.bridge.activate(
                     pid,
                     "1",
@@ -2700,7 +2756,7 @@ class TestDesktopTier2V010Coverage(unittest.TestCase):
                 )
                 self.bridge.wait_name(pid, "Clear")
                 self.bridge.click(pid, "Clear")
-                self.bridge.wait_absent(pid, "1 pending change")
+                self.bridge.wait_absent(pid, "1 staged change (unsaved)")
 
                 self.bridge.click(pid, "Close")
                 rc, _, stderr = self.bridge.wait_exit(pid)
@@ -2729,7 +2785,7 @@ class TestDesktopTier2V010Coverage(unittest.TestCase):
                     roles=["ATSPI_ROLE_SWITCH", "ATSPI_ROLE_CHECK_BOX", "ATSPI_ROLE_TOGGLE_BUTTON"],
                     actions=["toggle", "activate", "click"],
                 )
-                self.bridge.wait_name(pid, "1 pending change")
+                self.bridge.wait_name(pid, "1 staged change (unsaved)")
 
                 self.bridge.activate(
                     pid,
@@ -2749,8 +2805,8 @@ class TestDesktopTier2V010Coverage(unittest.TestCase):
                 self.bridge.set_text(pid, "Search Gamescope compositor options", "")
                 self.bridge.wait_name(pid, "Output resolution")
 
-                self.bridge.click(pid, "Apply")
-                self.bridge.wait_absent(pid, "1 pending change")
+                self.bridge.click(pid, "Apply Changes")
+                self.bridge.wait_absent(pid, "1 staged change (unsaved)")
 
                 global_file = Path(env["XDG_CONFIG_HOME"]) / "gamesetupadvisor/launch/global.json"
                 self.assertTrue(global_file.is_file(), "global.json must be written after Apply")
@@ -2766,9 +2822,9 @@ class TestDesktopTier2V010Coverage(unittest.TestCase):
                     roles=["ATSPI_ROLE_SWITCH", "ATSPI_ROLE_CHECK_BOX", "ATSPI_ROLE_TOGGLE_BUTTON"],
                     actions=["toggle", "activate", "click"],
                 )
-                self.bridge.wait_name(pid, "1 pending change")
+                self.bridge.wait_name(pid, "1 staged change (unsaved)")
                 self.bridge.click(pid, "Discard")
-                self.bridge.wait_absent(pid, "1 pending change")
+                self.bridge.wait_absent(pid, "1 staged change (unsaved)")
                 self.assertEqual(
                     json.loads(global_file.read_text(encoding="utf-8"))["gamescope"]["enabled"],
                     True,
@@ -2808,21 +2864,29 @@ class TestDesktopTier2V010Coverage(unittest.TestCase):
                 )
                 self.bridge.wait_name(pid, "Default (1)")
                 self.bridge.click(pid, "Default (1)")
-                self.bridge.wait_name(pid, "1 pending change")
-                self.bridge.click(pid, "Apply")
-                self.bridge.wait_absent(pid, "1 pending change")
+                self.bridge.wait_name(pid, "1 staged change (unsaved)")
+                self.bridge.click(pid, "Apply Changes")
+                self.bridge.wait_absent(pid, "1 staged change (unsaved)")
 
                 global_file = Path(env["XDG_CONFIG_HOME"]) / "gamesetupadvisor/launch/global.json"
                 self.assertTrue(global_file.is_file())
                 self.assertEqual(json.loads(global_file.read_text(encoding="utf-8"))["env"]["DXVK_HUD"], "1")
 
-                # Preview the launch splash window, verify contents, then wait for auto-close.
+                # Open Preferences from the Library rail, preview the launch splash window, verify contents, then wait for auto-close.
+                self.bridge.click(pid, "Back to Game library")
+                self.bridge.wait_name(pid, "Preferences")
+                self.bridge.click(pid, "Preferences")
+                self.bridge.wait_name(pid, "Launch summary popup")
                 self.bridge.click(pid, "Preview")
                 splash_items = self.bridge.wait_name(pid, "Preview · Global Launch Profile")
                 splash_text = _all_text(splash_items)
                 self.assertIn("gsa-run · Loading launch options", splash_text)
                 self.assertIn("DXVK_HUD", splash_text)
                 self.bridge.wait_absent(pid, "Preview · Global Launch Profile", timeout=6.0)
+                self.bridge.send_key("Escape")
+                self.bridge.wait_absent(pid, "Launch summary popup")
+                self.bridge.click(pid, "Global Tweaks Profile")
+                self.bridge.wait_name(pid, "Global profile actions")
 
                 # Delete global.json via Global profile actions menu.
                 self.bridge.activate(
@@ -2950,7 +3014,13 @@ class TestDesktopTier2V010Coverage(unittest.TestCase):
                 self.bridge.wait_name(pid, steam_id)
                 self.bridge.click(pid, steam_id)
 
-                items = self.bridge.wait_name(pid, "Community & Protonfixes")
+                self.bridge.wait_name(pid, "Online ProtonDB and Protonfixes")
+                self.bridge.activate(
+                    pid,
+                    "Online ProtonDB and Protonfixes",
+                    roles=["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_BUTTON"],
+                )
+                items = self.bridge.wait_name(pid, "Check Online Sources")
                 self.assertIn("Offline by default", _all_text(items))
                 check_btns = [
                     it for it in items
@@ -2971,15 +3041,22 @@ class TestDesktopTier2V010Coverage(unittest.TestCase):
                 # With PATH="" offline, curl fails -> Retry button must appear (never cached).
                 err_items = self.bridge.wait_button(pid, "Retry")
                 self.assertIn("Retry", {it["name"] for it in err_items})
+                self.bridge.send_key("Escape")
 
                 # Title-only non-Steam game shows note without hitting network.
                 self.bridge.click(pid, "Library")
                 self.bridge.wait_name(pid, lutris_id)
                 self.bridge.click(pid, lutris_id)
+                self.bridge.wait_name(pid, "Online ProtonDB and Protonfixes")
+                self.bridge.activate(
+                    pid,
+                    "Online ProtonDB and Protonfixes",
+                    roles=["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_BUTTON"],
+                )
                 self.bridge.wait_name(pid, "Check Online Sources")
                 self.bridge.click(pid, "Check Online Sources")
                 lutris_items = self.bridge.wait_substring(pid, "AppID")
-                self.assertIn("Community & Protonfixes", _all_text(lutris_items))
+                self.assertIn("ProtonDB", _all_text(lutris_items))
 
                 self.bridge.click(pid, "Close")
                 rc, _, stderr = self.bridge.wait_exit(pid)

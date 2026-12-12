@@ -111,6 +111,10 @@ impl OnlineController {
         self.cache.borrow().get(&(key.to_owned(), app_id)).cloned()
     }
 
+    pub fn is_opted_in(&self) -> bool {
+        self.opted_in.get()
+    }
+
     pub fn set_opted_in(&self, enabled: bool, host: Option<&gtk::Widget>) {
         self.opted_in.set(enabled);
         let prefs = NetworkPreferences {

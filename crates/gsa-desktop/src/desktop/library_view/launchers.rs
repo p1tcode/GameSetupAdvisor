@@ -161,7 +161,7 @@ impl LauncherFilters {
                 content.append(&dot);
             } else {
                 let icon = gtk::Image::from_icon_name("view-grid-symbolic");
-                icon.set_pixel_size(15);
+                icon.set_pixel_size(16);
                 content.append(&icon);
             }
 

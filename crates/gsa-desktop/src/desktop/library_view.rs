@@ -690,7 +690,7 @@ impl LibraryView {
         global_profile.add_css_class("gsa-rail-item");
         let gp_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let gp_icon = gtk::Image::from_icon_name("preferences-system-symbolic");
-        gp_icon.set_pixel_size(15);
+        gp_icon.set_pixel_size(16);
         gp_row.append(&gp_icon);
         let gp_lbl = label("Global Tweaks", "body");
         gp_lbl.set_wrap(false);
@@ -715,7 +715,7 @@ impl LibraryView {
         global_gamescope.add_css_class("gsa-rail-item");
         let gs_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let gs_icon = gtk::Image::from_icon_name("video-display-symbolic");
-        gs_icon.set_pixel_size(15);
+        gs_icon.set_pixel_size(16);
         gs_row.append(&gs_icon);
         let gs_lbl = label("Global Gamescope", "body");
         gs_lbl.set_wrap(false);
@@ -746,7 +746,7 @@ impl LibraryView {
         history.add_css_class("gsa-rail-item");
         let hist_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let hist_icon = gtk::Image::from_icon_name("document-open-recent-symbolic");
-        hist_icon.set_pixel_size(15);
+        hist_icon.set_pixel_size(16);
         hist_row.append(&hist_icon);
         let hist_name = label("Saved assessments", "body");
         hist_name.set_wrap(false);
@@ -764,7 +764,7 @@ impl LibraryView {
         steam_bulk_setup.add_css_class("gsa-rail-item");
         let sb_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let sb_icon = gtk::Image::from_icon_name("system-run-symbolic");
-        sb_icon.set_pixel_size(15);
+        sb_icon.set_pixel_size(16);
         sb_row.append(&sb_icon);
         let steam_bulk_label = label("Steam gsa-run Setup", "body");
         steam_bulk_label.set_wrap(false);
@@ -1135,6 +1135,44 @@ impl LibraryView {
         split.set_hexpand(true);
         split.set_vexpand(true);
 
+        // Auto-close the overlay drawer on narrow viewports after selecting a filter or rail action
+        {
+            let split_w = split.downgrade();
+            search.launchers.connect_changed(move |_| {
+                if let Some(sp) = split_w.upgrade()
+                    && sp.is_collapsed()
+                {
+                    sp.set_show_sidebar(false);
+                }
+            });
+        }
+        {
+            let split_w = split.downgrade();
+            search.changes.connect_toggled(move |_| {
+                if let Some(sp) = split_w.upgrade()
+                    && sp.is_collapsed()
+                {
+                    sp.set_show_sidebar(false);
+                }
+            });
+        }
+        for btn in [
+            &global_profile,
+            &global_gamescope,
+            &history,
+            &steam_bulk_setup,
+            &assess_all,
+        ] {
+            let split_w = split.downgrade();
+            btn.connect_clicked(move |_| {
+                if let Some(sp) = split_w.upgrade()
+                    && sp.is_collapsed()
+                {
+                    sp.set_show_sidebar(false);
+                }
+            });
+        }
+
         // Clicking Coverage in the rail expands Discovery coverage (and closes drawer on narrow screens)
         {
             let cov_w = coverage_exp.downgrade();
@@ -1266,6 +1304,12 @@ impl LibraryView {
         view
     }
 
+    pub(super) fn dismiss_narrow_sidebar(&self) {
+        if self.split.is_collapsed() {
+            self.split.set_show_sidebar(false);
+        }
+    }
+
     pub(super) fn attach_chrome_controls(
         &self,
         refresh: &gtk::Button,
@@ -1282,6 +1326,16 @@ impl LibraryView {
         self.rail_utils_slot.append(prefs);
         self.rail_utils_slot.append(appearance);
         self.rail_utils_slot.append(about);
+        for btn in [refresh, prefs, about] {
+            let split_w = self.split.downgrade();
+            btn.connect_clicked(move |_| {
+                if let Some(sp) = split_w.upgrade()
+                    && sp.is_collapsed()
+                {
+                    sp.set_show_sidebar(false);
+                }
+            });
+        }
     }
 
     pub(super) fn focus_search(&self) -> bool {

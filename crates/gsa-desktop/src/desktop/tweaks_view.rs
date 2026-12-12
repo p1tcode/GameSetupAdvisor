@@ -548,6 +548,13 @@ impl TweaksView {
         self.reload_from_store_with_fallback(false);
     }
 
+    /// Reload saved profiles after an out-of-band Gamescope toggle from the left rail,
+    /// clearing any stale per-game Gamescope draft while preserving staged env/wrapper tweaks.
+    pub fn reload_after_external_gamescope(&self) {
+        self.draft.borrow_mut().game_gamescope = None;
+        self.reload_from_store_with_fallback(false);
+    }
+
     fn reload_from_store_with_fallback(&self, allow_fallback: bool) {
         if let Some(store) = self.store.as_ref() {
             let g = store.load_global().ok().flatten();
@@ -628,13 +635,27 @@ impl TweaksView {
                 && matches!(item.action, ProfileAction::Enable | ProfileAction::Keep);
             match (spec.target, item.action) {
                 (TweakTarget::Env(key), ProfileAction::Enable | ProfileAction::Keep) => {
-                    let Some(val) = item
+                    let Some(mut val) = item
                         .value
                         .clone()
                         .or_else(|| has_safe_default_on(spec).then(|| spec.default_on.to_owned()))
                     else {
                         continue;
                     };
+                    if key == "VKD3D_CONFIG"
+                        && matches!(val.as_str(), "descriptor_heap" | "no_descriptor_heap")
+                    {
+                        let eff = self.compute_effective_with(
+                            spec,
+                            to_global,
+                            &draft,
+                            saved_g.as_ref(),
+                            saved_p.as_ref(),
+                        );
+                        let mut merged = vkd3d_extra_tokens_of(&eff);
+                        merged.insert(0, val);
+                        val = merged.join(",");
+                    }
                     let _ = if to_global {
                         draft.stage_global_env(saved_g.as_ref(), key, StagedEnvAction::Set(val))
                     } else {
@@ -742,22 +763,17 @@ impl TweaksView {
 
         if direct_mode {
             let change_count = draft.change_count();
-            let target_label = if ctx.is_global_page {
+            let has_g = change_set.items.iter().any(|i| i.initial_global);
+            let has_p = change_set.items.iter().any(|i| !i.initial_global);
+            let target_label = if ctx.is_global_page || (has_g && !has_p) {
                 "Global profile"
+            } else if has_g && has_p {
+                "Global & game profiles"
             } else {
                 "game profile"
             };
-            let reminder = if !ctx.is_global_page && !ctx.gsa_wrapper_active {
-                if ctx.launcher == "Steam" {
-                    " · set `gsa-run %command%` in Steam to activate"
-                } else {
-                    " · enable gsa-run in Advice to activate"
-                }
-            } else {
-                ""
-            };
             let summary = format!(
-                "Applied {change_count} change{} to {target_label}{reminder}",
+                "Applied {change_count} change{} to {target_label}",
                 if change_count == 1 { "" } else { "s" }
             );
             self.applying.set(true);
@@ -1048,7 +1064,53 @@ impl TweaksView {
 
             let primary_rows: Vec<TweakRowHandle> = primary_specs
                 .iter()
-                .flat_map(|&spec| self.build_rows_for_spec(spec))
+                .flat_map(|&spec| {
+                    let rows = self.build_rows_for_spec(spec);
+                    if filter == CatalogFilter::RecommendedAndActive && spec.id == "VKD3D_CONFIG" {
+                        let eff = self.compute_effective_with(
+                            spec,
+                            ctx.is_global_page,
+                            &draft,
+                            saved_g.as_ref(),
+                            saved_p.as_ref(),
+                        );
+                        let empty_d = StagedProfileDraft::default();
+                        let saved_eff = self.compute_effective_with(
+                            spec,
+                            ctx.is_global_page,
+                            &empty_d,
+                            saved_g.as_ref(),
+                            saved_p.as_ref(),
+                        );
+                        let ext_tokens =
+                            parse_csv_tokens(ctx.external_by_id.get(spec.id).map(String::as_str));
+                        let dh_needed = descriptor_heap_mode_of(&eff) != DescriptorHeapMode::Auto
+                            || descriptor_heap_mode_of(&saved_eff) != DescriptorHeapMode::Auto
+                            || matches!(eff, EffectiveRowState::PerGameUnset)
+                            || matches!(saved_eff, EffectiveRowState::PerGameUnset)
+                            || ctx
+                                .advice_by_id
+                                .get(spec.id)
+                                .is_some_and(|a| a.state.actionable())
+                            || ext_tokens
+                                .iter()
+                                .any(|t| t == "descriptor_heap" || t == "no_descriptor_heap");
+                        let extra_needed = !vkd3d_extra_tokens_of(&eff).is_empty()
+                            || !vkd3d_extra_tokens_of(&saved_eff).is_empty()
+                            || ext_tokens
+                                .iter()
+                                .any(|t| t != "descriptor_heap" && t != "no_descriptor_heap");
+                        rows.into_iter()
+                            .filter(move |r| match r.flavor {
+                                RowFlavor::Vkd3dDescriptorHeap => dh_needed,
+                                RowFlavor::Vkd3dExtraFlags => extra_needed,
+                                RowFlavor::Standard => true,
+                            })
+                            .collect()
+                    } else {
+                        rows
+                    }
+                })
                 .collect();
             if !primary_rows.is_empty() {
                 section.append(&layout_tweak_rows(&primary_rows, two_cols));
@@ -1250,6 +1312,8 @@ impl TweaksView {
         if total_shown == 0 {
             self.empty_label.set_label(if !query.is_empty() {
                 "No allowlisted tweaks match your search."
+            } else if ctx.is_global_page {
+                "No active or recommended global tweaks yet."
             } else {
                 "No active or recommended tweaks for this game yet."
             });
@@ -1396,40 +1460,70 @@ impl TweaksView {
                 let mode = descriptor_heap_mode_of(effective);
                 let inherited =
                     matches!(effective, EffectiveRowState::GlobalOnly(_)) && !ctx.is_global_page;
-                let (label_txt, cls, visible) = match mode {
-                    DescriptorHeapMode::On => {
+                let ext_dh = external.and_then(|raw| {
+                    parse_csv_tokens(Some(raw.as_str()))
+                        .into_iter()
+                        .find(|t| t == "descriptor_heap" || t == "no_descriptor_heap")
+                });
+                let (label_txt, cls, visible) =
+                    if matches!(effective, EffectiveRowState::PerGameUnset) {
                         if is_staged {
-                            ("Staged · descriptor_heap".into(), "gsa-medium", true)
-                        } else if inherited {
-                            ("Inherited · descriptor_heap".into(), "gsa-accent", true)
+                            ("Staged · Unset".into(), "gsa-medium", true)
                         } else {
-                            ("On · descriptor_heap".into(), "gsa-good", true)
+                            ("Unset for this game".into(), "gsa-medium", true)
                         }
-                    }
-                    DescriptorHeapMode::Off => {
-                        if is_staged {
-                            ("Staged · no_descriptor_heap".into(), "gsa-medium", true)
-                        } else if inherited {
-                            ("Inherited · no_descriptor_heap".into(), "gsa-accent", true)
-                        } else {
-                            ("Off · no_descriptor_heap".into(), "gsa-medium", true)
+                    } else {
+                        match mode {
+                            DescriptorHeapMode::On => {
+                                if is_staged {
+                                    ("Staged · descriptor_heap".into(), "gsa-medium", true)
+                                } else if inherited {
+                                    ("Inherited · descriptor_heap".into(), "gsa-accent", true)
+                                } else {
+                                    ("On · descriptor_heap".into(), "gsa-good", true)
+                                }
+                            }
+                            DescriptorHeapMode::Off => {
+                                if is_staged {
+                                    ("Staged · no_descriptor_heap".into(), "gsa-medium", true)
+                                } else if inherited {
+                                    ("Inherited · no_descriptor_heap".into(), "gsa-accent", true)
+                                } else {
+                                    ("Off · no_descriptor_heap".into(), "gsa-medium", true)
+                                }
+                            }
+                            DescriptorHeapMode::Auto => {
+                                if is_staged {
+                                    ("Staged · Auto".into(), "gsa-medium", true)
+                                } else if let Some(tok) = ext_dh {
+                                    (format!("In {}: {tok}", ctx.launcher), "gsa-neutral", true)
+                                } else {
+                                    ("Auto (default)".into(), "gsa-neutral", false)
+                                }
+                            }
                         }
-                    }
-                    DescriptorHeapMode::Auto => {
-                        if is_staged {
-                            ("Staged · Auto".into(), "gsa-medium", true)
-                        } else {
-                            ("Auto (default)".into(), "gsa-neutral", false)
-                        }
-                    }
-                };
+                    };
                 (label_txt, cls, visible)
             }
             RowFlavor::Vkd3dExtraFlags => {
                 let extra = vkd3d_extra_tokens_of(effective);
                 let inherited =
                     matches!(effective, EffectiveRowState::GlobalOnly(_)) && !ctx.is_global_page;
-                if is_staged {
+                let ext_extra: Vec<String> = external
+                    .map(|raw| {
+                        parse_csv_tokens(Some(raw.as_str()))
+                            .into_iter()
+                            .filter(|t| t != "descriptor_heap" && t != "no_descriptor_heap")
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if matches!(effective, EffectiveRowState::PerGameUnset) {
+                    if is_staged {
+                        ("Staged · Unset".into(), "gsa-medium", true)
+                    } else {
+                        ("Unset for this game".into(), "gsa-medium", true)
+                    }
+                } else if is_staged {
                     let txt = if extra.is_empty() {
                         "Staged · Clear".into()
                     } else {
@@ -1445,6 +1539,12 @@ impl TweaksView {
                     } else {
                         (format!("This game: {joined}"), "gsa-good", true)
                     }
+                } else if !ext_extra.is_empty() {
+                    (
+                        format!("In {}: {}", ctx.launcher, ext_extra.join(",")),
+                        "gsa-neutral",
+                        true,
+                    )
                 } else {
                     ("Not set".into(), "gsa-neutral", false)
                 }
@@ -1567,13 +1667,19 @@ impl TweaksView {
                     || external.is_some()
                     || matches!(effective, EffectiveRowState::PerGameOverride(_)),
             );
-            let promote_val = match effective {
-                EffectiveRowState::PerGameOverride(v) | EffectiveRowState::GlobalOnly(v) => {
-                    Some(v.clone())
+            let promote_val = match handle.flavor {
+                RowFlavor::Vkd3dExtraFlags => {
+                    let extra = vkd3d_extra_tokens_of(effective);
+                    (!extra.is_empty()).then(|| extra.join(","))
                 }
-                EffectiveRowState::NotSet | EffectiveRowState::PerGameUnset => {
-                    has_safe_default_on(spec).then(|| spec.default_on.to_owned())
-                }
+                _ => match effective {
+                    EffectiveRowState::PerGameOverride(v) | EffectiveRowState::GlobalOnly(v) => {
+                        Some(v.clone())
+                    }
+                    EffectiveRowState::NotSet | EffectiveRowState::PerGameUnset => {
+                        has_safe_default_on(spec).then(|| spec.default_on.to_owned())
+                    }
+                },
             };
             if let Some(promote_val) = promote_val {
                 let global_lbl = match spec.target {
