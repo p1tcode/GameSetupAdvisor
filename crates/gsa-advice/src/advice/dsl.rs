@@ -124,7 +124,7 @@ impl Predicate {
                 .telemetry
                 .as_ref()
                 .and_then(|t| t.rlimit_nofile.as_ref())
-                .and_then(|r| r.soft)
+                .and_then(|r| r.hard.or(r.soft))
                 .is_some_and(|v| v < *threshold),
             Self::WindowsFilesystemPresent => facts.windows_filesystem_issue().is_some(),
             Self::VulkanIcdZeroOrLlvmpipe => {
@@ -219,7 +219,7 @@ fn dynamic_actual(rule_id: &str, facts: &FactView<'_>) -> String {
             .telemetry
             .as_ref()
             .and_then(|t| t.rlimit_nofile.as_ref())
-            .and_then(|r| r.soft)
+            .and_then(|r| r.hard.or(r.soft))
             .map(|v| v.to_string())
             .unwrap_or_else(|| "low".into()),
         "cpu.windows_filesystem" | "system.windows_filesystem" => facts

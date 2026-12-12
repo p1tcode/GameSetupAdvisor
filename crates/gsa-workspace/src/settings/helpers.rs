@@ -254,7 +254,11 @@ pub(super) fn change_summary(
         vec!["Advanced Video → Low Latency".into()]
     } else if matches!(
         action.target.as_str(),
-        "PROTON_USE_WINED3D" | "PROTON_VKD3D_LOWLATENCY"
+        "PROTON_USE_WINED3D"
+            | "PROTON_VKD3D_LOWLATENCY"
+            | "vm.max_map_count"
+            | "kernel.split_lock_mitigate"
+            | "RLIMIT_NOFILE"
     ) || advice::is_key(&action.target)
         || action.target == "PROTON_LOG"
         || collection::graphics_config::Key::from_name(&action.target).is_some()
@@ -318,6 +322,11 @@ pub(super) fn suggested_value(action: &advice::Action) -> String {
             }
         }
         (advice::Operation::RemoveDeclaration, _, _) => "Remove declaration".into(),
+        (_, "vm.max_map_count", _) => "vm.max_map_count = 2147483642".into(),
+        (_, "kernel.split_lock_mitigate", _) => "kernel.split_lock_mitigate = 0".into(),
+        (_, "RLIMIT_NOFILE", _) => "RLIMIT_NOFILE hard ≥ 524288".into(),
+        (_, "system.filesystem", _) => "Linux filesystem (ext4 / btrfs / xfs)".into(),
+        (_, "cpu.sched_ext", _) => "Use sched_ext without extra priority wrappers".into(),
         (_, "cs2.r_low_latency", Some(advice::Value::Integer(mode))) => declaration_value(
             "cs2.saved.setting.r_low_latency",
             &SettingValue::Integer(*mode),

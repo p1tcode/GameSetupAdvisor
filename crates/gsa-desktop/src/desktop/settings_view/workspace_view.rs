@@ -45,6 +45,7 @@ struct InspectorApplyCtx {
     setup_command: Option<String>,
     setup_note: Option<String>,
     editable_native: bool,
+    distro_label: Option<&'static str>,
     tweaks: TweaksView,
     on_reassess: Option<Rc<dyn Fn()>>,
     on_profile_saved: Option<Rc<dyn Fn(bool)>>,
@@ -326,6 +327,7 @@ pub(super) fn build(
         setup_command: Some(setup_cmd_fallback),
         setup_note,
         editable_native,
+        distro_label: view.diagnostics.system.distro,
         tweaks: tweaks.clone(),
         on_reassess: on_reassess.clone(),
         on_profile_saved: on_profile_saved.clone(),
@@ -1327,6 +1329,19 @@ fn build_advice_card(
     badge.set_valign(gtk::Align::Center);
     meta.append(&badge);
 
+    let change_opt = setting.change(false);
+    let system_fix_bundle = if !keep && item.profile_item.is_none() {
+        change_opt
+            .and_then(|c| super::super::system_fix::SystemFixKind::from_targets(&c.targets))
+            .map(|kind| {
+                let env = super::super::system_fix::HostSystemEnv::detect(apply_ctx.distro_label);
+                let plan = super::super::system_fix::build_plan(kind, &env);
+                (plan, env)
+            })
+    } else {
+        None
+    };
+
     if let Some(scope) = item.scope {
         let scope_pill = label(scope.label(), "gsa-scope-pill");
         scope_pill.add_css_class(if scope == ProfileScopeAdvice::GlobalDefault {
@@ -1337,6 +1352,12 @@ fn build_advice_card(
         scope_pill.set_valign(gtk::Align::Center);
         scope_pill.set_wrap(false);
         meta.append(&scope_pill);
+    } else if system_fix_bundle.is_some() {
+        let sys_pill = label("System setting · Admin required", "gsa-scope-pill");
+        sys_pill.add_css_class("gsa-neutral");
+        sys_pill.set_valign(gtk::Align::Center);
+        sys_pill.set_wrap(false);
+        meta.append(&sys_pill);
     }
 
     let area = label(setting.area.title(), "caption");
@@ -1356,21 +1377,28 @@ fn build_advice_card(
     card.append(&value_comparison(setting, false));
 
     // Plain-English rationale
-    let change_opt = setting.change(false);
     if let Some(change) = change_opt {
         card.append(&label(&change.reason, "body"));
     } else {
         card.append(&label(&setting.card_summary(false).description, "body"));
     }
 
-    // Action row: Stage / Apply / Recheck on left, Details on right
+    if let Some((plan, _)) = &system_fix_bundle {
+        let why = label(plan.why_manual, "caption");
+        why.add_css_class("dim-label");
+        card.append(&why);
+    }
+
+    // Action row: Stage / Apply / Recheck (or System Copy / Apply as admin) on left, Details on right
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     actions.set_widget_name("inspector-actions-row");
 
+    let mut has_left_action = false;
     if apply_ctx.editable_native
         && !keep
         && let Some(profile_item) = item.profile_item.clone()
     {
+        has_left_action = true;
         let stage_btn = gtk::Button::with_label("Stage");
         stage_btn.set_widget_name("inspector-stage-tweak");
         stage_btn.add_css_class("suggested-action");
@@ -1451,9 +1479,67 @@ fn build_advice_card(
             });
         }
         actions.append(&apply_btn);
+    } else if let Some((plan, host_env)) = system_fix_bundle {
+        has_left_action = true;
+        let copy_btn = gtk::Button::with_label(plan.copy_label);
+        copy_btn.set_widget_name("system-fix-copy-command");
+        copy_btn.add_css_class("gsa-action-btn");
+        copy_btn.set_tooltip_text(Some(
+            "Copy the terminal command to apply this change manually",
+        ));
+        {
+            let cmd = plan.copy_command.clone();
+            let toast_msg = if plan.copy_label.contains("NixOS") {
+                "Copied NixOS configuration snippet"
+            } else {
+                "Copied terminal command"
+            };
+            copy_btn.connect_clicked(move |btn| {
+                btn.clipboard().set_text(&cmd);
+                show_toast(btn, toast_msg);
+            });
+        }
+        actions.append(&copy_btn);
+
+        if apply_ctx.editable_native {
+            let admin_btn = gtk::Button::with_label("Apply as admin…");
+            admin_btn.set_widget_name("system-fix-apply-admin");
+            admin_btn.add_css_class("gsa-action-btn");
+            match plan.admin_apply {
+                super::super::system_fix::AdminApplyAvailability::Available => {
+                    admin_btn.set_tooltip_text(Some(
+                        "Review exact drop-in file and apply with an administrator password prompt",
+                    ));
+                    let plan_c = plan.clone();
+                    let env_c = host_env.clone();
+                    let reassess_cb = apply_ctx.on_reassess.clone();
+                    admin_btn.connect_clicked(move |btn| {
+                        let on_ok: Option<Rc<dyn Fn(bool)>> = reassess_cb.clone().map(|r| {
+                            Rc::new(move |immediate: bool| {
+                                if immediate {
+                                    r();
+                                }
+                            }) as Rc<dyn Fn(bool)>
+                        });
+                        super::super::system_fix::present_apply_dialog(
+                            btn,
+                            plan_c.clone(),
+                            env_c.clone(),
+                            on_ok,
+                        );
+                    });
+                }
+                super::super::system_fix::AdminApplyAvailability::Unavailable(reason) => {
+                    admin_btn.set_sensitive(false);
+                    admin_btn.set_tooltip_text(Some(reason));
+                }
+            }
+            actions.append(&admin_btn);
+        }
     }
 
     if let (Some(run), Some(assess_btn)) = (recheck.filter(|_| item.can_recheck), assess) {
+        has_left_action = true;
         let recheck_btn = gtk::Button::with_label("Recheck");
         recheck_btn.set_widget_name("recheck-this-change");
         recheck_btn.add_css_class("gsa-action-btn");
@@ -1475,6 +1561,14 @@ fn build_advice_card(
             run(token, id.clone());
         });
         actions.append(&recheck_btn);
+    }
+
+    if !has_left_action && !keep {
+        let manual_note = label("Manual change — see Details", "caption");
+        manual_note.add_css_class("dim-label");
+        manual_note.set_wrap(false);
+        manual_note.set_valign(gtk::Align::Center);
+        actions.append(&manual_note);
     }
 
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);

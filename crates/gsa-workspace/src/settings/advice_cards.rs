@@ -254,6 +254,59 @@ pub(super) fn project(
                     }
                     _ => "Unset in launch settings".into(),
                 }
+            } else if finding.rule_id == "cpu.vm_max_map_count" {
+                report
+                    .system
+                    .telemetry
+                    .as_ref()
+                    .and_then(|t| t.vm_max_map_count)
+                    .map_or_else(
+                        || "vm.max_map_count below 1048576".into(),
+                        |v| format!("vm.max_map_count = {v}"),
+                    )
+            } else if finding.rule_id == "cpu.split_lock_mitigate" {
+                report
+                    .system
+                    .telemetry
+                    .as_ref()
+                    .and_then(|t| t.split_lock_mitigate)
+                    .map_or_else(
+                        || "kernel.split_lock_mitigate = 1".into(),
+                        |v| format!("kernel.split_lock_mitigate = {v}"),
+                    )
+            } else if finding.rule_id == "cpu.rlimit_nofile" {
+                report
+                    .system
+                    .telemetry
+                    .as_ref()
+                    .and_then(|t| t.rlimit_nofile.as_ref())
+                    .and_then(|r| r.hard.or(r.soft))
+                    .map_or_else(
+                        || "RLIMIT_NOFILE below 524288".into(),
+                        |v| format!("RLIMIT_NOFILE hard = {v}"),
+                    )
+            } else if finding.rule_id == "cpu.windows_filesystem" {
+                let fs_name = |fs: collection::system::MountFilesystem| match fs {
+                    collection::system::MountFilesystem::Ntfs => Some("NTFS"),
+                    collection::system::MountFilesystem::Exfat => Some("exFAT"),
+                    collection::system::MountFilesystem::Vfat => Some("FAT32"),
+                    _ => None,
+                };
+                report
+                    .system
+                    .telemetry
+                    .as_ref()
+                    .and_then(|t| {
+                        t.game_fs_type
+                            .and_then(fs_name)
+                            .or_else(|| t.prefix_fs_type.and_then(fs_name))
+                    })
+                    .map_or_else(
+                        || "Windows filesystem".into(),
+                        |fs| format!("{fs} partition"),
+                    )
+            } else if finding.rule_id == "cpu.sched_ext_conflict" {
+                "sched_ext active with GameMode / ananicy".into()
             } else if cache_default
                 || (finding.rule_id == "graphics.vkd3d_descriptor_heap"
                     && graphics_setting.is_none())

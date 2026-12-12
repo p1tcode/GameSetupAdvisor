@@ -33,7 +33,7 @@ fn telemetry_rules_positive_and_negative_fixtures() {
             split_lock_mitigate: Some(1),
             rlimit_nofile: Some(RlimitNofile {
                 soft: Some(1024),
-                hard: Some(524_288),
+                hard: Some(4096),
             }),
             ..Default::default()
         })
@@ -58,12 +58,12 @@ fn telemetry_rules_positive_and_negative_fixtures() {
     );
     let rlimit_finding = find_rule(&assessed, "cpu.rlimit_nofile").unwrap();
     assert!(
-        rlimit_finding.rationale.contains("1024") && !rlimit_finding.rationale.contains("{actual}"),
+        rlimit_finding.rationale.contains("4096") && !rlimit_finding.rationale.contains("{actual}"),
         "expected rendered rationale for cpu.rlimit_nofile, got: {}",
         rlimit_finding.rationale
     );
 
-    // Negative: healthy ext4, high vm.max_map_count, split_lock=0, soft nofile >= 524288
+    // Negative: healthy ext4, high vm.max_map_count, split_lock=0, systemd soft=1024 + hard=1048576
     let healthy = ReportBuilder::windows_steam(100)
         .with_telemetry(HostTelemetry {
             game_fs_type: Some(MountFilesystem::Ext4),
@@ -71,7 +71,7 @@ fn telemetry_rules_positive_and_negative_fixtures() {
             vm_max_map_count: Some(2_147_483_642),
             split_lock_mitigate: Some(0),
             rlimit_nofile: Some(RlimitNofile {
-                soft: Some(524_288),
+                soft: Some(1024),
                 hard: Some(1_048_576),
             }),
             vulkan_icd_count: Some(2),

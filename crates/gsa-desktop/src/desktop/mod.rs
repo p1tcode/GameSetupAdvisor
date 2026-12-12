@@ -11,6 +11,7 @@ mod library_view;
 mod online_panel;
 mod session_log_dialog;
 mod settings_view;
+mod system_fix;
 #[cfg(test)]
 mod tests;
 mod theme;
