@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "gamesetupadvisor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gsa-advice",
  "gsa-collect",
@@ -629,7 +629,7 @@ dependencies = [
 
 [[package]]
 name = "gsa-advice"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gsa-collect",
  "gsa-core",
@@ -646,7 +646,7 @@ dependencies = [
 
 [[package]]
 name = "gsa-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "gamesetupadvisor",
@@ -668,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "gsa-collect"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gsa-core",
  "gsa-launch",
@@ -688,7 +688,7 @@ dependencies = [
 
 [[package]]
 name = "gsa-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gsa-launch",
  "gsa-storage",
@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "gsa-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "gamesetupadvisor",
@@ -726,7 +726,7 @@ dependencies = [
 
 [[package]]
 name = "gsa-launch"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gsa-storage",
  "rustix",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "gsa-run"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gsa-launch",
  "gsa-storage",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "gsa-snapshots"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gsa-advice",
  "gsa-collect",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "gsa-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rustix",
  "tempfile",
@@ -775,7 +775,7 @@ dependencies = [
 
 [[package]]
 name = "gsa-workspace"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "gsa-advice",

@@ -1,5 +1,5 @@
 Name:           gamesetupadvisor
-Version:        0.1.0
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Read-only Linux game setup advisor and launch profile manager
 
@@ -76,5 +76,8 @@ appstreamcli validate --no-net %{buildroot}%{_metainfodir}/io.github.p1tcode.Gam
 %{_datadir}/icons/hicolor/512x512/apps/io.github.p1tcode.GameSetupAdvisor.png
 
 %changelog
+* Sat Dec 12 2026 GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues> - 0.2.0-1
+- Release 0.2.0: 10-crate workspace, Left Navigation Rail 4-tab desktop UI, declarative Rule DSL, Bottles/itch.io/Snap/Steam non-Steam support, and CLI parity
+
 * Fri Dec 05 2026 GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues> - 0.1.0-1
 - Initial Fedora COPR package

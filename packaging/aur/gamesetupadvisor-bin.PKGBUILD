@@ -1,6 +1,6 @@
 # Maintainer: GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues>
 pkgname=gamesetupadvisor-bin
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Read-only, per-game Linux setup advisor with reversible gsa-run launch profiles (prebuilt binary)"
 arch=('x86_64')
