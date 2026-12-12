@@ -27,6 +27,7 @@ mod workspace_view;
 use workspace_view::suggested_launch_card;
 
 type Filters = Rc<RefCell<BTreeMap<String, ViewFilters>>>;
+type PendingChangedSlot = Rc<RefCell<Option<Rc<dyn Fn(usize)>>>>;
 type OpenDetail = Rc<dyn Fn(DetailContent)>;
 pub(super) type RecheckAction = Rc<dyn Fn(AttemptToken, String)>;
 pub(super) type RemediateCallback =
@@ -144,6 +145,7 @@ pub(super) struct SettingsView {
     quick_apply_modes: QuickApplyModes,
     advice_view: Rc<RefCell<Option<workspace_view::WorkspaceAdvice>>>,
     active_tweaks: Rc<RefCell<Option<TweaksView>>>,
+    on_pending_changed: PendingChangedSlot,
     diagnostics_notes: Rc<RefCell<Vec<String>>>,
     narrow_diagnostics: Rc<Cell<bool>>,
     wide_tweaks: Rc<Cell<bool>>,
@@ -283,6 +285,7 @@ impl SettingsView {
             quick_apply_modes: Rc::default(),
             advice_view: Rc::default(),
             active_tweaks,
+            on_pending_changed: Rc::default(),
             diagnostics_notes: Rc::default(),
             narrow_diagnostics,
             wide_tweaks,
@@ -350,6 +353,43 @@ impl SettingsView {
 
     pub fn clear_online_active(&self) {
         self.online.set_active_game(None);
+    }
+
+    pub fn reload_active_tweaks(&self) {
+        if let Some(tw) = self.active_tweaks.borrow().as_ref() {
+            tw.reload_from_store();
+        }
+    }
+
+    pub fn set_on_pending_changed(&self, cb: impl Fn(usize) + 'static) {
+        let cb: Rc<dyn Fn(usize)> = Rc::new(cb);
+        *self.on_pending_changed.borrow_mut() = Some(cb.clone());
+        if let Some(tw) = self.active_tweaks.borrow().as_ref() {
+            tw.set_on_pending_changed(move |n| cb(n));
+        }
+    }
+
+    fn bind_pending_callback(&self, tweaks: &TweaksView) {
+        if let Some(cb) = self.on_pending_changed.borrow().clone() {
+            tweaks.set_on_pending_changed(move |n| cb(n));
+        }
+    }
+
+    fn notify_pending_zero(&self) {
+        if let Some(cb) = self.on_pending_changed.borrow().as_ref() {
+            cb(0);
+        }
+    }
+
+    pub fn actionable_count(&self) -> usize {
+        self.advice_view
+            .borrow()
+            .as_ref()
+            .map_or(0, |v| v.actionable_count)
+    }
+
+    pub fn wrapper_active(&self) -> Option<bool> {
+        self.advice_view.borrow().as_ref().map(|v| v.wrapper_active)
     }
 
     fn build_diagnostics_export_card(&self) -> adw::PreferencesGroup {
@@ -430,6 +470,7 @@ impl SettingsView {
         self.pending_bar_slot.set_child(gtk::Widget::NONE);
         self.advice_view.borrow_mut().take();
         self.active_tweaks.borrow_mut().take();
+        self.notify_pending_zero();
         *self.diagnostics_notes.borrow_mut() = vec!["workspace=unassessed".to_owned()];
 
         self.advice_page.append(&super::empty_state(
@@ -470,6 +511,7 @@ impl SettingsView {
         self.pending_bar_slot.set_child(gtk::Widget::NONE);
         self.advice_view.borrow_mut().take();
         self.active_tweaks.borrow_mut().take();
+        self.notify_pending_zero();
 
         let installation = &ctx.installation;
         *self.diagnostics_notes.borrow_mut() = vec![
@@ -480,31 +522,32 @@ impl SettingsView {
 
         let links = installation.links();
 
-        let left_content = gtk::Box::new(gtk::Orientation::Vertical, 14);
-        left_content.set_margin_top(16);
-        left_content.set_margin_bottom(20);
-        left_content.set_margin_start(16);
-        left_content.set_margin_end(16);
-        left_content.append(&super::online_panel::build_panel(
+        let advice_col = gtk::Box::new(gtk::Orientation::Vertical, 16);
+        advice_col.set_margin_top(18);
+        advice_col.set_margin_bottom(28);
+        advice_col.set_margin_start(14);
+        advice_col.set_margin_end(14);
+        advice_col.set_widget_name("gsa-advice-column");
+
+        let page_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        page_header.add_css_class("gsa-advice-header-row");
+        let page_title = super::heading("Advice", "title-2", 1);
+        page_title.set_hexpand(true);
+        page_title.set_valign(gtk::Align::Center);
+        page_header.append(&page_title);
+        let compact_comm = super::online_panel::build_compact_bar(
             &self.online,
             &installation.key,
             installation.steam_app_id(),
             &links,
             &[],
             true,
-        ));
+        );
+        compact_comm.set_halign(gtk::Align::End);
+        page_header.append(&compact_comm);
+        advice_col.append(&page_header);
 
-        let left_scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vexpand(true)
-            .hexpand(false)
-            .width_request(360)
-            .min_content_height(80)
-            .child(&left_content)
-            .build();
-        left_scroll.add_css_class("gsa-master-pane");
-
-        // Build prominent "Assess Setup" pill CTA inside the single deduplicated empty state
+        // Build prominent "Assess Setup" pill CTA inside the clean single-column empty state
         let assess_cta = if let Some(on_assess) = &ctx.on_assess {
             let btn = gtk::Button::with_label("Assess Setup");
             btn.set_widget_name("empty-state-assess");
@@ -518,53 +561,25 @@ impl SettingsView {
             None
         };
 
-        let right_empty = super::empty_state(
+        let empty = super::empty_state(
             "emblem-default-symbolic",
             "Ready to assess",
-            "Check setup, anti-cheat conflicts, and hardware recommendations without modifying game files — or switch to Tweaks & Gamescope now to configure your launch profile.",
+            "Check setup, anti-cheat conflicts, and hardware recommendations without modifying game files — or toggle Gamescope in the left rail and edit Tweaks immediately.",
             assess_cta.as_ref(),
         );
-        let right_scroll = super::scroll(&right_empty);
-        right_scroll.set_min_content_height(80);
-        right_scroll.set_vexpand(true);
-        right_scroll.set_hexpand(true);
+        empty.set_vexpand(true);
+        advice_col.append(&empty);
 
-        let paned = gtk::Paned::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .start_child(&left_scroll)
-            .end_child(&right_scroll)
-            .position(390)
-            .resize_start_child(false)
-            .shrink_start_child(false)
-            .resize_end_child(true)
-            .shrink_end_child(true)
-            .hexpand(true)
-            .vexpand(true)
+        let advice_clamp = adw::Clamp::builder()
+            .maximum_size(980)
+            .tightening_threshold(780)
+            .child(&advice_col)
             .build();
-
-        let bin = adw::BreakpointBin::builder()
-            .width_request(280)
-            .height_request(120)
-            .hexpand(true)
-            .vexpand(true)
-            .child(&paned)
-            .build();
-        let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            820.0,
-            adw::LengthUnit::Sp,
-        ));
-        compact.add_setter(
-            &paned,
-            "orientation",
-            Some(&gtk::Orientation::Vertical.to_value()),
-        );
-        compact.add_setter(&paned, "shrink-start-child", Some(&true.to_value()));
-        compact.add_setter(&left_scroll, "hexpand", Some(&true.to_value()));
-        compact.add_setter(&left_scroll, "width-request", Some(&(-1i32).to_value()));
-        bin.add_breakpoint(compact);
-
-        self.advice_page.append(&bin);
+        let advice_scroll = super::scroll(&advice_clamp);
+        advice_scroll.set_min_content_height(80);
+        advice_scroll.set_vexpand(true);
+        advice_scroll.set_hexpand(true);
+        self.advice_page.append(&advice_scroll);
 
         // Unlock Tweaks & Gamescope tabs immediately before Assessment!
         let is_flatpak = installation.kind.to_ascii_lowercase().contains("flatpak");
@@ -621,7 +636,13 @@ impl SettingsView {
             },
         );
         tweaks.set_two_columns(self.wide_tweaks.get());
+        self.bind_pending_callback(&tweaks);
+        self.notify_pending_zero();
+        self.tweaks_page
+            .append(&super::heading("Tweaks", "title-2", 1));
         self.tweaks_page.append(&tweaks.root);
+        self.gamescope_page
+            .append(&super::heading("Gamescope", "title-2", 1));
         self.gamescope_page.append(&tweaks.gamescope_root);
         if editable_native {
             self.pending_bar_slot.set_child(Some(&tweaks.pending_bar));
@@ -740,6 +761,8 @@ impl SettingsView {
         self.tweaks_page.append(&advice.tweaks_tab_body);
         self.gamescope_page.append(&advice.gamescope_tab_body);
         advice.tweaks.set_two_columns(self.wide_tweaks.get());
+        self.bind_pending_callback(&advice.tweaks);
+        self.notify_pending_zero();
         self.pending_bar_slot.set_child(Some(&advice.pending_bar));
         *self.active_tweaks.borrow_mut() = Some(advice.tweaks.clone());
         *self.advice_view.borrow_mut() = Some(advice);

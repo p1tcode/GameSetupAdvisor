@@ -209,8 +209,6 @@ pub(super) fn collapsed_expanders_traverse_focus_without_criticals() {
             "One-time wrapper setup",
             "View profile settings",
             &keep_label,
-            "Before you change & undo",
-            "Technical evidence & sources",
         ],
     );
     if let Some(primary_toggle) = descendants(&settings.advice_page)
@@ -347,32 +345,12 @@ fn workspace_master_detail_and_inspect_modes() {
         crate::desktop::tests::until(|| window.is_mapped());
         settle();
 
-        let gsa_btn = descendants(&settings.advice_page)
+        // 1. Clean single-column Advice cards render severity-colored Current -> Recommended tiles
+        //    and Stage / Apply / Details actions without a cluttered left sidebar.
+        let advice_col = descendants(&settings.advice_page)
             .into_iter()
-            .find(|w| w.widget_name() == "quick-apply-gsa-mode")
-            .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
-            .expect("GSA Profile mode button");
-        assert!(
-            gsa_btn.is_active(),
-            "Quick Apply must auto-default to GSA Profile when gsa-run is active"
-        );
-        let apply_btn = descendants(&settings.advice_page)
-            .into_iter()
-            .find(|w| w.widget_name() == "apply-to-gsa-profile")
-            .expect("Apply to GSA Profile button");
-        assert!(apply_btn.is_visible());
-
-        // 2. Auto-selection of row 0, live Up/Down / selection Right Pane updates, and mutual deselection across Already good.
-        let master_pane = descendants(&settings.advice_page)
-            .into_iter()
-            .find(|w| w.has_css_class("gsa-master-pane"))
-            .expect("Master pane");
-        let detail_pane = descendants(&settings.advice_page)
-            .into_iter()
-            .find(|w| w.has_css_class("gsa-detail-pane"))
-            .expect("Detail pane");
-        assert!(detail_pane.is_visible());
-        assert!(master_pane.width() >= 360 && master_pane.width() <= 400);
+            .find(|w| w.widget_name() == "gsa-advice-column")
+            .expect("Single-column Advice container");
 
         let rec_ids: Vec<String> = bgmod_view
             .suggested_changes()
@@ -384,46 +362,19 @@ fn workspace_master_detail_and_inspect_modes() {
             Some(rec_ids[0].as_str())
         );
 
-        let rec_list = descendants(&master_pane)
+        let cards: Vec<gtk::Widget> = descendants(&advice_col)
             .into_iter()
-            .filter_map(|w| w.downcast::<gtk::ListBox>().ok())
-            .next()
-            .expect("Recommended changes ListBox");
-        assert_eq!(rec_list.selection_mode(), gtk::SelectionMode::Single);
-        let row0 = rec_list.row_at_index(0).expect("First recommended row");
-        assert!(row0.grab_focus());
-        settle();
-        rec_list.emit_move_cursor(gtk::MovementStep::DisplayLines, 1, false, false);
-        settle();
-        assert_eq!(
-            settings.selected_advice_item().as_deref(),
-            Some(rec_ids[1].as_str())
-        );
+            .filter(|w| w.has_css_class("gsa-advice-card"))
+            .collect();
+        assert_eq!(cards.len(), rec_ids.len());
         let second_headline = bgmod_view
             .suggested_changes()
             .nth(1)
             .unwrap()
             .headline(false);
         assert!(
-            all_labels(&detail_pane)
-                .iter()
-                .any(|l| l == second_headline),
-            "Right Pane must update live on Down arrow navigation"
-        );
-        rec_list.emit_move_cursor(gtk::MovementStep::DisplayLines, -1, false, false);
-        settle();
-        assert_eq!(
-            settings.selected_advice_item().as_deref(),
-            Some(rec_ids[0].as_str())
-        );
-        let row1 = rec_list.row_at_index(1).expect("Second recommended row");
-        assert!(row1.grab_focus());
-        settle();
-        rec_list.select_row(Some(&row1));
-        settle();
-        assert_eq!(
-            settings.selected_advice_item().as_deref(),
-            Some(rec_ids[1].as_str())
+            all_labels(&advice_col).iter().any(|l| l == second_headline),
+            "Single-column Advice view must render all recommended items cleanly"
         );
 
         let keep_setting = bgmod_view
@@ -437,34 +388,22 @@ fn workspace_master_detail_and_inspect_modes() {
             settings.selected_advice_item().as_deref(),
             Some(keep_setting.detail.id.as_str())
         );
-        assert!(
-            rec_list.selected_row().is_none(),
-            "Selecting a Keep row must deselect Recommended Changes ListBox"
-        );
-        let keep_exp = descendants(&master_pane)
+        let keep_exp = descendants(&advice_col)
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Expander>().ok())
             .find(|e| e.widget_name() == "already-good-expander")
             .expect("Already good expander");
         assert!(keep_exp.is_expanded());
-        assert!(all_labels(&detail_pane).iter().any(|l| l == "Keep"));
 
-        // Selecting back into rec_list deselects keep_list.
         assert!(settings.select_advice_item(&rec_ids[0]));
         settle();
-        let keep_list = descendants(&keep_exp)
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::ListBox>().ok())
-            .next()
-            .expect("Keep ListBox");
-        assert!(keep_list.selected_row().is_none());
         screenshot(&window, "workspace-split-wide-dark.png");
 
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceLight);
         settle();
         screenshot(&window, "workspace-split-wide-light.png");
 
-        // 3. Diagnostics & Evidence tab 2x2 grid & return to Advice.
+        // 2. Diagnostics & Evidence tab 2x2 grid & return to Advice.
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
         settings.switch_tab("diagnostics");
         settle();
@@ -475,26 +414,17 @@ fn workspace_master_detail_and_inspect_modes() {
         settle();
         assert_eq!(settings.visible_tab().as_deref(), Some("advice"));
 
-        // 4. Compact 390x800: Right Pane hidden, no Tab focus trap, row activation opens DetailView.
+        // 3. Compact 390x800: Advice column fits width cleanly and Details button opens DetailView.
         window.set_default_size(390, 800);
         settle();
-        assert!(!detail_pane.is_visible());
-        assert!(master_pane.width() <= window.width());
+        assert!(advice_col.width() <= window.width());
 
-        let first_row = rec_list.row_at_index(0).expect("First row");
-        assert!(first_row.grab_focus());
-        settle();
-        for _ in 0..24 {
-            let _ = window.child_focus(gtk::DirectionType::TabForward);
-            settle();
-            let focused = gtk::prelude::GtkWindowExt::focus(&window).expect("focused widget");
-            assert!(
-                !focused.is_ancestor(&detail_pane) && focused != detail_pane,
-                "Hidden Right Pane must never receive Tab focus on compact widths"
-            );
-        }
-
-        first_row.emit_activate();
+        let first_details = descendants(&cards[0])
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.widget_name() == "gsa-advice-card-details")
+            .expect("Details & Source button");
+        first_details.emit_clicked();
         settle();
         assert!(opened.borrow_mut().take().is_some());
 
@@ -502,7 +432,7 @@ fn workspace_master_detail_and_inspect_modes() {
         settle();
         screenshot(&window, "inspect-diagnostics-narrow-dark.png");
 
-        // 5. Compact <= 820 sp empty state Diagnostics & Evidence button switches directly to diagnostics tab.
+        // 4. Clean empty state Diagnostics & Evidence button switches directly to diagnostics tab.
         let clean_view = ReportView::project(
             gsa_advice::test_fixtures::defaults_clean(),
             AttemptToken(402),
@@ -516,27 +446,14 @@ fn workspace_master_detail_and_inspect_modes() {
         settings.render(&clean_view, |_| {});
         settle();
         assert_eq!(settings.visible_tab().as_deref(), Some("advice"));
-        assert!(window.width() <= 820);
-        let clean_master_pane = descendants(&settings.advice_page)
-            .into_iter()
-            .find(|w| w.has_css_class("gsa-master-pane"))
-            .expect("Clean master pane");
-        let clean_detail_pane = descendants(&settings.advice_page)
-            .into_iter()
-            .find(|w| w.has_css_class("gsa-detail-pane"))
-            .expect("Clean detail pane");
-        assert!(
-            !clean_detail_pane.is_visible(),
-            "Detail pane must stay hidden on 390x800 compact empty state"
-        );
-        let open_inspect = descendants(&clean_master_pane)
+        let open_inspect = descendants(&settings.advice_page)
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Button>().ok())
             .find(|b| b.widget_name() == "open-inspect-button")
-            .expect("Diagnostics & Evidence button inside compact_empty");
+            .expect("Diagnostics & Evidence button inside empty summary card");
         assert!(
             open_inspect.is_visible(),
-            "compact_empty open-inspect-button must be visible at 390x800"
+            "open-inspect-button must be visible at 390x800"
         );
         open_inspect.emit_clicked();
         settle();

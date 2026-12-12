@@ -32,6 +32,7 @@ struct ActiveWidgets {
     opt_switch: glib::WeakRef<gtk::Switch>,
     check_btn: glib::WeakRef<gtk::Button>,
     results_box: glib::WeakRef<gtk::Box>,
+    compact_badge: Option<glib::WeakRef<gtk::Box>>,
 }
 
 pub(super) struct OnlineController {
@@ -299,6 +300,42 @@ impl OnlineController {
                 ));
             }
         }
+        if let Some(badge_box) = widgets
+            .compact_badge
+            .as_ref()
+            .and_then(glib::WeakRef::upgrade)
+        {
+            clear(&badge_box);
+            let mut has_badge = false;
+            if is_loading {
+                let chip = label("Checking…", "gsa-tweak-micro-chip");
+                chip.add_css_class("gsa-neutral");
+                badge_box.append(&chip);
+                has_badge = true;
+            } else if let Some(Ok(res)) = self
+                .cache
+                .borrow()
+                .get(&(widgets.game_key.clone(), widgets.app_id))
+                && let Some(ProtonDbResult::Found(summary)) = &res.protondb
+            {
+                let chip = label(
+                    &format!("ProtonDB: {}", summary.tier.to_ascii_uppercase()),
+                    "gsa-tweak-micro-chip",
+                );
+                chip.add_css_class(protondb_badge_tone(&summary.tier));
+                if let Some(score) = summary.score {
+                    chip.set_tooltip_text(Some(&format!(
+                        "ProtonDB {} · score {:.0}% ({} reports)",
+                        summary.tier,
+                        score * 100.0,
+                        summary.total.unwrap_or(0)
+                    )));
+                }
+                badge_box.append(&chip);
+                has_badge = true;
+            }
+            badge_box.set_visible(has_badge);
+        }
     }
 }
 
@@ -428,6 +465,7 @@ fn render_online_result(container: &gtk::Box, result: &OnlineResult) {
     }
 }
 
+#[cfg(test)]
 fn link_button(caption: &str, url: &str, widget_name: &str) -> gtk::Button {
     let lbl = gtk::Label::builder()
         .label(caption)
@@ -459,6 +497,7 @@ fn link_button(caption: &str, url: &str, widget_name: &str) -> gtk::Button {
 
 /// Build the game workspace card containing 1-click links, local `umu-protonfixes`
 /// workarounds, and opt-in online lookup controls.
+#[cfg(test)]
 pub(super) fn build_panel(
     controller: &Rc<OnlineController>,
     game_key: &str,
@@ -570,6 +609,7 @@ pub(super) fn build_panel(
             opt_switch: opt_switch.downgrade(),
             check_btn: check_btn.downgrade(),
             results_box: results_box.downgrade(),
+            compact_badge: None,
         });
         controller.refresh_active_widgets();
 
@@ -591,6 +631,186 @@ pub(super) fn build_panel(
     }
 
     card
+}
+
+fn compact_link_button(title: &str, url: &str, widget_name: &str) -> gtk::Button {
+    let lbl = gtk::Label::builder()
+        .label(title)
+        .single_line_mode(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .width_chars(0)
+        .build();
+    let btn = gtk::Button::builder().child(&lbl).build();
+    btn.set_widget_name(widget_name);
+    btn.add_css_class("flat");
+    btn.add_css_class("gsa-compact-link-btn");
+    btn.set_valign(gtk::Align::Center);
+    btn.update_property(&[Property::Label(&format!("Open {title} in browser"))]);
+    btn.set_tooltip_text(Some(url));
+    let url_owned = url.to_owned();
+    btn.connect_clicked(move |b| {
+        if !url_owned.starts_with("https://") {
+            show_toast(b, "Blocked non-HTTPS link");
+            return;
+        }
+        let launcher = gtk::UriLauncher::new(&url_owned);
+        let parent = b.root().and_then(|r| r.downcast::<gtk::Window>().ok());
+        let anchor = b.clone();
+        launcher.launch(parent.as_ref(), gtk::gio::Cancellable::NONE, move |res| {
+            if let Err(err) = res {
+                show_toast(&anchor, &format!("Could not open browser: {err}"));
+            }
+        });
+    });
+    btn
+}
+
+/// Compact horizontal Community & Protonfixes bar for the Option A single-column Advice header.
+pub(super) fn build_compact_bar(
+    controller: &Rc<OnlineController>,
+    game_key: &str,
+    app_id: Option<u32>,
+    links: &WorkspaceLinks,
+    local_protonfixes: &[LocalProtonfix],
+    is_live: bool,
+) -> gtk::Box {
+    let outer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    outer.set_widget_name("gsa-community-panel");
+    outer.set_valign(gtk::Align::Center);
+    outer.add_css_class("gsa-compact-community-bar");
+
+    let badge_slot = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    badge_slot.set_valign(gtk::Align::Center);
+    badge_slot.set_visible(false);
+    outer.append(&badge_slot);
+
+    let links_row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    links_row.set_widget_name("gsa-workspace-links-row");
+    links_row.set_valign(gtk::Align::Center);
+    links_row.append(&compact_link_button(
+        "ProtonDB",
+        &links.protondb_url,
+        "gsa-link-protondb",
+    ));
+    links_row.append(&compact_link_button(
+        "PCGW",
+        &links.pcgamingwiki_url,
+        "gsa-link-pcgamingwiki",
+    ));
+    if let Some(url) = &links.upstream_protonfixes_url {
+        links_row.append(&compact_link_button(
+            "Protonfixes",
+            url,
+            "gsa-link-protonfixes",
+        ));
+    }
+    outer.append(&links_row);
+
+    if is_live {
+        let pop_body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        pop_body.set_margin_top(10);
+        pop_body.set_margin_bottom(10);
+        pop_body.set_margin_start(12);
+        pop_body.set_margin_end(12);
+        pop_body.set_width_request(320);
+
+        let pop_head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let title = label("Community & Protonfixes", "heading");
+        title.set_hexpand(true);
+        pop_head.append(&title);
+        if let Some(id) = app_id.filter(|&v| v > 0) {
+            let pill = label(&format!("AppID {id}"), "gsa-scope-pill");
+            pill.set_valign(gtk::Align::Center);
+            pop_head.append(&pill);
+        }
+        pop_body.append(&pop_head);
+
+        if !local_protonfixes.is_empty() {
+            let local_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            local_box.set_widget_name("gsa-local-protonfixes-box");
+            local_box.append(&label("Local umu-protonfixes workarounds", "metadata"));
+            for fix in local_protonfixes {
+                let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                row.add_css_class("gsa-kv-row");
+                row.append(&label(&fix.source_kind, "gsa-setting-title"));
+                row.append(&label(
+                    &format_protonfix_summary(&fix.workarounds),
+                    "metadata",
+                ));
+                local_box.append(&row);
+            }
+            pop_body.append(&local_box);
+        }
+
+        let toggle_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let switch_lbl = label("Online ProtonDB & protonfixes lookups", "body");
+        switch_lbl.set_hexpand(true);
+        switch_lbl.set_valign(gtk::Align::Center);
+
+        let opt_switch = gtk::Switch::new();
+        opt_switch.set_widget_name("gsa-online-opt-in-switch");
+        opt_switch.set_valign(gtk::Align::Center);
+        opt_switch.set_active(controller.opted_in.get());
+        opt_switch.update_property(&[Property::Label(
+            "Enable online ProtonDB and umu-protonfixes lookups",
+        )]);
+        toggle_row.append(&switch_lbl);
+        toggle_row.append(&opt_switch);
+        pop_body.append(&toggle_row);
+
+        let check_btn = gtk::Button::with_label("Check Online Sources");
+        check_btn.set_widget_name("gsa-check-online-btn");
+        check_btn.add_css_class("suggested-action");
+        check_btn.set_halign(gtk::Align::Start);
+        check_btn.set_sensitive(controller.opted_in.get());
+        check_btn.update_property(&[Property::Label("Check Online Sources")]);
+        pop_body.append(&check_btn);
+
+        let results_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        results_box.set_widget_name("gsa-online-results");
+        pop_body.append(&results_box);
+
+        let popover = gtk::Popover::builder().child(&pop_body).build();
+        let online_menu = gtk::MenuButton::builder()
+            .icon_name("globe-symbolic")
+            .tooltip_text("Check ProtonDB ratings & umu-protonfixes")
+            .popover(&popover)
+            .build();
+        online_menu.add_css_class("flat");
+        online_menu.set_valign(gtk::Align::Center);
+        online_menu.set_widget_name("gsa-online-popover-btn");
+        online_menu.update_property(&[Property::Label("Online ProtonDB and Protonfixes")]);
+        outer.append(&online_menu);
+
+        controller.set_active_game(Some(game_key));
+        *controller.active_widgets.borrow_mut() = Some(ActiveWidgets {
+            game_key: game_key.to_owned(),
+            app_id,
+            opt_switch: opt_switch.downgrade(),
+            check_btn: check_btn.downgrade(),
+            results_box: results_box.downgrade(),
+            compact_badge: Some(badge_slot.downgrade()),
+        });
+        controller.refresh_active_widgets();
+
+        let ctrl_sw = Rc::downgrade(controller);
+        opt_switch.connect_state_set(move |sw, state| {
+            if let Some(ctrl) = ctrl_sw.upgrade() {
+                ctrl.set_opted_in(state, Some(sw.upcast_ref()));
+            }
+            glib::Propagation::Proceed
+        });
+
+        let ctrl_btn = Rc::downgrade(controller);
+        let req_key = game_key.to_owned();
+        check_btn.connect_clicked(move |_| {
+            if let Some(ctrl) = ctrl_btn.upgrade() {
+                ctrl.start_lookup(req_key.clone(), app_id);
+            }
+        });
+    }
+
+    outer
 }
 
 #[cfg(test)]

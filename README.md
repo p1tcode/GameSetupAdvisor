@@ -1,22 +1,22 @@
 # GameSetupAdvisor
 
-A Linux® desktop app (**GTK4 + libadwaita**) and CLI (`gsadvisor`) that inspects your installed games, flags setup conflicts with pinned upstream sources, and manages cascading per-game launch profiles and Gamescope configurations through `gsa-run`.
+Inspect your Linux® game setups, catch broken flags and anti-cheat mod conflicts, and manage clean global + per-game launch profiles through `gsa-run` — without wrestling with giant Steam launch option strings.
 
-> **Documentation site:** [p1tcode.github.io/GameSetupAdvisor](https://p1tcode.github.io/GameSetupAdvisor/) (built from [`docs/`](docs/SUMMARY.md) via `mdBook`).
+- **Desktop App:** GTK4 + libadwaita (`gsadvisor-desktop`)
+- **CLI & Wrapper:** Headless Rust (`gsadvisor` + `gsa-run`, no GTK required)
+- **Docs:** [p1tcode.github.io/GameSetupAdvisor](https://p1tcode.github.io/GameSetupAdvisor/)
 
-## Screenshots
-
-| Game Library (Light) | 4-Tab Unified Workspace (Dark) |
+| Game Library | Game Workspace |
 | --- | --- |
-| ![Game library view across Steam, Lutris, Heroic, and Faugus](docs/images/library-light.png) | ![Four-tab workspace showing Advice, Tweaks, Gamescope, and Diagnostics & Evidence](docs/images/workspace-dark.png) |
+| ![Game library](docs/images/library-light.png) | ![Workspace](docs/images/workspace-dark.png) |
 
 ---
 
-## Quick Start
+## Try It Fast
 
-### Option 1: Portable AppImage (`x86_64` — no install or Rust required)
+### 1. AppImage (no install, no Rust)
 
-Download `GameSetupAdvisor-*-linux-x86_64.AppImage` and its `.sha256` sidecar from [GitHub Releases](https://github.com/p1tcode/GameSetupAdvisor/releases):
+Grab the latest `.AppImage` + `.sha256` from [GitHub Releases](https://github.com/p1tcode/GameSetupAdvisor/releases):
 
 ```sh
 sha256sum -c GameSetupAdvisor-*-linux-x86_64.AppImage.sha256
@@ -24,40 +24,39 @@ chmod +x GameSetupAdvisor-*-linux-x86_64.AppImage
 ./GameSetupAdvisor-*-linux-x86_64.AppImage
 ```
 
-*(When you save a profile or enable `gsa-run` from the AppImage, GSA installs a persistent `gsa-run` wrapper to `~/.local/bin/gsa-run` so launchers keep working after you close the AppImage. LGPL and Cargo dependency notices are bundled inside the AppImage under `usr/share/doc/gamesetupadvisor/`.)*
+> When you save a profile, GSA automatically installs `~/.local/bin/gsa-run` so your games keep launching cleanly even after you close the AppImage.
 
-### Option 2: Flatpak & Distro Packages
+### 2. Flatpak & Distro Packages
 
-Packaging definitions are provided under `packaging/` for:
-- **Flatpak (Flathub-ready):** `packaging/flatpak/io.github.p1tcode.GameSetupAdvisor.yml` (recommended for SteamOS, Bazzite, and immutable desktops)
-- **Arch Linux / CachyOS (AUR):** `packaging/aur/PKGBUILD` (`gamesetupadvisor`) and `packaging/aur/gamesetupadvisor-bin.PKGBUILD` (`gamesetupadvisor-bin`)
-- **Fedora / Nobara (COPR / RPM):** `packaging/rpm/gamesetupadvisor.spec`
-- **Debian / Ubuntu (`.deb`):** `packaging/deb/build-deb.sh` and `packaging/deb/control.in`
+Packaging recipes live in [`packaging/`](packaging/):
 
-See the [Installation guide](docs/installation.md) for package details and sandbox launcher bridge notes.
+- **Flatpak:** `packaging/flatpak/io.github.p1tcode.GameSetupAdvisor.yml` (SteamOS, Bazzite, immutable distros)
+- **Arch / CachyOS (AUR):** `packaging/aur/PKGBUILD` · `packaging/aur/gamesetupadvisor-bin.PKGBUILD`
+- **Fedora / Nobara (RPM):** `packaging/rpm/gamesetupadvisor.spec`
+- **Debian / Ubuntu (`.deb`):** `packaging/deb/build-deb.sh`
 
-### Option 3: Build & Install from Source
+### 3. Build from Source
 
-**Requirements:** Linux desktop session, Rust **1.88+** (`rust-toolchain.toml` pins **1.99.1**), C toolchain, `pkg-config`, **GTK 4.14+**, **libadwaita 1.5+**.
+Needs **Rust 1.92+**, C compiler, `pkg-config`, **GTK 4.14+**, and **libadwaita 1.5+**.
 
-| Distribution | Install build & desktop prerequisites |
+| Distro | Dependencies |
 | --- | --- |
-| **Debian / Ubuntu (24.04+)** | `sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev desktop-file-utils appstream` |
-| **Fedora (41+)** | `sudo dnf install gcc pkgconf-pkg-config gtk4-devel libadwaita-devel desktop-file-utils appstream` |
-| **Arch Linux / CachyOS** | `sudo pacman -S --needed base-devel pkgconf gtk4 libadwaita desktop-file-utils appstream` |
+| **Arch / CachyOS** | `sudo pacman -S --needed base-devel pkgconf gtk4 libadwaita desktop-file-utils appstream` |
+| **Fedora 41+** | `sudo dnf install gcc pkgconf-pkg-config gtk4-devel libadwaita-devel desktop-file-utils appstream` |
+| **Debian / Ubuntu 24.04+** | `sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev desktop-file-utils appstream` |
 
 ```sh
 git clone https://github.com/p1tcode/GameSetupAdvisor.git
 cd GameSetupAdvisor
 
-# Install release binaries (gsadvisor-desktop, gsadvisor, gsa-run), desktop entry, and icons to ~/.local
+# Build & install gsadvisor-desktop, gsadvisor, gsa-run, icons, and menu entry to ~/.local
 python3 scripts/install_desktop.py
 
-# Or run directly from the checkout without installing
+# Or run from checkout without installing
 ./scripts/dev.sh
 ```
 
-Uninstall (keeps your saved profiles and snapshots):
+Uninstall (keeps your profiles & snapshots):
 
 ```sh
 python3 scripts/install_desktop.py --uninstall
@@ -67,91 +66,62 @@ python3 scripts/install_desktop.py --uninstall
 
 ## What It Does
 
-### Game Library & Launchers
-- **Auto-discovers games** across **Steam** (Native, Flatpak, Snap, and non-Steam `shortcuts.vdf`), **Lutris** (Native & Flatpak, SQLite + WAL YAML fallback), **Heroic** (Epic/Legendary, GOG, Amazon/Nile, Sideload — Native & Flatpak), **Faugus** (Native & Flatpak), **Bottles** (Native & Flatpak), and **itch.io**.
-- **Fast library workflow:** search by title or launcher, filter by **Has suggested changes**, sort (A–Z, Needs Changes, Recently Assessed, Has Profile), or run parallel **Assess all** with live progress and **Stop**.
-- **Global shortcuts:** configure **Global Tweaks Profile**, **Global Gamescope Config**, and persistent **Preferences** (`Ctrl+,`) from the main view.
-
-### 4-Tab Game Workspace (`AdwViewSwitcher`)
-Every game opens into four clear tabs with a single transactional **Review & Apply** pipeline and `AdwToast` Undo:
-- **Advice:** Recommendations and anti-cheat alerts first, with **Current → Recommended** comparisons, plain-English rationale, 1-click **Stage / Apply**, and pinned technical sources across **56 active rules** (see [Rule & Check Reference](docs/reference/rules.md)).
-- **Tweaks:** Unlocked immediately even before assessment, backed by **83 allowlisted Tier 1 environment variables** (`data/knowledge/env_vars.toml`), opt-in Tier 2 `custom_env` (such as validated `WINEDLLOVERRIDES`), and `game-performance` / `gamemoderun` wrappers.
-- **Gamescope:** Monitor resolution/refresh auto-detection, Steam Deck `1280×800` preset, FSR/NIS/SGSR sharpness & scaler sliders, HDR, VRR, window mode, `--mangoapp`, and per-game **Clear / Off**.
-- **Diagnostics & Evidence:** Searchable settings inventory, host/Vulkan/sysctl telemetry (`vm.max_map_count`, `split_lock_mitigate`, `RLIMIT_NOFILE`, filesystems, 32-bit/64-bit Vulkan ICDs), optional streamed Proton log import, **Export Diagnostics Bundle**, and local **Saved assessments** with visual diff comparison.
-
-### Safe Launcher Wiring & `gsa-run`
-- **Cascading profiles:** Global defaults (`~/.config/gamesetupadvisor/launch/global.json`) cascade into per-game overrides (`games/<id>.json`) with explicit `unset`, `disable_wrappers`, and `GSA_DISABLE=1` emergency bypass.
-- **Reversible launcher setup:** Guarded offline Steam `localconfig.vdf` automation (verifies `steam`/`steamwebhelper` is stopped, acquires `flock`, preserves immutable `.gsa-orig.bak`, validates VDF round-trip) plus automatic `.bak`-protected setup for Lutris, Heroic, and Faugus.
-
-### Anti-Cheat Mod Hygiene
-- Detects leftover proxy DLLs, OptiScaler, ReShade, `fgmod`, and `.asi` injectors alongside **Easy Anti-Cheat** or **BattlEye**.
-- Guarded **Quarantine** (`.gsa-quarantine/` with SHA-256 verification on restore), **Disable** (`.disabled`), and **Restore** controls in both GUI and CLI — blocked automatically while the game is running.
-
-### Community Links & Opt-In Lookups
-- **1-click links** to ProtonDB, PCGamingWiki, and upstream `umu-protonfixes`.
-- **Local `umu-protonfixes`** scripts from installed Proton-GE / CachyOS builds are parsed read-only (never executed).
-- **Online lookups (opt-in):** off by default; enable when desired to fetch ProtonDB summaries and upstream `umu-protonfixes` with bounded XDG caching.
+- **Finds your games automatically:** Steam (Native, Flatpak, Snap, non-Steam shortcuts), Lutris, Heroic (Epic, GOG, Amazon, Sideload), Faugus, Bottles, and itch.io.
+- **Tells you what to fix — and why:** Runs 56 source-pinned checks across Proton, DXVK, VKD3D, GPU drivers, Wayland/HDR, and sysctls. Run **Assess all** to also surface host-wide recommendations for your **Global Tweaks Profile**.
+- **Clean 4-tab game workspace:**
+  - **Advice** — Prioritized `Current → Recommended` cards with 1-click **Stage / Apply** and Undo.
+  - **Tweaks** — 83 allowlisted env vars (`data/knowledge/env_vars.toml`), opt-in `custom_env`, and `game-performance` / `gamemoderun`. Unlocked even before assessing.
+  - **Gamescope** — Quick On/Off switch right in the left rail (no Assess needed) + full resolution, Steam Deck preset, FSR/NIS, HDR, VRR, and `--mangoapp` controls.
+  - **Diagnostics** — Hardware/Vulkan/sysctl overview, optional Proton log import, saved snapshots, and sanitized diagnostics export.
+- **Cascading `gsa-run` profiles:** Global defaults (`~/.config/gamesetupadvisor/launch/global.json`) cascade into per-game overrides (`games/<id>.json`). Includes automatic `.bak`-safe setup for Lutris/Heroic/Faugus and guarded offline Steam `localconfig.vdf` patching.
+- **Anti-cheat mod hygiene:** Flags leftover OptiScaler, ReShade, `fgmod`, `.asi`, or proxy DLLs next to EAC/BattlEye games with reversible **Quarantine**, **Disable**, and **Restore**.
+- **Community & Protonfixes:** 1-click links to ProtonDB, PCGamingWiki, and `umu-protonfixes`, read-only local protonfix parsing, plus opt-in online lookups.
 
 ---
 
-## CLI Quick Reference
+## CLI Cheat Sheet
 
-The CLI (`gsadvisor`) and wrapper (`gsa-run`) build headless without GTK/libadwaita (`--no-default-features`):
+Builds headless without GTK (`cargo build --locked --no-default-features -p gsa-cli -p gsa-run`):
 
 ```sh
-cargo build --locked --no-default-features -p gsa-cli -p gsa-run
-
-# Discover & assess (single game or parallel --all)
-./target/debug/gsadvisor discover
-./target/debug/gsadvisor analyze "GAME_KEY" --json
-./target/debug/gsadvisor analyze --all
-
-# Manage gsa-run profiles & launcher wiring
-./target/debug/gsadvisor profile list
-./target/debug/gsadvisor profile show "GAME_KEY" --resolved
-./target/debug/gsadvisor profile set "GAME_KEY" --env PROTON_LOCAL_SHADER_CACHE=1 --wrapper game-performance
-./target/debug/gsadvisor profile enable-launcher "GAME_KEY" --dry-run
-./target/debug/gsadvisor profile restore-launcher "GAME_KEY"
-
-# Anti-cheat mod remediation
-./target/debug/gsadvisor remediate "GAME_KEY" --quarantine
-./target/debug/gsadvisor remediate "GAME_KEY" --restore
-
-# Opt-in online lookups & redacted bug-report bundle
-./target/debug/gsadvisor network status
-./target/debug/gsadvisor debug-bundle
-./target/debug/gsadvisor completions bash
-
-# Preview gsa-run without launching
-./target/debug/gsa-run --dry-run --game "GAME_KEY" -- /bin/echo test
+gsadvisor discover                                          # list installed games
+gsadvisor analyze --all                                     # assess every game
+gsadvisor profile set "GAME_KEY" --env PROTON_USE_NTSYNC=1  # edit a gsa-run profile
+gsadvisor remediate "GAME_KEY" --quarantine                 # quarantine anti-cheat mod conflicts
+gsadvisor debug-bundle                                      # export redacted bug-report bundle
+gsa-run --dry-run --game "GAME_KEY" -- /bin/echo test       # preview resolved launch env
 ```
 
-*(Exit codes for `analyze`: `0` complete, `3` partial coverage, `4` blocked by running game, `5` aborted mid-collection.)*
+---
+
+## Project Layout
+
+| Path | What's inside |
+| --- | --- |
+| [`crates/gsa-core`](crates/gsa-core) | Shared models, `PrivatePath` redaction, version parsing, logging |
+| [`crates/gsa-collect`](crates/gsa-collect) | Launcher providers, PE/ELF binary scan, Vulkan/host probes, mod hygiene |
+| [`crates/gsa-advice`](crates/gsa-advice) | Declarative Rule DSL + setup check engine |
+| [`crates/gsa-launch`](crates/gsa-launch) | `gsa-run` profile store, Gamescope config, tweak catalog |
+| [`crates/gsa-workspace`](crates/gsa-workspace) | Session state machine, parallel batch assess, launch builder |
+| [`crates/gsa-desktop`](crates/gsa-desktop) | GTK4 + libadwaita desktop app (`gsadvisor-desktop`) |
+| [`crates/gsa-cli`](crates/gsa-cli) · [`crates/gsa-run`](crates/gsa-run) | Headless CLI (`gsadvisor`) and lightweight launch wrapper (`gsa-run`) |
+| [`crates/gsa-snapshots`](crates/gsa-snapshots) · [`crates/gsa-storage`](crates/gsa-storage) | Local snapshot archive, diffs, and safe atomic file storage |
+| [`data/knowledge/`](data/knowledge) | Canonical env var registry (`env_vars.toml`) and declarative rules (`rules/*.toml`) |
+| [`packaging/`](packaging) · [`docs/`](docs) · [`scripts/`](scripts) | Flatpak/AUR/RPM/deb recipes, `mdBook` docs, install & CI helpers |
 
 ---
 
 ## Safety & Privacy
 
-- **Read-only inspection:** Discovery and assessment run unprivileged, never modify game files, and never execute inspected scripts or binaries.
-- **Explicit writes only:** Profile edits, launcher updates (`O_NOFOLLOW` on app-owned descendants, `flock`, atomic replacement, `.gsa-orig.bak`), and mod remediation happen only on explicit confirmation.
-- **Offline by default:** Zero telemetry, zero API keys, and strictly opt-in online lookups (`CurlTransport -q` + HTTPS redirect allowlist).
-- **Hard-denied variables:** Dangerous loader/shell/runtime variables (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `PATH`, `BASH_ENV`, `WINEPREFIX`, etc.) are blocked from `gsa-run` profiles.
-- **Path redaction:** `PrivatePath` scrubs `$HOME`, `$USER`, and private paths from reports, snapshots, logs, and `debug-bundle` exports.
-
-See [SECURITY.md](SECURITY.md) and [Privacy, Safety & Security](docs/privacy-and-security.md) for full details.
+- **Read-only by default:** Discovery and assessment never modify game files and never execute game scripts or binaries.
+- **Reversible writes:** Launcher and mod changes only happen on explicit action, with backups (`.gsa-orig.bak` / SHA-256 quarantine) and running-game guards.
+- **Offline by default:** Zero telemetry, zero API keys. Online ProtonDB/Protonfixes lookups are strictly opt-in.
+- **Redacted & locked down:** Personal paths are scrubbed from reports/bundles, dangerous env vars (`LD_PRELOAD`, `PATH`, `WINEPREFIX`, etc.) are hard-blocked, and every crate enforces `unsafe_code = "forbid"`.
 
 ---
 
-## Docs & Governance
+## More Links & License
 
-- [User Guide & Reference Site](docs/SUMMARY.md) · [Installation](docs/installation.md) · [Launchers](docs/launchers.md) · [CLI Reference](docs/cli-reference.md)
-- [Rules Reference](docs/reference/rules.md) · [Tweaks Reference](docs/reference/tweaks.md) · [Source Register](docs/reference/sources.md)
-- [Development](docs/development.md) · [Architecture](docs/architecture.md) · [Roadmap](ROADMAP.md)
-- [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
-- **Release tarball:** `python3 scripts/package_release.py` (outputs to `target/dist/`).
+[User Guide](docs/SUMMARY.md) · [Rules Reference](docs/reference/rules.md) · [Tweaks Reference](docs/reference/tweaks.md) · [CLI Reference](docs/cli-reference.md) · [Architecture](docs/architecture.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
----
-
-## License
-
-[MIT](LICENSE). Independent project — not affiliated with or endorsed by Valve, Wine, Lutris, Heroic, Faugus, Bottles, itch.io, GOverlay, Linus Torvalds, or the Linux Foundation. Linux® is a registered trademark of Linus Torvalds in the U.S. and other countries.
+Licensed under [MIT](LICENSE). Independent project — not affiliated with Valve, Wine, Lutris, Heroic, Faugus, Bottles, itch.io, GOverlay, Linus Torvalds, or the Linux Foundation.

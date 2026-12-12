@@ -1,4 +1,4 @@
-//! Responsive split two-pane master-detail Advice workspace and Gamescope/Tweaks tab hosts.
+//! Clean single-column Advice workspace (Option A) and Gamescope/Tweaks tab hosts.
 use super::{
     OpenDetail, RecheckAction, RemediateAction, priority_badge, priority_style, value_comparison,
 };
@@ -17,16 +17,12 @@ use gsa_collect::launcher_setup::{
     LauncherWriteScope, disable_gsa_run, has_launcher_backup, restore_launcher_backup,
 };
 use gsa_launch::launch_profile::{
-    ApplyOperation, display_compact_command, display_compact_path, resolve_gsa_run_command,
+    display_compact_command, display_compact_path, resolve_gsa_run_command,
 };
 use gsa_launch::tweak_catalog::{self, StagedProfileDraft};
 use gsa_workspace::*;
 use gtk::accessible::Property;
-use std::{
-    cell::{Cell, RefCell},
-    collections::BTreeMap,
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 #[derive(Clone)]
 struct InspectorItem {
@@ -59,7 +55,10 @@ pub(super) struct WorkspaceAdvice {
     pub gamescope_tab_body: gtk::Box,
     pub pending_bar: gtk::Box,
     pub tweaks: TweaksView,
+    pub actionable_count: usize,
+    pub wrapper_active: bool,
     selected: Rc<RefCell<Option<String>>>,
+    card_ids: Vec<(String, gtk::glib::WeakRef<gtk::Widget>)>,
     lists: Vec<(gtk::ListBox, Vec<String>, Option<gtk::Expander>)>,
 }
 
@@ -69,6 +68,13 @@ impl WorkspaceAdvice {
     }
 
     pub(super) fn select_id(&self, id: &str) -> bool {
+        if let Some((_, weak_w)) = self.card_ids.iter().find(|(cid, _)| cid == id) {
+            *self.selected.borrow_mut() = Some(id.to_owned());
+            if let Some(w) = weak_w.upgrade() {
+                w.grab_focus();
+            }
+            return true;
+        }
         for (list, ids, exp) in &self.lists {
             if let Some(index) = ids.iter().position(|item| item == id) {
                 if let Some(exp) = exp {
@@ -76,6 +82,7 @@ impl WorkspaceAdvice {
                 }
                 if let Some(row) = list.row_at_index(index as i32) {
                     list.select_row(Some(&row));
+                    *self.selected.borrow_mut() = Some(id.to_owned());
                     return true;
                 }
             }
@@ -99,76 +106,26 @@ pub(super) fn build(
     remediation_inventory: Option<gsa_collect::remediation::RemediationInventory>,
     online: &Rc<crate::desktop::online_panel::OnlineController>,
 ) -> WorkspaceAdvice {
-    let left_content = gtk::Box::new(gtk::Orientation::Vertical, 14);
-    left_content.set_margin_top(16);
-    left_content.set_margin_bottom(20);
-    left_content.set_margin_start(16);
-    left_content.set_margin_end(16);
+    let advice_col = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    advice_col.set_margin_top(16);
+    advice_col.set_margin_bottom(24);
+    advice_col.set_margin_start(12);
+    advice_col.set_margin_end(12);
+    advice_col.set_widget_name("gsa-advice-column");
 
-    let left_scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .hexpand(false)
-        .width_request(380)
-        .child(&left_content)
+    let advice_clamp = adw::Clamp::builder()
+        .maximum_size(980)
+        .tightening_threshold(780)
+        .child(&advice_col)
         .build();
-    left_scroll.add_css_class("gsa-master-pane");
-
-    let details_content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    details_content.set_margin_top(16);
-    details_content.set_margin_bottom(24);
-    details_content.set_margin_start(20);
-    details_content.set_margin_end(20);
-
-    let selected_advice_card = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    selected_advice_card.add_css_class("gsa-selected-advice-card");
-    selected_advice_card.set_widget_name("gsa-selected-advice-card");
-    details_content.append(&selected_advice_card);
-
-    let right_scroll = gtk::ScrolledWindow::builder()
+    let advice_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
         .hexpand(true)
-        .child(&details_content)
+        .min_content_height(80)
+        .child(&advice_clamp)
         .build();
-    right_scroll.add_css_class("gsa-detail-pane");
-    right_scroll.add_css_class("gsa-right-pane-shell");
-
-    let paned = gtk::Paned::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .start_child(&left_scroll)
-        .end_child(&right_scroll)
-        .position(380)
-        .resize_start_child(false)
-        .shrink_start_child(false)
-        .resize_end_child(true)
-        .shrink_end_child(true)
-        .hexpand(true)
-        .vexpand(true)
-        .build();
-    paned.set_widget_name("gsa-advice-paned");
-
-    let bin = adw::BreakpointBin::builder()
-        .width_request(300)
-        .height_request(120)
-        .hexpand(true)
-        .vexpand(true)
-        .child(&paned)
-        .build();
-    let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-        adw::BreakpointConditionLengthType::MaxWidth,
-        820.0,
-        adw::LengthUnit::Sp,
-    ));
-    compact.add_setter(&right_scroll, "visible", Some(&false.to_value()));
-    compact.add_setter(&paned, "shrink-start-child", Some(&true.to_value()));
-    compact.add_setter(&left_scroll, "hexpand", Some(&true.to_value()));
-    compact.add_setter(&left_scroll, "width-request", Some(&(-1i32).to_value()));
-    let wide_right = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-        adw::BreakpointConditionLengthType::MinWidth,
-        1020.0,
-        adw::LengthUnit::Sp,
-    ));
+    advice_scroll.set_widget_name("gsa-advice-scroll");
 
     let is_live = on_reassess.is_some();
     let is_flatpak = view
@@ -232,17 +189,11 @@ pub(super) fn build(
 
     let open_for_tweaks = open.clone();
     let reassess_for_tweaks = on_reassess.clone();
-    type QuickRefreshSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
-    let refresh_quick_slot: QuickRefreshSlot = Rc::new(RefCell::new(None));
-    let refresh_quick_on_save = refresh_quick_slot.clone();
     let tweaks = TweaksView::new(
         None,
         tweaks_ctx,
         move |content| open_for_tweaks(content),
         move |outcome| {
-            if let Some(cb) = refresh_quick_on_save.borrow().as_ref() {
-                cb();
-            }
             if (wrapper_active || outcome.launcher.is_some())
                 && let Some(cb) = &reassess_for_tweaks
             {
@@ -251,9 +202,50 @@ pub(super) fn build(
         },
     );
 
-    // 1. Compact gsa-run Status Strip (always first when live)
+    // 1. Option A Header Row: "Advice" title + compact Community & ProtonDB bar
+    let page_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    page_header.add_css_class("gsa-advice-header-row");
+    let page_title = heading("Advice", "title-2", 1);
+    page_title.set_hexpand(true);
+    page_title.set_valign(gtk::Align::Center);
+    page_header.append(&page_title);
+    let compact_comm = crate::desktop::online_panel::build_compact_bar(
+        online,
+        &view.installation.key,
+        view.installation.steam_app_id(),
+        &view.links,
+        &view.local_protonfixes,
+        is_live,
+    );
+    compact_comm.set_halign(gtk::Align::End);
+    page_header.append(&compact_comm);
+    advice_col.append(&page_header);
+
+    // 2. Anti-Cheat alerts & mod remediation FIRST
+    let restorable_inventory = remediation_inventory
+        .filter(|inv| !inv.quarantined_files.is_empty() || !inv.disabled_files.is_empty());
+
+    if let Some(hygiene) = view.mod_hygiene() {
+        advice_col.append(&build_mod_hygiene_card(
+            hygiene,
+            is_live,
+            on_remediate.clone(),
+            on_reassess.clone(),
+        ));
+    }
+
+    if let Some(inv) = &restorable_inventory {
+        advice_col.append(&build_mod_restore_card(
+            inv,
+            is_live,
+            on_remediate,
+            on_reassess.clone(),
+        ));
+    }
+
+    // 3. Compact gsa-run Status / Setup Strip (also exposes Disable / Restore backup for native launchers)
     if is_live {
-        left_content.append(&build_gsa_status_strip(
+        advice_col.append(&build_gsa_status_strip(
             view,
             wrapper_active,
             is_flatpak,
@@ -264,30 +256,7 @@ pub(super) fn build(
         ));
     }
 
-    // 2. Anti-Cheat alerts & mod remediation FIRST
-    let restorable_inventory = remediation_inventory
-        .filter(|inv| !inv.quarantined_files.is_empty() || !inv.disabled_files.is_empty());
-    let has_restorable_mods = restorable_inventory.is_some();
-
-    if let Some(hygiene) = view.mod_hygiene() {
-        left_content.append(&build_mod_hygiene_card(
-            hygiene,
-            is_live,
-            on_remediate.clone(),
-            on_reassess.clone(),
-        ));
-    }
-
-    if let Some(inv) = &restorable_inventory {
-        left_content.append(&build_mod_restore_card(
-            inv,
-            is_live,
-            on_remediate,
-            on_reassess.clone(),
-        ));
-    }
-
-    // 3. Recommended Changes & Findings FIRST (ahead of secondary utility cards)
+    // 4. Recommended Changes & Findings
     let finalizable = view.finalizable();
     let recommended: Vec<SettingView> = if finalizable {
         view.settings
@@ -317,10 +286,18 @@ pub(super) fn build(
         Vec::new()
     };
 
-    let selected = Rc::new(RefCell::new(None));
-    let updating = Rc::new(Cell::new(false));
+    let actionable_count =
+        recommended.len() + overlaps.len() + usize::from(view.mod_hygiene().is_some());
+
+    let selected: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(
+        recommended
+            .first()
+            .or_else(|| overlaps.first())
+            .map(|s| s.detail.id.clone()),
+    ));
+    let mut card_ids: Vec<(String, gtk::glib::WeakRef<gtk::Widget>)> = Vec::new();
     let mut lists: Vec<(gtk::ListBox, Vec<String>, Option<gtk::Expander>)> = Vec::new();
-    let mut list_data: Vec<(gtk::ListBox, Vec<InspectorItem>)> = Vec::new();
+
     let to_item = |setting: &SettingView| InspectorItem {
         setting: setting.clone(),
         scope: matching_profile_scope(view, setting),
@@ -329,12 +306,29 @@ pub(super) fn build(
         token: view.token,
     };
 
+    let inspector_ctx = Rc::new(InspectorApplyCtx {
+        launcher: view.installation.launcher.to_owned(),
+        game_title: view.installation.title.clone(),
+        game_key: view.installation.key.clone(),
+        lookup: lookup.clone(),
+        launcher_target: launcher_target.clone(),
+        wrapper_active,
+        setup_label,
+        setup_command: Some(setup_cmd_fallback),
+        setup_note,
+        editable_native,
+        tweaks: tweaks.clone(),
+        on_reassess: on_reassess.clone(),
+    });
+    let recheck_action = recheck.as_ref().map(|(action, _)| action.clone());
+    let assess_btn_ref = recheck.as_ref().map(|(_, btn)| *btn);
+
     if !recommended.is_empty() {
         let header_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let header = heading(
             &format!("RECOMMENDED CHANGES ({})", recommended.len()),
             "caption-heading",
-            3,
+            2,
         );
         header.add_css_class("gsa-section-accent");
         header.set_hexpand(true);
@@ -347,7 +341,7 @@ pub(super) fn build(
         {
             let stage_all_btn = gtk::Button::with_label("Stage all");
             stage_all_btn.set_widget_name("gsa-stage-all-recommended");
-            stage_all_btn.add_css_class("flat");
+            stage_all_btn.add_css_class("suggested-action");
             stage_all_btn.add_css_class("gsa-action-btn");
             stage_all_btn.set_tooltip_text(Some(
                 "Stage all recommended GSA profile tweaks and switch to the Tweaks tab",
@@ -361,7 +355,10 @@ pub(super) fn build(
                 if count > 0 {
                     show_toast(
                         btn,
-                        &format!("Staged {count} recommended tweaks — click Apply below"),
+                        &format!(
+                            "Staged {count} tweak{} (not saved yet) — review highlighted rows and click Apply Changes",
+                            if count == 1 { "" } else { "s" }
+                        ),
                     );
                 } else {
                     show_toast(
@@ -372,37 +369,117 @@ pub(super) fn build(
             });
             header_row.append(&stage_all_btn);
         }
-        left_content.append(&header_row);
+        advice_col.append(&header_row);
 
-        let rec_list = checklist_box();
-        let mut items = Vec::with_capacity(recommended.len());
         for setting in &recommended {
             let item = to_item(setting);
-            rec_list.append(&check_row(&item));
-            items.push(item);
+            let card = build_advice_card(
+                &item,
+                recheck_action.as_ref(),
+                assess_btn_ref,
+                &inspector_ctx,
+                &open,
+                &selected,
+            );
+            card_ids.push((
+                setting.detail.id.clone(),
+                card.upcast_ref::<gtk::Widget>().downgrade(),
+            ));
+            advice_col.append(&card);
         }
-        left_content.append(&rec_list);
-        let ids = recommended.iter().map(|s| s.detail.id.clone()).collect();
-        lists.push((rec_list.clone(), ids, None));
-        list_data.push((rec_list, items));
     }
 
     if !overlaps.is_empty() {
-        let header = heading("Overlapping settings", "title-4", 3);
+        let header = heading("Overlapping settings", "title-4", 2);
         header.add_css_class("gsa-section-warning");
-        left_content.append(&header);
+        advice_col.append(&header);
 
-        let overlap_list = checklist_box();
-        let mut items = Vec::with_capacity(overlaps.len());
         for setting in &overlaps {
             let item = to_item(setting);
-            overlap_list.append(&check_row(&item));
-            items.push(item);
+            let card = build_advice_card(
+                &item,
+                recheck_action.as_ref(),
+                assess_btn_ref,
+                &inspector_ctx,
+                &open,
+                &selected,
+            );
+            card_ids.push((
+                setting.detail.id.clone(),
+                card.upcast_ref::<gtk::Widget>().downgrade(),
+            ));
+            advice_col.append(&card);
         }
-        left_content.append(&overlap_list);
-        let ids = overlaps.iter().map(|s| s.detail.id.clone()).collect();
-        lists.push((overlap_list.clone(), ids, None));
-        list_data.push((overlap_list, items));
+    }
+
+    // Empty / all-good summary when there are no recommendations or overlaps
+    if recommended.is_empty() && overlaps.is_empty() {
+        let empty_summary = if !finalizable {
+            (
+                "Recommendations unavailable".to_owned(),
+                "Retry to check which changes apply. Diagnostics & Evidence holds the details of this attempt."
+                    .to_owned(),
+            )
+        } else if !keeps.is_empty() {
+            let title = if keeps.len() == 1 {
+                "Already good · 1 setting".to_owned()
+            } else {
+                format!("Already good · {} settings", keeps.len())
+            };
+            (
+                title,
+                "Your saved settings match the guidance for this game. Expand Already good below to inspect any kept setting.".to_owned(),
+            )
+        } else {
+            let (title, detail) = view.unmatched_advice();
+            (title.to_owned(), detail.to_owned())
+        };
+        let summary_card = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        summary_card.add_css_class("card");
+        summary_card.add_css_class("gsa-selected-advice-card");
+        summary_card.set_widget_name("gsa-selected-advice-card");
+        let actions = if editable_native {
+            let sw1 = on_switch_tab.clone();
+            let sw2 = on_switch_tab.clone();
+            Some((
+                Rc::new(move || sw1("tweaks")) as Rc<dyn Fn()>,
+                Rc::new(move || sw2("gamescope")) as Rc<dyn Fn()>,
+            ))
+        } else {
+            None
+        };
+        let sw_diag = on_switch_tab.clone();
+        render_empty_right(
+            &summary_card,
+            &empty_summary.0,
+            &empty_summary.1,
+            Rc::new(move || sw_diag("diagnostics")),
+            actions,
+        );
+        advice_col.append(&summary_card);
+    }
+
+    // Quick Apply command snippet card when gsa-run is not active yet (or read-only launcher)
+    let has_actionable = view.finalizable()
+        && view.settings.iter().any(|s| {
+            s.state == FindingState::Overlap
+                || (s.state != FindingState::Keep && s.reviewed_change().is_some())
+        });
+    if let Some(launch) = &view.suggested_launch
+        && !wrapper_active
+        && (has_actionable || !editable_native)
+    {
+        advice_col.append(&quick_apply_card(
+            launch,
+            view.installation.launcher,
+            &view.installation.title,
+            &view.installation.key,
+            lookup,
+            launcher_target,
+            on_reassess,
+            Some(quick_apply_modes),
+            discovered_titles,
+        ));
     }
 
     if !keeps.is_empty() {
@@ -416,83 +493,28 @@ pub(super) fn build(
             keep_list.append(&check_row(&item));
             items.push(item);
         }
+        let open_keep = open.clone();
+        let sel_keep = selected.clone();
+        keep_list.connect_row_activated(move |_, row| {
+            let idx = row.index();
+            if idx >= 0
+                && let Some(item) = items.get(idx as usize)
+            {
+                *sel_keep.borrow_mut() = Some(item.setting.detail.id.clone());
+                open_keep(DetailContent::Setting {
+                    setting: Box::new(item.setting.clone()),
+                    preview: false,
+                });
+            }
+        });
         let keep_body = gtk::Box::new(gtk::Orientation::Vertical, 6);
         keep_body.set_margin_top(8);
         keep_body.append(&keep_list);
         keep_exp.set_child(Some(&keep_body));
-        left_content.append(&keep_exp);
+        advice_col.append(&keep_exp);
         let ids = keeps.iter().map(|s| s.detail.id.clone()).collect();
-        lists.push((keep_list.clone(), ids, Some(keep_exp)));
-        list_data.push((keep_list, items));
+        lists.push((keep_list, ids, Some(keep_exp)));
     }
-
-    // 4. Secondary action & utility cards (Quick Apply, Gamescope Quick Card, Community/Online)
-    let has_actionable = view.finalizable()
-        && view.settings.iter().any(|s| {
-            s.state == FindingState::Overlap
-                || (s.state != FindingState::Keep && s.reviewed_change().is_some())
-        });
-    if let Some(launch) = &view.suggested_launch
-        && (has_actionable || !wrapper_active)
-    {
-        left_content.append(&quick_apply_card(
-            launch,
-            view.installation.launcher,
-            &view.installation.title,
-            &view.installation.key,
-            lookup.clone(),
-            launcher_target.clone(),
-            on_reassess.clone(),
-            Some(quick_apply_modes),
-            discovered_titles,
-        ));
-    }
-
-    if editable_native {
-        let (quick_card, refresh_quick) = build_gamescope_quick_card(
-            view.installation.key.clone(),
-            view.installation.title.clone(),
-            view.installation.launcher.to_owned(),
-            wrapper_active,
-            lookup.clone(),
-            launcher_target.clone(),
-            tweaks.clone(),
-            on_switch_tab.clone(),
-            on_reassess.clone(),
-        );
-        left_content.append(&quick_card);
-        refresh_quick_slot.replace(Some(refresh_quick));
-    }
-
-    left_content.append(&crate::desktop::online_panel::build_panel(
-        online,
-        &view.installation.key,
-        view.installation.steam_app_id(),
-        &view.links,
-        &view.local_protonfixes,
-        is_live,
-    ));
-
-    let empty_summary = if !finalizable {
-        (
-            "Recommendations unavailable".to_owned(),
-            "Retry to check which changes apply. Diagnostics & Evidence holds the details of this attempt."
-                .to_owned(),
-        )
-    } else if recommended.is_empty() && overlaps.is_empty() && !keeps.is_empty() {
-        let title = if keeps.len() == 1 {
-            "Already good · 1 setting".to_owned()
-        } else {
-            format!("Already good · {} settings", keeps.len())
-        };
-        (
-            title,
-            "These saved settings already match the guidance for this game. Select any item under Already good to inspect why it is kept.".to_owned(),
-        )
-    } else {
-        let (title, detail) = view.unmatched_advice();
-        (title.to_owned(), detail.to_owned())
-    };
 
     // Build Tab 2 ("Tweaks") and Tab 3 ("Gamescope") bodies cleanly
     let tweaks_tab_body = gtk::Box::new(gtk::Orientation::Vertical, 10);
@@ -500,25 +522,18 @@ pub(super) fn build(
     tweaks_tab_body.set_margin_bottom(24);
     tweaks_tab_body.set_margin_start(20);
     tweaks_tab_body.set_margin_end(20);
+    tweaks_tab_body.append(&heading("Tweaks", "title-2", 1));
 
     let gamescope_tab_body = gtk::Box::new(gtk::Orientation::Vertical, 10);
     gamescope_tab_body.set_margin_top(16);
     gamescope_tab_body.set_margin_bottom(24);
     gamescope_tab_body.set_margin_start(20);
     gamescope_tab_body.set_margin_end(20);
+    gamescope_tab_body.append(&heading("Gamescope", "title-2", 1));
 
     if editable_native {
         tweaks_tab_body.append(&tweaks.root);
         gamescope_tab_body.append(&tweaks.gamescope_root);
-
-        // Narrow-viewport direct tab switch buttons (hidden on wide screens; switches real ViewStack tabs at <= 820sp)
-        let compact_tweaks_btn = gtk::Button::with_label("Browse Tweaks…");
-        compact_tweaks_btn.set_widget_name("gsa-narrow-open-tweaks");
-        compact_tweaks_btn.set_visible(false);
-        compact.add_setter(&compact_tweaks_btn, "visible", Some(&true.to_value()));
-        let sw_t = on_switch_tab.clone();
-        compact_tweaks_btn.connect_clicked(move |_| sw_t("tweaks"));
-        left_content.append(&compact_tweaks_btn);
     } else {
         let cat_exp = expander("Allowlisted tweaks (read-only)");
         cat_exp.set_widget_name("gsa-readonly-tweaks-expander");
@@ -531,244 +546,10 @@ pub(super) fn build(
         gamescope_tab_body.append(&tweaks.gamescope_root);
     }
 
-    {
-        let tw = tweaks.clone();
-        let wide_ref = wide_right.clone();
-        let bin_w = bin.downgrade();
-        bin.connect_current_breakpoint_notify(move |b| {
-            let is_wide = b.current_breakpoint().as_ref() == Some(&wide_ref);
-            let tw_idle = tw.clone();
-            let b_check = bin_w.clone();
-            gtk::glib::idle_add_local_once(move || {
-                if b_check.upgrade().is_some_and(|w| w.is_mapped()) {
-                    tw_idle.set_two_columns(is_wide);
-                }
-            });
-        });
-    }
-
-    // Non-profile collected settings (game configs, redacted private paths, GPU inventory)
-    let external_only: Vec<&SettingView> = view
-        .settings
-        .iter()
-        .filter(|s| {
-            s.control
-                .as_ref()
-                .is_none_or(|c| tweak_catalog::find_spec(c.name).is_none())
-        })
-        .collect();
-    if !external_only.is_empty() {
-        let ext_exp = expander(&format!(
-            "Other collected settings ({})",
-            external_only.len()
-        ));
-        ext_exp.set_widget_name("gsa-collected-external-settings");
-        let ext_list = checklist_box();
-        let mut ext_rows: Vec<SettingView> = Vec::with_capacity(external_only.len());
-        for s in external_only {
-            let row_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
-            row_box.set_margin_top(6);
-            row_box.set_margin_bottom(6);
-            row_box.set_margin_start(10);
-            row_box.set_margin_end(10);
-            row_box.append(&label(s.headline(false), "body"));
-            let sub = if s.current.is_empty() {
-                s.state.label().to_owned()
-            } else {
-                format!("{} · {}", s.state.label(), s.current)
-            };
-            row_box.append(&label(&sub, "metadata"));
-            let lrow = gtk::ListBoxRow::builder().child(&row_box).build();
-            ext_list.append(&lrow);
-            ext_rows.push(s.clone());
-        }
-        let open_ext = open.clone();
-        ext_list.connect_row_activated(move |_, row| {
-            let idx = row.index();
-            if idx >= 0
-                && let Some(s) = ext_rows.get(idx as usize)
-            {
-                open_ext(DetailContent::Setting {
-                    setting: Box::new(s.clone()),
-                    preview: false,
-                });
-            }
-        });
-        let ext_body = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        ext_body.set_margin_top(6);
-        ext_body.append(&ext_list);
-        ext_exp.set_child(Some(&ext_body));
-        left_content.append(&ext_exp);
-    }
-
-    let left_is_empty = !is_live
-        && view.mod_hygiene().is_none()
-        && !has_restorable_mods
-        && view.suggested_launch.is_none()
-        && recommended.is_empty()
-        && overlaps.is_empty()
-        && keeps.is_empty();
-    if left_is_empty {
-        // Avoid leaving an empty sidebar column on wide historical views; in narrow
-        // mode the breakpoint shows `left_scroll` with `compact_empty`.
-        left_scroll.set_visible(false);
-        compact.add_setter(&left_scroll, "visible", Some(&true.to_value()));
-    }
-
-    if recommended.is_empty() && overlaps.is_empty() {
-        let compact_actions = if editable_native {
-            let sw1 = on_switch_tab.clone();
-            let sw2 = on_switch_tab.clone();
-            Some((
-                Rc::new(move |_: &gtk::Button| sw1("tweaks")) as Rc<dyn Fn(&gtk::Button)>,
-                Rc::new(move |_: &gtk::Button| sw2("gamescope")) as Rc<dyn Fn(&gtk::Button)>,
-            ))
-        } else {
-            None
-        };
-        let sw_diag = on_switch_tab.clone();
-        let compact_empty = build_empty_card(
-            &empty_summary.0,
-            &empty_summary.1,
-            Rc::new(move || sw_diag("diagnostics")),
-            compact_actions,
-        );
-        compact_empty.set_visible(false);
-        compact.add_setter(&compact_empty, "visible", Some(&true.to_value()));
-        left_content.append(&compact_empty);
-    }
-
-    bin.add_breakpoint(compact);
-    bin.add_breakpoint(wide_right);
-
-    let inspector_ctx = Rc::new(InspectorApplyCtx {
-        launcher: view.installation.launcher.to_owned(),
-        game_title: view.installation.title.clone(),
-        game_key: view.installation.key.clone(),
-        lookup,
-        launcher_target,
-        wrapper_active,
-        setup_label,
-        setup_command: Some(setup_cmd_fallback),
-        setup_note,
-        editable_native,
-        tweaks: tweaks.clone(),
-        on_reassess,
-    });
-
-    let all_listboxes: Vec<gtk::ListBox> = list_data.iter().map(|(l, _)| l.clone()).collect();
-    let recheck_action = recheck.as_ref().map(|(action, _)| action.clone());
-    let weak_assess = recheck.as_ref().map(|(_, btn)| (*btn).downgrade());
-
-    for (list, items) in &list_data {
-        let siblings: Vec<gtk::glib::WeakRef<gtk::ListBox>> = all_listboxes
-            .iter()
-            .filter(|other| *other != list)
-            .map(|other| other.downgrade())
-            .collect();
-        let items_sel = items.clone();
-        let updating_sel = updating.clone();
-        let selected_sel = selected.clone();
-        let weak_advice_card = selected_advice_card.downgrade();
-        let weak_right_scroll = right_scroll.downgrade();
-        let recheck_sel = recheck_action.clone();
-        let weak_assess_sel = weak_assess.clone();
-        let apply_ctx_sel = inspector_ctx.clone();
-
-        list.connect_selected_rows_changed(move |lb| {
-            if updating_sel.get() {
-                return;
-            }
-            let Some(row) = lb.selected_row() else {
-                return;
-            };
-            let idx = row.index();
-            if idx < 0 {
-                return;
-            }
-            let Some(item) = items_sel.get(idx as usize) else {
-                return;
-            };
-            updating_sel.set(true);
-            for weak_other in &siblings {
-                if let Some(other) = weak_other.upgrade() {
-                    other.unselect_all();
-                }
-            }
-            updating_sel.set(false);
-            *selected_sel.borrow_mut() = Some(item.setting.detail.id.clone());
-            if let Some(card_sel) = weak_advice_card.upgrade() {
-                let assess_sel = weak_assess_sel
-                    .as_ref()
-                    .and_then(gtk::glib::WeakRef::upgrade);
-                render_inspector(
-                    &card_sel,
-                    item,
-                    recheck_sel.as_ref(),
-                    assess_sel.as_ref(),
-                    &apply_ctx_sel,
-                );
-            }
-            if let Some(scroll) = weak_right_scroll.upgrade() {
-                scroll.vadjustment().set_value(0.0);
-            }
-        });
-
-        let items_act = items.clone();
-        let weak_right_pane_act = right_scroll.downgrade();
-        let open_act = open.clone();
-        list.connect_row_activated(move |lb, row| {
-            let idx = row.index();
-            if idx < 0 {
-                return;
-            }
-            let Some(item) = items_act.get(idx as usize) else {
-                return;
-            };
-            lb.select_row(Some(row));
-            if weak_right_pane_act
-                .upgrade()
-                .is_some_and(|pane| !pane.is_visible())
-            {
-                open_act(DetailContent::Setting {
-                    setting: Box::new(item.setting.clone()),
-                    preview: false,
-                });
-            }
-        });
-    }
-
-    if !recommended.is_empty() || !overlaps.is_empty() {
-        if let Some((first_list, _)) = list_data.first()
-            && let Some(row) = first_list.row_at_index(0)
-        {
-            first_list.select_row(Some(&row));
-        }
-    } else {
-        let wide_actions = if editable_native {
-            let sw1 = on_switch_tab.clone();
-            let sw2 = on_switch_tab.clone();
-            Some((
-                Rc::new(move || sw1("tweaks")) as Rc<dyn Fn()>,
-                Rc::new(move || sw2("gamescope")) as Rc<dyn Fn()>,
-            ))
-        } else {
-            None
-        };
-        let sw_diag = on_switch_tab;
-        render_empty_right(
-            &selected_advice_card,
-            &empty_summary.0,
-            &empty_summary.1,
-            Rc::new(move || sw_diag("diagnostics")),
-            wide_actions,
-        );
-    }
-
     let outer_root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     outer_root.set_hexpand(true);
     outer_root.set_vexpand(true);
-    outer_root.append(&bin);
+    outer_root.append(&advice_scroll);
 
     let pending_bar = tweaks.pending_bar.clone();
     WorkspaceAdvice {
@@ -777,7 +558,10 @@ pub(super) fn build(
         gamescope_tab_body,
         pending_bar,
         tweaks,
+        actionable_count,
+        wrapper_active,
         selected,
+        card_ids,
         lists,
     }
 }
@@ -841,237 +625,6 @@ fn build_tweaks_context(
         external_gamescope: view.external_steam_gamescope(),
         read_only_mode: !editable_native,
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_gamescope_quick_card(
-    game_key: String,
-    game_title: String,
-    launcher: String,
-    wrapper_active: bool,
-    lookup: Option<gsa_launch::launch_profile::GsaLookupEntry>,
-    launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
-    tweaks: TweaksView,
-    on_switch_tab: Rc<dyn Fn(&'static str)>,
-    on_reassess: Option<Rc<dyn Fn()>>,
-) -> (gtk::Box, Rc<dyn Fn()>) {
-    let card = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    card.add_css_class("gsa-status-strip");
-    card.add_css_class("gsa-gamescope-quick-card");
-    card.set_widget_name("gsa-gamescope-quick-card");
-
-    let icon = gtk::Image::from_icon_name("video-display-symbolic");
-    icon.set_pixel_size(18);
-    icon.set_valign(gtk::Align::Center);
-    icon.add_css_class("gsa-gamescope-quick-icon");
-    card.append(&icon);
-
-    let text_col = gtk::Box::new(gtk::Orientation::Vertical, 1);
-    text_col.set_hexpand(true);
-    text_col.set_valign(gtk::Align::Center);
-
-    let title_lbl = gtk::Label::builder()
-        .label("Gamescope")
-        .xalign(0.0)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .width_chars(0)
-        .build();
-    title_lbl.add_css_class("heading");
-    text_col.append(&title_lbl);
-
-    let sub_lbl = gtk::Label::builder()
-        .label("Off")
-        .xalign(0.0)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .width_chars(0)
-        .build();
-    sub_lbl.add_css_class("metadata");
-    text_col.append(&sub_lbl);
-    card.append(&text_col);
-
-    let config_btn = gtk::Button::with_label("Options");
-    config_btn.add_css_class("flat");
-    config_btn.add_css_class("gsa-action-btn");
-    config_btn.set_valign(gtk::Align::Center);
-    config_btn.set_widget_name("gsa-gamescope-quick-configure");
-    config_btn.set_tooltip_text(Some("Open the Gamescope tab for this game"));
-    config_btn.connect_clicked(move |_| {
-        on_switch_tab("gamescope");
-    });
-    card.append(&config_btn);
-
-    let sw = gtk::Switch::new();
-    sw.set_valign(gtk::Align::Center);
-    sw.set_widget_name("gsa-gamescope-quick-switch");
-    sw.update_property(&[Property::Label("Enable Gamescope for this game")]);
-    sw.set_tooltip_text(Some(
-        "Quickly turn Gamescope ON or OFF for this game (inherits Global Gamescope defaults)",
-    ));
-    card.append(&sw);
-
-    let suppress = Rc::new(Cell::new(false));
-    let in_flight = Rc::new(Cell::new(false));
-    let refresh: Rc<dyn Fn()> = {
-        let game_key = game_key.clone();
-        let card_w = card.downgrade();
-        let sub_w = sub_lbl.downgrade();
-        let sw_w = sw.downgrade();
-        let sup = suppress.clone();
-        Rc::new(move || {
-            let (g_gs, p_gs) = gsa_launch::launch_profile::GsaProfileStore::from_environment()
-                .ok()
-                .map(|s| {
-                    let g = s
-                        .load_global()
-                        .ok()
-                        .flatten()
-                        .and_then(|p| p.gamescope)
-                        .unwrap_or_default();
-                    let p = s
-                        .load_game(&game_key)
-                        .ok()
-                        .flatten()
-                        .and_then(|p| p.gamescope)
-                        .unwrap_or_default();
-                    (g, p)
-                })
-                .unwrap_or_default();
-            let eff = g_gs.merge_with(&p_gs);
-            let is_on = eff.enabled == Some(true);
-            let has_global_defaults = !g_gs.is_empty();
-            let has_custom = !p_gs.is_empty() && p_gs.enabled != Some(false);
-            let sub_text = if is_on {
-                if p_gs.enabled == Some(true) || has_custom {
-                    "On · active for this game"
-                } else {
-                    "On · inherited from Global"
-                }
-            } else if p_gs.enabled == Some(false) && g_gs.enabled == Some(true) {
-                "Off for this game (Global is on)"
-            } else if has_global_defaults {
-                "Off · turn on to use Global defaults"
-            } else {
-                "Off · click Options to configure"
-            };
-            if let Some(lbl) = sub_w.upgrade() {
-                lbl.set_label(sub_text);
-            }
-            if let Some(c) = card_w.upgrade() {
-                if is_on {
-                    c.add_css_class("gsa-gamescope-quick-on");
-                } else {
-                    c.remove_css_class("gsa-gamescope-quick-on");
-                }
-            }
-            if let Some(s) = sw_w.upgrade() {
-                sup.set(true);
-                s.set_active(is_on);
-                s.set_state(is_on);
-                sup.set(false);
-            }
-        })
-    };
-
-    refresh();
-
-    {
-        let sup = suppress;
-        let in_flight_c = in_flight;
-        let refresh_cb = refresh.clone();
-        sw.connect_state_set(move |switch, active| {
-            if sup.get() || in_flight_c.get() {
-                return gtk::glib::Propagation::Proceed;
-            }
-            let Ok(store) = gsa_launch::launch_profile::GsaProfileStore::from_environment() else {
-                show_toast(switch, "Could not open GSA profile directory");
-                return gtk::glib::Propagation::Stop;
-            };
-            let g_enabled = store
-                .load_global()
-                .ok()
-                .flatten()
-                .and_then(|p| p.gamescope)
-                .is_some_and(|g| g.enabled == Some(true));
-            let mut next = store
-                .load_game(&game_key)
-                .ok()
-                .flatten()
-                .and_then(|p| p.gamescope)
-                .unwrap_or_default();
-            if active {
-                next.enabled = if g_enabled { None } else { Some(true) };
-            } else {
-                next.enabled = if g_enabled { Some(false) } else { None };
-            }
-            let op = if next.is_empty() {
-                ApplyOperation::ClearGamescope
-            } else {
-                ApplyOperation::SetGamescope(Box::new(next))
-            };
-            let review_ctx = StagedReviewContext {
-                launcher: launcher.clone(),
-                game_title: Some(game_title.clone()),
-                game_key: Some(game_key.clone()),
-                lookup: lookup.clone(),
-                launcher_target: launcher_target.clone(),
-                gsa_wrapper_active: wrapper_active,
-                setup_label: None,
-                setup_command: None,
-                setup_note: None,
-            };
-            let change_set = ProfileChangeSet::from_ops(&review_ctx, vec![], vec![op]);
-            let summary = if active {
-                if !wrapper_active && launcher == "Steam" {
-                    "Enabled Gamescope for this game — set `gsa-run %command%` in Steam to activate"
-                        .to_owned()
-                } else if !wrapper_active {
-                    "Enabled Gamescope for this game — enable gsa-run above to activate".to_owned()
-                } else {
-                    "Enabled Gamescope for this game".to_owned()
-                }
-            } else {
-                "Disabled Gamescope for this game".to_owned()
-            };
-
-            in_flight_c.set(true);
-            switch.set_sensitive(false);
-            let sw_w = switch.downgrade();
-            let tweaks_c = tweaks.clone();
-            let refresh_done = refresh_cb.clone();
-            let reassess_done = on_reassess.clone();
-            let flight_done = in_flight_c.clone();
-
-            apply_profile_dialog::apply_change_set_direct(
-                switch,
-                change_set,
-                summary,
-                move |res| {
-                    flight_done.set(false);
-                    if let Some(s) = sw_w.upgrade() {
-                        s.set_sensitive(true);
-                    }
-                    match res {
-                        Ok(_) => {
-                            tweaks_c.reload_from_store();
-                            refresh_done();
-                            if wrapper_active && let Some(cb) = &reassess_done {
-                                cb();
-                            }
-                        }
-                        Err(err) => {
-                            refresh_done();
-                            if let Some(s) = sw_w.upgrade() {
-                                show_toast(&s, &format!("Could not update Gamescope: {err}"));
-                            }
-                        }
-                    }
-                },
-            );
-            gtk::glib::Propagation::Stop
-        });
-    }
-
-    (card, refresh)
 }
 
 fn build_gsa_status_strip(
@@ -1721,16 +1274,15 @@ fn check_row(item: &InspectorItem) -> gtk::ListBoxRow {
     row
 }
 
-fn render_inspector(
-    right: &gtk::Box,
+fn build_advice_card(
     item: &InspectorItem,
     recheck: Option<&RecheckAction>,
     assess: Option<&gtk::Button>,
     apply_ctx: &InspectorApplyCtx,
-) {
-    clear(right);
+    open: &OpenDetail,
+    selected: &Rc<RefCell<Option<String>>>,
+) -> gtk::Box {
     let setting = &item.setting;
-
     let keep = setting.state == FindingState::Keep;
     let (tone, icon) = priority_style(setting);
     let badge_text = if keep {
@@ -1741,8 +1293,18 @@ fn render_inspector(
         setting.state.label()
     };
 
-    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    bar.append(&priority_badge(badge_text, tone, icon));
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    card.set_widget_name(&format!("decision-{}", setting.detail.id));
+    card.add_css_class("gsa-setting");
+    card.add_css_class("gsa-advice-card");
+    card.add_css_class(tone);
+
+    // Top meta row: Severity badge + Scope pill + right-aligned area caption
+    let meta = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let badge = priority_badge(badge_text, tone, icon);
+    badge.set_valign(gtk::Align::Center);
+    meta.append(&badge);
+
     if let Some(scope) = item.scope {
         let scope_pill = label(scope.label(), "gsa-scope-pill");
         scope_pill.add_css_class(if scope == ProfileScopeAdvice::GlobalDefault {
@@ -1752,48 +1314,62 @@ fn render_inspector(
         });
         scope_pill.set_valign(gtk::Align::Center);
         scope_pill.set_wrap(false);
-        bar.append(&scope_pill);
+        meta.append(&scope_pill);
     }
+
     let area = label(setting.area.title(), "caption");
     area.add_css_class("dim-label");
     area.set_hexpand(true);
     area.set_xalign(1.0);
-    bar.append(&area);
-    right.append(&bar);
+    area.set_valign(gtk::Align::Center);
+    area.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    area.set_single_line_mode(true);
+    meta.append(&area);
+    card.append(&meta);
 
-    right.append(&heading(setting.headline(false), "title-3", 2));
+    // Card title (wraps cleanly on narrow widths)
+    card.append(&heading(setting.headline(false), "title-4", 3));
 
+    // Two-tile Current -> Recommended comparison (preserves yellow/red/green severity coloring)
+    card.append(&value_comparison(setting, false));
+
+    // Plain-English rationale
     let change_opt = setting.change(false);
     if let Some(change) = change_opt {
-        right.append(&label(&change.reason, "body"));
+        card.append(&label(&change.reason, "body"));
     } else {
-        right.append(&label(&setting.card_summary(false).description, "body"));
+        card.append(&label(&setting.card_summary(false).description, "body"));
     }
 
-    right.append(&value_comparison(setting, false));
+    // Action row: Stage / Apply / Recheck on left, Details on right
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    actions.set_widget_name("inspector-actions-row");
 
-    // 1-Click Stage / Apply directly inside actionable recommendations
     if apply_ctx.editable_native
         && !keep
         && let Some(profile_item) = item.profile_item.clone()
     {
-        let actions_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        actions_row.set_widget_name("inspector-actions-row");
-
-        let stage_btn = gtk::Button::with_label("Stage in Tweaks");
+        let stage_btn = gtk::Button::with_label("Stage");
         stage_btn.set_widget_name("inspector-stage-tweak");
+        stage_btn.add_css_class("suggested-action");
         stage_btn.add_css_class("gsa-action-btn");
         stage_btn.set_tooltip_text(Some(
-            "Add this recommendation to your staged Pending Changes bar",
+            "Stage this recommendation in your Pending Changes bar",
         ));
         {
             let tw = apply_ctx.tweaks.clone();
             let p_item = profile_item.clone();
+            let sel = selected.clone();
+            let id = setting.detail.id.clone();
             stage_btn.connect_clicked(move |btn| {
+                *sel.borrow_mut() = Some(id.clone());
                 if tw.stage_single_item(&p_item) {
                     show_toast(
                         btn,
-                        &format!("Staged {} — click Apply below to save", p_item.name),
+                        &format!(
+                            "Staged {} (not saved yet) — click Apply Changes below",
+                            p_item.name
+                        ),
                     );
                 } else {
                     show_toast(
@@ -1803,18 +1379,20 @@ fn render_inspector(
                 }
             });
         }
-        actions_row.append(&stage_btn);
+        actions.append(&stage_btn);
 
         let apply_btn = gtk::Button::with_label("Apply…");
         apply_btn.set_widget_name("inspector-apply-tweak");
-        apply_btn.add_css_class("suggested-action");
         apply_btn.add_css_class("gsa-action-btn");
         apply_btn.set_tooltip_text(Some(
             "Review and save this recommendation through the GSA Launch Profile dialog",
         ));
         {
             let ctx_a = apply_ctx.clone();
+            let sel = selected.clone();
+            let id = setting.detail.id.clone();
             apply_btn.connect_clicked(move |btn| {
+                *sel.borrow_mut() = Some(id.clone());
                 let change_set = ProfileChangeSet::from_recommendations(
                     &ctx_a.launcher,
                     &ctx_a.game_title,
@@ -1840,33 +1418,12 @@ fn render_inspector(
                 });
             });
         }
-        actions_row.append(&apply_btn);
-        right.append(&actions_row);
+        actions.append(&apply_btn);
     }
 
-    let location = setting
-        .control
-        .as_ref()
-        .and_then(|c| c.location)
-        .or_else(|| {
-            change_opt.and_then(|c| match c.targets.as_slice() {
-                [loc] if loc.contains(" → ") => Some(loc.as_str()),
-                _ => None,
-            })
-        })
-        .unwrap_or(setting.area.title());
-
-    let where_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let where_inner = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    where_inner.set_hexpand(true);
-    where_inner.append(&label("Where to change", "gsa-value-caption"));
-    where_inner.append(&label(location, "body"));
-    where_row.append(&where_inner);
-
     if let (Some(run), Some(assess_btn)) = (recheck.filter(|_| item.can_recheck), assess) {
-        let recheck_btn = gtk::Button::with_label("Recheck this change");
+        let recheck_btn = gtk::Button::with_label("Recheck");
         recheck_btn.set_widget_name("recheck-this-change");
-        recheck_btn.add_css_class("flat");
         recheck_btn.add_css_class("gsa-action-btn");
         recheck_btn.set_valign(gtk::Align::Center);
         assess_btn
@@ -1880,119 +1437,39 @@ fn render_inspector(
             recheck_btn.update_property(&[Property::Description(&change.headline)]);
         }
         let (token, id, run) = (item.token, setting.detail.id.clone(), run.clone());
-        recheck_btn.connect_clicked(move |_| run(token, id.clone()));
-        where_row.append(&recheck_btn);
-    }
-    right.append(&where_row);
-
-    let details_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    if let Some(steps) = change_opt.and_then(|c| c.steps.as_ref()) {
-        let steps_exp = expander(if keep {
-            "When this applies & setup"
-        } else {
-            "Before you change & undo"
+        let sel = selected.clone();
+        recheck_btn.connect_clicked(move |_| {
+            *sel.borrow_mut() = Some(id.clone());
+            run(token, id.clone());
         });
-        let steps_body = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        steps_body.set_margin_top(6);
-
-        if !steps.conditions.is_empty() {
-            steps_body.append(&label(
-                if keep {
-                    "When this applies"
-                } else {
-                    "Before you change"
-                },
-                "gsa-value-caption",
-            ));
-            for cond in &steps.conditions {
-                steps_body.append(&label(&format!("• {cond}"), "body"));
-            }
-        }
-
-        steps_body.append(&label(
-            if keep {
-                "Recommended setup"
-            } else {
-                "Manual change"
-            },
-            "gsa-value-caption",
-        ));
-        steps_body.append(&label(&steps.instruction, "body"));
-
-        if let Some(undo) = &steps.undo {
-            steps_body.append(&label("Undo if needed", "gsa-value-caption"));
-            steps_body.append(&label(undo, "body"));
-        }
-
-        steps_exp.set_child(Some(&steps_body));
-        details_box.append(&steps_exp);
+        actions.append(&recheck_btn);
     }
 
-    let ev_exp = expander("Technical evidence & sources");
-    let ev_body = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    ev_body.set_margin_top(6);
-    crate::desktop::detail_view::append_text(
-        &ev_body,
-        &setting.details(false).facts.join("\n\n"),
-        "evidence",
-    );
-    ev_exp.set_child(Some(&ev_body));
-    details_box.append(&ev_exp);
-    right.append(&details_box);
-}
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    actions.append(&spacer);
 
-type CompactEmptyActions = Option<(Rc<dyn Fn(&gtk::Button)>, Rc<dyn Fn(&gtk::Button)>)>;
-
-fn build_empty_card(
-    title: &str,
-    description: &str,
-    on_open_inspect: Rc<dyn Fn()>,
-    actions: CompactEmptyActions,
-) -> gtk::Box {
-    let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    card.add_css_class("card");
-    card.add_css_class("gsa-notice-card");
-    let inner = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    inner.set_margin_top(16);
-    inner.set_margin_bottom(16);
-    inner.set_margin_start(16);
-    inner.set_margin_end(16);
-    inner.append(&heading(title, "title-2", 2));
-    inner.append(&label(description, "dim-label"));
-
-    let btn_flow = gtk::FlowBox::builder()
-        .halign(gtk::Align::Start)
-        .focusable(false)
-        .selection_mode(gtk::SelectionMode::None)
-        .column_spacing(8)
-        .row_spacing(6)
-        .min_children_per_line(1)
-        .max_children_per_line(3)
-        .build();
-
-    let inspect_btn = gtk::Button::with_label("Diagnostics & Evidence");
-    inspect_btn.set_widget_name("open-inspect-button");
-    inspect_btn.set_halign(gtk::Align::Start);
-    inspect_btn.connect_clicked(move |_| on_open_inspect());
-    super::flow_item(&btn_flow, &inspect_btn);
-
-    if let Some((on_tweaks, on_gamescope)) = actions {
-        let tweaks_btn = gtk::Button::with_label("Browse Tweaks");
-        tweaks_btn.set_widget_name("compact-empty-browse-tweaks");
-        tweaks_btn.add_css_class("suggested-action");
-        tweaks_btn.set_halign(gtk::Align::Start);
-        tweaks_btn.connect_clicked(move |b| on_tweaks(b));
-        super::flow_item(&btn_flow, &tweaks_btn);
-
-        let gs_btn = gtk::Button::with_label("Configure Gamescope");
-        gs_btn.set_widget_name("compact-empty-configure-gamescope");
-        gs_btn.set_halign(gtk::Align::Start);
-        gs_btn.connect_clicked(move |b| on_gamescope(b));
-        super::flow_item(&btn_flow, &gs_btn);
+    let details_btn = gtk::Button::with_label("Details");
+    details_btn.set_widget_name("gsa-advice-card-details");
+    details_btn.add_css_class("flat");
+    details_btn.add_css_class("gsa-action-btn");
+    details_btn.set_tooltip_text(Some(
+        "Inspect setup steps, undo notes, technical evidence, and pinned upstream sources",
+    ));
+    {
+        let open_c = open.clone();
+        let setting_c = setting.clone();
+        let sel = selected.clone();
+        details_btn.connect_clicked(move |_| {
+            *sel.borrow_mut() = Some(setting_c.detail.id.clone());
+            open_c(DetailContent::Setting {
+                setting: Box::new(setting_c.clone()),
+                preview: false,
+            });
+        });
     }
-
-    inner.append(&btn_flow);
-    card.append(&inner);
+    actions.append(&details_btn);
+    card.append(&actions);
     card
 }
 

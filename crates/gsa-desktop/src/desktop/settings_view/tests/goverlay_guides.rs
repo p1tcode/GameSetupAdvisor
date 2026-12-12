@@ -563,7 +563,7 @@ fn categorized_tweaks_catalog_staging_relevance_folding_and_titles_manager() {
             .find(|w| w.widget_name() == "gsa-pending-review-apply")
             .and_then(|w| w.downcast::<gtk::Button>().ok())
             .expect("Apply button");
-        assert_eq!(apply_btn.label().as_deref(), Some("Apply"));
+        assert_eq!(apply_btn.label().as_deref(), Some("Apply Changes"));
         apply_btn.emit_clicked();
         crate::desktop::tests::until(|| saved_count.get() == 1);
         settle();

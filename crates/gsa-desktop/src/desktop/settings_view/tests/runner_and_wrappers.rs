@@ -37,45 +37,33 @@ pub(super) fn steam_wrapper_corrections_open_from_advice() {
         });
         assert_eq!(settings.visible_tab().as_deref(), Some("advice"));
 
-        // Wide (> 820 sp): Right Pane displays selected item inline; activating row does not open modal.
+        // Single-column Advice renders card inline with severity coloring and Details button opens DetailView.
         window.set_default_size(1100, 760);
         settle();
-        let detail_pane = descendants(&settings.root)
+        let card = descendants(&settings.root)
             .into_iter()
-            .find(|w| w.has_css_class("gsa-detail-pane"))
-            .expect("Right detail pane");
-        assert!(detail_pane.is_visible());
-        let right_labels = all_labels(&detail_pane);
-        for needed in [
-            current,
-            suggested,
-            gsa_advice::advice::steam_wrappers::LOCATION,
-            "Where to change",
-        ] {
-            assert!(right_labels.iter().any(|l| l == needed), "{right_labels:?}");
+            .find(|w| w.has_css_class("gsa-advice-card") && w.has_css_class("gsa-medium"))
+            .expect("Medium priority advice card");
+        assert!(card.is_visible());
+        let card_labels = all_labels(&card);
+        for needed in [current, suggested] {
+            assert!(card_labels.iter().any(|l| l == needed), "{card_labels:?}");
         }
-        let row = descendants(&settings.root)
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::ListBoxRow>().ok())
-            .find(|r| r.has_css_class("gsa-check-row") && r.has_css_class("gsa-medium"))
-            .expect("Medium priority checklist row");
-        row.emit_activate();
-        settle();
-        assert!(
-            opened.borrow().is_none(),
-            "Wide mode should inspect inline without opening DetailView"
-        );
 
-        // Compact (<= 820 sp): Right Pane hides and activating row opens DetailView.
+        // Narrow (<= 820 sp): card stays within width and clicking Details opens DetailView.
         window.set_default_size(820, 485);
         settle();
-        assert!(!detail_pane.is_visible());
-        row.emit_activate();
+        let details_btn = descendants(&card)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.widget_name() == "gsa-advice-card-details")
+            .expect("Details button");
+        details_btn.emit_clicked();
         settle();
         let details = opened
             .borrow_mut()
             .take()
-            .expect("Compact row activation must open DetailView")
+            .expect("Details button must open DetailView")
             .evidence()
             .facts
             .join("\n");

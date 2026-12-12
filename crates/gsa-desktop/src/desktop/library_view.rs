@@ -1,5 +1,5 @@
 //! Native cover library. Positions only locate objects; intents carry full keys.
-mod covers;
+pub(in crate::desktop) mod covers;
 mod launchers;
 use super::{clear, column, label, scroll};
 use crate::{collection::Launcher, workspace::*};
@@ -575,6 +575,10 @@ pub struct LibraryView {
     batch_heading: gtk::Label,
     batch_progress: gtk::ProgressBar,
     batch_detail: gtk::Label,
+    global_recs_bar: gtk::Box,
+    global_recs_title: gtk::Label,
+    global_recs_detail: gtk::Label,
+    pub(super) global_recs_review: gtk::Button,
     list: gtk::GridView,
     scroller: gtk::ScrolledWindow,
     empty_library: gtk::Box,
@@ -791,6 +795,29 @@ impl LibraryView {
         batch_card.append(&batch_progress);
         batch_card.append(&batch_detail);
         page.append(&batch_card);
+
+        let global_recs_bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        global_recs_bar.set_widget_name("library-global-recs-bar");
+        global_recs_bar.add_css_class("gsa-status-strip");
+        global_recs_bar.add_css_class("gsa-global-recs-ready");
+        global_recs_bar.set_visible(false);
+        let global_recs_text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        global_recs_text.set_hexpand(true);
+        let global_recs_title = label("Global recommendations ready", "heading");
+        let global_recs_detail = label("", "metadata");
+        global_recs_text.append(&global_recs_title);
+        global_recs_text.append(&global_recs_detail);
+        global_recs_bar.append(&global_recs_text);
+
+        let global_recs_review = gtk::Button::with_label("Review & Apply");
+        global_recs_review.add_css_class("suggested-action");
+        global_recs_review.set_valign(gtk::Align::Center);
+        global_recs_review.set_widget_name("library-global-recs-review");
+        global_recs_review.update_property(&[Property::Label(
+            "Review global recommendations in Global Tweaks Profile",
+        )]);
+        global_recs_bar.append(&global_recs_review);
+        page.append(&global_recs_bar);
 
         let model = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
         let buttons: RowButtons = Rc::default();
@@ -1069,6 +1096,10 @@ impl LibraryView {
             batch_heading,
             batch_progress,
             batch_detail,
+            global_recs_bar,
+            global_recs_title,
+            global_recs_detail,
+            global_recs_review,
             list,
             scroller,
             empty_library,
@@ -1190,6 +1221,39 @@ impl LibraryView {
             "Global Gamescope Config"
         };
         self.global_gamescope_label.set_label(text);
+    }
+
+    pub(super) fn set_global_recommendations(
+        &self,
+        unapplied_count: usize,
+        assessed_games: usize,
+        preview_names: &[String],
+    ) {
+        if unapplied_count == 0 || assessed_games == 0 {
+            self.global_recs_bar.set_visible(false);
+            return;
+        }
+        let rec_noun = if unapplied_count == 1 {
+            "global recommendation"
+        } else {
+            "global recommendations"
+        };
+        let game_noun = if assessed_games == 1 { "game" } else { "games" };
+        self.global_recs_title.set_label(&format!(
+            "{unapplied_count} {rec_noun} detected across {assessed_games} assessed {game_noun}"
+        ));
+        let preview = if preview_names.len() > 4 {
+            format!(
+                "{} (+{} more)",
+                preview_names[..4].join(", "),
+                preview_names.len() - 4
+            )
+        } else {
+            preview_names.join(", ")
+        };
+        self.global_recs_detail
+            .set_label(&format!("Apply once in Global Tweaks Profile: {preview}"));
+        self.global_recs_bar.set_visible(true);
     }
 
     pub(super) fn render_batch(&self, progress: Option<&BatchProgress>, stage: Option<&str>) {

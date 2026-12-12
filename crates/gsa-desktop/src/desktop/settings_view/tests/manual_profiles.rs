@@ -477,10 +477,15 @@ pub(super) fn library_separates_manual_profiles() {
 pub(super) fn reviewed_defaults_and_edits() {
     let settings = SettingsView::new();
     let mut report = gsa_advice::test_fixtures::defaults_clean();
+    let opened_keep = Rc::new(RefCell::new(None));
+    let opened_sink = opened_keep.clone();
     let show = |r: &collection::AutomaticReport| {
+        let sink = opened_sink.clone();
         settings.render(
             &ReportView::project(r.clone(), AttemptToken(261)).unwrap(),
-            |_| {},
+            move |d| {
+                sink.replace(Some(d));
+            },
         );
         assert_eq!(settings.visible_tab().as_deref(), Some("advice"));
         all_labels(&settings.advice_page)
@@ -507,29 +512,6 @@ pub(super) fn reviewed_defaults_and_edits() {
         .filter_map(|w| w.downcast::<gtk::ListBoxRow>().ok())
         .find(|r| all_labels(r).iter().any(|l| l.contains("PROTON_NO_FSYNC")))
         .expect("PROTON_NO_FSYNC keep row");
-    keep_row
-        .ancestor(gtk::ListBox::static_type())
-        .unwrap()
-        .downcast::<gtk::ListBox>()
-        .unwrap()
-        .select_row(Some(&keep_row));
-    let right_labels = all_labels(
-        &descendants(&settings.advice_page)
-            .into_iter()
-            .find(|w| w.has_css_class("gsa-detail-pane"))
-            .unwrap(),
-    );
-    assert!(right_labels.iter().any(|s| s == "Keep"));
-    assert!(
-        right_labels
-            .iter()
-            .any(|s| s == "PROTON_NO_FSYNC · Unset in launch settings")
-    );
-    assert!(
-        right_labels
-            .iter()
-            .any(|s| s == "When this applies & setup")
-    );
 
     let window = adw::Window::builder()
         .default_width(920)
@@ -540,6 +522,12 @@ pub(super) fn reviewed_defaults_and_edits() {
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
     window.present();
     settle();
+    keep_row.emit_activate();
+    settle();
+    assert!(
+        opened_keep.borrow_mut().take().is_some(),
+        "Activating a Keep row must open DetailView"
+    );
     screenshot(&window, "reviewed-proton-defaults.png");
     window.set_default_size(380, 740);
     settle();
@@ -581,7 +569,7 @@ pub(super) fn reviewed_defaults_and_edits() {
     let rechecks: Vec<_> = descendants(&settings.advice_page)
         .into_iter()
         .filter_map(|w| w.downcast::<gtk::Button>().ok())
-        .filter(|b| b.label().as_deref() == Some("Recheck this change"))
+        .filter(|b| b.widget_name() == "recheck-this-change")
         .collect();
     assert_eq!(rechecks.len(), 1);
     assess.set_sensitive(false);
@@ -614,21 +602,16 @@ pub(super) fn decisions_and_profile_management() {
         result.replace(Some(detail));
     });
     assert_eq!(settings.visible_tab().as_deref(), Some("advice"));
-    let master_pane = descendants(&settings.advice_page)
+    let advice_col = descendants(&settings.advice_page)
         .into_iter()
-        .find(|w| w.has_css_class("gsa-master-pane"))
-        .expect("Left master pane");
-    let detail_pane = descendants(&settings.advice_page)
-        .into_iter()
-        .find(|w| w.has_css_class("gsa-detail-pane"))
-        .expect("Right detail pane");
+        .find(|w| w.widget_name() == "gsa-advice-column")
+        .expect("Single-column Advice container");
 
-    let row: gtk::ListBoxRow = descendants(&master_pane)
+    let card = descendants(&advice_col)
         .into_iter()
-        .filter_map(|w| w.downcast::<gtk::ListBoxRow>().ok())
-        .find(|r| r.has_css_class("gsa-check-row"))
-        .unwrap();
-    assert!(row.has_css_class("gsa-medium"));
+        .find(|w| w.has_css_class("gsa-advice-card"))
+        .expect("Advice recommendation card");
+    assert!(card.has_css_class("gsa-medium"));
     for (role, caption, assignment) in [
         ("gsa-current", "Current", "PROTON_VKD3D_LOWLATENCY=1"),
         (
@@ -637,37 +620,25 @@ pub(super) fn decisions_and_profile_management() {
             "PROTON_VKD3D_LOWLATENCY=0",
         ),
     ] {
-        let cell = descendants(&detail_pane)
+        let cell = descendants(&card)
             .into_iter()
             .find(|w| w.has_css_class(role))
             .unwrap();
         let labels = all_labels(&cell);
         assert_eq!(labels, [caption, assignment]);
     }
-    let detail_labels = all_labels(&detail_pane).join("\n");
+    let card_labels = all_labels(&card).join("\n");
     for value in [
         "PROTON_VKD3D_LOWLATENCY=1",
         "PROTON_VKD3D_LOWLATENCY=0",
         "frame generation",
-        "Steam",
-        "Where to change",
-        "Before you change & undo",
+        "Details",
     ] {
-        assert!(detail_labels.contains(value), "{detail_labels}");
+        assert!(card_labels.contains(value), "{card_labels}");
     }
-    let steps_exp = descendants(&detail_pane)
-        .into_iter()
-        .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-        .find(|e| e.label().as_deref() == Some("Before you change & undo"))
-        .expect("Before you change & undo expander");
-    assert!(!steps_exp.is_expanded());
-    assert!(
-        steps_exp.child().is_some_and(|c| !c.is_visible()),
-        "Collapsed expander child must be hidden to avoid inline Undo clutter and focus traps"
-    );
 
     if let Some(launch) = &view.suggested_launch {
-        let launch_card = descendants(&master_pane)
+        let launch_card = descendants(&advice_col)
             .into_iter()
             .find(|w| w.widget_name() == "suggested-launch-options")
             .unwrap();
@@ -764,18 +735,22 @@ pub(super) fn decisions_and_profile_management() {
         "narrow recommendations require {} px",
         window.width()
     );
-    assert!(!detail_pane.is_visible());
     assert!(
-        master_pane.width() <= window.width(),
-        "master pane {} px exceeds compact window {} px",
-        master_pane.width(),
+        advice_col.width() <= window.width(),
+        "advice column {} px exceeds compact window {} px",
+        advice_col.width(),
         window.width()
     );
-    row.emit_activate();
+    let details_btn = descendants(&card)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.widget_name() == "gsa-advice-card-details")
+        .expect("Details & Source button");
+    details_btn.emit_clicked();
     settle();
     assert!(
         opened.borrow().is_some(),
-        "Compact row activation must open DetailView"
+        "Details & Source button must open DetailView"
     );
     screenshot(&window, "recommendations-workbench-narrow.png");
     window.close();

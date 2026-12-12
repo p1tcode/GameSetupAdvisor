@@ -77,12 +77,12 @@ fn unsaved_staged_tweaks_prompt_before_back_escape_and_window_close() {
         assert!(!controller.settings.has_unsaved_edits());
         controller.settings.switch_tab("tweaks");
         settle();
-        let active_sw = descendants(&controller.settings.root)
+        let ntsync_sw = descendants(&controller.settings.root)
             .into_iter()
-            .find(|w| w.widget_name() == "gsa-profile-active-switch")
+            .find(|w| w.widget_name() == "gsa-ctrl-PROTON_USE_NTSYNC")
             .and_then(|w| w.downcast::<gtk::Switch>().ok())
-            .expect("Profile active switch");
-        active_sw.set_active(!active_sw.is_active());
+            .expect("PROTON_USE_NTSYNC switch");
+        ntsync_sw.activate();
         settle();
         assert!(controller.settings.has_unsaved_edits());
 
@@ -156,12 +156,12 @@ fn unsaved_staged_tweaks_prompt_before_back_escape_and_window_close() {
 
         controller.settings.switch_tab("tweaks");
         settle();
-        let active_sw = descendants(&controller.settings.root)
+        let ntsync_sw = descendants(&controller.settings.root)
             .into_iter()
-            .find(|w| w.widget_name() == "gsa-profile-active-switch")
+            .find(|w| w.widget_name() == "gsa-ctrl-PROTON_USE_NTSYNC")
             .and_then(|w| w.downcast::<gtk::Switch>().ok())
-            .expect("Profile active switch");
-        active_sw.set_active(!active_sw.is_active());
+            .expect("PROTON_USE_NTSYNC switch");
+        ntsync_sw.activate();
         settle();
         assert!(controller.settings.has_unsaved_edits());
 

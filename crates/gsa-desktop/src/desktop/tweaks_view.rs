@@ -109,8 +109,52 @@ struct CascadeMenuRefs {
     global_val: Rc<RefCell<String>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowFlavor {
+    Standard,
+    Vkd3dDescriptorHeap,
+    Vkd3dExtraFlags,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DescriptorHeapMode {
+    Auto,
+    On,
+    Off,
+}
+
+fn parse_csv_tokens(val: Option<&str>) -> Vec<String> {
+    val.map(|s| {
+        s.split(',')
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+fn descriptor_heap_mode_of(eff: &EffectiveRowState) -> DescriptorHeapMode {
+    let tokens = parse_csv_tokens(effective_value(eff));
+    if tokens.iter().any(|t| t == "no_descriptor_heap") {
+        DescriptorHeapMode::Off
+    } else if tokens.iter().any(|t| t == "descriptor_heap") {
+        DescriptorHeapMode::On
+    } else {
+        DescriptorHeapMode::Auto
+    }
+}
+
+fn vkd3d_extra_tokens_of(eff: &EffectiveRowState) -> Vec<String> {
+    parse_csv_tokens(effective_value(eff))
+        .into_iter()
+        .filter(|t| t != "descriptor_heap" && t != "no_descriptor_heap")
+        .collect()
+}
+
 struct TweakRowHandle {
     spec: &'static TweakSpec,
+    flavor: RowFlavor,
     row: gtk::Box,
     info: gtk::Box,
     state_pill: gtk::Label,
@@ -174,8 +218,10 @@ pub(super) struct TweaksView {
     suppress_control_signal: Rc<Cell<bool>>,
     on_detail: Rc<dyn Fn(DetailContent)>,
     on_saved: Rc<dyn Fn(ApplyDialogOutcome)>,
+    on_pending_changed: PendingChangedSlot,
 }
 
+type PendingChangedSlot = Rc<RefCell<Option<Rc<dyn Fn(usize)>>>>;
 type ControlUpdater = Rc<dyn Fn(&EffectiveRowState)>;
 type RowControlPair = (gtk::Widget, ControlUpdater);
 
@@ -238,10 +284,12 @@ impl TweaksView {
         let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let active_lbl = label("Profile active", "caption");
         active_lbl.set_wrap(false);
+        active_lbl.set_visible(false);
         let active_switch = gtk::Switch::new();
         active_switch.set_widget_name("gsa-profile-active-switch");
         active_switch.set_valign(gtk::Align::Center);
         active_switch.set_active(true);
+        active_switch.set_visible(false);
         active_switch.update_property(&[Property::Label("Profile active")]);
         active_switch.set_tooltip_text(Some(
             "Turn off to temporarily pause this profile without deleting your settings",
@@ -381,6 +429,7 @@ impl TweaksView {
             suppress_control_signal: Rc::new(Cell::new(false)),
             on_detail: Rc::new(on_detail),
             on_saved: Rc::new(on_saved),
+            on_pending_changed: Rc::new(RefCell::new(None)),
         };
 
         {
@@ -464,6 +513,14 @@ impl TweaksView {
 
         view.reload_from_store_with_fallback(true);
         view
+    }
+
+    pub fn set_on_pending_changed(&self, cb: impl Fn(usize) + 'static) {
+        self.on_pending_changed.replace(Some(Rc::new(cb)));
+        let changes = self.draft.borrow().change_count();
+        if let Some(f) = self.on_pending_changed.borrow().as_ref() {
+            f(changes);
+        }
     }
 
     pub fn set_two_columns(&self, two_cols: bool) {
@@ -789,14 +846,17 @@ impl TweaksView {
         let changes = draft.change_count();
         self.pending_bar.set_visible(!read_only && changes > 0);
         self.pending_label.set_label(&format!(
-            "{changes} pending change{}",
+            "{changes} staged change{} (unsaved)",
             if changes == 1 { "" } else { "s" }
         ));
         self.apply_btn.set_label(if is_global || gsa_active {
-            "Apply"
+            "Apply Changes"
         } else {
             "Review & Apply…"
         });
+        if let Some(cb) = self.on_pending_changed.borrow().as_ref() {
+            cb(if read_only { 0 } else { changes });
+        }
     }
 
     fn rebuild_gamescope(&self) {
@@ -988,7 +1048,7 @@ impl TweaksView {
 
             let primary_rows: Vec<TweakRowHandle> = primary_specs
                 .iter()
-                .map(|&spec| self.build_tweak_row(spec))
+                .flat_map(|&spec| self.build_rows_for_spec(spec))
                 .collect();
             if !primary_rows.is_empty() {
                 section.append(&layout_tweak_rows(&primary_rows, two_cols));
@@ -996,7 +1056,7 @@ impl TweaksView {
 
             let folded_rows: Vec<TweakRowHandle> = folded_specs
                 .iter()
-                .map(|&spec| self.build_tweak_row(spec))
+                .flat_map(|&spec| self.build_rows_for_spec(spec))
                 .collect();
             let user_fold_expanded = Rc::new(Cell::new(false));
             let (fold_exp, fold_inner) = if !folded_rows.is_empty() {
@@ -1059,6 +1119,8 @@ impl TweaksView {
         let mut total_shown = 0usize;
         let handles = self.section_handles.borrow();
 
+        let empty_draft = StagedProfileDraft::default();
+
         for cat_handle in handles.iter() {
             let mut active_count = 0usize;
             let mut recommended_count = 0usize;
@@ -1073,17 +1135,27 @@ impl TweaksView {
                     saved_g.as_ref(),
                     saved_p.as_ref(),
                 );
-                if !matches!(effective, EffectiveRowState::NotSet) {
+                let saved_effective = self.compute_effective_with(
+                    row_h.spec,
+                    ctx.is_global_page,
+                    &empty_draft,
+                    saved_g.as_ref(),
+                    saved_p.as_ref(),
+                );
+                if row_h.flavor != RowFlavor::Vkd3dExtraFlags
+                    && !matches!(effective, EffectiveRowState::NotSet)
+                {
                     active_count += 1;
                 }
-                if ctx
-                    .advice_by_id
-                    .get(row_h.spec.id)
-                    .is_some_and(|a| a.state.actionable())
+                if row_h.flavor != RowFlavor::Vkd3dExtraFlags
+                    && ctx
+                        .advice_by_id
+                        .get(row_h.spec.id)
+                        .is_some_and(|a| a.state.actionable())
                 {
                     recommended_count += 1;
                 }
-                self.sync_row_handle(row_h, &ctx, &effective);
+                self.sync_row_handle(row_h, &ctx, &effective, &saved_effective);
                 let vis = query.is_empty()
                     || query
                         .split_whitespace()
@@ -1102,17 +1174,27 @@ impl TweaksView {
                     saved_g.as_ref(),
                     saved_p.as_ref(),
                 );
-                if !matches!(effective, EffectiveRowState::NotSet) {
+                let saved_effective = self.compute_effective_with(
+                    row_h.spec,
+                    ctx.is_global_page,
+                    &empty_draft,
+                    saved_g.as_ref(),
+                    saved_p.as_ref(),
+                );
+                if row_h.flavor != RowFlavor::Vkd3dExtraFlags
+                    && !matches!(effective, EffectiveRowState::NotSet)
+                {
                     active_count += 1;
                 }
-                if ctx
-                    .advice_by_id
-                    .get(row_h.spec.id)
-                    .is_some_and(|a| a.state.actionable())
+                if row_h.flavor != RowFlavor::Vkd3dExtraFlags
+                    && ctx
+                        .advice_by_id
+                        .get(row_h.spec.id)
+                        .is_some_and(|a| a.state.actionable())
                 {
                     recommended_count += 1;
                 }
-                self.sync_row_handle(row_h, &ctx, &effective);
+                self.sync_row_handle(row_h, &ctx, &effective, &saved_effective);
                 let vis = query.is_empty()
                     || query
                         .split_whitespace()
@@ -1255,64 +1337,172 @@ impl TweaksView {
         handle: &TweakRowHandle,
         ctx: &TweaksContext,
         effective: &EffectiveRowState,
+        saved_effective: &EffectiveRowState,
     ) {
         let spec = handle.spec;
         let advice = ctx.advice_by_id.get(spec.id);
         let external = ctx.external_by_id.get(spec.id);
 
-        if advice.is_some_and(|a| a.state.actionable()) {
+        let is_staged = match handle.flavor {
+            RowFlavor::Standard => effective != saved_effective,
+            RowFlavor::Vkd3dDescriptorHeap => {
+                descriptor_heap_mode_of(effective) != descriptor_heap_mode_of(saved_effective)
+                    || (matches!(effective, EffectiveRowState::PerGameUnset)
+                        != matches!(saved_effective, EffectiveRowState::PerGameUnset))
+            }
+            RowFlavor::Vkd3dExtraFlags => {
+                vkd3d_extra_tokens_of(effective) != vkd3d_extra_tokens_of(saved_effective)
+            }
+        };
+
+        if advice.is_some_and(|a| a.state.actionable())
+            && handle.flavor != RowFlavor::Vkd3dExtraFlags
+        {
             handle.row.add_css_class("gsa-tweak-recommended");
         } else {
             handle.row.remove_css_class("gsa-tweak-recommended");
         }
-        match effective {
-            EffectiveRowState::GlobalOnly(_) | EffectiveRowState::PerGameOverride(_) => {
-                handle.row.add_css_class("gsa-tweak-active");
-                handle.row.remove_css_class("gsa-tweak-unset");
-            }
-            EffectiveRowState::PerGameUnset => {
-                handle.row.remove_css_class("gsa-tweak-active");
-                handle.row.add_css_class("gsa-tweak-unset");
-            }
-            EffectiveRowState::NotSet => {
-                handle.row.remove_css_class("gsa-tweak-active");
-                handle.row.remove_css_class("gsa-tweak-unset");
-            }
+
+        if is_staged {
+            handle.row.add_css_class("gsa-tweak-staged");
+        } else {
+            handle.row.remove_css_class("gsa-tweak-staged");
         }
 
-        let (state_text, state_cls) = match effective {
-            EffectiveRowState::NotSet => (
-                if let Some(ext) = external {
-                    format!("In {}: {ext}", ctx.launcher)
-                } else {
-                    "Not set".into()
-                },
-                "gsa-neutral",
+        let row_is_active = match handle.flavor {
+            RowFlavor::Standard => matches!(
+                effective,
+                EffectiveRowState::GlobalOnly(_) | EffectiveRowState::PerGameOverride(_)
             ),
-            EffectiveRowState::GlobalOnly(v) => (
-                if ctx.is_global_page {
-                    format!("Global: {v}")
-                } else {
-                    format!("Inherited · Global: {v}")
-                },
-                "gsa-accent",
-            ),
-            EffectiveRowState::PerGameOverride(v) => (format!("This game: {v}"), "gsa-good"),
-            EffectiveRowState::PerGameUnset => (
-                match spec.target {
-                    TweakTarget::Env(_) => "Unset for this game".into(),
-                    TweakTarget::Wrapper(_) => "Disabled from Global".into(),
-                },
-                "gsa-medium",
-            ),
+            RowFlavor::Vkd3dDescriptorHeap => {
+                descriptor_heap_mode_of(effective) != DescriptorHeapMode::Auto
+            }
+            RowFlavor::Vkd3dExtraFlags => !vkd3d_extra_tokens_of(effective).is_empty(),
         };
 
-        if !matches!(effective, EffectiveRowState::NotSet) || external.is_some() {
+        if row_is_active {
+            handle.row.add_css_class("gsa-tweak-active");
+            handle.row.remove_css_class("gsa-tweak-unset");
+        } else if matches!(effective, EffectiveRowState::PerGameUnset) {
+            handle.row.remove_css_class("gsa-tweak-active");
+            handle.row.add_css_class("gsa-tweak-unset");
+        } else {
+            handle.row.remove_css_class("gsa-tweak-active");
+            handle.row.remove_css_class("gsa-tweak-unset");
+        }
+
+        let (state_text, state_cls, show_pill) = match handle.flavor {
+            RowFlavor::Vkd3dDescriptorHeap => {
+                let mode = descriptor_heap_mode_of(effective);
+                let inherited =
+                    matches!(effective, EffectiveRowState::GlobalOnly(_)) && !ctx.is_global_page;
+                let (label_txt, cls, visible) = match mode {
+                    DescriptorHeapMode::On => {
+                        if is_staged {
+                            ("Staged · descriptor_heap".into(), "gsa-medium", true)
+                        } else if inherited {
+                            ("Inherited · descriptor_heap".into(), "gsa-accent", true)
+                        } else {
+                            ("On · descriptor_heap".into(), "gsa-good", true)
+                        }
+                    }
+                    DescriptorHeapMode::Off => {
+                        if is_staged {
+                            ("Staged · no_descriptor_heap".into(), "gsa-medium", true)
+                        } else if inherited {
+                            ("Inherited · no_descriptor_heap".into(), "gsa-accent", true)
+                        } else {
+                            ("Off · no_descriptor_heap".into(), "gsa-medium", true)
+                        }
+                    }
+                    DescriptorHeapMode::Auto => {
+                        if is_staged {
+                            ("Staged · Auto".into(), "gsa-medium", true)
+                        } else {
+                            ("Auto (default)".into(), "gsa-neutral", false)
+                        }
+                    }
+                };
+                (label_txt, cls, visible)
+            }
+            RowFlavor::Vkd3dExtraFlags => {
+                let extra = vkd3d_extra_tokens_of(effective);
+                let inherited =
+                    matches!(effective, EffectiveRowState::GlobalOnly(_)) && !ctx.is_global_page;
+                if is_staged {
+                    let txt = if extra.is_empty() {
+                        "Staged · Clear".into()
+                    } else {
+                        format!("Staged · {}", extra.join(","))
+                    };
+                    (txt, "gsa-medium", true)
+                } else if !extra.is_empty() {
+                    let joined = extra.join(",");
+                    if inherited {
+                        (format!("Inherited · {joined}"), "gsa-accent", true)
+                    } else if ctx.is_global_page {
+                        (format!("Global: {joined}"), "gsa-accent", true)
+                    } else {
+                        (format!("This game: {joined}"), "gsa-good", true)
+                    }
+                } else {
+                    ("Not set".into(), "gsa-neutral", false)
+                }
+            }
+            RowFlavor::Standard => {
+                if is_staged {
+                    let txt = match effective {
+                        EffectiveRowState::NotSet => "Staged · Clear".into(),
+                        EffectiveRowState::GlobalOnly(v) => format!("Staged · Global: {v}"),
+                        EffectiveRowState::PerGameOverride(v) => format!("Staged · {v}"),
+                        EffectiveRowState::PerGameUnset => match spec.target {
+                            TweakTarget::Env(_) => "Staged · Unset".into(),
+                            TweakTarget::Wrapper(_) => "Staged · Disable".into(),
+                        },
+                    };
+                    (txt, "gsa-medium", true)
+                } else {
+                    let (txt, cls) = match effective {
+                        EffectiveRowState::NotSet => (
+                            if let Some(ext) = external {
+                                format!("In {}: {ext}", ctx.launcher)
+                            } else {
+                                "Not set".into()
+                            },
+                            "gsa-neutral",
+                        ),
+                        EffectiveRowState::GlobalOnly(v) => (
+                            if ctx.is_global_page {
+                                format!("Global: {v}")
+                            } else {
+                                format!("Inherited · Global: {v}")
+                            },
+                            "gsa-accent",
+                        ),
+                        EffectiveRowState::PerGameOverride(v) => {
+                            (format!("This game: {v}"), "gsa-good")
+                        }
+                        EffectiveRowState::PerGameUnset => (
+                            match spec.target {
+                                TweakTarget::Env(_) => "Unset for this game".into(),
+                                TweakTarget::Wrapper(_) => "Disabled from Global".into(),
+                            },
+                            "gsa-medium",
+                        ),
+                    };
+                    let vis = !matches!(effective, EffectiveRowState::NotSet) || external.is_some();
+                    (txt, cls, vis)
+                }
+            }
+        };
+
+        if show_pill {
             handle.state_pill.set_label(&state_text);
             set_tweak_tone_class(&handle.state_pill, state_cls);
             handle.state_pill.set_visible(true);
             handle.rec_chip.set_visible(false);
-        } else if let Some(adv) = advice
+        } else if handle.flavor != RowFlavor::Vkd3dExtraFlags
+            && let Some(adv) = advice
             && let Some(rec) = &adv.recommended_value
         {
             handle.state_pill.set_visible(false);
@@ -1331,8 +1521,13 @@ impl TweaksView {
                 TweakTarget::Wrapper(GsaWrapper::GamePerformance) => !hw.game_performance,
                 TweakTarget::Env(_) => false,
             });
+        let tip_title = match handle.flavor {
+            RowFlavor::Vkd3dDescriptorHeap => "VKD3D Descriptor Heap",
+            RowFlavor::Vkd3dExtraFlags => "VKD3D-Proton Extra Flags",
+            RowFlavor::Standard => spec.title,
+        };
         let mut tip_lines = vec![
-            format!("{} ({})", spec.title, spec.id),
+            format!("{} ({})", tip_title, spec.id),
             spec.description.to_owned(),
             format!("Current: {state_text}"),
         ];
@@ -1395,7 +1590,22 @@ impl TweaksView {
         }
     }
 
-    fn build_tweak_row(&self, spec: &'static TweakSpec) -> TweakRowHandle {
+    fn build_rows_for_spec(&self, spec: &'static TweakSpec) -> Vec<TweakRowHandle> {
+        if spec.id == "VKD3D_CONFIG" {
+            vec![
+                self.build_tweak_row_with_flavor(spec, RowFlavor::Vkd3dDescriptorHeap),
+                self.build_tweak_row_with_flavor(spec, RowFlavor::Vkd3dExtraFlags),
+            ]
+        } else {
+            vec![self.build_tweak_row_with_flavor(spec, RowFlavor::Standard)]
+        }
+    }
+
+    fn build_tweak_row_with_flavor(
+        &self,
+        spec: &'static TweakSpec,
+        flavor: RowFlavor,
+    ) -> TweakRowHandle {
         let ctx = self.ctx.borrow();
         let advice = ctx.advice_by_id.get(spec.id).cloned();
         let external = ctx.external_by_id.get(spec.id).cloned();
@@ -1413,10 +1623,46 @@ impl TweaksView {
             });
         drop(ctx);
 
+        let (row_title, row_widget_name, detail_widget_name, cascade_widget_name, key_text) =
+            match flavor {
+                RowFlavor::Vkd3dDescriptorHeap => (
+                    "VKD3D Descriptor Heap",
+                    "gsa-tweak-VKD3D_CONFIG-descriptor-heap".to_owned(),
+                    "gsa-tweak-detail-VKD3D_CONFIG-descriptor-heap".to_owned(),
+                    "gsa-cascade-VKD3D_CONFIG-descriptor-heap".to_owned(),
+                    "VKD3D_CONFIG (descriptor_heap)".to_owned(),
+                ),
+                RowFlavor::Vkd3dExtraFlags => (
+                    "VKD3D-Proton Extra Flags",
+                    format!("gsa-tweak-{}", spec.id),
+                    format!("gsa-tweak-detail-{}", spec.id),
+                    format!("gsa-cascade-{}", spec.id),
+                    "VKD3D_CONFIG".to_owned(),
+                ),
+                RowFlavor::Standard => {
+                    let kt = match (spec.target, spec.control) {
+                        (
+                            TweakTarget::Env(k),
+                            TweakControl::Bool01 | TweakControl::BoolTrueFalse,
+                        ) => {
+                            format!("{k}={}", spec.default_on)
+                        }
+                        _ => spec.id.to_owned(),
+                    };
+                    (
+                        spec.title,
+                        format!("gsa-tweak-{}", spec.id),
+                        format!("gsa-tweak-detail-{}", spec.id),
+                        format!("gsa-cascade-{}", spec.id),
+                        kt,
+                    )
+                }
+            };
+
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.set_valign(gtk::Align::Center);
         row.add_css_class("gsa-tweak-row");
-        row.set_widget_name(&format!("gsa-tweak-{}", spec.id));
+        row.set_widget_name(&row_widget_name);
 
         let info = gtk::Box::new(gtk::Orientation::Vertical, 1);
         info.set_hexpand(true);
@@ -1425,7 +1671,7 @@ impl TweaksView {
         let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 5);
         title_row.set_valign(gtk::Align::Center);
         let title_lbl = gtk::Label::builder()
-            .label(spec.title)
+            .label(row_title)
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .width_chars(0)
@@ -1433,7 +1679,9 @@ impl TweaksView {
         title_lbl.add_css_class("gsa-tweak-title");
         title_row.append(&title_lbl);
 
-        if let Some(adv) = &advice {
+        if flavor != RowFlavor::Vkd3dExtraFlags
+            && let Some(adv) = &advice
+        {
             let (text, cls) = match adv.priority {
                 FindingPriority::High => ("High", "gsa-high"),
                 FindingPriority::Medium => ("Medium", "gsa-medium"),
@@ -1473,12 +1721,6 @@ impl TweaksView {
 
         let sub_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         sub_row.set_valign(gtk::Align::Center);
-        let key_text = match (spec.target, spec.control) {
-            (TweakTarget::Env(k), TweakControl::Bool01 | TweakControl::BoolTrueFalse) => {
-                format!("{k}={}", spec.default_on)
-            }
-            _ => spec.id.to_owned(),
-        };
         let key_lbl = gtk::Label::builder()
             .label(&key_text)
             .xalign(0.0)
@@ -1531,7 +1773,18 @@ impl TweaksView {
         let ctrl_box = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         ctrl_box.set_valign(gtk::Align::Center);
         let sync_control: Rc<dyn Fn(&EffectiveRowState)> = if !read_only {
-            let (ctrl_w, sync_fn) = self.build_control_widget(spec, is_global_page);
+            let (ctrl_w, sync_fn) = match flavor {
+                RowFlavor::Vkd3dDescriptorHeap => {
+                    self.build_vkd3d_descriptor_heap_control(spec, is_global_page)
+                }
+                RowFlavor::Vkd3dExtraFlags => match spec.control {
+                    TweakControl::MultiToken(tokens) => {
+                        self.build_multi_token_button(spec, tokens, is_global_page, true)
+                    }
+                    _ => self.build_control_widget(spec, is_global_page),
+                },
+                RowFlavor::Standard => self.build_control_widget(spec, is_global_page),
+            };
             ctrl_box.append(&ctrl_w);
             sync_fn
         } else {
@@ -1545,11 +1798,15 @@ impl TweaksView {
             .build();
         detail_btn.add_css_class("flat");
         detail_btn.add_css_class("gsa-tweak-help-btn");
-        detail_btn.set_widget_name(&format!("gsa-tweak-detail-{}", spec.id));
-        detail_btn.update_property(&[Property::Label(&format!("Details for {}", spec.title))]);
+        detail_btn.set_widget_name(&detail_widget_name);
+        detail_btn.update_property(&[Property::Label(&format!("Details for {row_title}"))]);
         {
             let on_detail = self.on_detail.clone();
-            let adv_opt = advice.clone();
+            let adv_opt = if flavor == RowFlavor::Vkd3dExtraFlags {
+                None
+            } else {
+                advice.clone()
+            };
             let eff_text_slot = detail_eff_text.clone();
             let ext_text = external
                 .as_ref()
@@ -1569,7 +1826,7 @@ impl TweaksView {
                     }
                     on_detail(DetailContent::CatalogTweak(CatalogTweakDetail {
                         id: spec.id.into(),
-                        title: spec.title.into(),
+                        title: row_title.into(),
                         category: spec.category.title().into(),
                         description: spec.description.into(),
                         effective_summary: eff_text_slot.borrow().clone(),
@@ -1593,7 +1850,7 @@ impl TweaksView {
         ctrl_box.append(&detail_btn);
 
         let cascade = if !read_only && !is_global_page {
-            let (menu_w, refs) = self.build_cascade_menu(spec);
+            let (menu_w, refs) = self.build_cascade_menu(spec, &cascade_widget_name, row_title);
             ctrl_box.append(&menu_w);
             Some(refs)
         } else {
@@ -1602,17 +1859,26 @@ impl TweaksView {
 
         row.append(&ctrl_box);
 
+        let extra_terms = match flavor {
+            RowFlavor::Vkd3dDescriptorHeap => "descriptor_heap no_descriptor_heap vkd3d heap",
+            RowFlavor::Vkd3dExtraFlags => {
+                "dxr dxr11 nodxr upload_hvv no_upload_hvv force_static_cbv single_queue extra flags"
+            }
+            RowFlavor::Standard => "",
+        };
         let search_text = format!(
-            "{} {} {} {}",
+            "{} {} {} {} {}",
             spec.id,
-            spec.title,
+            row_title,
             spec.description,
-            spec.badges.join(" ")
+            spec.badges.join(" "),
+            extra_terms
         )
         .to_ascii_lowercase();
 
         TweakRowHandle {
             spec,
+            flavor,
             row,
             info,
             state_pill,
@@ -1623,6 +1889,89 @@ impl TweaksView {
             sync_control,
             search_text,
         }
+    }
+
+    fn build_vkd3d_descriptor_heap_control(
+        &self,
+        spec: &'static TweakSpec,
+        is_global_page: bool,
+    ) -> RowControlPair {
+        let group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        group.add_css_class("linked");
+        group.add_css_class("gsa-mode-toggle");
+        group.set_valign(gtk::Align::Center);
+        group.set_widget_name("gsa-ctrl-vkd3d-descriptor-heap");
+
+        let auto_btn = gtk::ToggleButton::with_label("Auto");
+        auto_btn.set_widget_name("gsa-vkd3d-dh-auto");
+        auto_btn.set_tooltip_text(Some(
+            "Default VKD3D-Proton behavior (neither descriptor_heap nor no_descriptor_heap set)",
+        ));
+        auto_btn.update_property(&[Property::Label("VKD3D Descriptor Heap: Auto")]);
+
+        let on_btn = gtk::ToggleButton::with_label("On");
+        on_btn.set_group(Some(&auto_btn));
+        on_btn.set_widget_name("gsa-vkd3d-dh-on");
+        on_btn.set_tooltip_text(Some(
+            "Enable descriptor_heap (faster DX12 descriptor handling on supported Vulkan drivers)",
+        ));
+        on_btn.update_property(&[Property::Label("VKD3D Descriptor Heap: On")]);
+
+        let off_btn = gtk::ToggleButton::with_label("Off");
+        off_btn.set_group(Some(&auto_btn));
+        off_btn.set_widget_name("gsa-vkd3d-dh-off");
+        off_btn.set_tooltip_text(Some(
+            "Set no_descriptor_heap to opt out when a DX12 game crashes or loses features",
+        ));
+        off_btn.update_property(&[Property::Label("VKD3D Descriptor Heap: Off")]);
+
+        group.append(&auto_btn);
+        group.append(&on_btn);
+        group.append(&off_btn);
+
+        let wire_mode = |btn: &gtk::ToggleButton, target_mode: DescriptorHeapMode| {
+            let v = self.clone();
+            let sup = self.suppress_control_signal.clone();
+            btn.connect_toggled(move |b| {
+                if sup.get() || !b.is_active() {
+                    return;
+                }
+                let eff = v.current_effective_for(spec);
+                let mut tokens = vkd3d_extra_tokens_of(&eff);
+                match target_mode {
+                    DescriptorHeapMode::On => tokens.insert(0, "descriptor_heap".to_owned()),
+                    DescriptorHeapMode::Off => tokens.insert(0, "no_descriptor_heap".to_owned()),
+                    DescriptorHeapMode::Auto => {}
+                }
+                let res = if tokens.is_empty() {
+                    let explicit_unset = !is_global_page && v.global_has_spec(spec);
+                    v.apply_clear_or_unset(spec, is_global_page, explicit_unset)
+                } else {
+                    v.apply_set_value(spec, &tokens.join(","), is_global_page)
+                };
+                if let Err(err) = res {
+                    v.error_label.set_label(&err);
+                    v.error_label.set_visible(true);
+                } else {
+                    v.error_label.set_visible(false);
+                }
+                v.sync_in_place();
+            });
+        };
+        wire_mode(&auto_btn, DescriptorHeapMode::Auto);
+        wire_mode(&on_btn, DescriptorHeapMode::On);
+        wire_mode(&off_btn, DescriptorHeapMode::Off);
+
+        let auto_c = auto_btn;
+        let on_c = on_btn;
+        let off_c = off_btn;
+        let sync: Rc<dyn Fn(&EffectiveRowState)> =
+            Rc::new(move |eff| match descriptor_heap_mode_of(eff) {
+                DescriptorHeapMode::Auto => auto_c.set_active(true),
+                DescriptorHeapMode::On => on_c.set_active(true),
+                DescriptorHeapMode::Off => off_c.set_active(true),
+            });
+        (group.upcast(), sync)
     }
 
     fn build_control_widget(
@@ -1721,7 +2070,7 @@ impl TweaksView {
                 (dropdown.upcast(), sync)
             }
             TweakControl::MultiToken(tokens) => {
-                self.build_multi_token_button(spec, tokens, is_global_page)
+                self.build_multi_token_button(spec, tokens, is_global_page, false)
             }
             TweakControl::DxvkHud => self.build_dxvk_hud_button(spec, is_global_page),
             TweakControl::SizeWithUnit
@@ -1737,16 +2086,25 @@ impl TweaksView {
         spec: &'static TweakSpec,
         tokens: &'static [&'static str],
         is_global_page: bool,
+        exclude_descriptor_heap: bool,
     ) -> RowControlPair {
         let pop_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
         pop_box.set_margin_top(8);
         pop_box.set_margin_bottom(8);
         pop_box.set_margin_start(10);
         pop_box.set_margin_end(10);
-        pop_box.append(&label(&format!("Allowed {} flags", spec.id), "heading"));
+        let pop_heading = if exclude_descriptor_heap {
+            format!("Extra {} flags", spec.id)
+        } else {
+            format!("Allowed {} flags", spec.id)
+        };
+        pop_box.append(&label(&pop_heading, "heading"));
 
         let mut checks: Vec<(&'static str, gtk::CheckButton)> = Vec::new();
         for &tok in tokens {
+            if exclude_descriptor_heap && matches!(tok, "descriptor_heap" | "no_descriptor_heap") {
+                continue;
+            }
             let chk = gtk::CheckButton::with_label(tok);
             pop_box.append(&chk);
             checks.push((tok, chk));
@@ -1760,9 +2118,14 @@ impl TweaksView {
         btn_row.append(&apply_btn);
         pop_box.append(&btn_row);
 
+        let default_caption = if exclude_descriptor_heap {
+            "Extra flags…"
+        } else {
+            "Flags…"
+        };
         let popover = gtk::Popover::builder().child(&pop_box).build();
         let menu_btn = gtk::MenuButton::builder()
-            .label("Flags…")
+            .label(default_caption)
             .popover(&popover)
             .valign(gtk::Align::Center)
             .build();
@@ -1773,16 +2136,52 @@ impl TweaksView {
         ))]);
 
         let checks_rc = Rc::new(checks);
+        if exclude_descriptor_heap {
+            let mutex_guard = Rc::new(Cell::new(false));
+            for &(tok, ref chk) in checks_rc.iter() {
+                let conflicts: &'static [&'static str] = match tok {
+                    "nodxr" => &["dxr", "dxr11"],
+                    "dxr" | "dxr11" => &["nodxr"],
+                    "upload_hvv" => &["no_upload_hvv"],
+                    "no_upload_hvv" => &["upload_hvv"],
+                    _ => &[],
+                };
+                if conflicts.is_empty() {
+                    continue;
+                }
+                let all_chks = checks_rc.clone();
+                let guard = mutex_guard.clone();
+                chk.connect_toggled(move |c| {
+                    if guard.get() || !c.is_active() {
+                        return;
+                    }
+                    guard.set(true);
+                    for (other_tok, other_chk) in all_chks.iter() {
+                        if conflicts.contains(other_tok) && other_chk.is_active() {
+                            other_chk.set_active(false);
+                        }
+                    }
+                    guard.set(false);
+                });
+            }
+        }
         {
             let v = self.clone();
             let pop_w = popover.downgrade();
             let chks = checks_rc.clone();
             apply_btn.connect_clicked(move |_| {
-                let picked: Vec<&str> = chks
+                let mut picked: Vec<&str> = chks
                     .iter()
                     .filter(|(_, c)| c.is_active())
                     .map(|(t, _)| *t)
                     .collect();
+                if exclude_descriptor_heap {
+                    match descriptor_heap_mode_of(&v.current_effective_for(spec)) {
+                        DescriptorHeapMode::On => picked.insert(0, "descriptor_heap"),
+                        DescriptorHeapMode::Off => picked.insert(0, "no_descriptor_heap"),
+                        DescriptorHeapMode::Auto => {}
+                    }
+                }
                 let res = if picked.is_empty() {
                     let explicit_unset = !is_global_page && v.global_has_spec(spec);
                     v.apply_clear_or_unset(spec, is_global_page, explicit_unset)
@@ -1805,8 +2204,23 @@ impl TweaksView {
             let v = self.clone();
             let pop_w = popover.downgrade();
             clear_btn.connect_clicked(move |_| {
-                let explicit_unset = !is_global_page && v.global_has_spec(spec);
-                let _ = v.apply_clear_or_unset(spec, is_global_page, explicit_unset);
+                if exclude_descriptor_heap {
+                    match descriptor_heap_mode_of(&v.current_effective_for(spec)) {
+                        DescriptorHeapMode::On => {
+                            let _ = v.apply_set_value(spec, "descriptor_heap", is_global_page);
+                        }
+                        DescriptorHeapMode::Off => {
+                            let _ = v.apply_set_value(spec, "no_descriptor_heap", is_global_page);
+                        }
+                        DescriptorHeapMode::Auto => {
+                            let explicit_unset = !is_global_page && v.global_has_spec(spec);
+                            let _ = v.apply_clear_or_unset(spec, is_global_page, explicit_unset);
+                        }
+                    }
+                } else {
+                    let explicit_unset = !is_global_page && v.global_has_spec(spec);
+                    let _ = v.apply_clear_or_unset(spec, is_global_page, explicit_unset);
+                }
                 if let Some(p) = pop_w.upgrade() {
                     p.popdown();
                 }
@@ -1821,12 +2235,16 @@ impl TweaksView {
                 .map(|val| {
                     val.split(',')
                         .map(str::trim)
-                        .filter(|s| !s.is_empty())
+                        .filter(|s| {
+                            !s.is_empty()
+                                && (!exclude_descriptor_heap
+                                    || !matches!(*s, "descriptor_heap" | "no_descriptor_heap"))
+                        })
                         .collect()
                 })
                 .unwrap_or_default();
             let caption = if active_tokens.is_empty() {
-                "Flags…".to_owned()
+                default_caption.to_owned()
             } else {
                 let joined = active_tokens.join(",");
                 if joined.len() <= 14 {
@@ -2152,7 +2570,12 @@ impl TweaksView {
         (menu_btn.upcast(), sync)
     }
 
-    fn build_cascade_menu(&self, spec: &'static TweakSpec) -> (gtk::Widget, CascadeMenuRefs) {
+    fn build_cascade_menu(
+        &self,
+        spec: &'static TweakSpec,
+        widget_name: &str,
+        row_title: &str,
+    ) -> (gtk::Widget, CascadeMenuRefs) {
         let pop_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
         pop_box.set_margin_top(6);
         pop_box.set_margin_bottom(6);
@@ -2239,10 +2662,9 @@ impl TweaksView {
             .build();
         menu.add_css_class("flat");
         menu.add_css_class("gsa-tweak-help-btn");
-        menu.set_widget_name(&format!("gsa-cascade-{}", spec.id));
+        menu.set_widget_name(widget_name);
         menu.update_property(&[Property::Label(&format!(
-            "Inheritance options for {}",
-            spec.title
+            "Inheritance options for {row_title}"
         ))]);
         (
             menu.upcast(),
@@ -2569,6 +2991,173 @@ pub(super) fn aggregate_host_gpus<'a>(
     out
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct AggregatedGlobalItem {
+    pub item: ProfileItem,
+    pub game_count: usize,
+    pub priority: FindingPriority,
+    pub headline: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct GlobalAdviceSummary {
+    pub assessed_games: usize,
+    pub total_games: usize,
+    pub items: Vec<AggregatedGlobalItem>,
+    pub advice_by_id: BTreeMap<String, AdviceOverlay>,
+}
+
+const fn priority_rank(priority: FindingPriority) -> u8 {
+    match priority {
+        FindingPriority::High => 3,
+        FindingPriority::Medium => 2,
+        FindingPriority::Low => 1,
+        FindingPriority::None => 0,
+    }
+}
+
+impl GlobalAdviceSummary {
+    /// Returns aggregated global recommendations that are not yet satisfied by `saved_global`.
+    pub fn unapplied_items<'a>(
+        &'a self,
+        saved_global: Option<&GsaLaunchProfile>,
+    ) -> Vec<&'a AggregatedGlobalItem> {
+        self.items
+            .iter()
+            .filter(|agg| !is_global_item_satisfied(&agg.item, saved_global))
+            .collect()
+    }
+}
+
+fn is_global_item_satisfied(item: &ProfileItem, saved_global: Option<&GsaLaunchProfile>) -> bool {
+    let Some(global) = saved_global else {
+        return false;
+    };
+    let Some(spec) = tweak_catalog::find_spec(&item.name) else {
+        return false;
+    };
+    match (spec.target, item.action) {
+        (TweakTarget::Env(key), ProfileAction::Enable | ProfileAction::Keep) => {
+            let expected = item
+                .value
+                .as_deref()
+                .or_else(|| has_safe_default_on(spec).then_some(spec.default_on));
+            match expected {
+                Some(val) => global.env.get(key).is_some_and(|v| v == val),
+                None => global.env.contains_key(key),
+            }
+        }
+        (TweakTarget::Wrapper(w), ProfileAction::Enable | ProfileAction::Keep) => {
+            global.wrappers.contains(&w)
+        }
+        _ => true,
+    }
+}
+
+/// Aggregate `GlobalDefault` recommendations across all finalized game reports in the session
+/// (strictly read-only; zero extra probing).
+pub(super) fn aggregate_global_recommendations<'a>(
+    reports: impl IntoIterator<Item = &'a gsa_workspace::ReportView>,
+    total_games: usize,
+) -> GlobalAdviceSummary {
+    let mut assessed_games = 0usize;
+    let mut by_name: BTreeMap<String, AggregatedGlobalItem> = BTreeMap::new();
+    let mut advice_by_id: BTreeMap<String, AdviceOverlay> = BTreeMap::new();
+
+    for report in reports {
+        if !report.finalizable() {
+            continue;
+        }
+        assessed_games += 1;
+        let Some(launch) = &report.suggested_launch else {
+            continue;
+        };
+        let mut seen_in_report = std::collections::BTreeSet::new();
+        for item in &launch.profile_items {
+            if item.scope != ProfileScopeAdvice::GlobalDefault
+                || !matches!(item.action, ProfileAction::Enable)
+            {
+                continue;
+            }
+            if tweak_catalog::find_spec(&item.name).is_none() {
+                continue;
+            }
+            if !seen_in_report.insert(item.name.clone()) {
+                continue;
+            }
+            let matching_setting = report
+                .settings
+                .iter()
+                .find(|s| s.control.as_ref().is_some_and(|c| c.name == item.name));
+            let priority = matching_setting.map_or(FindingPriority::Medium, |s| s.priority);
+            let headline = matching_setting
+                .map(|s| s.headline(false).to_owned())
+                .or_else(|| tweak_catalog::find_spec(&item.name).map(|s| s.title.to_owned()))
+                .unwrap_or_else(|| item.name.clone());
+            let reason = matching_setting
+                .and_then(|s| s.change(false).map(|c| c.reason.clone()))
+                .unwrap_or_else(|| item.scope_reason.to_owned());
+
+            by_name
+                .entry(item.name.clone())
+                .and_modify(|existing| {
+                    existing.game_count += 1;
+                    if priority_rank(priority) > priority_rank(existing.priority) {
+                        existing.priority = priority;
+                    }
+                    if existing.item.value.is_none() && item.value.is_some() {
+                        existing.item.value = item.value.clone();
+                    }
+                })
+                .or_insert_with(|| AggregatedGlobalItem {
+                    item: item.clone(),
+                    game_count: 1,
+                    priority,
+                    headline,
+                    reason,
+                });
+
+            let rec_val = item.value.clone().or_else(|| {
+                matching_setting
+                    .and_then(|s| s.reviewed_change())
+                    .and_then(|c| c.set_value.clone())
+            });
+            advice_by_id
+                .entry(item.name.clone())
+                .and_modify(|ov| {
+                    if priority_rank(priority) > priority_rank(ov.priority) {
+                        ov.priority = priority;
+                    }
+                    if ov.recommended_value.is_none() && rec_val.is_some() {
+                        ov.recommended_value = rec_val.clone();
+                    }
+                })
+                .or_insert_with(|| AdviceOverlay {
+                    priority,
+                    state: matching_setting.map_or(FindingState::Change, |s| s.state),
+                    recommended_value: rec_val,
+                    setting: matching_setting.cloned().map(Box::new),
+                });
+        }
+    }
+
+    let mut items: Vec<AggregatedGlobalItem> = by_name.into_values().collect();
+    items.sort_by(|a, b| {
+        priority_rank(b.priority)
+            .cmp(&priority_rank(a.priority))
+            .then_with(|| b.game_count.cmp(&a.game_count))
+            .then_with(|| a.item.name.cmp(&b.item.name))
+    });
+
+    GlobalAdviceSummary {
+        assessed_games,
+        total_games,
+        items,
+        advice_by_id,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2715,8 +3304,8 @@ mod tests {
                     .unwrap()
                     .contains("gsa-run")
             );
-            // After launcher enablement, gsa_wrapper_active flipped to true -> button reverts to "Apply"
-            assert_eq!(apply_btn.label().as_deref(), Some("Apply"));
+            // After launcher enablement, gsa_wrapper_active flipped to true -> button reverts to "Apply Changes"
+            assert_eq!(apply_btn.label().as_deref(), Some("Apply Changes"));
 
             window.close();
             settle();
@@ -2730,9 +3319,7 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let store = GsaProfileStore::with_root(tmp.path().join("launch"));
             let mut global = GsaLaunchProfile::new_empty();
-            global
-                .env
-                .insert("VKD3D_CONFIG".into(), "descriptor_heap".into());
+            global.env.insert("VKD3D_CONFIG".into(), "dxr".into());
             global.env.insert("DXVK_HUD".into(), "fps".into());
             global
                 .env
@@ -2817,6 +3404,37 @@ mod tests {
                     "Clear on inherited Global {id} must stage PerGameUnset"
                 );
             }
+
+            // 2b. Dedicated VKD3D Descriptor Heap 3-way control (Auto | On | Off) stages cleanly,
+            // marks the row with .gsa-tweak-staged, and preserves extra VKD3D_CONFIG flags.
+            let vkd3d_spec = tweak_catalog::find_spec("VKD3D_CONFIG").unwrap();
+            let dh_row = descendants(&view.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-tweak-VKD3D_CONFIG-descriptor-heap")
+                .expect("descriptor heap row");
+            let dh_on = descendants(&view.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-vkd3d-dh-on")
+                .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
+                .expect("descriptor heap On button");
+            let dh_off = descendants(&view.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-vkd3d-dh-off")
+                .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
+                .expect("descriptor heap Off button");
+            dh_on.set_active(true);
+            settle();
+            assert!(dh_row.has_css_class("gsa-tweak-staged"));
+            assert_eq!(
+                view.current_effective_for(vkd3d_spec),
+                EffectiveRowState::PerGameOverride("descriptor_heap".into())
+            );
+            dh_off.set_active(true);
+            settle();
+            assert_eq!(
+                view.current_effective_for(vkd3d_spec),
+                EffectiveRowState::PerGameOverride("no_descriptor_heap".into())
+            );
 
             // 3. "Set globally" preserves per-game value (DXVK_FRAME_RATE=120, not default_on=60).
             let cascade_fps = descendants(&view.root)

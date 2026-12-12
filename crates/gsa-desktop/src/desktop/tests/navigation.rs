@@ -25,12 +25,18 @@ fn assert_tab_traversal(controller: &DesktopController, context: &str, expect: T
         .into_iter()
         .find(|w| w.has_css_class("gsa-detail-pane"));
 
+    let active_back = if controller.workspace_rail.root.is_visible() {
+        &controller.workspace_rail.back_btn
+    } else {
+        &controller.back
+    };
+
     for direction in [
         gtk::DirectionType::TabForward,
         gtk::DirectionType::TabBackward,
     ] {
         assert!(
-            controller.back.grab_focus(),
+            active_back.grab_focus(),
             "{context} ({direction:?}): failed to grab initial focus on back button"
         );
         settle();
@@ -87,7 +93,7 @@ fn assert_tab_traversal(controller: &DesktopController, context: &str, expect: T
             if !distinct.contains(&focused) {
                 distinct.push(focused.clone());
             }
-            if focused == *controller.back.upcast_ref::<gtk::Widget>() {
+            if focused == *active_back.upcast_ref::<gtk::Widget>() {
                 visited_back = true;
             }
             if focused == *controller.more_menu.upcast_ref::<gtk::Widget>()
@@ -626,28 +632,24 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
             Some("Save assessment")
         );
 
-        // 4. Split Two-Pane Advice View at 1280x900: independent panes, row 0 auto-selected, Up/Down nav, Already good
+        // 4. Option A Left Navigation Rail + Single-Column Advice View at 1280x900
         resize_and_settle(&controller.window, 1280, 900);
-        let master_pane = descendants(&controller.settings.root)
+        let nav_rail_check = descendants(&controller.workspace_page)
             .into_iter()
-            .filter_map(|w| w.downcast::<gtk::ScrolledWindow>().ok())
-            .find(|w| w.has_css_class("gsa-master-pane"))
-            .expect("gsa-master-pane ScrolledWindow");
-        let detail_pane = descendants(&controller.settings.root)
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::ScrolledWindow>().ok())
-            .find(|w| w.has_css_class("gsa-detail-pane"))
-            .expect("gsa-detail-pane ScrolledWindow");
-        assert!(master_pane.is_visible());
-        assert!(detail_pane.is_visible());
-        assert_ne!(master_pane, detail_pane);
-        assert_ne!(master_pane.vadjustment(), detail_pane.vadjustment());
+            .find(|w| w.widget_name() == "workspace-nav-rail")
+            .expect("workspace-nav-rail");
+        assert!(nav_rail_check.is_visible());
         assert!(
-            (360..=400).contains(&master_pane.width()),
-            "Expected master pane width in 360..=400, got {}",
-            master_pane.width()
+            (220..=260).contains(&nav_rail_check.width()),
+            "Expected left nav rail width in 220..=260, got {}",
+            nav_rail_check.width()
         );
-        assert!(detail_pane.width() > master_pane.width());
+        let advice_col = descendants(&controller.settings.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-advice-column")
+            .expect("gsa-advice-column");
+        assert!(advice_col.is_visible());
+        assert!(advice_col.width() > nav_rail_check.width());
 
         let report = controller
             .session
@@ -665,36 +667,14 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
             Some(rec_ids[0].as_str())
         );
 
-        let rec_list = descendants(&master_pane)
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::ListBox>().ok())
-            .next()
-            .expect("Recommended changes ListBox");
-        let row0 = rec_list.row_at_index(0).expect("row 0");
-        assert!(row0.grab_focus());
-        settle();
-        rec_list.emit_move_cursor(gtk::MovementStep::DisplayLines, 1, false, false);
-        settle();
-        assert_eq!(
-            controller.settings.selected_advice_item().as_deref(),
-            Some(rec_ids[1].as_str())
-        );
         let second_headline = report.suggested_changes().nth(1).unwrap().headline(false);
         assert!(
-            all_labels(&detail_pane)
-                .iter()
-                .any(|l| l == second_headline),
-            "Right Pane must update live on Down arrow navigation"
-        );
-        rec_list.emit_move_cursor(gtk::MovementStep::DisplayLines, -1, false, false);
-        settle();
-        assert_eq!(
-            controller.settings.selected_advice_item().as_deref(),
-            Some(rec_ids[0].as_str())
+            all_labels(&advice_col).iter().any(|l| l == second_headline),
+            "Single-column Advice must render all recommended items"
         );
 
-        // Already good collapsed by default, expanding & selecting updates Right Pane cleanly
-        let keep_exp = descendants(&master_pane)
+        // Already good collapsed by default
+        let keep_exp = descendants(&advice_col)
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Expander>().ok())
             .find(|e| e.widget_name() == "already-good-expander")
@@ -707,14 +687,9 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
             .filter_map(|w| w.downcast::<gtk::ListBox>().ok())
             .next()
             .expect("Keep ListBox");
-        let keep_row = keep_list.row_at_index(0).expect("First Keep row");
-        keep_list.select_row(Some(&keep_row));
-        settle();
-        assert!(all_labels(&detail_pane).iter().any(|l| l == "Keep"));
-        assert!(rec_list.selected_row().is_none());
+        assert!(keep_list.row_at_index(0).is_some());
 
-        // Restore row 0 & collapse Already good before capturing Advice scene variants
-        rec_list.select_row(Some(&row0));
+        // Collapse Already good before capturing Advice scene variants
         keep_exp.set_expanded(false);
         settle();
         capture_scene_variants(&controller.window, "advice", || {
@@ -1075,11 +1050,10 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
             );
         }
 
-        let view_switcher = descendants(&controller.workspace_page)
+        let nav_rail = descendants(&controller.workspace_page)
             .into_iter()
-            .find(|w| w.widget_name() == "workspace-view-switcher")
-            .and_then(|w| w.downcast::<adw::ViewSwitcher>().ok())
-            .expect("Workspace ViewSwitcher");
+            .find(|w| w.widget_name() == "workspace-nav-rail")
+            .expect("Workspace Left Navigation Rail");
         let view_switcher_bar = descendants(&controller.workspace_page)
             .into_iter()
             .find(|w| w.widget_name() == "workspace-view-switcher-bar")
@@ -1093,7 +1067,7 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
         assert_eq!(diag_rows.len(), 2);
 
         resize_and_settle(&controller.window, 1280, 900);
-        assert!(view_switcher.is_visible());
+        assert!(nav_rail.is_visible());
         assert!(!view_switcher_bar.is_visible());
         for row in &diag_rows {
             assert_eq!(row.orientation(), gtk::Orientation::Horizontal);
@@ -1112,7 +1086,7 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
         );
 
         resize_and_settle(&controller.window, 390, 800);
-        assert!(!view_switcher.is_visible());
+        assert!(!nav_rail.is_visible());
         assert!(view_switcher_bar.is_visible() && view_switcher_bar.reveals());
         for row in &diag_rows {
             assert_eq!(row.orientation(), gtk::Orientation::Vertical);
@@ -1152,20 +1126,9 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
         settle();
         assert_eq!(controller.settings.visible_tab().as_deref(), Some("advice"));
 
-        // 7. ResultAnchor persistence + Compact 390x800 DetailView fallback + Recheck banner visibility
+        // 7. ResultAnchor persistence + Compact 390x800 DetailView opening
         resize_and_settle(&controller.window, 1280, 900);
-        let master_pane = descendants(&controller.settings.root)
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::ScrolledWindow>().ok())
-            .find(|w| w.has_css_class("gsa-master-pane"))
-            .expect("gsa-master-pane");
-        let rec_list = descendants(&master_pane)
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::ListBox>().ok())
-            .next()
-            .expect("Recommended changes ListBox");
-        let row1 = rec_list.row_at_index(1).expect("row 1");
-        rec_list.select_row(Some(&row1));
+        assert!(controller.settings.select_advice_item(&rec_ids[1]));
         settle();
         assert_eq!(
             controller.settings.selected_advice_item().as_deref(),
@@ -1184,23 +1147,20 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
             Some(rec_ids[1].as_str())
         );
 
-        // Compact 390x640, 360x640 & 390x800 post-assess Advice; activating a checklist row opens DetailView
+        // Compact 390x640, 360x640 & 390x800 post-assess Advice; Details & Source opens DetailView
         assert_workspace_fits(390, 640);
         assert_workspace_fits(360, 640);
         resize_and_settle(&controller.window, 390, 800);
-        let detail_pane = descendants(&controller.settings.root)
+        let card1 = descendants(&controller.settings.root)
             .into_iter()
-            .filter_map(|w| w.downcast::<gtk::ScrolledWindow>().ok())
-            .find(|w| w.has_css_class("gsa-detail-pane"))
-            .expect("gsa-detail-pane");
-        let paned = descendants(&controller.settings.root)
+            .find(|w| w.widget_name() == format!("decision-{}", rec_ids[1]))
+            .expect("second advice card");
+        let details_btn = descendants(&card1)
             .into_iter()
-            .filter_map(|w| w.downcast::<gtk::Paned>().ok())
-            .find(|w| w.widget_name() == "gsa-advice-paned")
-            .expect("gsa-advice-paned");
-        assert!(!detail_pane.is_visible());
-        assert!(paned.shrinks_start_child());
-        row1.emit_activate();
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.widget_name() == "gsa-advice-card-details")
+            .expect("Details & Source button");
+        details_btn.emit_clicked();
         until(|| controller.detail.root.is_mapped());
         settle();
 
@@ -1244,14 +1204,20 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
             button_by_label(&controller.window, "Close details").emit_clicked();
             until(|| !controller.detail.root.is_mapped());
             settle();
-            let recheck_idx = rec_ids
+            let recheck_id = rec_ids
                 .iter()
-                .position(|id| report.can_recheck(id))
+                .find(|id| report.can_recheck(id))
                 .expect("at least one recheckable recommendation in rich_steam_report");
-            let recheck_row = rec_list
-                .row_at_index(recheck_idx as i32)
-                .expect("recheckable row");
-            recheck_row.emit_activate();
+            let recheck_card = descendants(&controller.settings.root)
+                .into_iter()
+                .find(|w| w.widget_name() == format!("decision-{recheck_id}"))
+                .expect("recheckable advice card");
+            let open_recheck_details = descendants(&recheck_card)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                .find(|b| b.widget_name() == "gsa-advice-card-details")
+                .expect("Details button on recheckable card");
+            open_recheck_details.emit_clicked();
             until(|| controller.detail.root.is_mapped());
             settle();
             find_recheck_btn().expect("Recheck this change button on recheckable row")

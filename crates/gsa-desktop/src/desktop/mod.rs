@@ -15,6 +15,7 @@ mod settings_view;
 mod tests;
 mod theme;
 mod tweaks_view;
+mod workspace_rail;
 use adw::prelude::*;
 use attempt_view::AttemptView;
 use gsa_workspace::*;
@@ -602,6 +603,7 @@ pub struct DesktopController {
     nav: adw::NavigationView,
     global_profile: global_profile_view::GlobalProfilePage,
     workspace_page: adw::NavigationPage,
+    workspace_rail: workspace_rail::WorkspaceRail,
     workspace_title: adw::WindowTitle,
     back: gtk::Button,
     library: LibraryView,
@@ -708,6 +710,7 @@ impl DesktopController {
         let back = gtk::Button::builder()
             .icon_name("go-previous-symbolic")
             .tooltip_text("Game library")
+            .visible(false)
             .build();
         back.update_property(&[Property::Label("Library")]);
         let refresh = gtk::Button::builder()
@@ -715,9 +718,6 @@ impl DesktopController {
             .tooltip_text("Refresh library")
             .build();
         refresh.update_property(&[Property::Label("Refresh library")]);
-        let assess = gtk::Button::with_label("Assess");
-        assess.add_css_class("suggested-action");
-        assess.set_sensitive(false);
 
         let import_log = gtk::Button::with_label("Import Proton log…");
         import_log.set_widget_name("import-proton-log");
@@ -938,6 +938,75 @@ impl DesktopController {
         workspace.append(&settings.root);
         let detail = detail_view::DetailView::new();
 
+        // Option A Left Navigation Rail (holds back, cover/title, 4 tabs, gsa-run status,
+        // always-live Profile active + Gamescope toggles, and Assess).
+        let rail_back_slot = controller_slot.clone();
+        let rail_assess_slot = controller_slot.clone();
+        let rail_gs_slot = controller_slot.clone();
+        let rail_active_slot = controller_slot.clone();
+        let workspace_rail = workspace_rail::WorkspaceRail::new(
+            &settings.stack,
+            move || {
+                if let Some(c) = rail_back_slot
+                    .borrow()
+                    .as_ref()
+                    .and_then(std::rc::Weak::upgrade)
+                {
+                    c.request_pop_page();
+                }
+            },
+            move || {
+                if let Some(c) = rail_assess_slot
+                    .borrow()
+                    .as_ref()
+                    .and_then(std::rc::Weak::upgrade)
+                {
+                    c.submit(false);
+                }
+            },
+            move |was_wrapper_active| {
+                if let Some(c) = rail_gs_slot
+                    .borrow()
+                    .as_ref()
+                    .and_then(std::rc::Weak::upgrade)
+                {
+                    c.settings.reload_active_tweaks();
+                    c.refresh_global_profile_badge();
+                    if was_wrapper_active
+                        && !c.session.borrow().busy()
+                        && !c.history.busy()
+                        && c.batch.borrow().is_none()
+                    {
+                        c.submit_intent(SessionIntent::Assess);
+                    }
+                }
+            },
+            move || {
+                if let Some(c) = rail_active_slot
+                    .borrow()
+                    .as_ref()
+                    .and_then(std::rc::Weak::upgrade)
+                {
+                    c.settings.reload_active_tweaks();
+                    c.refresh_global_profile_badge();
+                }
+            },
+        );
+        {
+            let pending_slot = controller_slot.clone();
+            settings.set_on_pending_changed(move |count| {
+                if let Some(c) = pending_slot
+                    .borrow()
+                    .as_ref()
+                    .and_then(std::rc::Weak::upgrade)
+                {
+                    c.workspace_rail.set_tweaks_staged_count(count);
+                }
+            });
+        }
+        let assess = workspace_rail.assess_btn.clone();
+        assess.set_sensitive(false);
+
         let workspace_appearance =
             appearance(backend, fallback, &theme, on_scheme_pref, on_palette_pref);
         let workspace_about = about_button(&window);
@@ -946,12 +1015,7 @@ impl DesktopController {
         let workspace_about_slot = adw::Bin::builder().child(&workspace_about).build();
 
         let workspace_title = adw::WindowTitle::new("", "");
-        let view_switcher = adw::ViewSwitcher::builder()
-            .stack(&settings.stack)
-            .policy(adw::ViewSwitcherPolicy::Wide)
-            .build();
-        view_switcher.set_widget_name("workspace-view-switcher");
-        view_switcher.add_css_class("gsa-view-switcher");
+        workspace_title.set_visible(false);
 
         let view_switcher_bar = adw::ViewSwitcherBar::builder()
             .stack(&settings.stack)
@@ -960,16 +1024,17 @@ impl DesktopController {
             .build();
         view_switcher_bar.set_widget_name("workspace-view-switcher-bar");
 
+        // Quiet minimal top window header on wide screens (window controls only; no tabs or nav clutter).
+        // On narrow screens (<= 760sp), the rail collapses and this header reveals compact Back + Title.
         let workspace_header = adw::HeaderBar::new();
         workspace_header.set_show_back_button(false);
         workspace_header.set_show_title(true);
-        workspace_header.set_title_widget(Some(&view_switcher));
+        workspace_header.add_css_class("gsa-quiet-header");
+        workspace_header.set_title_widget(Some(&workspace_title));
         workspace_header.pack_start(&back);
-        workspace_header.pack_start(&workspace_title);
         workspace_header.pack_end(&workspace_about_slot);
         workspace_header.pack_end(&workspace_appearance);
         workspace_header.pack_end(&more_menu);
-        workspace_header.pack_end(&assess);
 
         let compact_assess = gtk::Button::with_label("Assess");
         compact_assess.add_css_class("suggested-action");
@@ -1005,19 +1070,28 @@ impl DesktopController {
         compact_bar.append(&compact_assess);
         compact_bar.append(&compact_about);
 
+        let workspace_split = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        workspace_split.set_hexpand(true);
+        workspace_split.set_vexpand(true);
+        workspace_split.append(&workspace_rail.root);
+        workspace_split.append(&workspace);
+
         let workspace_toolbar = adw::ToolbarView::new();
         workspace_toolbar.add_top_bar(&workspace_header);
         workspace_toolbar.add_bottom_bar(&compact_bar);
         workspace_toolbar.add_bottom_bar(&view_switcher_bar);
-        workspace_toolbar.set_content(Some(&workspace));
+        workspace_toolbar.set_content(Some(&workspace_split));
         let workspace_page = adw::NavigationPage::builder()
             .title("Workspace")
             .tag("workspace")
             .child(&workspace_toolbar)
             .build();
 
-        let add_narrow_tabs_setters = |bp: &adw::Breakpoint| {
-            bp.add_setter(&view_switcher, "visible", Some(&false.to_value()));
+        let add_narrow_rail_setters = |bp: &adw::Breakpoint| {
+            bp.add_setter(&workspace_rail.root, "visible", Some(&false.to_value()));
+            bp.add_setter(&back, "visible", Some(&true.to_value()));
+            bp.add_setter(&workspace_title, "visible", Some(&true.to_value()));
+            bp.add_setter(&compact_bar, "visible", Some(&true.to_value()));
             bp.add_setter(&view_switcher_bar, "visible", Some(&true.to_value()));
             bp.add_setter(&view_switcher_bar, "reveal", Some(&true.to_value()));
             bp.add_setter(
@@ -1028,16 +1102,16 @@ impl DesktopController {
         };
         let narrow_tabs = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
-            820.0,
+            760.0,
             adw::LengthUnit::Sp,
         ));
-        add_narrow_tabs_setters(&narrow_tabs);
+        add_narrow_rail_setters(&narrow_tabs);
         let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
             680.0,
             adw::LengthUnit::Sp,
         ));
-        add_narrow_tabs_setters(&compact);
+        add_narrow_rail_setters(&compact);
         compact.add_setter(
             &attempt.actions,
             "orientation",
@@ -1053,10 +1127,8 @@ impl DesktopController {
             560.0,
             adw::LengthUnit::Sp,
         ));
-        add_narrow_tabs_setters(&narrow_header);
-        narrow_header.add_setter(&assess, "visible", Some(&false.to_value()));
+        add_narrow_rail_setters(&narrow_header);
         narrow_header.add_setter(&workspace_about_slot, "visible", Some(&false.to_value()));
-        narrow_header.add_setter(&compact_bar, "visible", Some(&true.to_value()));
         narrow_header.add_setter(
             &attempt.actions,
             "orientation",
@@ -1079,6 +1151,7 @@ impl DesktopController {
         let gp_detail_slot = controller_slot.clone();
         let gp_saved_slot = controller_slot.clone();
         let gp_titles_slot = controller_slot.clone();
+        let gp_assess_slot = controller_slot.clone();
         let global_profile = global_profile_view::GlobalProfilePage::new(
             move || {
                 if let Some(c) = gp_back_slot
@@ -1115,6 +1188,18 @@ impl DesktopController {
                     .map(|c| c.discovered_titles_map())
                     .unwrap_or_default()
             },
+            move || {
+                if let Some(c) = gp_assess_slot
+                    .borrow()
+                    .as_ref()
+                    .and_then(std::rc::Weak::upgrade)
+                {
+                    if c.nav.navigation_stack().n_items() > 1 {
+                        c.nav.pop();
+                    }
+                    c.start_batch();
+                }
+            },
         );
         nav.add(&global_profile.page);
         nav.add(&workspace_page);
@@ -1128,6 +1213,7 @@ impl DesktopController {
             nav,
             global_profile,
             workspace_page,
+            workspace_rail,
             workspace_title,
             back: back.clone(),
             library,
@@ -1348,11 +1434,14 @@ impl DesktopController {
             });
         }
         let weak = Rc::downgrade(&controller);
-        controller.assess.connect_clicked(move |_| {
-            if let Some(c) = weak.upgrade() {
-                c.submit(false);
-            }
-        });
+        controller
+            .library
+            .global_recs_review
+            .connect_clicked(move |_| {
+                if let Some(c) = weak.upgrade() {
+                    c.open_global_profile(global_profile_view::GlobalProfileTab::Tweaks);
+                }
+            });
         let weak = Rc::downgrade(&controller);
         controller.launch_game.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
@@ -1754,12 +1843,19 @@ impl DesktopController {
         }
     }
     fn focus_workspace(&self) {
-        if self.assess.is_sensitive() && self.assess.is_visible() {
+        if self.assess.is_sensitive()
+            && self.assess.is_visible()
+            && self.workspace_rail.root.is_visible()
+        {
             self.assess.grab_focus();
         } else if self.compact_assess.is_sensitive() && self.compact_assess.is_mapped() {
             self.compact_assess.grab_focus();
         } else if !self.history.focus_open() {
-            self.back.grab_focus();
+            if self.workspace_rail.root.is_visible() {
+                self.workspace_rail.back_btn.grab_focus();
+            } else {
+                self.back.grab_focus();
+            }
         }
     }
     fn prepare(self: &Rc<Self>, installation: InstallationView) {
@@ -2057,6 +2153,7 @@ impl DesktopController {
         self.render_batch();
         self.render_attempts();
         self.sensitivity();
+        self.refresh_global_recommendations_bar(None);
         let message = summary.message();
         show_toast_for(&self.library.root, &message, 4);
         self.announce_message(&message);
@@ -2222,6 +2319,7 @@ impl DesktopController {
         }
         self.render_attempts();
         self.render_workspace();
+        self.refresh_global_recommendations_bar(None);
         self.sensitivity();
         self.announce_operation(active.as_ref());
     }
@@ -2319,6 +2417,9 @@ impl DesktopController {
             viewed.map(|view| view.attempt().token),
         ));
         if *self.rendered.borrow() == next {
+            self.workspace_rail.refresh_profile_state(&installation.key);
+            self.workspace_rail
+                .refresh_gamescope_state(&installation.key);
             return;
         }
         self.rendered.replace(next);
@@ -2377,6 +2478,26 @@ impl DesktopController {
                 });
             self.settings.root.set_widget_name("setup-groups");
         }
+        // Keep the Left Navigation Rail synced with cover art, title, gsa-run status,
+        // Advice badge count, and the always-live per-game Gamescope toggle.
+        let rail_lookup = self
+            .service
+            .borrow()
+            .as_ref()
+            .and_then(|svc| svc.lookup_entry(&installation.key));
+        let rail_target = self
+            .service
+            .borrow()
+            .as_ref()
+            .and_then(|svc| svc.launcher_target(&installation.key));
+        self.workspace_rail.bind_game(
+            installation,
+            &subtitle,
+            self.settings.wrapper_active(),
+            self.settings.actionable_count(),
+            rail_lookup,
+            rail_target,
+        );
     }
     fn launch_selected_game(&self) {
         let Some(app_id) = self
@@ -2840,6 +2961,151 @@ impl DesktopController {
         network_group.add(&online_row);
         page.add(&network_group);
 
+        // Launch Wrapper (gsa-run) — Launch summary popup + Preview
+        let launch_group = preferences_group("Launch Wrapper (gsa-run)", None);
+        let splash_row = action_row(
+            "Launch summary popup",
+            Some(
+                "Briefly show active gsa-run variables and wrappers as a game starts (~3s, auto-closes).",
+            ),
+        );
+        splash_row.set_widget_name("global-splash-card");
+
+        let preview_btn = gtk::Button::with_label("Preview");
+        preview_btn.add_css_class("flat");
+        preview_btn.set_valign(gtk::Align::Center);
+        preview_btn.set_widget_name("global-splash-preview");
+        preview_btn.update_property(&[Property::Description("Preview launch summary popup")]);
+        preview_btn.set_tooltip_text(Some(
+            "Preview the launch summary popup with your current Global Launch Profile",
+        ));
+        preview_btn.connect_clicked(move |btn| {
+            let btn_w = btn.downgrade();
+            btn.set_sensitive(false);
+            glib::MainContext::default().spawn_local(async move {
+                let eff = gtk::gio::spawn_blocking(|| {
+                    gsa_launch::launch_profile::GsaProfileStore::from_environment()
+                        .and_then(|s| s.load_effective(None))
+                        .unwrap_or_default()
+                })
+                .await
+                .unwrap_or_default();
+                let Some(btn) = btn_w.upgrade() else {
+                    return;
+                };
+                btn.set_sensitive(true);
+                let preview_receipt = gsa_launch::launch_profile::GsaLaunchReceipt {
+                    schema_version: gsa_launch::launch_profile::RECEIPT_SCHEMA_VERSION,
+                    timestamp_ms: 0,
+                    mode: "preview".into(),
+                    profile_id: None,
+                    env: eff.env,
+                    unset: eff.unset,
+                    wrappers: eff.wrappers,
+                    skipped_wrappers: Vec::new(),
+                    gamescope_args: eff
+                        .gamescope
+                        .as_ref()
+                        .map(|g| g.to_argv())
+                        .unwrap_or_default(),
+                    gamescope_scope: eff.gamescope.as_ref().map(|g| g.scope),
+                };
+                launch_splash::present_preview(
+                    &btn,
+                    "Preview · Global Launch Profile",
+                    &preview_receipt,
+                );
+            });
+        });
+
+        let splash_initial = gsa_launch::launch_profile::GsaProfileStore::from_environment()
+            .and_then(|s| s.load_global())
+            .ok()
+            .flatten()
+            .is_some_and(|g| g.show_launch_splash);
+        let splash_switch = gtk::Switch::new();
+        splash_switch.set_valign(gtk::Align::Center);
+        splash_switch.set_active(splash_initial);
+        splash_switch.set_widget_name("global-splash-switch");
+        splash_switch.update_property(&[Property::Label("Launch summary popup")]);
+        let suppress_splash = Rc::new(Cell::new(false));
+        {
+            let suppress_c = suppress_splash.clone();
+            let weak_dlg = dialog.downgrade();
+            let weak_ctrl = Rc::downgrade(self);
+            splash_switch.connect_state_set(move |sw, active| {
+                if suppress_c.get() {
+                    return glib::Propagation::Proceed;
+                }
+                let sw_w = sw.downgrade();
+                let suppress_done = suppress_c.clone();
+                let dlg_done = weak_dlg.clone();
+                let ctrl_done = weak_ctrl.clone();
+                sw.set_sensitive(false);
+                glib::MainContext::default().spawn_local(async move {
+                    let res = gtk::gio::spawn_blocking(move || {
+                        gsa_launch::launch_profile::GsaProfileStore::from_environment().and_then(
+                            |store| {
+                                let mut profile = store.load_global()?.unwrap_or_else(
+                                    gsa_launch::launch_profile::GsaLaunchProfile::new_empty,
+                                );
+                                profile.show_launch_splash = active;
+                                store.save_global(&profile)?;
+                                Ok(())
+                            },
+                        )
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err("Background save failed.".to_owned()));
+                    let Some(sw) = sw_w.upgrade() else {
+                        return;
+                    };
+                    sw.set_sensitive(true);
+                    match res {
+                        Ok(()) => {
+                            suppress_done.set(true);
+                            sw.set_state(active);
+                            suppress_done.set(false);
+                            if let Some(c) = ctrl_done.upgrade() {
+                                c.global_profile.tweaks.reload_from_store();
+                            }
+                            if let Some(d) = dlg_done.upgrade() {
+                                let toast = adw::Toast::builder()
+                                    .title(if active {
+                                        "Enabled gsa-run launch summary popup"
+                                    } else {
+                                        "Disabled gsa-run launch summary popup"
+                                    })
+                                    .timeout(2)
+                                    .use_markup(false)
+                                    .build();
+                                d.add_toast(toast);
+                            }
+                        }
+                        Err(err) => {
+                            suppress_done.set(true);
+                            sw.set_active(!active);
+                            sw.set_state(!active);
+                            suppress_done.set(false);
+                            if let Some(d) = dlg_done.upgrade() {
+                                let toast = adw::Toast::builder()
+                                    .title(format!("Could not update setting: {err}"))
+                                    .timeout(3)
+                                    .use_markup(false)
+                                    .build();
+                                d.add_toast(toast);
+                            }
+                        }
+                    }
+                });
+                glib::Propagation::Stop
+            });
+        }
+        splash_row.add_suffix(&preview_btn);
+        splash_row.add_suffix(&splash_switch);
+        launch_group.add(&splash_row);
+        page.add(&launch_group);
+
         dialog.add(&page);
         let weak = Rc::downgrade(self);
         dialog.connect_closed(move |_| {
@@ -2967,43 +3233,83 @@ impl DesktopController {
             c.library
                 .set_onboarding_available(global.is_none() && !has_any_game_profile);
             c.library.set_profile_badges(badges);
+            c.refresh_global_recommendations_bar(global.as_ref());
+            if let Some(inst) = c.session.borrow().selected() {
+                c.workspace_rail.refresh_profile_state(&inst.key);
+                c.workspace_rail.refresh_gamescope_state(&inst.key);
+            }
         });
     }
-    fn open_global_profile(self: &Rc<Self>, tab: global_profile_view::GlobalProfileTab) {
-        let (host_rel, host_summary, host_gpus) = {
-            let session = self.session.borrow();
-            let reports: Vec<&ReportView> = session
-                .installations()
-                .iter()
-                .filter_map(|inst| session.installation(&inst.key))
-                .filter_map(|s| s.viewed_result.as_ref())
-                .filter_map(|v| v.attempt().report())
-                .map(std::sync::Arc::as_ref)
-                .collect();
-            let rel = tweaks_view::aggregate_host_relevance(reports.iter().copied());
-            let gpus = tweaks_view::aggregate_host_gpus(reports.iter().copied());
-            let summary = if rel.known_gpus {
-                let mut vendors = Vec::new();
-                if rel.has_nvidia {
-                    vendors.push("NVIDIA");
-                }
-                if rel.has_amd {
-                    vendors.push("AMD");
-                }
-                if rel.has_intel {
-                    vendors.push("Intel");
-                }
-                Some(format!(
-                    "Host GPU hints from assessed games: {}",
-                    vendors.join(" + ")
-                ))
-            } else {
-                None
-            };
-            (rel, summary, gpus)
+    fn collect_global_advice(
+        &self,
+    ) -> (
+        gsa_launch::tweak_catalog::RelevanceContext,
+        Option<String>,
+        Vec<tweaks_view::DiscoveredGpuOption>,
+        tweaks_view::GlobalAdviceSummary,
+    ) {
+        let session = self.session.borrow();
+        let total_games = session.installations().len();
+        let reports: Vec<&ReportView> = session
+            .installations()
+            .iter()
+            .filter_map(|inst| session.installation(&inst.key))
+            .filter_map(|s| {
+                s.viewed_result
+                    .as_ref()
+                    .and_then(|v| v.attempt().report())
+                    .or_else(|| s.latest_attempt.as_ref().and_then(AttemptRecord::report))
+            })
+            .map(std::sync::Arc::as_ref)
+            .collect();
+        let rel = tweaks_view::aggregate_host_relevance(reports.iter().copied());
+        let gpus = tweaks_view::aggregate_host_gpus(reports.iter().copied());
+        let advice =
+            tweaks_view::aggregate_global_recommendations(reports.iter().copied(), total_games);
+        let summary = if rel.known_gpus {
+            let mut vendors = Vec::new();
+            if rel.has_nvidia {
+                vendors.push("NVIDIA");
+            }
+            if rel.has_amd {
+                vendors.push("AMD");
+            }
+            if rel.has_intel {
+                vendors.push("Intel");
+            }
+            Some(format!(
+                "Host GPU hints from assessed games: {}",
+                vendors.join(" + ")
+            ))
+        } else {
+            None
         };
+        (rel, summary, gpus, advice)
+    }
+    fn refresh_global_recommendations_bar(
+        &self,
+        saved_global: Option<&gsa_launch::launch_profile::GsaLaunchProfile>,
+    ) {
+        let (_, _, _, advice) = self.collect_global_advice();
+        let loaded;
+        let global_ref = match saved_global {
+            Some(g) => Some(g),
+            None => {
+                loaded = gsa_launch::launch_profile::GsaProfileStore::from_environment()
+                    .ok()
+                    .and_then(|s| s.load_global().ok().flatten());
+                loaded.as_ref()
+            }
+        };
+        let unapplied = advice.unapplied_items(global_ref);
+        let names: Vec<String> = unapplied.iter().map(|a| a.item.name.clone()).collect();
+        self.library
+            .set_global_recommendations(unapplied.len(), advice.assessed_games, &names);
+    }
+    fn open_global_profile(self: &Rc<Self>, tab: global_profile_view::GlobalProfileTab) {
+        let (host_rel, host_summary, host_gpus, global_advice) = self.collect_global_advice();
         self.global_profile
-            .refresh(host_rel, host_summary, host_gpus);
+            .refresh(host_rel, host_summary, host_gpus, global_advice);
         self.global_profile.select_tab(tab);
         self.nav.push_by_tag("global-profile");
     }

@@ -200,15 +200,15 @@ fn desktop_controller_restores_result_anchor_across_games_and_history_switches()
             Some(second_id.as_str()),
             "Switching Game A -> Game B -> Game A must restore second recommended item"
         );
-        let detail_pane = descendants(&controller.settings.root)
+        let advice_col = descendants(&controller.settings.root)
             .into_iter()
-            .find(|w| w.has_css_class("gsa-detail-pane"))
-            .expect("Detail pane");
+            .find(|w| w.widget_name() == "gsa-advice-column")
+            .expect("Advice column");
         assert!(
-            all_labels(&detail_pane)
+            all_labels(&advice_col)
                 .iter()
                 .any(|l| l == &second_headline),
-            "Right Pane must render restored recommended item headline"
+            "Advice view must render restored recommended item headline"
         );
 
         // 3. Select an Already good item on Game A, start a 2nd assessment, view previous while
@@ -236,11 +236,6 @@ fn desktop_controller_restores_result_anchor_across_games_and_history_switches()
             .find(|e| e.widget_name() == "already-good-expander")
             .expect("already-good-expander");
         assert!(keep_exp.is_expanded());
-        let detail_pane = descendants(&controller.settings.root)
-            .into_iter()
-            .find(|w| w.has_css_class("gsa-detail-pane"))
-            .expect("Detail pane");
-        assert!(all_labels(&detail_pane).iter().any(|l| l == "Keep"));
 
         // Finish 2nd assessment while viewing Attempt 1 -> ViewNewResult becomes available.
         release_tx.send(()).unwrap();

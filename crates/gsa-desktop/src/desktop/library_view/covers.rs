@@ -16,7 +16,7 @@ struct CachedCover<T> {
     texture: T,
 }
 
-pub(super) struct CoverCache<T = gdk::Texture> {
+pub(in crate::desktop) struct CoverCache<T = gdk::Texture> {
     entries: VecDeque<CachedCover<T>>,
 }
 
@@ -110,9 +110,67 @@ mod layout {
             }
         }
     }
+
+    /// Fixed-size compact cover thumbnail layout for the workspace left navigation rail.
+    /// Locks both minimum and natural size so high-res Steam/Heroic cover textures never expand the rail.
+    pub struct CompactCover {
+        pub width: Cell<i32>,
+        pub height: Cell<i32>,
+    }
+    impl Default for CompactCover {
+        fn default() -> Self {
+            Self {
+                width: Cell::new(46),
+                height: Cell::new(62),
+            }
+        }
+    }
+    #[glib::object_subclass]
+    impl ObjectSubclass for CompactCover {
+        const NAME: &'static str = "GsaCompactCoverLayout";
+        type Type = super::CompactCoverLayout;
+        type ParentType = gtk::LayoutManager;
+    }
+    impl ObjectImpl for CompactCover {}
+    impl LayoutManagerImpl for CompactCover {
+        fn measure(
+            &self,
+            _: &gtk::Widget,
+            orientation: gtk::Orientation,
+            _: i32,
+        ) -> (i32, i32, i32, i32) {
+            let size = if orientation == gtk::Orientation::Horizontal {
+                self.width.get()
+            } else {
+                self.height.get()
+            };
+            (size, size, -1, -1)
+        }
+        fn allocate(&self, widget: &gtk::Widget, width: i32, height: i32, _: i32) {
+            let mut child = widget.first_child();
+            while let Some(layer) = child {
+                if layer.should_layout() {
+                    layer.allocate(width, height, -1, None);
+                }
+                child = layer.next_sibling();
+            }
+        }
+    }
 }
 glib::wrapper! {
     pub struct PosterLayout(ObjectSubclass<layout::Poster>) @extends gtk::LayoutManager;
+}
+glib::wrapper! {
+    pub struct CompactCoverLayout(ObjectSubclass<layout::CompactCover>) @extends gtk::LayoutManager;
+}
+impl CompactCoverLayout {
+    fn new(width: i32, height: i32) -> Self {
+        use gtk::subclass::prelude::ObjectSubclassIsExt;
+        let obj: Self = glib::Object::new();
+        obj.imp().width.set(width);
+        obj.imp().height.set(height);
+        obj
+    }
 }
 
 struct Thumbnail {
@@ -184,7 +242,7 @@ const COVER_COLORS: [&str; 4] = [
     "gsa-cover-ink",
 ];
 
-pub(super) struct CoverSlot {
+pub(in crate::desktop) struct CoverSlot {
     pub box_: gtk::Box,
     monogram: gtk::Label,
     picture: gtk::Picture,
@@ -204,6 +262,39 @@ impl CoverSlot {
         box_.append(&monogram);
 
         let picture = gtk::Picture::new();
+        picture.set_content_fit(gtk::ContentFit::Cover);
+        picture.set_visible(false);
+        box_.append(&picture);
+
+        Self {
+            box_,
+            monogram,
+            picture,
+            bound_key: Rc::new(RefCell::new(None)),
+            cancel: Rc::new(RefCell::new(None)),
+        }
+    }
+
+    pub fn new_compact(width: i32, height: i32) -> Self {
+        let box_ = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        box_.set_layout_manager(Some(CompactCoverLayout::new(width, height)));
+        box_.set_hexpand(false);
+        box_.set_vexpand(false);
+        box_.set_halign(gtk::Align::Start);
+        box_.set_valign(gtk::Align::Center);
+        box_.set_overflow(gtk::Overflow::Hidden);
+        box_.add_css_class("gsa-cover");
+        box_.add_css_class("gsa-rail-cover");
+
+        let monogram = gtk::Label::new(None);
+        monogram.add_css_class("gsa-cover-monogram");
+        monogram.add_css_class("gsa-rail-cover-monogram");
+        monogram.set_halign(gtk::Align::Center);
+        monogram.set_valign(gtk::Align::Center);
+        box_.append(&monogram);
+
+        let picture = gtk::Picture::new();
+        picture.set_can_shrink(true);
         picture.set_content_fit(gtk::ContentFit::Cover);
         picture.set_visible(false);
         box_.append(&picture);

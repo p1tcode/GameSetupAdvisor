@@ -546,6 +546,14 @@
 .gsa-workspace .gsa-tweak-row.gsa-tweak-active:hover {
   background: alpha(@success_bg_color, 0.25);
 }
+.gsa-workspace .gsa-tweak-row.gsa-tweak-staged {
+  border-color: alpha(@warning_color, 0.52);
+  border-left-color: @warning_color;
+  background: alpha(@warning_bg_color, 0.16);
+}
+.gsa-workspace .gsa-tweak-row.gsa-tweak-staged:hover {
+  background: alpha(@warning_bg_color, 0.22);
+}
 .gsa-workspace .gsa-tweak-row switch:checked {
   background: @success_bg_color;
   color: @success_fg_color;
@@ -608,8 +616,9 @@
 }
 .gsa-workspace .gsa-pending-bar {
   padding: 10px 16px;
-  border-top: 1px solid alpha(@accent_color, 0.35);
-  background: mix(@card_bg_color, @accent_bg_color, 0.12);
+  border-top: 2px solid alpha(@warning_color, 0.55);
+  border-left: 3px solid @warning_color;
+  background: mix(@card_bg_color, @warning_bg_color, 0.15);
 }
 .gsa-workspace .gsa-status-strip {
   padding: 8px 14px;
@@ -801,4 +810,124 @@
   border-radius: 6px;
   background: alpha(@window_fg_color, 0.05);
   border: 1px solid alpha(@window_fg_color, 0.09);
+}
+
+/* Option A Left Navigation Rail & Quiet Window Header */
+.gsa-workspace .gsa-quiet-header {
+  min-height: 36px;
+  background: transparent;
+  box-shadow: none;
+  border-bottom: 1px solid alpha(@window_fg_color, 0.07);
+}
+.gsa-workspace .gsa-nav-rail {
+  background: mix(@window_bg_color, @card_bg_color, 0.42);
+  border-right: 1px solid alpha(@window_fg_color, 0.09);
+}
+.gsa-workspace .gsa-rail-back {
+  padding: 4px 8px;
+  border-radius: 8px;
+  opacity: 0.85;
+}
+.gsa-workspace .gsa-rail-back:hover {
+  opacity: 1.0;
+}
+.gsa-workspace .gsa-rail-cover {
+  border-radius: 8px;
+  box-shadow: 0 2px 6px alpha(black, 0.28);
+}
+.gsa-workspace .gsa-rail-cover-monogram {
+  font-size: 13pt;
+  font-weight: 800;
+}
+.gsa-workspace .gsa-rail-game-title {
+  font-size: 10.5pt;
+  font-weight: 700;
+}
+.gsa-workspace .gsa-rail-item {
+  padding: 8px 10px;
+  border-radius: 9px;
+  min-height: 36px;
+  transition: background 120ms ease;
+}
+.gsa-workspace .gsa-rail-item:hover {
+  background: alpha(@window_fg_color, 0.06);
+}
+.gsa-workspace .gsa-rail-item.gsa-rail-item-active {
+  background: alpha(@accent_bg_color, 0.18);
+  color: @gsa_action_ink;
+  font-weight: 600;
+}
+.gsa-workspace .gsa-rail-badge {
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: alpha(@accent_bg_color, 0.24);
+  color: @gsa_action_ink;
+  font-size: 8.5pt;
+  font-weight: 700;
+}
+.gsa-workspace .gsa-rail-badge.gsa-rail-badge-staged {
+  background: alpha(@warning_bg_color, 0.28);
+  color: @gsa_medium_ink;
+}
+.gsa-workspace .gsa-rail-green-dot {
+  border-radius: 999px;
+  background: @success_color;
+}
+.gsa-workspace .gsa-rail-muted-dot {
+  border-radius: 999px;
+  background: alpha(@window_fg_color, 0.32);
+}
+.gsa-workspace .gsa-rail-status-active {
+  color: @gsa_good_ink;
+  font-weight: 600;
+}
+.gsa-workspace .gsa-rail-on-pill {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: alpha(@success_bg_color, 0.16);
+  color: @gsa_good_ink;
+  font-size: 8.5pt;
+  font-weight: 600;
+}
+
+/* Option A Single-Column Advice Header & Compact Community Bar */
+.gsa-workspace .gsa-advice-header-row {
+  margin-bottom: 2px;
+}
+.gsa-workspace .gsa-compact-community-bar {
+  padding: 2px 4px;
+}
+.gsa-workspace .gsa-compact-link-btn {
+  padding: 2px 6px;
+  min-height: 24px;
+  font-size: 8.5pt;
+  border-radius: 7px;
+  opacity: 0.85;
+}
+.gsa-workspace .gsa-compact-link-btn:hover {
+  opacity: 1.0;
+}
+.gsa-workspace .gsa-advice-card {
+  padding: 12px 14px;
+}
+.gsa-workspace .gsa-advice-card .gsa-action-btn {
+  padding: 4px 8px;
+  min-height: 28px;
+}
+
+/* Global Recommendations Card (Global Profile & Library Callout) */
+.gsa-workspace .gsa-global-recs-card {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid alpha(@window_fg_color, 0.10);
+}
+.gsa-workspace .gsa-global-recs-ready {
+  border-color: alpha(@accent_color, 0.36);
+  background: alpha(@accent_bg_color, 0.06);
+}
+.gsa-workspace .gsa-global-rec-row {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: alpha(@window_fg_color, 0.04);
 }

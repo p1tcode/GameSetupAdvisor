@@ -240,7 +240,7 @@ pub(super) fn non_steam_launch_card_and_polish_checks() {
         "Changes-only launch card must not append empty actions"
     );
 
-    // 5. Assessed Advice split workspace must traverse focus smoothly between Quick Apply, checklist, and Right Pane.
+    // 5. Assessed single-column Advice workspace must traverse focus smoothly across advice cards and Quick Apply.
     let test_win = adw::Window::builder()
         .default_width(1100)
         .default_height(800)
@@ -248,30 +248,26 @@ pub(super) fn non_steam_launch_card_and_polish_checks() {
         .build();
     test_win.present();
     settle();
-    let apply_gsa_btn = descendants(&faugus_settings.root)
+    let details_btn = descendants(&faugus_settings.root)
         .into_iter()
-        .find(|w| w.widget_name() == "apply-to-gsa-profile")
+        .find(|w| w.widget_name() == "gsa-advice-card-details")
         .and_then(|w| w.downcast::<gtk::Button>().ok())
-        .expect("Faugus apply-to-gsa-profile button");
-    assert!(apply_gsa_btn.grab_focus());
+        .expect("Faugus advice card Details button");
+    assert!(details_btn.grab_focus());
     settle();
-    let mut visited_row = false;
-    for _ in 0..16 {
+    let mut visited_apply = false;
+    for _ in 0..24 {
         let _ = test_win.child_focus(gtk::DirectionType::TabForward);
         settle();
         let focused = gtk::prelude::GtkWindowExt::focus(&test_win).expect("focused widget");
-        if focused.has_css_class("gsa-check-row")
-            || focused
-                .ancestor(gtk::ListBoxRow::static_type())
-                .is_some_and(|r| r.has_css_class("gsa-check-row"))
-        {
-            visited_row = true;
+        if focused.widget_name() == "apply-to-gsa-profile" {
+            visited_apply = true;
             break;
         }
     }
     assert!(
-        visited_row,
-        "Forward Tab from Quick Apply must reach checklist rows"
+        visited_apply,
+        "Forward Tab from Advice card must reach Quick Apply button"
     );
     test_win.close();
     settle();
@@ -311,46 +307,41 @@ fn diagnostics_panel_and_multi_launcher_launch_cards_cover_all_paths() {
         crate::desktop::tests::until(|| window.is_mapped());
         settle();
 
-        // Check Advice split view has High + Medium + Low rows + collapsed Already good (Keep)
+        // Check single-column Advice view has High + Medium + Low cards + collapsed Already good (Keep)
         // without inline Conditions/Undo clutter before expanding.
         let advice_page = &settings.advice_page;
-        let master_pane = descendants(advice_page)
+        let advice_col = descendants(advice_page)
             .into_iter()
-            .find(|w| w.has_css_class("gsa-master-pane"))
-            .expect("master pane");
-        let detail_pane = descendants(advice_page)
-            .into_iter()
-            .find(|w| w.has_css_class("gsa-detail-pane"))
-            .expect("detail pane");
-        let detail_labels = all_labels(&detail_pane).join("\n");
-        assert!(!detail_labels.contains("Conditions: "), "{detail_labels}");
-        assert!(!detail_labels.contains("Undo: "), "{detail_labels}");
-        assert!(detail_labels.contains("Where to change"), "{detail_labels}");
+            .find(|w| w.widget_name() == "gsa-advice-column")
+            .expect("advice column");
+        let advice_labels = all_labels(&advice_col).join("\n");
+        assert!(!advice_labels.contains("Conditions: "), "{advice_labels}");
+        assert!(!advice_labels.contains("Undo: "), "{advice_labels}");
         assert!(
-            all_labels(&master_pane)
+            all_labels(&advice_col)
                 .iter()
                 .any(|l| l.starts_with("Already good (")),
-            "Expected collapsed Already good disclosure in master pane"
+            "Expected collapsed Already good disclosure in advice column"
         );
         assert!(
-            descendants(&master_pane)
+            descendants(&advice_col)
                 .iter()
-                .any(|w| w.has_css_class("gsa-check-row") && w.has_css_class("gsa-high")),
-            "Expected High priority checklist row"
+                .any(|w| w.has_css_class("gsa-advice-card") && w.has_css_class("gsa-high")),
+            "Expected High priority advice card"
         );
         assert!(
-            descendants(&master_pane)
+            descendants(&advice_col)
                 .iter()
-                .any(|w| w.has_css_class("gsa-check-row") && w.has_css_class("gsa-medium")),
-            "Expected Medium priority checklist row"
+                .any(|w| w.has_css_class("gsa-advice-card") && w.has_css_class("gsa-medium")),
+            "Expected Medium priority advice card"
         );
         assert!(
-            descendants(&master_pane)
+            descendants(&advice_col)
                 .iter()
-                .any(|w| w.has_css_class("gsa-check-row") && w.has_css_class("gsa-low")),
-            "Expected Low priority checklist row"
+                .any(|w| w.has_css_class("gsa-advice-card") && w.has_css_class("gsa-low")),
+            "Expected Low priority advice card"
         );
-        let keep_exp = descendants(&master_pane)
+        let keep_exp = descendants(&advice_col)
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Expander>().ok())
             .find(|e| e.widget_name() == "already-good-expander")
@@ -368,13 +359,13 @@ fn diagnostics_panel_and_multi_launcher_launch_cards_cover_all_paths() {
         settle();
 
         // Verify Quick Apply GSA Profile (default) + Steam clipboard readback & ToastOverlay notifications
-        let gsa_toggle = descendants(&master_pane)
+        let gsa_toggle = descendants(&advice_col)
             .into_iter()
             .find(|w| w.widget_name() == "quick-apply-gsa-mode")
             .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
             .expect("GSA Profile mode toggle");
         assert!(gsa_toggle.is_active());
-        let primary_toggle = descendants(&master_pane)
+        let primary_toggle = descendants(&advice_col)
             .into_iter()
             .find(|w| w.widget_name() == "quick-apply-primary-mode")
             .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
@@ -397,7 +388,7 @@ fn diagnostics_panel_and_multi_launcher_launch_cards_cover_all_paths() {
 
         gsa_toggle.set_active(true);
         settle();
-        let setup_exp = descendants(&master_pane)
+        let setup_exp = descendants(&advice_col)
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Expander>().ok())
             .find(|e| e.label().as_deref() == Some("One-time wrapper setup"))
