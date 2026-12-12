@@ -295,13 +295,11 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
 
         capture_scene_variants(&controller.window, "library", || {
             assert!(controller.library.root.width() <= controller.window.width());
-            let tools = controller
-                .library
-                .history
-                .parent()
-                .and_downcast::<gtk::Box>()
-                .unwrap();
-            assert_eq!(tools.orientation(), gtk::Orientation::Horizontal);
+            let rail = descendants(&controller.library.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "library-nav-rail")
+                .expect("library-nav-rail");
+            assert!(rail.is_visible());
             let scroller = descendants(&controller.library.root)
                 .into_iter()
                 .filter_map(|w| w.downcast::<gtk::ScrolledWindow>().ok())
@@ -312,11 +310,7 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
                 .into_iter()
                 .find(|w| w.widget_name() == "library-changes-filter")
                 .expect("library-changes-filter");
-            assert!(
-                changes_filter
-                    .ancestor(gtk::FlowBox::static_type())
-                    .is_some()
-            );
+            assert!(changes_filter.is_ancestor(&rail));
         });
         resize_and_settle(&controller.window, 360, 640);
         assert!(controller.library.root.width() <= controller.window.width());

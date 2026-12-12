@@ -173,7 +173,7 @@ pub(super) fn library_separates_manual_profiles() {
             })
             .unwrap()
     };
-    let all = launcher_button("All launchers");
+    let all = launcher_button("All Games");
     let lutris = launcher_button("Lutris");
     let launcher_count = |name: &str| {
         descendants(&launcher_button(name))
@@ -276,25 +276,11 @@ pub(super) fn library_separates_manual_profiles() {
     window.set_default_size(380, 740);
     settle();
     assert!(window.width() <= 400, "the gallery fits a narrow window");
-    let tools_box = library
-        .history
-        .parent()
-        .and_downcast::<gtk::Box>()
-        .expect("library shortcut tools box");
-    let masthead_box = tools_box
-        .parent()
-        .and_downcast::<gtk::Box>()
-        .expect("library masthead box");
-    assert_eq!(masthead_box.orientation(), gtk::Orientation::Vertical);
-    assert_eq!(tools_box.orientation(), gtk::Orientation::Vertical);
+    assert!(
+        library.split.is_collapsed(),
+        "left navigation rail collapses into an overlay drawer on narrow windows"
+    );
     check_covers();
-    for name in ["All launchers", "Steam", "Lutris", "Heroic", "Faugus"] {
-        let bounds = launcher_button(name).compute_bounds(&window).unwrap();
-        assert!(
-            bounds.x() >= 0.0 && bounds.x() + bounds.width() <= window.width() as f32,
-            "{name} filter must fit the narrow window"
-        );
-    }
     screenshot(&window, "library-covers-narrow.png");
     window.set_default_size(360, 740);
     settle();
@@ -302,8 +288,14 @@ pub(super) fn library_separates_manual_profiles() {
         window.width() <= 360,
         "library must fit 360px minimum width"
     );
-    assert_eq!(masthead_box.orientation(), gtk::Orientation::Vertical);
-    assert_eq!(tools_box.orientation(), gtk::Orientation::Vertical);
+    assert!(library.split.is_collapsed());
+    window.set_default_size(980, 760);
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceLight);
+    settle();
+    assert!(
+        !library.split.is_collapsed(),
+        "left navigation rail stays pinned open on desktop widths"
+    );
     for shortcut in [
         &library.history,
         &library.global_profile,
@@ -312,14 +304,9 @@ pub(super) fn library_separates_manual_profiles() {
         let bounds = shortcut.compute_bounds(&window).unwrap();
         assert!(
             bounds.x() >= 0.0 && bounds.x() + bounds.width() <= window.width() as f32,
-            "shortcut button must fit 360px window: {bounds:?}"
+            "rail shortcut must fit desktop window: {bounds:?}"
         );
     }
-    window.set_default_size(980, 760);
-    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceLight);
-    settle();
-    assert_eq!(masthead_box.orientation(), gtk::Orientation::Horizontal);
-    assert_eq!(tools_box.orientation(), gtk::Orientation::Horizontal);
     screenshot(&window, "library-launchers-light.png");
     launcher_button("Steam").set_active(true);
     assert_eq!(
@@ -467,7 +454,7 @@ pub(super) fn library_separates_manual_profiles() {
         0,
         "refresh recalculates the active search"
     );
-    assert!(!lutris.parent().unwrap().is_visible());
+    assert!(!lutris.is_visible());
     assert_eq!(search.text(), "strasse");
     assert!(no_matches.is_visible());
     window.close();

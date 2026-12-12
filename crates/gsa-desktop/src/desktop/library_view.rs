@@ -169,7 +169,7 @@ impl LibraryFilter {
 type SortCallback = RefCell<Option<Box<dyn Fn(LibrarySort)>>>;
 
 struct LibrarySearch {
-    root: gtk::Box,
+    top_bar: gtk::Box,
     search_row: gtk::Box,
     entry: gtk::SearchEntry,
     sort_dropdown: gtk::DropDown,
@@ -190,10 +190,10 @@ struct LibrarySearch {
 
 impl LibrarySearch {
     fn new(model: &gtk::gio::ListStore) -> Rc<Self> {
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let top_bar = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let search_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let entry = gtk::SearchEntry::builder()
-            .placeholder_text("Search games or launchers")
+            .placeholder_text("Search games or launchers…")
             .width_chars(10)
             .hexpand(true)
             .build();
@@ -209,35 +209,43 @@ impl LibrarySearch {
         sort_dropdown.set_tooltip_text(Some("Sort discovered games"));
         sort_dropdown.update_property(&[Property::Label("Sort game library")]);
         search_row.append(&sort_dropdown);
-        root.append(&search_row);
+        top_bar.append(&search_row);
 
         let launchers = launchers::LauncherFilters::new();
-        root.append(&launchers.row);
         let changes = gtk::CheckButton::new();
         changes.set_widget_name("library-changes-filter");
-        changes.add_css_class("gsa-changes-filter");
+        changes.add_css_class("gsa-rail-check");
         changes.set_valign(gtk::Align::Center);
-        changes.update_property(&[Property::Label("Has suggested changes")]);
+        changes.update_property(&[Property::Label("Needs Changes")]);
         changes.set_tooltip_text(Some(
             "Show games with reviewed edits in their latest assessment.",
         ));
-        let changes_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        changes_box.append(&gtk::Label::new(Some("Has suggested changes")));
+        let changes_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        changes_box.set_hexpand(true);
+        let changes_lbl = gtk::Label::new(Some("Needs Changes"));
+        changes_lbl.set_xalign(0.0);
+        changes_lbl.set_hexpand(true);
+        changes_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        changes_box.append(&changes_lbl);
         let changes_count = gtk::Label::new(Some("0"));
         changes_count.set_widget_name("library-changes-count");
+        changes_count.add_css_class("gsa-rail-badge");
         changes_count.add_css_class("gsa-launcher-count");
         changes_box.append(&changes_count);
         changes.set_child(Some(&changes_box));
-        launchers.append_control(&changes);
+        launchers.append_primary_filter(&changes);
+
         let history_notice = label("", "caption");
         history_notice.add_css_class("dim-label");
         history_notice.set_visible(false);
-        root.append(&history_notice);
+        top_bar.append(&history_notice);
+
         let count = label("", "caption");
         count.add_css_class("dim-label");
         count.set_widget_name("library-search-count");
         count.set_visible(false);
-        root.append(&count);
+        top_bar.append(&count);
+
         let reset = gtk::Button::with_label("Clear filters");
         reset.add_css_class("pill");
         reset.set_halign(gtk::Align::Center);
@@ -249,7 +257,6 @@ impl LibrarySearch {
         );
         empty.set_visible(false);
         empty.set_widget_name("library-no-matches");
-        root.append(&empty);
 
         let filter = Rc::new(RefCell::new(LibraryFilter::default()));
         let criteria = filter.clone();
@@ -282,7 +289,7 @@ impl LibrarySearch {
         let sorted = gtk::SortListModel::new(Some(filtered.clone()), Some(sorter.clone()));
 
         let search = Rc::new(Self {
-            root,
+            top_bar,
             search_row,
             entry,
             sort_dropdown,
@@ -560,15 +567,22 @@ pub struct LibraryView {
     pub(super) assess_all: gtk::Button,
     pub(super) assess_stop: gtk::Button,
     pub(super) global_profile: gtk::Button,
-    global_profile_label: gtk::Label,
+    global_profile_badge: gtk::Label,
+    global_profile_active_count: Cell<usize>,
+    global_profile_rec_count: Cell<usize>,
     pub(super) global_gamescope: gtk::Button,
-    global_gamescope_label: gtk::Label,
+    global_gamescope_dot: gtk::Box,
+    global_gamescope_pill: gtk::Label,
+    global_gamescope_status_wrap: gtk::Box,
     pub(super) steam_bulk_setup: gtk::Button,
     pub(super) history: gtk::Button,
     pub(super) coverage: gtk::Box,
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) coverage_exp: gtk::Expander,
-    pub root: adw::Clamp,
+    pub(super) split: adw::OverlaySplitView,
+    rail_refresh_slot: adw::Bin,
+    rail_utils_slot: gtk::Box,
+    pub root: gtk::Box,
     content: gtk::Box,
     batch_card: gtk::Box,
     batch_spinner: gtk::Spinner,
@@ -605,17 +619,193 @@ impl Default for LibraryView {
 
 impl LibraryView {
     pub fn new() -> Self {
-        let page = column();
-        page.set_widget_name("library");
-        page.update_property(&[Property::Label("Game library")]);
-        page.set_spacing(10);
-        page.set_margin_top(12);
+        let model = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
+        let buttons: RowButtons = Rc::default();
+        let cards: Rc<RefCell<Vec<Rc<RecycledCard>>>> = Rc::default();
+        let cover_cache: Rc<RefCell<covers::CoverCache>> = Rc::default();
+        let search = LibrarySearch::new(&model);
 
-        // Header-bar action buttons (owned by LibraryView and packed into library_header by DesktopController)
+        // ── Left Navigation Rail (Option 1 — matches Game Workspace & Global Profile) ──
+        let rail = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        rail.add_css_class("gsa-nav-rail");
+        rail.set_widget_name("library-nav-rail");
+        rail.set_vexpand(true);
+
+        // Top: Brand icon + GameSetupAdvisor + Refresh slot
+        let rail_top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        rail_top.set_margin_top(14);
+        rail_top.set_margin_bottom(12);
+        rail_top.set_margin_start(14);
+        rail_top.set_margin_end(10);
+        let brand_icon_name = if gtk::gdk::Display::default()
+            .map(|d| gtk::IconTheme::for_display(&d))
+            .is_some_and(|theme| theme.has_icon("io.github.p1tcode.GameSetupAdvisor"))
+        {
+            "io.github.p1tcode.GameSetupAdvisor"
+        } else {
+            "input-gaming-symbolic"
+        };
+        let brand_icon = gtk::Image::from_icon_name(brand_icon_name);
+        brand_icon.set_pixel_size(20);
+        brand_icon.set_valign(gtk::Align::Center);
+        rail_top.append(&brand_icon);
+        let brand_lbl = label("GameSetupAdvisor", "gsa-rail-brand-title");
+        brand_lbl.set_wrap(false);
+        brand_lbl.set_hexpand(true);
+        brand_lbl.set_valign(gtk::Align::Center);
+        brand_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        rail_top.append(&brand_lbl);
+        let rail_refresh_slot = adw::Bin::new();
+        rail_refresh_slot.set_valign(gtk::Align::Center);
+        rail_top.append(&rail_refresh_slot);
+        rail.append(&rail_top);
+
+        rail.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+
+        // Middle scrollable nav: LIBRARY filters + GLOBAL SETUP items
+        let rail_nav = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        rail_nav.set_margin_top(10);
+        rail_nav.set_margin_bottom(10);
+        rail_nav.set_margin_start(10);
+        rail_nav.set_margin_end(10);
+
+        let lib_sec_lbl = label("LIBRARY", "gsa-rail-section-title");
+        lib_sec_lbl.set_margin_start(6);
+        lib_sec_lbl.set_margin_bottom(2);
+        rail_nav.append(&lib_sec_lbl);
+        rail_nav.append(&search.launchers.root);
+
+        let global_sec_lbl = label("GLOBAL SETUP", "gsa-rail-section-title");
+        global_sec_lbl.set_margin_start(6);
+        global_sec_lbl.set_margin_top(12);
+        global_sec_lbl.set_margin_bottom(2);
+        rail_nav.append(&global_sec_lbl);
+
+        let global_setup_box = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        global_setup_box.set_widget_name("library-global-shortcuts");
+
+        let global_profile = gtk::Button::new();
+        global_profile.set_widget_name("library-global-profile");
+        global_profile.add_css_class("flat");
+        global_profile.add_css_class("gsa-rail-item");
+        let gp_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let gp_icon = gtk::Image::from_icon_name("preferences-system-symbolic");
+        gp_icon.set_pixel_size(15);
+        gp_row.append(&gp_icon);
+        let gp_lbl = label("Global Tweaks", "body");
+        gp_lbl.set_wrap(false);
+        gp_lbl.set_hexpand(true);
+        gp_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        gp_row.append(&gp_lbl);
+        let global_profile_badge = gtk::Label::new(None);
+        global_profile_badge.add_css_class("gsa-rail-badge");
+        global_profile_badge.set_valign(gtk::Align::Center);
+        global_profile_badge.set_visible(false);
+        gp_row.append(&global_profile_badge);
+        global_profile.set_child(Some(&gp_row));
+        global_profile.update_property(&[Property::Label("Global Tweaks Profile")]);
+        global_profile.set_tooltip_text(Some(
+            "Configure baseline gsa-run environment tweaks and wrappers shared across all games",
+        ));
+        global_setup_box.append(&global_profile);
+
+        let global_gamescope = gtk::Button::new();
+        global_gamescope.set_widget_name("library-global-gamescope");
+        global_gamescope.add_css_class("flat");
+        global_gamescope.add_css_class("gsa-rail-item");
+        let gs_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let gs_icon = gtk::Image::from_icon_name("video-display-symbolic");
+        gs_icon.set_pixel_size(15);
+        gs_row.append(&gs_icon);
+        let gs_lbl = label("Global Gamescope", "body");
+        gs_lbl.set_wrap(false);
+        gs_lbl.set_hexpand(true);
+        gs_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        gs_row.append(&gs_lbl);
+        let global_gamescope_status_wrap = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        global_gamescope_status_wrap.set_valign(gtk::Align::Center);
+        let global_gamescope_dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        global_gamescope_dot.add_css_class("gsa-rail-green-dot");
+        global_gamescope_dot.set_size_request(7, 7);
+        global_gamescope_dot.set_valign(gtk::Align::Center);
+        let global_gamescope_pill = gtk::Label::new(Some("On"));
+        global_gamescope_pill.add_css_class("gsa-rail-on-pill");
+        global_gamescope_status_wrap.append(&global_gamescope_dot);
+        global_gamescope_status_wrap.append(&global_gamescope_pill);
+        global_gamescope_status_wrap.set_visible(false);
+        gs_row.append(&global_gamescope_status_wrap);
+        global_gamescope.set_child(Some(&gs_row));
+        global_gamescope.update_property(&[Property::Label("Global Gamescope Config")]);
+        global_gamescope.set_tooltip_text(Some(
+            "Configure global Gamescope display, upscaling, and compositor defaults inherited by games",
+        ));
+        global_setup_box.append(&global_gamescope);
+
+        let history = gtk::Button::new();
+        history.add_css_class("flat");
+        history.add_css_class("gsa-rail-item");
+        let hist_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let hist_icon = gtk::Image::from_icon_name("document-open-recent-symbolic");
+        hist_icon.set_pixel_size(15);
+        hist_row.append(&hist_icon);
+        let hist_name = label("Saved assessments", "body");
+        hist_name.set_wrap(false);
+        hist_name.set_hexpand(true);
+        hist_name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        hist_row.append(&hist_name);
+        history.set_child(Some(&hist_row));
+        history.update_property(&[Property::Label("Saved assessments")]);
+        history.set_tooltip_text(Some("Browse and compare saved assessment snapshots"));
+        global_setup_box.append(&history);
+
+        let steam_bulk_setup = gtk::Button::new();
+        steam_bulk_setup.set_widget_name("library-steam-bulk-setup");
+        steam_bulk_setup.add_css_class("flat");
+        steam_bulk_setup.add_css_class("gsa-rail-item");
+        let sb_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let sb_icon = gtk::Image::from_icon_name("system-run-symbolic");
+        sb_icon.set_pixel_size(15);
+        sb_row.append(&sb_icon);
+        let steam_bulk_label = label("Steam gsa-run Setup", "body");
+        steam_bulk_label.set_wrap(false);
+        steam_bulk_label.set_hexpand(true);
+        steam_bulk_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        sb_row.append(&steam_bulk_label);
+        steam_bulk_setup.set_child(Some(&sb_row));
+        steam_bulk_setup
+            .update_property(&[Property::Label("Enable gsa-run for selected Steam games")]);
+        steam_bulk_setup.set_tooltip_text(Some(
+            "Configure gsa-run LaunchOptions offline in Steam localconfig.vdf when Steam is closed",
+        ));
+        steam_bulk_setup.set_visible(false);
+        global_setup_box.append(&steam_bulk_setup);
+
+        rail_nav.append(&global_setup_box);
+
+        let rail_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .vexpand(true)
+            .focusable(false)
+            .child(&rail_nav)
+            .build();
+        rail.append(&rail_scroll);
+
+        rail.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+
+        // Bottom pinned footer: Assess all CTA + Preferences / Theme / About / Coverage strip
+        let rail_bottom = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        rail_bottom.set_margin_top(12);
+        rail_bottom.set_margin_bottom(12);
+        rail_bottom.set_margin_start(12);
+        rail_bottom.set_margin_end(12);
+
         let assess_all = gtk::Button::new();
         assess_all.set_widget_name("library-assess-all");
         assess_all.add_css_class("suggested-action");
+        assess_all.set_hexpand(true);
         let assess_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        assess_row.set_halign(gtk::Align::Center);
         assess_row.append(&gtk::Image::from_icon_name("system-search-symbolic"));
         let assess_name = label("Assess all", "gsa-card-action");
         assess_name.set_wrap(false);
@@ -626,17 +816,34 @@ impl LibraryView {
             "Assess every discovered game one at a time without launching any game or changing settings.",
         ));
         assess_all.set_sensitive(false);
+        rail_bottom.append(&assess_all);
 
-        let history = gtk::Button::new();
-        history.add_css_class("flat");
-        let hist_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        hist_row.append(&gtk::Image::from_icon_name("document-open-recent-symbolic"));
-        let hist_name = label("Saved assessments", "gsa-card-action");
-        hist_name.set_wrap(false);
-        hist_row.append(&hist_name);
-        history.set_child(Some(&hist_row));
-        history.update_property(&[Property::Label("Saved assessments")]);
-        history.set_tooltip_text(Some("Browse and compare saved assessment snapshots"));
+        let rail_utils_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        rail_utils_row.add_css_class("gsa-rail-utils");
+        let rail_utils_slot = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        rail_utils_row.append(&rail_utils_slot);
+        let utils_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        utils_spacer.set_hexpand(true);
+        rail_utils_row.append(&utils_spacer);
+        let coverage_jump = gtk::Button::with_label("Coverage");
+        coverage_jump.add_css_class("flat");
+        coverage_jump.add_css_class("caption");
+        coverage_jump.set_widget_name("rail-coverage-button");
+        coverage_jump.set_tooltip_text(Some("Show discovery coverage & launcher integrations"));
+        rail_utils_row.append(&coverage_jump);
+        rail_bottom.append(&rail_utils_row);
+
+        rail.append(&rail_bottom);
+
+        // ── Main Right Content Canvas (starts immediately with Search + Sort + Covers) ──
+        let page = column();
+        page.set_widget_name("library");
+        page.update_property(&[Property::Label("Game library")]);
+        page.set_spacing(10);
+        page.set_margin_top(14);
+        page.set_margin_bottom(16);
+        page.set_margin_start(16);
+        page.set_margin_end(16);
 
         let coverage = gtk::Box::new(gtk::Orientation::Vertical, 8);
         coverage.set_widget_name("library-coverage");
@@ -650,84 +857,13 @@ impl LibraryView {
         let coverage_exp = super::expander("Discovery coverage");
         coverage_exp.set_child(Some(&coverage_scroll));
 
-        let masthead = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        let titles = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        titles.set_hexpand(true);
-        titles.set_valign(gtk::Align::Center);
-        let lib_heading = super::heading("Game library", "title-2", 1);
-        lib_heading.set_wrap(false);
-        titles.append(&lib_heading);
+        page.append(&search.top_bar);
+
         let heading = label("Discovering games…", "dim-label");
         heading.set_wrap(false);
         heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        heading.set_valign(gtk::Align::Center);
-        titles.append(&heading);
-        masthead.append(&titles);
-
-        let tools = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        tools.set_widget_name("library-tools");
-        tools.set_valign(gtk::Align::Center);
-        tools.append(&assess_all);
-        tools.append(&history);
-        masthead.append(&tools);
-
-        let global_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        global_bar.add_css_class("gsa-global-shortcuts-bar");
-        global_bar.set_widget_name("library-global-shortcuts");
-        global_bar.set_valign(gtk::Align::Center);
-
-        let global_profile = gtk::Button::new();
-        global_profile.set_widget_name("library-global-profile");
-        global_profile.add_css_class("gsa-library-shortcut");
-        global_profile.add_css_class("gsa-global-tweaks-btn");
-        let gp_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        gp_row.append(&gtk::Image::from_icon_name("preferences-system-symbolic"));
-        let global_profile_label = label("Global Tweaks Profile", "gsa-card-action");
-        global_profile_label.set_wrap(false);
-        gp_row.append(&global_profile_label);
-        global_profile.set_child(Some(&gp_row));
-        global_profile.update_property(&[Property::Label("Global Tweaks Profile")]);
-        global_profile.set_tooltip_text(Some(
-            "Configure baseline gsa-run environment tweaks and wrappers shared across all games",
-        ));
-        global_bar.append(&global_profile);
-
-        let global_gamescope = gtk::Button::new();
-        global_gamescope.set_widget_name("library-global-gamescope");
-        global_gamescope.add_css_class("gsa-library-shortcut");
-        global_gamescope.add_css_class("gsa-global-gamescope-btn");
-        let gs_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        gs_row.append(&gtk::Image::from_icon_name("video-display-symbolic"));
-        let global_gamescope_label = label("Global Gamescope Config", "gsa-card-action");
-        global_gamescope_label.set_wrap(false);
-        gs_row.append(&global_gamescope_label);
-        global_gamescope.set_child(Some(&gs_row));
-        global_gamescope.update_property(&[Property::Label("Global Gamescope Config")]);
-        global_gamescope.set_tooltip_text(Some(
-            "Configure global Gamescope display, upscaling, and compositor defaults inherited by games",
-        ));
-        global_bar.append(&global_gamescope);
-
-        let steam_bulk_setup = gtk::Button::new();
-        steam_bulk_setup.set_widget_name("library-steam-bulk-setup");
-        steam_bulk_setup.add_css_class("gsa-library-shortcut");
-        let sb_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        sb_row.append(&gtk::Image::from_icon_name("system-run-symbolic"));
-        let steam_bulk_label = label("Enable Steam gsa-run", "gsa-card-action");
-        steam_bulk_label.set_wrap(false);
-        steam_bulk_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        sb_row.append(&steam_bulk_label);
-        steam_bulk_setup.set_child(Some(&sb_row));
-        steam_bulk_setup
-            .update_property(&[Property::Label("Enable gsa-run for selected Steam games")]);
-        steam_bulk_setup.set_tooltip_text(Some(
-            "Configure gsa-run LaunchOptions offline in Steam localconfig.vdf when Steam is closed",
-        ));
-        steam_bulk_setup.set_visible(false);
-        global_bar.append(&steam_bulk_setup);
-
-        page.append(&masthead);
-        page.append(&global_bar);
+        heading.set_visible(true);
+        page.append(&heading);
 
         let explanation = label(
             "Looking for installations through supported launchers.",
@@ -746,7 +882,7 @@ impl LibraryView {
             "heading",
         ));
         onb_text.append(&label(
-            "Set shared defaults in Global Tweaks Profile or Global Gamescope Config above, open any game to Assess and customize per-game Tweaks, then enable gsa-run once per game (automatic for Lutris, Heroic, Faugus, or offline Steam).",
+            "Set shared defaults in Global Tweaks or Global Gamescope in the left rail, open any game to Assess and customize per-game Tweaks, then enable gsa-run once per game (automatic for Lutris, Heroic, Faugus, or offline Steam).",
             "metadata",
         ));
         onboarding_card.append(&onb_text);
@@ -819,12 +955,7 @@ impl LibraryView {
         global_recs_bar.append(&global_recs_review);
         page.append(&global_recs_bar);
 
-        let model = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
-        let buttons: RowButtons = Rc::default();
-        let cards: Rc<RefCell<Vec<Rc<RecycledCard>>>> = Rc::default();
-        let cover_cache: Rc<RefCell<covers::CoverCache>> = Rc::default();
-        let search = LibrarySearch::new(&model);
-        page.append(&search.root);
+        page.append(&search.empty);
 
         let empty_global_btn = gtk::Button::with_label("Open Global Tweaks Profile");
         empty_global_btn.set_widget_name("empty-open-global-profile");
@@ -839,7 +970,7 @@ impl LibraryView {
         let empty_library = super::empty_state(
             "input-gaming-symbolic",
             "No games found",
-            "Installations discovered from Steam, Lutris, Heroic, Faugus, Bottles, or itch.io appear here.\nYou can still configure Global Tweaks Profile or Global Gamescope Config above — gsa-run will apply them automatically once games are installed.",
+            "Installations discovered from Steam, Lutris, Heroic, Faugus, Bottles, or itch.io appear here.\nYou can still configure Global Tweaks or Global Gamescope in the left rail — gsa-run will apply them automatically once games are installed.",
             Some(&empty_global_btn),
         );
         empty_library.set_visible(false);
@@ -981,31 +1112,65 @@ impl LibraryView {
         page.append(&scroller);
         page.append(&coverage_exp);
 
-        let responsive = adw::BreakpointBin::builder()
+        let canvas_clamp = adw::Clamp::builder()
+            .maximum_size(1280)
+            .tightening_threshold(960)
+            .child(&page)
+            .build();
+        canvas_clamp.set_hexpand(true);
+        canvas_clamp.set_vexpand(true);
+
+        let split = adw::OverlaySplitView::builder()
+            .sidebar(&rail)
+            .content(&canvas_clamp)
+            .min_sidebar_width(236.0)
+            .max_sidebar_width(258.0)
+            .sidebar_width_fraction(0.22)
+            .enable_hide_gesture(true)
+            .enable_show_gesture(true)
+            .show_sidebar(true)
+            .collapsed(false)
+            .build();
+        split.set_widget_name("library-split");
+        split.set_hexpand(true);
+        split.set_vexpand(true);
+
+        // Clicking Coverage in the rail expands Discovery coverage (and closes drawer on narrow screens)
+        {
+            let cov_w = coverage_exp.downgrade();
+            let split_w = split.downgrade();
+            coverage_jump.connect_clicked(move |_| {
+                if let Some(sp) = split_w.upgrade()
+                    && sp.is_collapsed()
+                {
+                    sp.set_show_sidebar(false);
+                }
+                if let Some(exp) = cov_w.upgrade() {
+                    exp.set_expanded(!exp.is_expanded());
+                    exp.grab_focus();
+                }
+            });
+        }
+
+        let bp_bin = adw::BreakpointBin::builder()
             .width_request(300)
             .height_request(360)
-            .child(&page)
+            .hexpand(true)
+            .vexpand(true)
+            .child(&split)
             .build();
         let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
             760.0,
             adw::LengthUnit::Sp,
         ));
-        narrow.add_setter(
-            &masthead,
-            "orientation",
-            Some(&gtk::Orientation::Vertical.to_value()),
-        );
+        narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
         let compact_actions = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
             500.0,
             adw::LengthUnit::Sp,
         ));
-        compact_actions.add_setter(
-            &masthead,
-            "orientation",
-            Some(&gtk::Orientation::Vertical.to_value()),
-        );
+        compact_actions.add_setter(&split, "collapsed", Some(&true.to_value()));
         compact_actions.add_setter(
             &search.search_row,
             "orientation",
@@ -1016,50 +1181,17 @@ impl LibraryView {
             "orientation",
             Some(&gtk::Orientation::Vertical.to_value()),
         );
-        compact_actions.add_setter(
-            &global_bar,
-            "orientation",
-            Some(&gtk::Orientation::Vertical.to_value()),
-        );
-        compact_actions.add_setter(&global_bar, "spacing", Some(&4i32.to_value()));
         compact_actions.add_setter(&page, "spacing", Some(&8i32.to_value()));
-        let compact_tools = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            378.0,
-            adw::LengthUnit::Sp,
-        ));
-        compact_tools.add_setter(
-            &masthead,
-            "orientation",
-            Some(&gtk::Orientation::Vertical.to_value()),
-        );
-        compact_tools.add_setter(
-            &search.search_row,
-            "orientation",
-            Some(&gtk::Orientation::Vertical.to_value()),
-        );
-        compact_tools.add_setter(
-            &batch_header,
-            "orientation",
-            Some(&gtk::Orientation::Vertical.to_value()),
-        );
-        compact_tools.add_setter(
-            &tools,
-            "orientation",
-            Some(&gtk::Orientation::Vertical.to_value()),
-        );
-        compact_tools.add_setter(
-            &global_bar,
-            "orientation",
-            Some(&gtk::Orientation::Vertical.to_value()),
-        );
-        compact_tools.add_setter(&global_bar, "spacing", Some(&4i32.to_value()));
-        compact_tools.add_setter(&page, "spacing", Some(&6i32.to_value()));
-        responsive.add_breakpoint(narrow);
-        responsive.add_breakpoint(compact_actions);
-        responsive.add_breakpoint(compact_tools);
+        compact_actions.add_setter(&page, "margin-start", Some(&10i32.to_value()));
+        compact_actions.add_setter(&page, "margin-end", Some(&10i32.to_value()));
+        bp_bin.add_breakpoint(narrow);
+        bp_bin.add_breakpoint(compact_actions);
 
-        let root = super::clamp(&responsive);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.set_hexpand(true);
+        root.set_vexpand(true);
+        root.append(&bp_bin);
+
         let activation_handler = handler.clone();
         let rows = search.sorted.clone();
         let adjustment = scroller.vadjustment();
@@ -1082,13 +1214,20 @@ impl LibraryView {
             assess_all,
             assess_stop,
             global_profile,
-            global_profile_label,
+            global_profile_badge,
+            global_profile_active_count: Cell::new(0),
+            global_profile_rec_count: Cell::new(0),
             global_gamescope,
-            global_gamescope_label,
+            global_gamescope_dot,
+            global_gamescope_pill,
+            global_gamescope_status_wrap,
             steam_bulk_setup,
             history,
             coverage,
             coverage_exp,
+            split,
+            rail_refresh_slot,
+            rail_utils_slot,
             root,
             content: page,
             batch_card,
@@ -1125,6 +1264,24 @@ impl LibraryView {
             }
         });
         view
+    }
+
+    pub(super) fn attach_chrome_controls(
+        &self,
+        refresh: &gtk::Button,
+        prefs: &gtk::Button,
+        appearance: &gtk::MenuButton,
+        about: &gtk::Button,
+    ) {
+        refresh.add_css_class("flat");
+        refresh.add_css_class("circular");
+        self.rail_refresh_slot.set_child(Some(refresh));
+        prefs.add_css_class("flat");
+        appearance.add_css_class("flat");
+        about.add_css_class("flat");
+        self.rail_utils_slot.append(prefs);
+        self.rail_utils_slot.append(appearance);
+        self.rail_utils_slot.append(about);
     }
 
     pub(super) fn focus_search(&self) -> bool {
@@ -1204,23 +1361,57 @@ impl LibraryView {
     }
 
     pub(super) fn set_global_profile_count(&self, active_count: usize) {
-        let text = if active_count > 0 {
-            format!("Global Tweaks Profile ({active_count})")
+        self.global_profile_active_count.set(active_count);
+        self.sync_global_profile_badge();
+    }
+
+    fn sync_global_profile_badge(&self) {
+        let recs = self.global_profile_rec_count.get();
+        let active = self.global_profile_active_count.get();
+        if recs > 0 {
+            self.global_profile_badge.set_label(&recs.to_string());
+            self.global_profile_badge
+                .add_css_class("gsa-rail-badge-staged");
+            self.global_profile_badge.set_tooltip_text(Some(&format!(
+                "{recs} global recommendation{} ready",
+                if recs == 1 { "" } else { "s" }
+            )));
+            self.global_profile_badge.set_visible(true);
+        } else if active > 0 {
+            self.global_profile_badge.set_label(&active.to_string());
+            self.global_profile_badge
+                .remove_css_class("gsa-rail-badge-staged");
+            self.global_profile_badge.set_tooltip_text(Some(&format!(
+                "{active} active global tweak{}",
+                if active == 1 { "" } else { "s" }
+            )));
+            self.global_profile_badge.set_visible(true);
         } else {
-            "Global Tweaks Profile".into()
-        };
-        self.global_profile_label.set_label(&text);
+            self.global_profile_badge
+                .remove_css_class("gsa-rail-badge-staged");
+            self.global_profile_badge.set_tooltip_text(None);
+            self.global_profile_badge.set_visible(false);
+        }
     }
 
     pub(super) fn set_global_gamescope_status(&self, enabled: bool, has_defaults: bool) {
-        let text = if enabled {
-            "Global Gamescope Config · On"
+        if enabled {
+            self.global_gamescope_dot.set_visible(true);
+            self.global_gamescope_pill.set_label("On");
+            self.global_gamescope_pill.add_css_class("gsa-rail-on-pill");
+            self.global_gamescope_pill
+                .remove_css_class("gsa-rail-badge");
+            self.global_gamescope_status_wrap.set_visible(true);
         } else if has_defaults {
-            "Global Gamescope Config · Defaults"
+            self.global_gamescope_dot.set_visible(false);
+            self.global_gamescope_pill.set_label("Defaults");
+            self.global_gamescope_pill
+                .remove_css_class("gsa-rail-on-pill");
+            self.global_gamescope_pill.add_css_class("gsa-rail-badge");
+            self.global_gamescope_status_wrap.set_visible(true);
         } else {
-            "Global Gamescope Config"
-        };
-        self.global_gamescope_label.set_label(text);
+            self.global_gamescope_status_wrap.set_visible(false);
+        }
     }
 
     pub(super) fn set_global_recommendations(
@@ -1229,6 +1420,12 @@ impl LibraryView {
         assessed_games: usize,
         preview_names: &[String],
     ) {
+        self.global_profile_rec_count.set(if assessed_games == 0 {
+            0
+        } else {
+            unapplied_count
+        });
+        self.sync_global_profile_badge();
         if unapplied_count == 0 || assessed_games == 0 {
             self.global_recs_bar.set_visible(false);
             return;
@@ -1381,6 +1578,11 @@ impl LibraryView {
             self.onboarding_available.get() && !self.onboarding_dismissed.get() && !no_games,
         );
         self.heading.set_label(&session.heading());
+        self.heading.set_visible(
+            !no_games
+                && (session.discovery_state() != DiscoveryState::Ready
+                    || self.model.n_items() == 0),
+        );
         self.explanation.set_label(session.explanation());
         self.explanation.set_visible(
             !no_games

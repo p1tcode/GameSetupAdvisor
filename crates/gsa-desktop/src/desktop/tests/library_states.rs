@@ -415,13 +415,7 @@ fn library_assess_all_updates_badges_filters_and_supports_stop() {
         // Verify compact 390x800 layout fits while batch progress card is visible & narrow LibraryView invariants hold.
         resize_and_settle(&controller2.window, 390, 800);
         assert!(controller2.library.root.width() <= controller2.window.width());
-        let tools = controller2
-            .library
-            .history
-            .parent()
-            .and_downcast::<gtk::Box>()
-            .unwrap();
-        assert_eq!(tools.orientation(), gtk::Orientation::Horizontal);
+        assert!(controller2.library.split.is_collapsed());
         assert!(
             descendants(&controller2.library.root)
                 .into_iter()

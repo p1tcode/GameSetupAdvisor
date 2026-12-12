@@ -762,12 +762,35 @@ impl DesktopController {
         let library = LibraryView::new();
         library.set_sort(initial_prefs.resolved_sort());
         library.set_onboarding_dismissed(initial_prefs.onboarding_dismissed);
+        library.attach_chrome_controls(
+            &refresh,
+            &library_prefs,
+            &library_appearance,
+            &library_about,
+        );
+
+        // Quiet minimal top window bar on wide screens (window controls only — all navigation,
+        // filters, refresh, and settings live cleanly in the Left Navigation Rail).
+        // On narrow screens (<= 760sp), reveals a sidebar drawer toggle + compact title.
         let library_header = adw::HeaderBar::new();
-        library_header.set_title_widget(Some(&adw::WindowTitle::new("GameSetupAdvisor", "")));
-        library_header.pack_start(&refresh);
-        library_header.pack_end(&library_about);
-        library_header.pack_end(&library_appearance);
-        library_header.pack_end(&library_prefs);
+        library_header.add_css_class("gsa-quiet-header");
+        let library_sidebar_toggle = gtk::ToggleButton::builder()
+            .icon_name("sidebar-show-symbolic")
+            .tooltip_text("Toggle library navigation sidebar")
+            .visible(false)
+            .build();
+        library_sidebar_toggle.set_widget_name("library-sidebar-toggle");
+        library_sidebar_toggle.update_property(&[Property::Label("Library navigation")]);
+        library
+            .split
+            .bind_property("show-sidebar", &library_sidebar_toggle, "active")
+            .bidirectional()
+            .sync_create()
+            .build();
+        library_header.pack_start(&library_sidebar_toggle);
+        let library_compact_title = adw::WindowTitle::new("GameSetupAdvisor", "");
+        library_compact_title.set_visible(false);
+        library_header.set_title_widget(Some(&library_compact_title));
 
         let library_attempt = AttemptView::new();
         library.prepend_status(&library_attempt.root);
@@ -783,10 +806,11 @@ impl DesktopController {
             .build();
         let library_narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
-            560.0,
+            760.0,
             adw::LengthUnit::Sp,
         ));
-        library_narrow.add_setter(&library_header, "show-title", Some(&false.to_value()));
+        library_narrow.add_setter(&library_sidebar_toggle, "visible", Some(&true.to_value()));
+        library_narrow.add_setter(&library_compact_title, "visible", Some(&true.to_value()));
         library_bp_bin.add_breakpoint(library_narrow);
         let library_page = adw::NavigationPage::builder()
             .title("Library")

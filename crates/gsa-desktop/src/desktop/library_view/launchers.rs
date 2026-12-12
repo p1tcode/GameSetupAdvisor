@@ -99,30 +99,31 @@ impl CardTagsSlot {
 struct Choice {
     source: Option<Launcher>,
     button: gtk::ToggleButton,
-    cell: gtk::FlowBoxChild,
-    count: Option<gtk::Label>,
+    count: gtk::Label,
 }
 
 pub(super) struct LauncherFilters {
-    pub row: gtk::FlowBox,
+    pub root: gtk::Box,
+    primary_slot: gtk::Box,
+    launchers_sep: gtk::Separator,
     all: gtk::ToggleButton,
     choices: Vec<Choice>,
 }
 
 impl LauncherFilters {
     pub fn new() -> Self {
-        let row = gtk::FlowBox::builder()
-            .halign(gtk::Align::Start)
-            .selection_mode(gtk::SelectionMode::None)
-            .min_children_per_line(1)
-            .max_children_per_line(7)
-            .column_spacing(6)
-            .row_spacing(5)
-            .visible(false)
-            .build();
-        row.update_property(&[Property::Label("Filter library by launcher")]);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        root.set_visible(false);
+        root.update_property(&[Property::Label("Filter library by launcher")]);
+
+        let primary_slot = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        let launchers_sep = gtk::Separator::new(gtk::Orientation::Horizontal);
+        launchers_sep.set_margin_top(4);
+        launchers_sep.set_margin_bottom(4);
+
         let mut choices = Vec::new();
         let all = gtk::ToggleButton::new();
+
         for source in [
             None,
             Some(Launcher::Steam),
@@ -133,7 +134,7 @@ impl LauncherFilters {
             Some(Launcher::Itch),
         ] {
             let caption = match source {
-                None => "All launchers",
+                None => "All Games",
                 Some(launcher) => launcher_label(launcher),
             };
             let button = if let Some(launcher) = source {
@@ -144,54 +145,76 @@ impl LauncherFilters {
             } else {
                 all.clone()
             };
+            button.add_css_class("flat");
+            button.add_css_class("gsa-rail-item");
+            button.add_css_class("gsa-rail-toggle");
             button.add_css_class("gsa-launcher-filter");
             button.update_property(&[Property::Label(caption)]);
-            let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let inactive_icon = if source.is_none() {
-                "view-grid-symbolic"
+
+            let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            if let Some(launcher) = source {
+                let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                dot.set_size_request(8, 8);
+                dot.set_valign(gtk::Align::Center);
+                dot.add_css_class("gsa-rail-launcher-dot");
+                tint(&dot, launcher_label(launcher));
+                content.append(&dot);
             } else {
-                "media-record-symbolic"
-            };
-            let icon = gtk::Image::from_icon_name(inactive_icon);
-            icon.set_pixel_size(12);
-            content.append(&icon);
-            content.append(&gtk::Label::new(Some(caption)));
-            let count = source.map(|_| {
-                let label = gtk::Label::new(None);
-                label.add_css_class("gsa-launcher-count");
-                content.append(&label);
-                label
-            });
+                let icon = gtk::Image::from_icon_name("view-grid-symbolic");
+                icon.set_pixel_size(15);
+                content.append(&icon);
+            }
+
+            let text_lbl = gtk::Label::new(Some(caption));
+            text_lbl.set_xalign(0.0);
+            text_lbl.set_hexpand(true);
+            text_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            content.append(&text_lbl);
+
+            let count = gtk::Label::new(Some("0"));
+            count.add_css_class("gsa-rail-badge");
+            count.add_css_class("gsa-rail-count-muted");
+            count.add_css_class("gsa-launcher-count");
+            count.set_valign(gtk::Align::Center);
+            content.append(&count);
+
             button.set_child(Some(&content));
-            button.connect_toggled(move |button| {
-                icon.set_icon_name(Some(if button.is_active() {
-                    "object-select-symbolic"
+            button.connect_toggled(|btn| {
+                if btn.is_active() {
+                    btn.add_css_class("gsa-rail-item-active");
                 } else {
-                    inactive_icon
-                }));
+                    btn.remove_css_class("gsa-rail-item-active");
+                }
             });
-            let cell = gtk::FlowBoxChild::builder()
-                .focusable(false)
-                .child(&button)
-                .build();
-            row.insert(&cell, -1);
+
+            if source.is_none() {
+                root.append(&button);
+                root.append(&primary_slot);
+                root.append(&launchers_sep);
+            } else {
+                button.set_visible(false);
+                root.append(&button);
+            }
             choices.push(Choice {
                 source,
                 button,
-                cell,
                 count,
             });
         }
         all.set_active(true);
-        Self { row, all, choices }
+        all.add_css_class("gsa-rail-item-active");
+
+        Self {
+            root,
+            primary_slot,
+            launchers_sep,
+            all,
+            choices,
+        }
     }
 
-    pub fn append_control(&self, widget: &impl IsA<gtk::Widget>) {
-        let cell = gtk::FlowBoxChild::builder()
-            .focusable(false)
-            .child(widget)
-            .build();
-        self.row.insert(&cell, -1);
+    pub fn append_primary_filter(&self, widget: &impl IsA<gtk::Widget>) {
+        self.primary_slot.append(widget);
     }
 
     pub fn connect_changed(&self, changed: impl Fn(Option<Launcher>) + 'static) {
@@ -208,8 +231,11 @@ impl LauncherFilters {
     }
 
     pub fn update_counts(&self, matches: &BTreeMap<&'static str, usize>) {
+        let total: usize = matches.values().sum();
+        let mut visible_launchers = 0usize;
         for choice in &self.choices {
-            let (Some(source), Some(label)) = (choice.source, &choice.count) else {
+            let Some(source) = choice.source else {
+                choice.count.set_label(&total.to_string());
                 continue;
             };
             let count = matches.get(launcher_label(source));
@@ -217,9 +243,10 @@ impl LauncherFilters {
             if !available && choice.button.is_active() {
                 self.select_all();
             }
-            choice.cell.set_visible(available);
+            choice.button.set_visible(available);
             if let Some(count) = count {
-                label.set_label(&count.to_string());
+                visible_launchers += 1;
+                choice.count.set_label(&count.to_string());
                 let noun = match (source, count) {
                     (Launcher::Manual, 1) => "matching saved profile",
                     (Launcher::Manual, _) => "matching saved profiles",
@@ -231,7 +258,8 @@ impl LauncherFilters {
                     .update_property(&[Property::Description(&format!("{count} {noun}"))]);
             }
         }
-        self.row.set_visible(!matches.is_empty());
+        self.launchers_sep.set_visible(visible_launchers > 0);
+        self.root.set_visible(!matches.is_empty());
     }
 
     pub fn select_all(&self) {
