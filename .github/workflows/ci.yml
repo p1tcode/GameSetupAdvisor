@@ -56,7 +56,13 @@ jobs:
       - name: Full workspace lint & unit/integration tests (--all-features)
         run: |
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-          cargo test --locked --workspace --all-features
+          set +e
+          cargo test --locked --workspace --all-features -- --test-threads=1 2>&1 | tee /tmp/unit-tests.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            python3 -c 'import re; t=open("/tmp/unit-tests.log", errors="replace").read(); [print("::error::" + m.group(1).strip() + " => " + " | ".join(l.strip() for l in m.group(2).splitlines() if l.strip())[:350]) for m in re.finditer(r"---- ([^\n]+) stdout ----\n(.*?)(?=\n---- |\nfailures:\n|\Z)", t, re.S)]' | head -n 10
+          fi
+          exit "$rc"
       - name: Run GTK widget tests under Xvfb
         run: |
           set +e
