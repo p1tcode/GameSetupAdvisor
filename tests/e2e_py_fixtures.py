@@ -1337,7 +1337,8 @@ for raw in reader:
                     break
                 time.sleep(0.05)
             if matched is None:
-                last = [r[1]["name"] for r in last_snapshot.get(req["pid"], []) if r[1]["name"]][:35]
+                all_names = [r[1]["name"] for r in last_snapshot.get(req["pid"], []) if r[1]["name"]]
+                last = all_names[:20] + (["..."] + all_names[-15:] if len(all_names) > 35 else all_names[20:])
                 raise TimeoutError(f"Condition {req['pred']} not met; saw={last}")
             resp = {"ok": True, "items": matched}
         elif cmd == "activate":
@@ -1371,6 +1372,9 @@ for raw in reader:
             idx = req.get("index", 0)
             kind, aif, act_idx, node, target_role = matches[idx]
             if kind == "action":
+                if target_role == "ATSPI_ROLE_TOGGLE_BUTTON":
+                    focus_x11_window()
+                    time.sleep(0.05)
                 ok = aif.do_action(act_idx)
                 if not ok:
                     raise RuntimeError(f"do_action failed for {name!r}")
