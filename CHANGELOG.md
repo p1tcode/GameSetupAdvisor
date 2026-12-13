@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-13
+
+### Added
+- **Discovery coverage modal:** Replaced the cramped bottom `Discovery coverage` expander with a full scrollable modal dialog opened from the sidebar **Coverage** button.
+- **Parser fuzz targets:** Added `binary_vdf`, `appinfo`, and `yaml` fuzz targets alongside `pe` in `fuzz/`.
+- **Snapshot retention primitive:** Added `Store::prune_keeping_newest` alongside graceful newest-N listing degradation and a racy-clean `statat` SHA-256 fast-path in `gsa-snapshots`.
+
+### Changed
+- **Desktop readability & layout polish:** Widened the default window to `1340×840` (4 game cards across on launch), fixed toast CSS specificity so toasts render at `9.5pt` instead of `14pt` bold, and redesigned the **Anti-Cheat Mod Conflict** and **Quarantined & Disabled Mods** cards with larger body/option text, wrapped filename chips, and structured **Quarantine (Recommended)** vs **Disable in place** guidance.
+- **Release & CI hardening:** Gated `release.yml` on workspace `clippy` and tests, removed `Swatinem/rust-cache` from attested release builds, pinned `mdbook@0.5.4` and scoped PR concurrency in `docs.yml`, and deduplicated Ubuntu desktop setup into a local composite action plus `scripts/annotate_test_failures.py`.
+
+### Fixed
+- **Safe `gsa-run` upgrades & paths:** Prevented older AppImages from downgrading a newer `~/.local/bin/gsa-run`, skipped Cargo `target/` paths on `PATH` when writing launcher configs (and built `gsa-run` in `scripts/dev.sh`), and always wrote canonical `gsa-run` paths into launcher configs.
+- **Write-ahead quarantine manifest:** Persisted quarantine manifest entries before file moves with crash recovery in `inspect_remediation_state` and `restore_targets` so an interrupted batch never strands unrecoverable files.
+- **Unified trusted binary resolution & Vulkan loader env:** Consolidated executable validation into `gsa-storage::exec` across `gsa-run`, `curl`, and `vulkaninfo`, and forwarded sanitized `HOME`, `XDG_DATA_*`, and `VK_*DRIVER*`/`VK_ICD_FILENAMES` variables to `vulkaninfo`.
+- **Service restart recovery & profile durability:** Automatically re-ran discovery after a `WorkspaceService` restart before resuming pending `Assess`/`Batch` intents, propagated `delete_game` index errors, skipped directory fsync on launch receipts while preserving full fsync durability on profile saves, removed redundant non-atomic `fchmod` after `atomic::publish`, and switched `global_profile_view` reload to `run_bg_result`.
+
 ## [0.2.1] - 2026-12-13
 
 ### Fixed

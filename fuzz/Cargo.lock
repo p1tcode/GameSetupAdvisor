@@ -171,7 +171,7 @@ checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
 
 [[package]]
 name = "gamesetupadvisor"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "gsa-advice",
  "gsa-collect",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "gsa-advice"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "gsa-collect",
  "gsa-core",
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "gsa-collect"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "gsa-core",
  "gsa-launch",
@@ -250,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "gsa-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "gsa-launch",
  "gsa-storage",
@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "gsa-launch"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "gsa-storage",
  "rustix",
@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "gsa-snapshots"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "gsa-advice",
  "gsa-collect",
@@ -292,14 +292,14 @@ dependencies = [
 
 [[package]]
 name = "gsa-storage"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rustix",
 ]
 
 [[package]]
 name = "gsa-workspace"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-channel",
  "gsa-advice",
