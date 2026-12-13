@@ -33,9 +33,19 @@ mod unsaved_guards;
 mod workspace_history;
 
 static GTK_DISPATCH: OnceLock<mpsc::Sender<Box<dyn FnOnce() + Send>>> = OnceLock::new();
+static LAST_GTK_PANIC: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 pub(super) fn on_gtk_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
     let sender = GTK_DISPATCH.get_or_init(|| {
+        let prev_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().name() == Some("desktop-gtk-test")
+                && let Ok(mut slot) = LAST_GTK_PANIC.lock()
+            {
+                *slot = Some(info.to_string());
+            }
+            prev_hook(info);
+        }));
         let (tx, rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
         std::thread::Builder::new()
             .name("desktop-gtk-test".into())
@@ -55,6 +65,9 @@ pub(super) fn on_gtk_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 's
             .expect("GTK test thread");
         tx
     });
+    if let Ok(mut slot) = LAST_GTK_PANIC.lock() {
+        *slot = None;
+    }
     let (done_tx, done_rx) = mpsc::sync_channel(1);
     sender
         .send(Box::new(move || {
@@ -64,7 +77,12 @@ pub(super) fn on_gtk_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 's
         .expect("GTK test thread alive");
     match done_rx.recv().expect("GTK test thread response") {
         Ok(value) => value,
-        Err(payload) => std::panic::resume_unwind(payload),
+        Err(payload) => {
+            if let Some(detail) = LAST_GTK_PANIC.lock().ok().and_then(|mut s| s.take()) {
+                panic!("GTK thread panic: {detail}");
+            }
+            std::panic::resume_unwind(payload);
+        }
     }
 }
 
