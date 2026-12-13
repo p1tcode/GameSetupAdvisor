@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-13
+
+### Fixed
+- **Portable AppImage startup on Arch/CachyOS & newer Wayland/Mesa distros:** Disabled experimental `USE_HOST_DRIVERS=1` (`cross-libc-dlopen`) in `scripts/package_appimage.py` and added `AppDir/bin/10-gsa-renderer.hook` to default `GSK_RENDERER=cairo` (overridable via `GSK_RENDERER`), preventing `ld.so: dl-lookup.c: 106` / `wl_fixes_interface` crashes when running the Ubuntu 24.04-built AppImage on newer host Mesa/Wayland stacks.
+- **Ubuntu 24.04 GTK 4.14 / libadwaita 1.5 CI stability:** Settled mapped `AdwDialog`/`AdwAlertDialog` transitions before closing, enabled `+extension RANDR` on Xvfb, normalized `ATSPI_ROLE_PUSH_BUTTON` to `ATSPI_ROLE_BUTTON`, and preserved shared GTK test thread panic diagnostics.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added

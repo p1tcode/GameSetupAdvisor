@@ -116,13 +116,15 @@ jobs:
           test -f "${APPDIR}/usr/share/icons/hicolor/128x128/apps/io.github.p1tcode.GameSetupAdvisor.png"
           test -f "${APPDIR}/usr/share/icons/hicolor/256x256/apps/io.github.p1tcode.GameSetupAdvisor.png"
           test -f "${APPDIR}/usr/share/icons/hicolor/512x512/apps/io.github.p1tcode.GameSetupAdvisor.png"
+          test -f "${APPDIR}/bin/10-gsa-renderer.hook"
           test -f "${APPDIR}/LICENSE"
           test -f "${APPDIR}/usr/share/doc/gamesetupadvisor/LICENSE"
           test -f "${APPDIR}/usr/share/doc/gamesetupadvisor/THIRD-PARTY-NOTICES.txt"
           test -d "${APPDIR}/usr/share/doc/gamesetupadvisor/LICENSES/cargo"
           test -d "${APPDIR}/usr/share/doc/gamesetupadvisor/LICENSES/system"
 
-          # Launch the AppImage GUI under Xvfb and verify clean X11 startup without criticals.
+          # Launch the AppImage GUI under Xvfb without external renderer overrides so CI
+          # proves the bundled 10-gsa-renderer.hook starts cleanly without host GPU drivers.
           mkdir -p "${SMOKE_DIR}/home" "${SMOKE_DIR}/config" "${SMOKE_DIR}/data" "${SMOKE_DIR}/state" "${SMOKE_DIR}/cache" "${SMOKE_DIR}/runtime"
           chmod 700 "${SMOKE_DIR}/runtime"
           GUI_LOG="${SMOKE_DIR}/gui-smoke.log"
@@ -132,9 +134,7 @@ jobs:
           XDG_STATE_HOME="${SMOKE_DIR}/state" \
           XDG_CACHE_HOME="${SMOKE_DIR}/cache" \
           XDG_RUNTIME_DIR="${SMOKE_DIR}/runtime" \
-          GSK_RENDERER=cairo \
-          LIBGL_ALWAYS_SOFTWARE=1 \
-          xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" bash -euo pipefail -c '
+          xvfb-run -a -s "-screen 0 1280x900x24 +extension RANDR -nolisten tcp" bash -euo pipefail -c '
             "${1}" > "${2}" 2>&1 &
             APP_PID=$!
             READY=0

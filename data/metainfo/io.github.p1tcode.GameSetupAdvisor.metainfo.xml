@@ -59,6 +59,12 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.1" type="stable" date="2026-12-13">
+      <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.1</url>
+      <description>
+        <p>Fixed portable AppImage startup on Arch/CachyOS and newer Wayland/Mesa distributions by removing host-driver cross-libc-dlopen preloading and defaulting the AppImage to GTK4's Cairo renderer (overridable via GSK_RENDERER).</p>
+      </description>
+    </release>
     <release version="0.2.0" type="stable" date="2026-12-13">
       <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.0</url>
       <description>

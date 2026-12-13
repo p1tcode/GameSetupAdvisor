@@ -506,7 +506,7 @@ def build_appimage(
             "MAIN_BIN": "gsadvisor-desktop",
             "DEPLOY_GTK": "1",
             "GTK_DIR": "gtk-4.0",
-            "USE_HOST_DRIVERS": "1",
+            "USE_HOST_DRIVERS": "0",
             "DEPLOY_OPENGL": "0",
             "DEPLOY_VULKAN": "0",
             "OUTPATH": str(staged_out),
@@ -530,6 +530,19 @@ def build_appimage(
         bundled_gsa_run.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(binaries["gsa-run"], bundled_gsa_run)
         bundled_gsa_run.chmod(0o755)
+
+        renderer_hook = appdir / "bin/10-gsa-renderer.hook"
+        renderer_hook.parent.mkdir(parents=True, exist_ok=True)
+        renderer_hook.write_text(
+            "# Default to GTK4's Cairo renderer inside the portable AppImage so host\n"
+            "# Mesa/NVIDIA/Wayland drivers never collide with bundled GTK/glibc.\n"
+            "# Users can override by setting GSK_RENDERER explicitly.\n"
+            'if [ -z "${GSK_RENDERER:-}" ]; then\n'
+            "        export GSK_RENDERER=cairo\n"
+            "fi\n",
+            encoding="utf-8",
+        )
+        renderer_hook.chmod(0o644)
 
         metainfo_dest = appdir / f"usr/share/metainfo/{APP_ID}.metainfo.xml"
         metainfo_dest.parent.mkdir(parents=True, exist_ok=True)

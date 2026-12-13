@@ -84,6 +84,9 @@ Follow these rules in `tests/e2e_py_fixtures.py` and `tests/test_e2e_desktop.py`
    - GitHub truncates check-run annotations after 10 per step. Extract only real panic/failure summary lines (`---- <test> stdout ----` or `FAIL:` / `AssertionError:`) — never pipe noisy `Gdk-CRITICAL` lines into `::error::` before test failure lines.
 5. **Verify pinned third-party action SHAs before committing:**
    - Confirm each SHA resolves via `https://api.github.com/repos/<owner>/<repo>/commits/<sha>` (HTTP 200) and validate workflow YAML with `python3 -c 'import yaml; yaml.safe_load(open(...))'`.
+6. **AppImage portability across Ubuntu 24.04 → Arch/CachyOS (`quick-sharun`):**
+   - Never set `USE_HOST_DRIVERS=1` on an Ubuntu 24.04-built GTK4 AppImage: `cross-libc-dlopen` loads host `/usr/lib/libEGL_mesa.so.0` (requiring newer Wayland symbols like `wl_fixes_interface` and newer glibc) alongside bundled Ubuntu `libwayland-client.so.0` + glibc 2.39, crashing on Arch with `Inconsistency detected by ld.so: dl-lookup.c: 106`.
+   - Keep `USE_HOST_DRIVERS=0`, `DEPLOY_OPENGL=0`, `DEPLOY_VULKAN=0`, ship `AppDir/bin/10-gsa-renderer.hook` to default `GSK_RENDERER=cairo` unless overridden, and run the `release.yml` AppImage GUI smoke test *without* passing `GSK_RENDERER=cairo` externally.
 
 ---
 
