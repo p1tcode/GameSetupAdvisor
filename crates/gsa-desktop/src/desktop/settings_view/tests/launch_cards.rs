@@ -885,6 +885,7 @@ fn disable_gsa_run_and_restore_backup_run_via_spawn_blocking_and_reassess() {
             .filter_map(|w| w.downcast::<adw::AlertDialog>().ok())
             .find(|d| d.is_mapped())
             .unwrap();
+        settle();
         button_by_label(&alert, "Disable gsa-run").emit_clicked();
         until(|| reassess_count.get() == 1 && !alert.is_mapped());
         assert!(
@@ -925,6 +926,7 @@ fn disable_gsa_run_and_restore_backup_run_via_spawn_blocking_and_reassess() {
                         .is_some_and(|h| h.contains("Restore"))
             })
             .unwrap();
+        settle();
         button_by_label(&restore_alert, "Restore backup").emit_clicked();
         until(|| reassess_count.get() == 2);
         assert!(

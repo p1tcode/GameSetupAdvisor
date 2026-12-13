@@ -2868,6 +2868,7 @@ mod tests {
                         .into_iter()
                         .any(|w| w.widget_name() == "gsa-delete-global-profile")
             });
+            settle();
 
             // Remove global env entry via offloaded spawn_blocking mutation.
             let rm_env = descendants(&mgr)
@@ -2913,6 +2914,7 @@ mod tests {
                         .into_iter()
                         .any(|w| w.widget_name() == format!("gsa-delete-game-{game_id}"))
             });
+            settle();
             let del2 = descendants(&mgr2)
                 .into_iter()
                 .find(|w| w.widget_name() == format!("gsa-delete-game-{game_id}"))
@@ -3093,6 +3095,7 @@ mod tests {
                         .find(|w| w.widget_name() == "gsa-staged-confirm")
                         .is_some_and(|w| w.is_sensitive())
             });
+            settle();
 
             let confirm = descendants(&dlg)
                 .into_iter()

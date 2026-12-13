@@ -684,6 +684,7 @@ pub(super) fn discovery_confirmation_keeps_the_operation() {
         assert_eq!(controller.request_close(), glib::Propagation::Stop);
         assert_eq!(controller.quit_dialog.borrow().as_ref(), Some(&dialog));
         until(|| dialog.is_mapped());
+        settle();
         assert_eq!(dialog.heading().as_deref(), Some("Quit during discovery?"));
         assert_eq!(dialog.default_response().as_deref(), Some("keep"));
         assert_eq!(dialog.close_response(), "keep");

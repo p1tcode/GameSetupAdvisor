@@ -1380,6 +1380,7 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
         assert_eq!(controller.request_close(), glib::Propagation::Stop);
         let qdialog = controller.quit_dialog.borrow().as_ref().unwrap().clone();
         until(|| qdialog.is_mapped());
+        settle();
         assert_eq!(
             qdialog.heading().as_deref(),
             Some("Quit during assessment?")

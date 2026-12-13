@@ -95,6 +95,7 @@ fn unsaved_staged_tweaks_prompt_before_back_escape_and_window_close() {
             .expect("Back must present discard confirmation")
             .clone();
         until(|| discard_dlg.is_mapped());
+        settle();
         assert_eq!(
             discard_dlg.heading().as_deref(),
             Some("Discard unsaved changes?")
@@ -121,6 +122,7 @@ fn unsaved_staged_tweaks_prompt_before_back_escape_and_window_close() {
             .expect("Escape/pop must present discard confirmation")
             .clone();
         until(|| discard_dlg2.is_mapped());
+        settle();
         button_by_label(&discard_dlg2, "Discard & Leave").emit_clicked();
         until(|| {
             controller.discard_dialog.borrow().is_none()
@@ -173,6 +175,7 @@ fn unsaved_staged_tweaks_prompt_before_back_escape_and_window_close() {
             .expect("Window close must prompt when edits are unsaved")
             .clone();
         until(|| quit_dlg.is_mapped());
+        settle();
         button_by_label(&quit_dlg, "Keep editing").emit_clicked();
         until(|| controller.quit_dialog.borrow().is_none());
         settle();
@@ -187,6 +190,7 @@ fn unsaved_staged_tweaks_prompt_before_back_escape_and_window_close() {
             .expect("Window close must prompt again")
             .clone();
         until(|| quit_dlg2.is_mapped());
+        settle();
         button_by_label(&quit_dlg2, "Discard & Quit").emit_clicked();
         until(|| !controller.window.is_visible());
 
