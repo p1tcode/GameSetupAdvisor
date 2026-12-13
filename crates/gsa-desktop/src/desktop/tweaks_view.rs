@@ -3852,7 +3852,11 @@ mod tests {
                 let pop = btn.popover().unwrap();
                 btn.popup();
                 settle();
-                let clear = crate::desktop::tests::button_by_label(&pop, "Clear");
+                let clear = descendants(&pop)
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                    .find(|b| b.label().as_deref() == Some("Clear"))
+                    .expect("Clear button in popover");
                 clear.emit_clicked();
                 settle();
                 assert_eq!(
@@ -4106,7 +4110,11 @@ mod tests {
             only_btn.emit_clicked();
             settle();
             assert_eq!(entry.text().as_str(), "1002:744c!");
-            let stage_btn = crate::desktop::tests::button_by_label(&pop, "Stage");
+            let stage_btn = descendants(&pop)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                .find(|b| b.label().as_deref() == Some("Stage"))
+                .expect("Stage button in popover");
             stage_btn.emit_clicked();
             settle();
 

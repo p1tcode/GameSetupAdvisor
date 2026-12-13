@@ -886,7 +886,7 @@ fn disable_gsa_run_and_restore_backup_run_via_spawn_blocking_and_reassess() {
             .find(|d| d.is_mapped())
             .unwrap();
         button_by_label(&alert, "Disable gsa-run").emit_clicked();
-        until(|| reassess_count.get() == 1);
+        until(|| reassess_count.get() == 1 && !alert.is_mapped());
         assert!(
             !std::fs::read_to_string(&game_yaml)
                 .unwrap()
@@ -908,12 +908,22 @@ fn disable_gsa_run_and_restore_backup_run_via_spawn_blocking_and_reassess() {
             descendants(&window)
                 .into_iter()
                 .filter_map(|w| w.downcast::<adw::AlertDialog>().ok())
-                .any(|d| d.is_mapped())
+                .any(|d| {
+                    d.is_mapped()
+                        && d.heading()
+                            .as_deref()
+                            .is_some_and(|h| h.contains("Restore"))
+                })
         });
         let restore_alert = descendants(&window)
             .into_iter()
             .filter_map(|w| w.downcast::<adw::AlertDialog>().ok())
-            .find(|d| d.is_mapped())
+            .find(|d| {
+                d.is_mapped()
+                    && d.heading()
+                        .as_deref()
+                        .is_some_and(|h| h.contains("Restore"))
+            })
             .unwrap();
         button_by_label(&restore_alert, "Restore backup").emit_clicked();
         until(|| reassess_count.get() == 2);

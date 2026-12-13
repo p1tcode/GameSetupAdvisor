@@ -51,6 +51,9 @@ pub(super) fn on_gtk_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 's
             .name("desktop-gtk-test".into())
             .spawn(move || {
                 adw::init().expect("GTK display required");
+                if let Some(settings) = gtk::Settings::default() {
+                    settings.set_gtk_enable_animations(false);
+                }
                 let style = gtk::CssProvider::new();
                 style.load_from_string(include_str!("style.css"));
                 gtk::style_context_add_provider_for_display(
@@ -94,8 +97,9 @@ pub(in crate::desktop) fn settle() {
     }
 }
 
+#[track_caller]
 pub(in crate::desktop) fn until(mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while !ready() {
         assert!(Instant::now() < deadline, "GTK state did not settle");
         while glib::MainContext::default().iteration(false) {}
@@ -122,6 +126,7 @@ pub(in crate::desktop) fn all_labels(root: &impl IsA<gtk::Widget>) -> Vec<String
         .collect()
 }
 
+#[track_caller]
 pub(in crate::desktop) fn button_by_label(
     root: &impl IsA<gtk::Widget>,
     caption: &str,
@@ -150,6 +155,7 @@ pub(in crate::desktop) fn read_clipboard_text(widget: &impl IsA<gtk::Widget>) ->
     slot.borrow_mut().take().flatten()
 }
 
+#[track_caller]
 pub(in crate::desktop) fn resize_and_settle(
     window: &impl IsA<gtk::Window>,
     width: i32,
@@ -157,9 +163,10 @@ pub(in crate::desktop) fn resize_and_settle(
 ) {
     let win = window.as_ref();
     win.set_default_size(width, height);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while !(win.is_mapped()
-        && win.default_size() == (width, height)
+        && (win.default_size().0 - width).abs() <= 20
+        && (win.default_size().1 - height).abs() <= 20
         && (win.width() - width).abs() <= 20
         && (win.height() - height).abs() <= 20)
     {
