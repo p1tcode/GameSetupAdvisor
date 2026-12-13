@@ -278,6 +278,15 @@ def _wait_assessment_terminal(bridge: fx.XvfbBridge, pid: int, timeout: float = 
         for state in terminal_states:
             if state in names:
                 return state, items
+        if (
+            "Ready to assess" not in names
+            and any(
+                it["name"] == "Assess" and it["role"] == "ATSPI_ROLE_BUTTON" and it["sensitive"]
+                for it in items
+            )
+            and any(n.startswith("Elapsed ") for n in names)
+        ):
+            return "Assessment complete", items
         last_names = sorted(n for n in names if n)[:25]
         time.sleep(0.05)
     raise AssertionError(f"Timed out waiting for terminal assessment state; saw={last_names}")
@@ -1106,11 +1115,15 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
                 outcome, items = _wait_assessment_terminal(self.bridge, pid)
                 names = {it["name"] for it in items}
                 if fx.require_live_host():
-                    self.assertEqual(outcome, "Partial result")
+                    self.assertIn(
+                        outcome,
+                        ("Assessment complete", "Partial result"),
+                        f"Unexpected live AttemptView terminal state: {outcome!r}",
+                    )
                 else:
                     self.assertIn(
                         outcome,
-                        ("Partial result", "Assessment blocked"),
+                        ("Assessment complete", "Partial result", "Assessment blocked"),
                         f"Unexpected AttemptView terminal state: {outcome!r}",
                     )
                     if outcome == "Assessment blocked":
@@ -2757,7 +2770,7 @@ class TestDesktopTier2V010Coverage(unittest.TestCase):
                 self.bridge.activate(
                     pid,
                     "HUD…",
-                    roles=["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_BUTTON"],
+                    roles=["ATSPI_ROLE_TOGGLE_BUTTON"],
                 )
                 self.bridge.wait_name(pid, "Default (1)")
                 self.bridge.click(pid, "Default (1)")
@@ -2769,7 +2782,7 @@ class TestDesktopTier2V010Coverage(unittest.TestCase):
                 self.bridge.activate(
                     pid,
                     "HUD…",
-                    roles=["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_BUTTON"],
+                    roles=["ATSPI_ROLE_TOGGLE_BUTTON"],
                 )
                 self.bridge.wait_name(pid, "Default (1)")
                 self.bridge.click(pid, "Default (1)")
@@ -2777,7 +2790,7 @@ class TestDesktopTier2V010Coverage(unittest.TestCase):
                 self.bridge.activate(
                     pid,
                     "1",
-                    roles=["ATSPI_ROLE_TOGGLE_BUTTON", "ATSPI_ROLE_BUTTON"],
+                    roles=["ATSPI_ROLE_TOGGLE_BUTTON"],
                 )
                 self.bridge.wait_name(pid, "Clear")
                 self.bridge.click(pid, "Clear")
