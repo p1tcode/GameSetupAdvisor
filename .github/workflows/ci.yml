@@ -37,6 +37,9 @@ jobs:
             libadwaita-1-dev \
             desktop-file-utils \
             appstream \
+            librsvg2-common \
+            adwaita-icon-theme \
+            hicolor-icon-theme \
             xvfb \
             xauth \
             dbus-x11 \
@@ -55,7 +58,19 @@ jobs:
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
           cargo test --locked --workspace --all-features
       - name: Run GTK widget tests under Xvfb
-        run: GTK_A11Y=none xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" cargo test --locked --workspace --all-features -- --ignored --test-threads=1
+        run: |
+          set +e
+          GTK_A11Y=none GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 \
+            xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" \
+            cargo test --locked --workspace --all-features -- --ignored --test-threads=1 \
+            2>&1 | tee /tmp/gtk-widget-tests.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            grep -E "FAILED|panicked at|assertion" /tmp/gtk-widget-tests.log | head -n 15 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+          fi
+          exit "$rc"
       - name: Bounded desktop E2E smoke check
         run: |
           cargo build --locked --workspace --all-features --bins
@@ -237,6 +252,9 @@ jobs:
             libadwaita-1-dev \
             desktop-file-utils \
             appstream \
+            librsvg2-common \
+            adwaita-icon-theme \
+            hicolor-icon-theme \
             xvfb \
             xauth \
             dbus-x11 \
