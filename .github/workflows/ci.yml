@@ -66,14 +66,7 @@ jobs:
             2>&1 | tee /tmp/gtk-widget-tests.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ]; then
-            python3 -c '
-import re
-text = open("/tmp/gtk-widget-tests.log", errors="replace").read()
-for m in re.finditer(r"---- ([^\n]+) stdout ----\n(.*?)(?=\n---- |\nfailures:\n|\Z)", text, re.S):
-    name = m.group(1).strip()
-    body = " | ".join(l.strip() for l in m.group(2).splitlines() if l.strip())[:300]
-    print(f"::error::{name} => {body}")
-' | head -n 10
+            python3 -c 'import re; t=open("/tmp/gtk-widget-tests.log", errors="replace").read(); [print("::error::" + m.group(1).strip() + " => " + " | ".join(l.strip() for l in m.group(2).splitlines() if l.strip())[:300]) for m in re.finditer(r"---- ([^\n]+) stdout ----\n(.*?)(?=\n---- |\nfailures:\n|\Z)", t, re.S)]' | head -n 10
           fi
           exit "$rc"
       - name: Bounded desktop E2E smoke check
