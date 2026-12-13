@@ -395,10 +395,25 @@ fn cli_remediate_disable_quarantine_restore_and_safety_checks() {
     let key = discover_key_for_prefix(&sb, "steam-native-900100003-");
     let before_dry = fingerprint_tree_with_mtimes(&game_dir);
 
+    let run_remediate = |binary: &str, args: &[&str], still_unmutated: &dyn Fn() -> bool| {
+        let mut attempts = 0;
+        loop {
+            let out = sb.run(binary, args);
+            let transient_guard = out.status.code() == Some(4)
+                && stderr_str(&out).contains("could not verify that the target game is stopped");
+            if !transient_guard || !still_unmutated() || attempts >= 5 {
+                return out;
+            }
+            attempts += 1;
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    };
+
     // 1. Dry-run quarantine must not touch filesystem (and fails closed with exit 4 in containers).
-    let dry = sb.run(
+    let dry = run_remediate(
         BIN_ALIAS,
         &["remediate", &key, "--quarantine", "--dry-run", "--json"],
+        &|| true,
     );
     if dry.status.code() == Some(4) && !require_live_host() {
         assert_eq!(fingerprint_tree_with_mtimes(&game_dir), before_dry);
@@ -453,7 +468,7 @@ fn cli_remediate_disable_quarantine_restore_and_safety_checks() {
     assert!(!game_dir.join(".gsa-quarantine").exists());
 
     // 2. Disable a single file (Binaries/dxgi.dll) -> renamed to .disabled, excluded from subsequent scan.
-    let dis = sb.run(
+    let dis = run_remediate(
         BIN_MAIN,
         &[
             "remediate",
@@ -463,6 +478,7 @@ fn cli_remediate_disable_quarantine_restore_and_safety_checks() {
             "Binaries/dxgi.dll",
             "--json",
         ],
+        &|| bin_dir.join("dxgi.dll").exists(),
     );
     assert_eq!(dis.status.code(), Some(0), "{}", stderr_str(&dis));
     let dis_outcome: RemediationOutcome = serde_json::from_slice(&dis.stdout).unwrap();
@@ -476,7 +492,11 @@ fn cli_remediate_disable_quarantine_restore_and_safety_checks() {
     assert!(bin_dir.join("dxgi.dll.disabled").is_file());
 
     // 3. Quarantine remaining detected conflicts.
-    let quar = sb.run(BIN_ALIAS, &["remediate", &key, "--quarantine", "--json"]);
+    let quar = run_remediate(
+        BIN_ALIAS,
+        &["remediate", &key, "--quarantine", "--json"],
+        &|| !game_dir.join(".gsa-quarantine/manifest.json").exists(),
+    );
     assert_eq!(quar.status.code(), Some(0), "{}", stderr_str(&quar));
     let quar_outcome: RemediationOutcome = serde_json::from_slice(&quar.stdout).unwrap();
     assert_eq!(quar_outcome.action, RemediationAction::Quarantine);
@@ -547,7 +567,11 @@ fn cli_remediate_disable_quarantine_restore_and_safety_checks() {
 
     // 6. Collision on restore: place a fresh Binaries/ReShade.ini before --restore.
     write_file(&bin_dir.join("ReShade.ini"), b"fresh-user-ini");
-    let restore = sb.run(BIN_ALIAS, &["remediate", &key, "--restore", "--json"]);
+    let restore = run_remediate(
+        BIN_ALIAS,
+        &["remediate", &key, "--restore", "--json"],
+        &|| game_dir.join(".gsa-quarantine/manifest.json").exists(),
+    );
     assert_eq!(restore.status.code(), Some(0), "{}", stderr_str(&restore));
     let res_outcome: RemediationOutcome = serde_json::from_slice(&restore.stdout).unwrap();
     assert_eq!(res_outcome.action, RemediationAction::Restore);

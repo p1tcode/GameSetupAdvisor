@@ -67,6 +67,10 @@ CRITICAL_OR_WARNING_TOKENS = (
 WORKER_FLAG = b"--__inspection-worker-v1"
 
 
+class RequiredUnavailable(Exception):
+    """A required prerequisite/positive was not exercised; never a passing skip."""
+
+
 def temp_parent() -> Path | None:
     """Prefer target/ (matching existing scripts) when writable so /tmp stays clean."""
     target = ROOT / "target"
@@ -225,17 +229,26 @@ def install_path_traps(trap_dir: Path) -> Path:
 class ReadWatch:
     """Inotify IN_OPEN (0x20) watcher proving files were never opened."""
 
-    def __init__(self, paths: list[Path]):
+    def __init__(self, game: Path | list[Path] | None = None, *, paths: list[Path] | None = None):
         libc = ctypes.CDLL(None, use_errno=True)
         self.fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
         if self.fd < 0:
-            raise OSError("inotify_init1 failed")
+            raise RequiredUnavailable("Cannot observe fixture read boundary")
         self.watches: dict[int, Path] = {}
-        for path in paths:
+        if paths is not None:
+            targets = list(paths)
+        elif isinstance(game, Path):
+            targets = list(game.iterdir())
+        elif game is not None:
+            targets = list(game)
+        else:
+            self.close()
+            raise ValueError("ReadWatch requires game or paths")
+        for path in targets:
             wd = libc.inotify_add_watch(self.fd, os.fsencode(path), 0x20)
             if wd < 0:
                 self.close()
-                raise OSError(f"inotify_add_watch failed for {path}")
+                raise RequiredUnavailable("Cannot watch synthetic content")
             self.watches[wd] = path
 
     def opened_paths(self) -> list[Path]:
@@ -249,12 +262,20 @@ class ReadWatch:
                 break
             offset = 0
             while offset < len(events):
+                if len(events) - offset < 16:
+                    raise AssertionError("Incomplete inotify evidence")
                 wd, mask, _, size = struct.unpack_from("iIII", events, offset)
                 if mask & 0x4000:
-                    raise AssertionError("inotify overflow")
-                if wd in self.watches and (mask & 0x20):
+                    raise AssertionError("Inotify observation overflow")
+                if wd not in self.watches:
+                    raise AssertionError("Unowned inotify event")
+                if mask & 0x20:
                     found.append(self.watches[wd])
                 offset += 16 + size
+            if offset != len(events):
+                raise AssertionError("Invalid inotify evidence")
+            if len(events) < 32768:
+                break
         return found
 
     def opened(self) -> bool:
@@ -264,6 +285,70 @@ class ReadWatch:
         if self.fd >= 0:
             os.close(self.fd)
             self.fd = -1
+
+
+def private_environment(sandbox: Path, endpoint: str | None = None) -> dict[str, str]:
+    env = {
+        "PATH": "",
+        "LANG": "C.UTF-8",
+        "GSETTINGS_BACKEND": "memory",
+        "GSK_RENDERER": "cairo",
+        # Documented AT-SPI selection: a private bus has no systemd user manager.
+        "ATSPI_DBUS_IMPLEMENTATION": "dbus-daemon",
+    }
+    for name, directory in (
+        ("HOME", "home"),
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_STATE_HOME", "state"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_RUNTIME_DIR", "runtime"),
+    ):
+        path = sandbox / directory
+        path.mkdir(mode=0o700, exist_ok=True)
+        env[name] = str(path)
+    if endpoint:
+        env["WAYLAND_DISPLAY"] = endpoint
+    return env
+
+
+def _resolve_atspi_bus_launcher() -> str:
+    for candidate in (
+        "/usr/libexec/at-spi-bus-launcher",
+        "/usr/lib/at-spi-bus-launcher",
+        "/usr/lib/at-spi2-core/at-spi-bus-launcher",
+    ):
+        if Path(candidate).is_file():
+            return candidate
+    service = Path("/usr/share/dbus-1/services/org.a11y.Bus.service")
+    if service.is_file():
+        for line in service.read_text(errors="ignore").splitlines():
+            if line.startswith("Exec="):
+                exe = line.split("=", 1)[1].strip().split()[0]
+                if Path(exe).is_file():
+                    return exe
+    return "/usr/lib/at-spi-bus-launcher"
+
+
+def private_bus_config(sandbox: Path) -> Path:
+    """Only activate accessibility, not desktop portals or user autostart services."""
+    runtime = sandbox / "runtime"
+    runtime.mkdir(mode=0o700, exist_ok=True)
+    services = runtime / "services"
+    services.mkdir(mode=0o700, exist_ok=True)
+    launcher = _resolve_atspi_bus_launcher()
+    (services / "org.a11y.Bus.service").write_text(
+        f"[D-BUS Service]\nName=org.a11y.Bus\nExec={launcher}\n"
+    )
+    config = runtime / "session.conf"
+    config.write_text(
+        "<busconfig><type>session</type><auth>EXTERNAL</auth>"
+        f"<listen>unix:path={runtime}/session-bus</listen>"
+        f"<servicedir>{services}</servicedir>"
+        '<policy context="default"><allow send_destination="*"/>'
+        '<allow receive_sender="*"/><allow own="*"/></policy></busconfig>'
+    )
+    return config
 
 
 def process_identity(pid: int) -> dict[str, int | bytes] | None:
@@ -373,6 +458,29 @@ def compute_steam_key(app_id: str, install_dir: Path, *, flatpak: bool = False) 
     prefix = "steam-flatpak" if flatpak else "steam-native"
     digest = hashlib.sha256(app_id.encode() + os.fsencode(install_dir)).hexdigest()[:12]
     return f"{prefix}-{app_id}-{digest}"
+
+
+def build_steam_minimal(sandbox: Path, *, title: str = "Synthetic Observatory Ω") -> tuple[Path, str, str]:
+    steam = sandbox / "data/Steam"
+    apps = steam / "steamapps"
+    game = apps / "common/PRIVATE-INSTALL"
+    game.mkdir(parents=True, exist_ok=True)
+    write_text(apps / "libraryfolders.vdf", '"libraryfolders" {}')
+    write_text(
+        apps / "appmanifest_900000001.acf",
+        f'"AppState" {{ "appid" "900000001" "name" {json.dumps(title, ensure_ascii=False)} '
+        '"installdir" "PRIVATE-INSTALL" "buildid" "100" }',
+    )
+    write_text(
+        steam / "userdata/76561199999999999/config/localconfig.vdf",
+        '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { '
+        '"900000001" { "LaunchOptions" "TOKEN=SYNTHETIC_SECRET_DO_NOT_EXPORT %command%" } } } } } }',
+    )
+    write_text(game / "dxvk.conf", "dxgi.maxFrameLatency = 2\nTOKEN=SYNTHETIC_SECRET_DO_NOT_EXPORT\n")
+    pe = (ROOT / "tests/fixtures/pe/pe64.bin").read_bytes()
+    (game / "synthetic.exe").write_bytes(pe)
+    key = compute_steam_key("900000001", game)
+    return game, key, hashlib.sha256(pe).hexdigest()
 
 
 def build_steam_game(
@@ -1489,31 +1597,7 @@ class XvfbBridge:
         self.sandbox = Path(self._tmp.name)
         runtime = self.sandbox / "runtime"
         runtime.mkdir(mode=0o700)
-        services = runtime / "services"
-        services.mkdir(mode=0o700)
-        atspi_launcher = next(
-            (
-                candidate
-                for candidate in (
-                    "/usr/libexec/at-spi-bus-launcher",
-                    "/usr/lib/at-spi-bus-launcher",
-                    "/usr/lib/at-spi2-core/at-spi-bus-launcher",
-                )
-                if Path(candidate).is_file()
-            ),
-            "/usr/lib/at-spi-bus-launcher",
-        )
-        (services / "org.a11y.Bus.service").write_text(
-            f"[D-BUS Service]\nName=org.a11y.Bus\nExec={atspi_launcher}\n"
-        )
-        conf = runtime / "session.conf"
-        conf.write_text(
-            "<busconfig><type>session</type><auth>EXTERNAL</auth>"
-            f"<listen>unix:path={runtime}/session-bus</listen>"
-            f"<servicedir>{services}</servicedir>"
-            '<policy context="default"><allow send_destination="*"/>'
-            '<allow receive_sender="*"/><allow own="*"/></policy></busconfig>'
-        )
+        conf = private_bus_config(self.sandbox)
         sock_path = runtime / "bridge.sock"
         self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._server.bind(str(sock_path))

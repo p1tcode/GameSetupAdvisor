@@ -1,0 +1,34 @@
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+include-dev = true
+confidence-threshold = 0.95
+# The policy also covers licenses not yet used by current dependencies.
+unused-allowed-license = "allow"
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+]
+# Permissive runtime license, scoped to the pinned, development-only fuzzer.
+exceptions = [
+  { name = "libfuzzer-sys", version = "=0.4.13", allow = ["NCSA"] },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

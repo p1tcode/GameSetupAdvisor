@@ -107,10 +107,69 @@ for size in 64 128 256 512; do
 done
 
 install -m644 "${ROOT}/LICENSE" "${PKG_ROOT}/usr/share/doc/gamesetupadvisor/copyright"
+python3 -I -B "${ROOT}/scripts/package_common.py" \
+  --write-licenses "${PKG_ROOT}/usr/share/doc/gamesetupadvisor/licenses" \
+  --arch "${ARCH}"
+
+derive_depends() {
+  local shlibs_dir="${STAGE}/shlibs_work"
+  local shlibs_out=""
+  if command -v dpkg-shlibdeps >/dev/null 2>&1; then
+    mkdir -p "${shlibs_dir}/debian"
+    cat > "${shlibs_dir}/debian/control" <<'EOF'
+Source: gamesetupadvisor
+
+Package: gamesetupadvisor
+Architecture: any
+EOF
+    shlibs_out="$(
+      cd "${shlibs_dir}" && \
+      LC_ALL=C dpkg-shlibdeps -O \
+        -e"${PKG_ROOT}/usr/bin/gsadvisor-desktop" \
+        -e"${PKG_ROOT}/usr/bin/gsadvisor" \
+        -e"${PKG_ROOT}/usr/bin/gsa-run" 2>/dev/null \
+      | sed -n 's/^shlibs:Depends=//p' | head -n1 || true
+    )"
+  fi
+  if [[ -n "${shlibs_out}" ]]; then
+    if [[ ", ${shlibs_out}," != *", hicolor-icon-theme,"* ]]; then
+      shlibs_out="${shlibs_out}, hicolor-icon-theme"
+    fi
+    printf '%s\n' "${shlibs_out}"
+    return 0
+  fi
+
+  local glibc_dep="libc6"
+  if command -v readelf >/dev/null 2>&1; then
+    local max_glibc
+    max_glibc="$(
+      python3 -I -B -c '
+import os, re, subprocess, sys
+versions = []
+for binary in sys.argv[1:]:
+    text = subprocess.check_output(
+        ["readelf", "--dynamic", "--version-info", binary],
+        text=True,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    versions.extend(re.findall(r"\bGLIBC_([0-9]+\.[0-9]+(?:\.[0-9]+)?)\b", text))
+if versions:
+    print(max(set(versions), key=lambda v: tuple(map(int, v.split(".")))))
+' "${PKG_ROOT}/usr/bin/gsadvisor-desktop" "${PKG_ROOT}/usr/bin/gsadvisor" "${PKG_ROOT}/usr/bin/gsa-run"
+    )"
+    if [[ -n "${max_glibc}" ]]; then
+      glibc_dep="libc6 (>= ${max_glibc})"
+    fi
+  fi
+  printf '%s, libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), hicolor-icon-theme\n' "${glibc_dep}"
+}
+
+DEPENDS="$(derive_depends)"
 
 INSTALLED_SIZE="$(du -sk "${PKG_ROOT}/usr" | awk '{print $1}')"
 sed -e "s|@VERSION@|${VERSION}|g" \
     -e "s|@ARCH@|${ARCH}|g" \
+    -e "s|@DEPENDS@|${DEPENDS}|g" \
     -e "s|@INSTALLED_SIZE@|${INSTALLED_SIZE}|g" \
     "${ROOT}/packaging/deb/control.in" > "${PKG_ROOT}/DEBIAN/control"
 

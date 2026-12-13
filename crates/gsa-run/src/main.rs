@@ -225,6 +225,7 @@ fn run() -> Result<ExitCode, (u8, String)> {
                 mode: mode_label.clone(),
                 profile_id: game_id.clone(),
                 env: eff.env.clone(),
+                custom_env: eff.custom_env.clone(),
                 unset: eff.unset.clone(),
                 wrappers: applied_wrappers,
                 skipped_wrappers,
@@ -524,7 +525,7 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn log_applied_summary(receipt: &GsaLaunchReceipt) {
+fn format_applied_summary(receipt: &GsaLaunchReceipt) -> String {
     let mut parts: Vec<String> = Vec::new();
     if !receipt.env.is_empty() {
         let items: Vec<String> = receipt
@@ -537,6 +538,19 @@ fn log_applied_summary(receipt: &GsaLaunchReceipt) {
             receipt.env.len(),
             if receipt.env.len() == 1 { "" } else { "s" },
             items.join(", ")
+        ));
+    }
+    if !receipt.custom_env.is_empty() {
+        let keys: Vec<&str> = receipt.custom_env.keys().map(String::as_str).collect();
+        parts.push(format!(
+            "{} custom env var{} ({})",
+            receipt.custom_env.len(),
+            if receipt.custom_env.len() == 1 {
+                ""
+            } else {
+                "s"
+            },
+            keys.join(", ")
         ));
     }
     if !receipt.wrappers.is_empty() {
@@ -565,10 +579,14 @@ fn log_applied_summary(receipt: &GsaLaunchReceipt) {
         parts.push(format!("unset {}", items.join(", ")));
     }
     if parts.is_empty() {
-        eprintln!("gsa-run: applied {}: no active overrides", receipt.mode);
+        format!("gsa-run: applied {}: no active overrides", receipt.mode)
     } else {
-        eprintln!("gsa-run: applied {}: {}", receipt.mode, parts.join("; "));
+        format!("gsa-run: applied {}: {}", receipt.mode, parts.join("; "))
     }
+}
+
+fn log_applied_summary(receipt: &GsaLaunchReceipt) {
+    eprintln!("{}", format_applied_summary(receipt));
 }
 
 fn spawn_launch_splash(receipt_key: &str) {
@@ -752,5 +770,37 @@ mod tests {
 
         let normal = unavailable_wrapper_message("gamemoderun", false);
         assert!(normal.contains("not installed"));
+    }
+
+    #[test]
+    fn applied_summary_reports_custom_env_keys_without_values_or_no_overrides() {
+        use gsa_launch::launch_profile::{ProfileScope, ResolvedEnvEntry};
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let mut custom_env = BTreeMap::new();
+        custom_env.insert(
+            "UE_CUSTOM_FLAG".to_owned(),
+            ResolvedEnvEntry {
+                value: "secret-custom-value".to_owned(),
+                scope: ProfileScope::Global,
+            },
+        );
+        let receipt = GsaLaunchReceipt {
+            schema_version: RECEIPT_SCHEMA_VERSION,
+            timestamp_ms: 1_700_000_000_000,
+            mode: "global-only".to_owned(),
+            profile_id: None,
+            env: BTreeMap::new(),
+            custom_env,
+            unset: BTreeSet::new(),
+            wrappers: Vec::new(),
+            skipped_wrappers: Vec::new(),
+            gamescope_args: Vec::new(),
+            gamescope_scope: None,
+        };
+        let line = format_applied_summary(&receipt);
+        assert!(line.contains("1 custom env var (UE_CUSTOM_FLAG)"), "{line}");
+        assert!(!line.contains("no active overrides"), "{line}");
+        assert!(!line.contains("secret-custom-value"), "{line}");
     }
 }

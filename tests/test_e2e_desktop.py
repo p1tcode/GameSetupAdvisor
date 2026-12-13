@@ -63,43 +63,68 @@ def _open_more_menu(bridge: fx.XvfbBridge, pid: int) -> list[dict]:
     return items
 
 
+def _find_library_nav_toggle(items: list[dict]) -> dict | None:
+    return next(
+        (
+            it
+            for it in items
+            if it["name"] == "Library navigation"
+            and it["role"] == "ATSPI_ROLE_TOGGLE_BUTTON"
+            and it.get("sensitive")
+        ),
+        None,
+    )
+
+
+def _is_toggle_active(toggle: dict | None) -> bool:
+    return bool(toggle is not None and (toggle.get("pressed") or toggle.get("checked")))
+
+
 def _ensure_library_rail_open(bridge: fx.XvfbBridge, pid: int, *, wait_compact: bool = False) -> list[dict]:
     if wait_compact:
         bridge.wait_name(pid, "Library navigation", timeout=3.0)
     items = bridge.snapshot(pid)
-    toggle = next(
-        (
+    toggle = _find_library_nav_toggle(items)
+    if toggle is not None and not _is_toggle_active(toggle):
+        bridge.activate(pid, "Library navigation", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        items = bridge.snapshot(pid)
+        toggle = _find_library_nav_toggle(items)
+        appearance = [
             it
             for it in items
-            if it["name"] == "Library navigation"
+            if it["name"] == "Appearance"
             and it["role"] == "ATSPI_ROLE_TOGGLE_BUTTON"
             and it.get("sensitive")
-        ),
-        None,
-    )
-    if toggle is not None and not (toggle.get("pressed") or toggle.get("checked")):
-        bridge.activate(pid, "Library navigation", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
-        items = bridge.wait_name(pid, "Appearance", timeout=3.0)
-    return items
+            and it.get("showing")
+        ]
+        if (toggle is None or _is_toggle_active(toggle)) and appearance:
+            return items
+        time.sleep(0.05)
+    raise AssertionError("Timed out waiting for Library navigation rail to open")
 
 
 def _ensure_library_rail_closed(bridge: fx.XvfbBridge, pid: int) -> list[dict]:
     items = bridge.snapshot(pid)
-    toggle = next(
-        (
+    toggle = _find_library_nav_toggle(items)
+    if _is_toggle_active(toggle):
+        bridge.activate(pid, "Library navigation", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        items = bridge.snapshot(pid)
+        toggle = _find_library_nav_toggle(items)
+        appearance = [
             it
             for it in items
-            if it["name"] == "Library navigation"
+            if it["name"] == "Appearance"
             and it["role"] == "ATSPI_ROLE_TOGGLE_BUTTON"
-            and it.get("sensitive")
-        ),
-        None,
-    )
-    if toggle is not None and (toggle.get("pressed") or toggle.get("checked")):
-        bridge.activate(pid, "Library navigation", roles=["ATSPI_ROLE_TOGGLE_BUTTON"])
-        time.sleep(0.15)
-        items = bridge.snapshot(pid)
-    return items
+            and it.get("showing")
+        ]
+        if not _is_toggle_active(toggle) and not appearance:
+            return items
+        time.sleep(0.05)
+    raise AssertionError("Timed out waiting for Library navigation rail to close")
 
 
 def _open_advice_details(bridge: fx.XvfbBridge, pid: int, title: str) -> list[dict]:

@@ -7,7 +7,7 @@ Use English for code, comments, tests, and documentation.
 ## Getting Started
 
 1. Check [ROADMAP.md](ROADMAP.md) for current scope and [Architecture](docs/architecture.md) for the 10-crate workspace layout.
-2. Follow [Development setup](docs/development.md) to install Rust (`1.88+`, pinned to `1.99.1` in `rust-toolchain.toml`) and GTK4 (`4.14+`) / libadwaita (`1.5+`) development headers.
+2. Follow [Development setup](docs/development.md) to install Rust (`1.92+`, pinned to `1.99.1` in `rust-toolchain.toml`) and GTK4 (`4.14+`) / libadwaita (`1.5+`) development headers.
 3. For small fixes, open a pull request directly. For major architectural changes, new launcher providers, or new advice rules, open an issue first to align on design and primary sources.
 
 ## Engineering Principles

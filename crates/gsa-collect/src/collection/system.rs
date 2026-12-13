@@ -460,7 +460,7 @@ pub(crate) fn collect_with_telemetry<H: Host>(
         );
     }
     let vk_result = match c.host.vulkan_devices_extended() {
-        Ok(extended) if !extended.is_empty() => {
+        Ok(extended) => {
             let mut devices: Vec<super::vulkan_probe::VulkanDevice> =
                 extended.iter().map(|d| d.device.clone()).collect();
             devices.sort();
@@ -468,7 +468,8 @@ pub(crate) fn collect_with_telemetry<H: Host>(
             telemetry.extended_vulkan = extended;
             Ok(devices)
         }
-        _ => c.host.vulkan_devices(),
+        Err(CollectionIssue::NotCollected) => c.host.vulkan_devices(),
+        Err(err) => Err(err),
     };
     match vk_result {
         Ok(devices) => {
@@ -879,5 +880,104 @@ mod host_caps_tests {
         assert!(caps.gamemoderun_installed);
         assert!(caps.game_performance_installed);
         assert!(!caps.pipewire_present);
+    }
+
+    #[test]
+    fn vulkan_extended_only_falls_back_on_not_collected() {
+        use super::super::vulkan_probe::{ExtendedVulkanDevice, VulkanDevice, VulkanDriverId};
+        use std::cell::Cell;
+
+        struct VkMockHost {
+            extended: Result<Vec<ExtendedVulkanDevice>, CollectionIssue>,
+            legacy: Result<Vec<VulkanDevice>, CollectionIssue>,
+            legacy_calls: Cell<usize>,
+        }
+        impl Host for VkMockHost {
+            fn read(
+                &self,
+                _path: &Path,
+                _limit: u64,
+            ) -> Result<super::super::io::Data, CollectionIssue> {
+                Err(CollectionIssue::Missing)
+            }
+            fn list(&self, _path: &Path) -> Result<Vec<super::super::io::Entry>, CollectionIssue> {
+                Err(CollectionIssue::Missing)
+            }
+            fn resolve_root(&self, _path: &Path) -> Result<PathBuf, CollectionIssue> {
+                Err(CollectionIssue::Missing)
+            }
+            fn vulkan_devices(&self) -> Result<Vec<VulkanDevice>, CollectionIssue> {
+                self.legacy_calls.set(self.legacy_calls.get() + 1);
+                self.legacy.clone()
+            }
+            fn vulkan_devices_extended(
+                &self,
+            ) -> Result<Vec<ExtendedVulkanDevice>, CollectionIssue> {
+                self.extended.clone()
+            }
+        }
+
+        let paths = Paths {
+            home: "/fixture/home".into(),
+            config: "/fixture/config".into(),
+            data: "/fixture/data".into(),
+            sys: "/fixture/sys".into(),
+            proc: "/fixture/proc".into(),
+            share: "/fixture/share".into(),
+            etc: "/fixture/etc".into(),
+        };
+        let legacy_dev = VulkanDevice {
+            vendor: GpuVendor::Amd,
+            pci_device: "744c".into(),
+            api_version: "1.3.0".into(),
+            driver_id: VulkanDriverId::MesaRadv,
+            driver_version: Some("25.0.0".into()),
+            extensions: Vec::new(),
+        };
+
+        // (a) Err(NotCollected) falls back to vulkan_devices()
+        let host_fallback = VkMockHost {
+            extended: Err(CollectionIssue::NotCollected),
+            legacy: Ok(vec![legacy_dev.clone()]),
+            legacy_calls: Cell::new(0),
+        };
+        let mut c = Collector::new(&host_fallback);
+        let sys = collect(&mut c, &paths, None);
+        assert_eq!(host_fallback.legacy_calls.get(), 1);
+        assert_eq!(sys.vulkan_devices, vec![legacy_dev.clone()]);
+
+        // (b) Err(Cancelled) and Err(Limit) do NOT fall back and record the error gap
+        for err in [CollectionIssue::Cancelled, CollectionIssue::Limit] {
+            let host_err = VkMockHost {
+                extended: Err(err),
+                legacy: Ok(vec![legacy_dev.clone()]),
+                legacy_calls: Cell::new(0),
+            };
+            let mut c = Collector::new(&host_err);
+            let sys = collect(&mut c, &paths, None);
+            assert_eq!(host_err.legacy_calls.get(), 0);
+            assert!(sys.vulkan_devices.is_empty());
+            assert!(
+                c.gaps
+                    .iter()
+                    .any(|g| g.source == "vulkan.devices" && g.issue == err),
+                "expected vulkan.devices gap with {err:?}"
+            );
+        }
+
+        // (c) Ok(vec![]) returns empty without calling vulkan_devices()
+        let host_empty = VkMockHost {
+            extended: Ok(Vec::new()),
+            legacy: Ok(vec![legacy_dev]),
+            legacy_calls: Cell::new(0),
+        };
+        let mut c = Collector::new(&host_empty);
+        let sys = collect(&mut c, &paths, None);
+        assert_eq!(host_empty.legacy_calls.get(), 0);
+        assert!(sys.vulkan_devices.is_empty());
+        assert!(
+            !c.gaps.iter().any(|g| g.source == "vulkan.devices"),
+            "empty Ok(vec![]) must not record an error gap"
+        );
     }
 }

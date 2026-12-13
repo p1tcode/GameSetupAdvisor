@@ -8,6 +8,8 @@ on:
       - "book.toml"
       - "docs/**"
       - "data/knowledge/**"
+      - "data/games/**"
+      - "data/engines/**"
       - "scripts/generate_docs.py"
       - ".github/workflows/docs.yml"
   pull_request:
@@ -15,14 +17,14 @@ on:
       - "book.toml"
       - "docs/**"
       - "data/knowledge/**"
+      - "data/games/**"
+      - "data/engines/**"
       - "scripts/generate_docs.py"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -51,6 +53,9 @@ jobs:
           path: book
 
   deploy:
+    permissions:
+      pages: write
+      id-token: write
     needs: build
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04

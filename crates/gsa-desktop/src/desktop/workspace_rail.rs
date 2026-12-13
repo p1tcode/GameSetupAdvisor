@@ -8,6 +8,7 @@ use super::{
     apply_profile_dialog::{self, ProfileChangeSet, StagedReviewContext},
     label,
     library_view::covers::{CoverCache, CoverSlot},
+    profile_switch::ProfileSwitchGuard,
     show_toast,
 };
 use adw::prelude::*;
@@ -15,10 +16,7 @@ use gsa_collect::launcher_setup::LauncherTarget;
 use gsa_launch::launch_profile::{ApplyOperation, GsaLookupEntry, GsaProfileStore};
 use gsa_workspace::InstallationView;
 use gtk::{accessible::Property, glib};
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Default)]
 struct ActiveGameCtx {
@@ -46,12 +44,10 @@ pub(super) struct WorkspaceRail {
     gsa_status_lbl: gtk::Label,
     profile_active_row: gtk::Box,
     profile_active_switch: gtk::Switch,
-    suppress_active: Rc<Cell<bool>>,
-    active_in_flight: Rc<Cell<bool>>,
+    active_guard: ProfileSwitchGuard,
     gamescope_row: gtk::Box,
     gamescope_switch: gtk::Switch,
-    suppress_gs: Rc<Cell<bool>>,
-    gs_in_flight: Rc<Cell<bool>>,
+    gs_guard: ProfileSwitchGuard,
     game_ctx: Rc<RefCell<Option<ActiveGameCtx>>>,
 }
 
@@ -60,8 +56,8 @@ impl WorkspaceRail {
         stack: &adw::ViewStack,
         on_back: impl Fn() + 'static,
         on_assess: impl Fn() + 'static,
-        on_gamescope_saved: impl Fn(bool) + 'static,
-        on_profile_active_saved: impl Fn() + 'static,
+        on_gamescope_saved: impl Fn(Option<(&str, bool)>) + 'static,
+        on_profile_active_saved: impl Fn(Option<&str>) + 'static,
     ) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("gsa-nav-rail");
@@ -277,20 +273,17 @@ impl WorkspaceRail {
 
         root.append(&bottom);
 
-        let suppress_active = Rc::new(Cell::new(false));
-        let active_in_flight = Rc::new(Cell::new(false));
-        let suppress_gs = Rc::new(Cell::new(false));
-        let gs_in_flight = Rc::new(Cell::new(false));
+        let active_guard = ProfileSwitchGuard::new();
+        let gs_guard = ProfileSwitchGuard::new();
         let game_ctx: Rc<RefCell<Option<ActiveGameCtx>>> = Rc::new(RefCell::new(None));
 
         // Wire always-live Profile active toggle
         {
-            let sup = suppress_active.clone();
-            let in_flight = active_in_flight.clone();
+            let guard = active_guard.clone();
             let ctx_rc = game_ctx.clone();
             let on_saved_cb = Rc::new(on_profile_active_saved);
             profile_active_switch.connect_state_set(move |switch, active| {
-                if sup.get() || in_flight.get() {
+                if guard.is_suppressed() {
                     return glib::Propagation::Proceed;
                 }
                 let Some(ctx) = ctx_rc.borrow().clone() else {
@@ -298,6 +291,9 @@ impl WorkspaceRail {
                 };
                 if !ctx.editable_native {
                     return glib::Propagation::Stop;
+                }
+                if guard.is_in_flight_for(&ctx.game_key) {
+                    return glib::Propagation::Proceed;
                 }
                 let op = ApplyOperation::SetProfileEnabled { enabled: active };
                 let review_ctx = StagedReviewContext {
@@ -318,11 +314,9 @@ impl WorkspaceRail {
                     "Paused GSA profile for this game".to_owned()
                 };
 
-                in_flight.set(true);
-                switch.set_sensitive(false);
+                let flight_id = guard.begin_flight_for(switch, Some(&ctx.game_key));
                 let sw_w = switch.downgrade();
-                let sup_done = sup.clone();
-                let flight_done = in_flight.clone();
+                let guard_done = guard.clone();
                 let cb_done = on_saved_cb.clone();
                 let ctx_done = ctx_rc.clone();
                 let saved_key = ctx.game_key.clone();
@@ -332,40 +326,61 @@ impl WorkspaceRail {
                     change_set,
                     summary,
                     move |res| {
-                        flight_done.set(false);
-                        if let Some(s) = sw_w.upgrade() {
-                            s.set_sensitive(true);
-                        }
-                        match res {
-                            Ok(_) => {
-                                let actual = read_game_profile_enabled(&saved_key);
-                                if ctx_done
-                                    .borrow()
-                                    .as_ref()
-                                    .is_some_and(|cur| cur.game_key == saved_key)
-                                    && let Some(s) = sw_w.upgrade()
-                                {
-                                    sup_done.set(true);
-                                    s.set_active(actual);
-                                    s.set_state(actual);
-                                    sup_done.set(false);
+                        let guard_cb = guard_done.clone();
+                        let cb_done2 = cb_done.clone();
+                        let ctx_done2 = ctx_done.clone();
+                        let ctx_active = ctx_done.clone();
+                        let key_bg = saved_key.clone();
+                        let key_check = saved_key.clone();
+                        guard_done.finish_with_blocking_read_for(
+                            flight_id,
+                            sw_w.clone(),
+                            res.map(|_| ()),
+                            move || ctx_active.borrow().as_ref().map(|cur| cur.game_key.clone()),
+                            move || read_game_profile_enabled(&key_bg),
+                            move |sw_opt, res, actual| {
+                                let cur_key =
+                                    ctx_done2.borrow().as_ref().map(|cur| cur.game_key.clone());
+                                let still_same = cur_key.as_deref() == Some(key_check.as_str());
+                                match res {
+                                    Ok(()) => {
+                                        if still_same {
+                                            if let Some(s) = sw_opt.as_ref() {
+                                                guard_cb.set_synced(s, actual);
+                                            }
+                                        } else if let (Some(cur), Some(s)) =
+                                            (cur_key, sw_opt.as_ref())
+                                        {
+                                            spawn_refresh_profile_state(
+                                                s.downgrade(),
+                                                guard_cb.clone(),
+                                                ctx_done2.clone(),
+                                                &cur,
+                                            );
+                                        }
+                                        cb_done2(still_same.then_some(key_check.as_str()));
+                                    }
+                                    Err(err) => {
+                                        if let Some(s) = sw_opt.as_ref() {
+                                            if still_same {
+                                                guard_cb.set_synced(s, actual);
+                                            } else if let Some(cur) = cur_key {
+                                                spawn_refresh_profile_state(
+                                                    s.downgrade(),
+                                                    guard_cb.clone(),
+                                                    ctx_done2.clone(),
+                                                    &cur,
+                                                );
+                                            }
+                                            show_toast(
+                                                s,
+                                                &format!("Could not update profile state: {err}"),
+                                            );
+                                        }
+                                    }
                                 }
-                                cb_done();
-                            }
-                            Err(err) => {
-                                let actual = read_game_profile_enabled(&saved_key);
-                                if let Some(s) = sw_w.upgrade() {
-                                    sup_done.set(true);
-                                    s.set_active(actual);
-                                    s.set_state(actual);
-                                    sup_done.set(false);
-                                    show_toast(
-                                        &s,
-                                        &format!("Could not update profile state: {err}"),
-                                    );
-                                }
-                            }
-                        }
+                            },
+                        );
                     },
                 );
                 glib::Propagation::Stop
@@ -374,13 +389,12 @@ impl WorkspaceRail {
 
         // Wire always-live Gamescope toggle
         {
-            let sup = suppress_gs.clone();
-            let in_flight = gs_in_flight.clone();
+            let guard = gs_guard.clone();
             let ctx_rc = game_ctx.clone();
             let on_wrap_w = gamescope_on_wrap.downgrade();
             let on_saved_cb = Rc::new(on_gamescope_saved);
             gamescope_switch.connect_state_set(move |switch, active| {
-                if sup.get() || in_flight.get() {
+                if guard.is_suppressed() {
                     return glib::Propagation::Proceed;
                 }
                 let Some(ctx) = ctx_rc.borrow().clone() else {
@@ -389,103 +403,173 @@ impl WorkspaceRail {
                 if !ctx.editable_native {
                     return glib::Propagation::Stop;
                 }
-                let Ok(store) = GsaProfileStore::from_environment() else {
-                    show_toast(switch, "Could not open GSA profile directory");
-                    return glib::Propagation::Stop;
-                };
-                let g_enabled = store
-                    .load_global()
-                    .ok()
-                    .flatten()
-                    .and_then(|p| p.gamescope)
-                    .is_some_and(|g| g.enabled == Some(true));
-                let mut next = store
-                    .load_game(&ctx.game_key)
-                    .ok()
-                    .flatten()
-                    .and_then(|p| p.gamescope)
-                    .unwrap_or_default();
-                if active {
-                    next.enabled = if g_enabled { None } else { Some(true) };
-                } else {
-                    next.enabled = if g_enabled { Some(false) } else { None };
+                if guard.is_in_flight_for(&ctx.game_key) {
+                    return glib::Propagation::Proceed;
                 }
-                let op = if next.is_empty() {
-                    ApplyOperation::ClearGamescope
-                } else {
-                    ApplyOperation::SetGamescope(Box::new(next))
-                };
-                let review_ctx = StagedReviewContext {
-                    launcher: ctx.launcher.clone(),
-                    game_title: Some(ctx.game_title.clone()),
-                    game_key: Some(ctx.game_key.clone()),
-                    lookup: ctx.lookup.clone(),
-                    launcher_target: ctx.launcher_target.clone(),
-                    gsa_wrapper_active: ctx.wrapper_active,
-                    setup_label: None,
-                    setup_command: None,
-                    setup_note: None,
-                };
-                let change_set = ProfileChangeSet::from_ops(&review_ctx, vec![], vec![op]);
+
+                let flight_id = guard.begin_flight_for(switch, Some(&ctx.game_key));
+                let sw_w = switch.downgrade();
+                let guard_done = guard.clone();
+                let wrap_done = on_wrap_w.clone();
+                let cb_done = on_saved_cb.clone();
+                let ctx_done = ctx_rc.clone();
+                let saved_key = ctx.game_key.clone();
+                let was_wrapper_active = ctx.wrapper_active;
                 let summary = if active {
                     "Enabled Gamescope for this game".to_owned()
                 } else {
                     "Disabled Gamescope for this game".to_owned()
                 };
 
-                in_flight.set(true);
-                switch.set_sensitive(false);
-                let sw_w = switch.downgrade();
-                let sup_done = sup.clone();
-                let flight_done = in_flight.clone();
-                let wrap_done = on_wrap_w.clone();
-                let cb_done = on_saved_cb.clone();
-                let ctx_done = ctx_rc.clone();
-                let saved_key = ctx.game_key.clone();
-                let was_wrapper_active = ctx.wrapper_active;
+                glib::MainContext::default().spawn_local(async move {
+                    let key_bg = saved_key.clone();
+                    let loaded = gtk::gio::spawn_blocking(move || {
+                        let store = GsaProfileStore::from_environment()?;
+                        let g_enabled = store
+                            .load_global()
+                            .ok()
+                            .flatten()
+                            .and_then(|p| p.gamescope)
+                            .is_some_and(|g| g.enabled == Some(true));
+                        let next = store
+                            .load_game(&key_bg)
+                            .ok()
+                            .flatten()
+                            .and_then(|p| p.gamescope)
+                            .unwrap_or_default();
+                        Ok::<_, String>((store, g_enabled, next))
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err("Background profile read failed.".to_owned()));
 
-                apply_profile_dialog::apply_change_set_direct(
-                    switch,
-                    change_set,
-                    summary,
-                    move |res| {
-                        flight_done.set(false);
-                        if let Some(s) = sw_w.upgrade() {
-                            s.set_sensitive(true);
+                    let sw_opt = sw_w.upgrade();
+                    let cur_key = ctx_done.borrow().as_ref().map(|cur| cur.game_key.clone());
+                    if sw_opt.is_none() || cur_key.as_deref() != Some(saved_key.as_str()) {
+                        guard_done.end_flight_id(flight_id, cur_key.as_deref(), sw_opt.as_ref());
+                        if let (Some(cur), Some(sw)) = (cur_key, sw_opt) {
+                            spawn_refresh_gamescope_state(
+                                sw.downgrade(),
+                                wrap_done.clone(),
+                                guard_done.clone(),
+                                ctx_done.clone(),
+                                &cur,
+                            );
                         }
-                        match res {
-                            Ok(_) => {
-                                let actual = read_effective_gamescope_enabled(&saved_key);
-                                if ctx_done
-                                    .borrow()
-                                    .as_ref()
-                                    .is_some_and(|cur| cur.game_key == saved_key)
-                                {
-                                    if let Some(s) = sw_w.upgrade() {
-                                        sup_done.set(true);
-                                        s.set_active(actual);
-                                        s.set_state(actual);
-                                        sup_done.set(false);
-                                    }
-                                    if let Some(w) = wrap_done.upgrade() {
-                                        w.set_visible(actual);
-                                    }
-                                }
-                                cb_done(was_wrapper_active);
-                            }
-                            Err(err) => {
-                                let actual = read_effective_gamescope_enabled(&saved_key);
-                                if let Some(s) = sw_w.upgrade() {
-                                    sup_done.set(true);
-                                    s.set_active(actual);
-                                    s.set_state(actual);
-                                    sup_done.set(false);
-                                    show_toast(&s, &format!("Could not update Gamescope: {err}"));
-                                }
-                            }
+                        return;
+                    }
+                    let sw = sw_opt.expect("checked above");
+                    let (store, g_enabled, mut next) = match loaded {
+                        Ok(v) => v,
+                        Err(_) => {
+                            guard_done.end_flight_id(
+                                flight_id,
+                                Some(saved_key.as_str()),
+                                Some(&sw),
+                            );
+                            guard_done.set_synced(&sw, !active);
+                            show_toast(&sw, "Could not open GSA profile directory");
+                            return;
                         }
-                    },
-                );
+                    };
+
+                    if active {
+                        next.enabled = if g_enabled { None } else { Some(true) };
+                    } else {
+                        next.enabled = if g_enabled { Some(false) } else { None };
+                    }
+                    let op = if next.is_empty() {
+                        ApplyOperation::ClearGamescope
+                    } else {
+                        ApplyOperation::SetGamescope(Box::new(next))
+                    };
+                    let review_ctx = StagedReviewContext {
+                        launcher: ctx.launcher.clone(),
+                        game_title: Some(ctx.game_title.clone()),
+                        game_key: Some(ctx.game_key.clone()),
+                        lookup: ctx.lookup.clone(),
+                        launcher_target: ctx.launcher_target.clone(),
+                        gsa_wrapper_active: ctx.wrapper_active,
+                        setup_label: None,
+                        setup_command: None,
+                        setup_note: None,
+                    };
+                    let change_set = ProfileChangeSet::from_ops(&review_ctx, vec![], vec![op]);
+
+                    apply_profile_dialog::apply_change_set_direct_with_store(
+                        store,
+                        &sw,
+                        change_set,
+                        summary,
+                        move |res| {
+                            let guard_cb = guard_done.clone();
+                            let wrap_done2 = wrap_done.clone();
+                            let cb_done2 = cb_done.clone();
+                            let ctx_done2 = ctx_done.clone();
+                            let ctx_active = ctx_done.clone();
+                            let key_bg = saved_key.clone();
+                            let key_check = saved_key.clone();
+                            guard_done.finish_with_blocking_read_for(
+                                flight_id,
+                                sw_w.clone(),
+                                res.map(|_| ()),
+                                move || {
+                                    ctx_active.borrow().as_ref().map(|cur| cur.game_key.clone())
+                                },
+                                move || read_effective_gamescope_enabled(&key_bg),
+                                move |sw_opt, res, actual| {
+                                    let cur_key =
+                                        ctx_done2.borrow().as_ref().map(|cur| cur.game_key.clone());
+                                    let still_same = cur_key.as_deref() == Some(key_check.as_str());
+                                    match res {
+                                        Ok(()) => {
+                                            if still_same {
+                                                if let Some(s) = sw_opt.as_ref() {
+                                                    guard_cb.set_synced(s, actual);
+                                                }
+                                                if let Some(w) = wrap_done2.upgrade() {
+                                                    w.set_visible(actual);
+                                                }
+                                            } else if let (Some(cur), Some(s)) =
+                                                (cur_key, sw_opt.as_ref())
+                                            {
+                                                spawn_refresh_gamescope_state(
+                                                    s.downgrade(),
+                                                    wrap_done2.clone(),
+                                                    guard_cb.clone(),
+                                                    ctx_done2.clone(),
+                                                    &cur,
+                                                );
+                                            }
+                                            cb_done2(still_same.then_some((
+                                                key_check.as_str(),
+                                                was_wrapper_active,
+                                            )));
+                                        }
+                                        Err(err) => {
+                                            if let Some(s) = sw_opt.as_ref() {
+                                                if still_same {
+                                                    guard_cb.set_synced(s, actual);
+                                                } else if let Some(cur) = cur_key {
+                                                    spawn_refresh_gamescope_state(
+                                                        s.downgrade(),
+                                                        wrap_done2.clone(),
+                                                        guard_cb.clone(),
+                                                        ctx_done2.clone(),
+                                                        &cur,
+                                                    );
+                                                }
+                                                show_toast(
+                                                    s,
+                                                    &format!("Could not update Gamescope: {err}"),
+                                                );
+                                            }
+                                        }
+                                    }
+                                },
+                            );
+                        },
+                    );
+                });
                 glib::Propagation::Stop
             });
         }
@@ -505,12 +589,10 @@ impl WorkspaceRail {
             gsa_status_lbl,
             profile_active_row,
             profile_active_switch,
-            suppress_active,
-            active_in_flight,
+            active_guard,
             gamescope_row,
             gamescope_switch,
-            suppress_gs,
-            gs_in_flight,
+            gs_guard,
             game_ctx,
         }
     }
@@ -591,6 +673,10 @@ impl WorkspaceRail {
 
         self.profile_active_row.set_visible(editable_native);
         self.gamescope_row.set_visible(editable_native);
+        self.profile_active_switch
+            .set_sensitive(!self.active_guard.is_in_flight_for(&installation.key));
+        self.gamescope_switch
+            .set_sensitive(!self.gs_guard.is_in_flight_for(&installation.key));
         self.refresh_profile_state(&installation.key);
         self.refresh_gamescope_state(&installation.key);
     }
@@ -623,28 +709,83 @@ impl WorkspaceRail {
     }
 
     pub fn refresh_profile_state(&self, game_key: &str) {
-        if self.active_in_flight.get() {
-            return;
-        }
-        let is_enabled = read_game_profile_enabled(game_key);
-        self.suppress_active.set(true);
-        self.profile_active_switch.set_active(is_enabled);
-        self.profile_active_switch.set_state(is_enabled);
-        self.suppress_active.set(false);
+        spawn_refresh_profile_state(
+            self.profile_active_switch.downgrade(),
+            self.active_guard.clone(),
+            self.game_ctx.clone(),
+            game_key,
+        );
     }
 
     pub fn refresh_gamescope_state(&self, game_key: &str) {
-        if self.gs_in_flight.get() {
+        spawn_refresh_gamescope_state(
+            self.gamescope_switch.downgrade(),
+            self.gamescope_on_wrap.downgrade(),
+            self.gs_guard.clone(),
+            self.game_ctx.clone(),
+            game_key,
+        );
+    }
+}
+
+fn spawn_refresh_profile_state(
+    sw_w: glib::WeakRef<gtk::Switch>,
+    guard: ProfileSwitchGuard,
+    ctx_slot: Rc<RefCell<Option<ActiveGameCtx>>>,
+    game_key: &str,
+) {
+    if guard.is_in_flight_for(game_key) {
+        return;
+    }
+    let key = game_key.to_owned();
+    glib::MainContext::default().spawn_local(async move {
+        let key_bg = key.clone();
+        let is_enabled = gtk::gio::spawn_blocking(move || read_game_profile_enabled(&key_bg))
+            .await
+            .unwrap_or(true);
+        if guard.is_in_flight_for(&key) {
             return;
         }
-        let is_on = read_effective_gamescope_enabled(game_key);
+        if ctx_slot.borrow().as_ref().is_none_or(|c| c.game_key != key) {
+            return;
+        }
+        let Some(sw) = sw_w.upgrade() else {
+            return;
+        };
+        guard.set_synced(&sw, is_enabled);
+    });
+}
 
-        self.suppress_gs.set(true);
-        self.gamescope_switch.set_active(is_on);
-        self.gamescope_switch.set_state(is_on);
-        self.suppress_gs.set(false);
-        self.gamescope_on_wrap.set_visible(is_on);
+fn spawn_refresh_gamescope_state(
+    sw_w: glib::WeakRef<gtk::Switch>,
+    on_w: glib::WeakRef<gtk::Box>,
+    guard: ProfileSwitchGuard,
+    ctx_slot: Rc<RefCell<Option<ActiveGameCtx>>>,
+    game_key: &str,
+) {
+    if guard.is_in_flight_for(game_key) {
+        return;
     }
+    let key = game_key.to_owned();
+    glib::MainContext::default().spawn_local(async move {
+        let key_bg = key.clone();
+        let is_on = gtk::gio::spawn_blocking(move || read_effective_gamescope_enabled(&key_bg))
+            .await
+            .unwrap_or(false);
+        if guard.is_in_flight_for(&key) {
+            return;
+        }
+        if ctx_slot.borrow().as_ref().is_none_or(|c| c.game_key != key) {
+            return;
+        }
+        let Some(sw) = sw_w.upgrade() else {
+            return;
+        };
+        guard.set_synced(&sw, is_on);
+        if let Some(on_wrap) = on_w.upgrade() {
+            on_wrap.set_visible(is_on);
+        }
+    });
 }
 
 fn read_game_profile_enabled(game_key: &str) -> bool {
@@ -724,4 +865,113 @@ fn build_nav_gamescope_item(
 
     btn.set_child(Some(&row));
     (btn, on_wrap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn rapid_game_switch_while_profile_write_in_flight_refreshes_game_b_and_tracks_sensitivity() {
+        crate::desktop::tests::on_gtk_thread(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+            let key_a = "steam-native-101-rail-test";
+            let key_b = "steam-native-202-rail-test";
+
+            // Game B has a paused profile; write it to an isolated store and verify
+            // per-key flight guard isolation directly on the rail switches.
+            let mut prof_b = gsa_launch::launch_profile::GsaLaunchProfile::new_empty();
+            prof_b.enabled = false;
+            store.save_game(key_b, &prof_b).unwrap();
+
+            let rail = WorkspaceRail::new(&adw::ViewStack::new(), || {}, || {}, |_| {}, |_| {});
+
+            let inst_a = InstallationView {
+                key: key_a.into(),
+                launcher: "Steam",
+                kind: "Native",
+                title: "Game A".into(),
+                manual_profile: None,
+                cover: None,
+            };
+            let inst_b = InstallationView {
+                key: key_b.into(),
+                launcher: "Steam",
+                kind: "Native",
+                title: "Game B".into(),
+                manual_profile: None,
+                cover: None,
+            };
+
+            rail.bind_game(&inst_a, "Steam", Some(true), 0, None, None);
+            let id_a = rail
+                .active_guard
+                .begin_flight_for(rail.profile_active_switch(), Some(key_a));
+            assert!(rail.active_guard.is_in_flight_for(key_a));
+            assert!(!rail.profile_active_switch().is_sensitive());
+
+            // Switching to Game B while Game A's write is pending must re-enable the switch
+            // for Game B and allow Game B's guard to accept reads/toggles.
+            rail.bind_game(&inst_b, "Steam", Some(true), 0, None, None);
+            assert!(!rail.active_guard.is_in_flight_for(key_b));
+            assert!(rail.profile_active_switch().is_sensitive());
+
+            // Switching back to Game A re-locks the switch while Game A is still in flight.
+            rail.bind_game(&inst_a, "Steam", Some(true), 0, None, None);
+            assert!(!rail.profile_active_switch().is_sensitive());
+
+            // Switching to Game B and completing Game A's stale flight keeps Game B sensitive.
+            rail.bind_game(&inst_b, "Steam", Some(true), 0, None, None);
+            rail.active_guard
+                .end_flight_id(id_a, Some(key_b), Some(rail.profile_active_switch()));
+            assert!(!rail.active_guard.is_in_flight());
+            assert!(rail.profile_active_switch().is_sensitive());
+
+            // Simulate Gamescope/Profile finish_with_blocking_read_for completing after Game A -> B switch:
+            // callback must receive `None` (never `Some(key_a)`) so Game B isn't reloaded or assessed.
+            type GsCbArgs = Rc<RefCell<Vec<Option<(String, bool)>>>>;
+            type GsCbFn = Rc<dyn Fn(Option<(&str, bool)>)>;
+            let gs_cb_args: GsCbArgs = Rc::new(RefCell::new(Vec::new()));
+            let gs_cb_ref = gs_cb_args.clone();
+            let on_gs: GsCbFn = Rc::new(move |arg| {
+                gs_cb_ref
+                    .borrow_mut()
+                    .push(arg.map(|(k, w)| (k.to_owned(), w)))
+            });
+
+            let id_gs_a = rail
+                .gs_guard
+                .begin_flight_for(&rail.gamescope_switch, Some(key_a));
+            rail.bind_game(&inst_b, "Steam", Some(true), 0, None, None);
+            let ctx_slot = rail.game_ctx.clone();
+            let ctx_done = rail.game_ctx.clone();
+            let guard_cb = rail.gs_guard.clone();
+            let on_gs_cb = on_gs.clone();
+            let done_flag = Rc::new(Cell::new(false));
+            let done_c = done_flag.clone();
+            rail.gs_guard.finish_with_blocking_read_for(
+                id_gs_a,
+                rail.gamescope_switch.downgrade(),
+                Ok(()),
+                move || ctx_slot.borrow().as_ref().map(|c| c.game_key.clone()),
+                || true,
+                move |sw_opt, res, actual| {
+                    let cur_key = ctx_done.borrow().as_ref().map(|cur| cur.game_key.clone());
+                    let still_same = cur_key.as_deref() == Some(key_a);
+                    if let Ok(()) = res {
+                        if still_same && let Some(s) = sw_opt.as_ref() {
+                            guard_cb.set_synced(s, actual);
+                        }
+                        on_gs_cb(still_same.then_some((key_a, true)));
+                    }
+                    done_c.set(true);
+                },
+            );
+            crate::desktop::tests::until(|| done_flag.get());
+            assert_eq!(*gs_cb_args.borrow(), vec![None]);
+        });
+    }
 }

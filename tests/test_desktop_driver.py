@@ -1299,6 +1299,17 @@ class LifecycleContracts(unittest.TestCase):
         observer.wait.side_effect = wait
         driver.button_rows(observer, 'Assess')
 
+    def test_shared_fixtures_identity_contract(self):
+        self.assertIs(driver.RequiredUnavailable, driver.fx.RequiredUnavailable)
+        self.assertIs(driver.ReadWatch, driver.fx.ReadWatch)
+        self.assertIs(driver.GUARD_RECOVERY, driver.fx.GUARD_RECOVERY)
+        self.assertIs(driver.PRIVATE, driver.fx.PRIVATE_MARKERS)
+        self.assertIs(driver.LEGACY_WORKER_FLAG, driver.fx.WORKER_FLAG)
+        self.assertIs(driver.fingerprint, driver.fx.fingerprint)
+        self.assertIs(driver.private_bus_config, driver.fx.private_bus_config)
+        self.assertIs(driver.private_environment, driver.fx.private_environment)
+        self.assertIs(driver._resolve_atspi_bus_launcher, driver.fx._resolve_atspi_bus_launcher)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

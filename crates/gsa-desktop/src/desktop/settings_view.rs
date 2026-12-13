@@ -28,7 +28,9 @@ use workspace_view::suggested_launch_card;
 
 type Filters = Rc<RefCell<BTreeMap<String, ViewFilters>>>;
 type PendingChangedSlot = Rc<RefCell<Option<Rc<dyn Fn(usize)>>>>;
-type ProfileSavedSlot = Rc<RefCell<Option<Rc<dyn Fn(bool)>>>>;
+type ProfileSavedCallback = Rc<dyn Fn(Option<String>, Option<bool>)>;
+type ProfileSavedSlot = Rc<RefCell<Option<ProfileSavedCallback>>>;
+type IgnoredChangedSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 type OpenDetail = Rc<dyn Fn(DetailContent)>;
 pub(super) type RecheckAction = Rc<dyn Fn(AttemptToken, String)>;
 pub(super) type RemediateCallback =
@@ -148,11 +150,14 @@ pub(super) struct SettingsView {
     active_tweaks: Rc<RefCell<Option<TweaksView>>>,
     on_pending_changed: PendingChangedSlot,
     on_profile_saved: ProfileSavedSlot,
+    ignored_rules: RefCell<Rc<RefCell<super::ignored_rules::IgnoredRules>>>,
+    on_ignored_changed: IgnoredChangedSlot,
     default_tweaks_filter: Rc<Cell<CatalogFilter>>,
     diagnostics_notes: Rc<RefCell<Vec<String>>>,
     narrow_diagnostics: Rc<Cell<bool>>,
     wide_tweaks: Rc<Cell<bool>>,
     online: Rc<super::online_panel::OnlineController>,
+    host_env_cache: workspace_view::HostEnvCache,
 }
 impl SettingsView {
     pub fn new() -> Self {
@@ -290,11 +295,14 @@ impl SettingsView {
             active_tweaks,
             on_pending_changed: Rc::default(),
             on_profile_saved: Rc::default(),
+            ignored_rules: RefCell::new(Rc::default()),
+            on_ignored_changed: Rc::default(),
             default_tweaks_filter: Rc::new(Cell::new(CatalogFilter::RecommendedAndActive)),
             diagnostics_notes: Rc::default(),
             narrow_diagnostics,
             wide_tweaks,
             online: super::online_panel::OnlineController::new(),
+            host_env_cache: workspace_view::HostEnvCache::default(),
         };
         view.clear_report();
         view
@@ -356,6 +364,20 @@ impl SettingsView {
         }
     }
 
+    pub fn staged_draft_snapshot(&self) -> Option<gsa_launch::tweak_catalog::StagedProfileDraft> {
+        self.active_tweaks
+            .borrow()
+            .as_ref()
+            .map(|tw| tw.draft_snapshot())
+            .filter(|d| !d.is_empty())
+    }
+
+    pub fn restore_staged_draft(&self, draft: gsa_launch::tweak_catalog::StagedProfileDraft) {
+        if let Some(tw) = self.active_tweaks.borrow().as_ref() {
+            tw.restore_draft(draft);
+        }
+    }
+
     pub fn clear_online_active(&self) {
         self.online.set_active_game(None);
     }
@@ -384,8 +406,30 @@ impl SettingsView {
         self.online.set_opted_in(enabled, host);
     }
 
-    pub fn set_on_profile_saved(&self, cb: impl Fn(bool) + 'static) {
+    pub fn set_on_profile_saved(&self, cb: impl Fn(Option<String>, Option<bool>) + 'static) {
         *self.on_profile_saved.borrow_mut() = Some(Rc::new(cb));
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn on_profile_saved_for_test(&self) -> Option<ProfileSavedCallback> {
+        self.on_profile_saved.borrow().clone()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn on_reassess_for_test(&self) -> Option<Rc<dyn Fn()>> {
+        self.advice_view
+            .borrow()
+            .as_ref()
+            .and_then(|a| a.on_reassess.clone())
+    }
+
+    pub fn set_ignored_rules(
+        &self,
+        rules: Rc<RefCell<super::ignored_rules::IgnoredRules>>,
+        on_changed: impl Fn() + 'static,
+    ) {
+        self.ignored_rules.replace(rules);
+        *self.on_ignored_changed.borrow_mut() = Some(Rc::new(on_changed));
     }
 
     pub fn set_on_pending_changed(&self, cb: impl Fn(usize) + 'static) {
@@ -496,7 +540,9 @@ impl SettingsView {
         clear(&self.diagnostics_content);
         self.pending_bar_slot.set_child(gtk::Widget::NONE);
         self.advice_view.borrow_mut().take();
-        self.active_tweaks.borrow_mut().take();
+        if let Some(prev) = self.active_tweaks.borrow_mut().take() {
+            prev.teardown();
+        }
         self.notify_pending_zero();
         *self.diagnostics_notes.borrow_mut() = vec!["workspace=unassessed".to_owned()];
 
@@ -537,7 +583,9 @@ impl SettingsView {
         clear(&self.diagnostics_content);
         self.pending_bar_slot.set_child(gtk::Widget::NONE);
         self.advice_view.borrow_mut().take();
-        self.active_tweaks.borrow_mut().take();
+        if let Some(prev) = self.active_tweaks.borrow_mut().take() {
+            prev.teardown();
+        }
         self.notify_pending_zero();
 
         let installation = &ctx.installation;
@@ -651,9 +699,10 @@ impl SettingsView {
         };
         let on_detail = ctx.on_detail;
         let on_saved = ctx.on_saved;
-        let tweaks = TweaksView::new(
+        let tweaks = TweaksView::new_with_profiles(
             None,
             tweaks_ctx,
+            Some((None, None)),
             move |content| {
                 if let Some(cb) = &on_detail {
                     cb(content);
@@ -665,6 +714,27 @@ impl SettingsView {
                 }
             },
         );
+        {
+            let tw_w = tweaks.downgrade();
+            let key_bg = installation.key.clone();
+            glib::MainContext::default().spawn_local(async move {
+                let loaded = gtk::gio::spawn_blocking(move || {
+                    let store =
+                        gsa_launch::launch_profile::GsaProfileStore::from_environment().ok()?;
+                    let g = store.load_global().ok().flatten();
+                    let p = store.load_game(&key_bg).ok().flatten();
+                    Some((g, p))
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(tw) = tw_w.upgrade()
+                    && let Some((g, p)) = loaded
+                {
+                    tw.apply_loaded_profiles(g, p);
+                }
+            });
+        }
         tweaks.set_two_columns(self.wide_tweaks.get());
         self.bind_pending_callback(&tweaks);
         self.notify_pending_zero();
@@ -788,6 +858,9 @@ impl SettingsView {
             on_remediate,
             remediation_inventory,
             &self.online,
+            self.ignored_rules.borrow().clone(),
+            self.on_ignored_changed.borrow().clone(),
+            self.host_env_cache.clone(),
         );
         self.advice_page.append(&advice.root);
         self.tweaks_page.append(&advice.tweaks_tab_body);
@@ -796,7 +869,13 @@ impl SettingsView {
         self.bind_pending_callback(&advice.tweaks);
         self.notify_pending_zero();
         self.pending_bar_slot.set_child(Some(&advice.pending_bar));
-        *self.active_tweaks.borrow_mut() = Some(advice.tweaks.clone());
+        if let Some(prev) = self
+            .active_tweaks
+            .borrow_mut()
+            .replace(advice.tweaks.clone())
+        {
+            prev.teardown();
+        }
         *self.advice_view.borrow_mut() = Some(advice);
         self.stack.set_visible_child_name("advice");
 

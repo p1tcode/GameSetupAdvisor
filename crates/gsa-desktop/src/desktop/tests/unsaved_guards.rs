@@ -355,3 +355,174 @@ fn mod_restore_card_renders_when_conflicts_cleared_and_displays_all_anticheat_la
         settle();
     });
 }
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn ignored_rules_preserve_staged_tweaks_on_workspace_and_global_profile() {
+    on_gtk_thread(|| {
+        struct StaticBackend;
+        impl Backend for StaticBackend {
+            fn discover(
+                &mut self,
+                observer: &mut AnalysisObserver<'_>,
+            ) -> Result<DiscoveryReport, ServiceError> {
+                observer(AnalysisStage::DiscoveringGames);
+                Ok(multi_launcher_discovery())
+            }
+
+            fn assess(
+                &mut self,
+                _key: &str,
+                observer: &mut AnalysisObserver<'_>,
+            ) -> Result<AutomaticReport, ServiceError> {
+                observer(AnalysisStage::CheckingGame);
+                Ok(rich_steam_report())
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let history = history::Service::with_store(Store::testing(
+            temp.path().join("data"),
+            temp.path().join("state"),
+        ))
+        .unwrap();
+        let service = WorkspaceService::with_backend(StaticBackend).unwrap();
+        let app = adw::Application::builder()
+            .application_id("io.github.p1tcode.GameSetupAdvisor.IgnorePreservesDraftTest")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let controller = DesktopController::with_test_services(
+            &app,
+            "Display backend: X11",
+            false,
+            Some(service),
+            Some(history),
+        );
+
+        until(|| {
+            controller.window.is_mapped()
+                && !controller.session.borrow().busy()
+                && controller.session.borrow().discovery().is_some()
+        });
+        settle();
+
+        // Enter Space Marine 2 workspace and run assessment.
+        let steam_card = descendants(&controller.library.root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| {
+                b.has_css_class("gsa-game-card")
+                    && all_labels(b).iter().any(|t| t == "Space Marine 2")
+            })
+            .expect("Steam game card");
+        steam_card.emit_clicked();
+        until(|| controller.visible_page_tag().as_deref() == Some("workspace"));
+        controller.assess.emit_clicked();
+        until(|| !controller.session.borrow().busy() && controller.rendered.borrow().is_some());
+        settle();
+
+        // Stage a tweak in Tweaks tab.
+        controller.settings.switch_tab("tweaks");
+        settle();
+        let ntsync_sw = descendants(&controller.settings.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-ctrl-PROTON_USE_NTSYNC")
+            .and_then(|w| w.downcast::<gtk::Switch>().ok())
+            .expect("PROTON_USE_NTSYNC switch");
+        ntsync_sw.activate();
+        settle();
+        let initial_draft = controller
+            .settings
+            .staged_draft_snapshot()
+            .expect("staged draft after toggling NTSYNC");
+        assert!(controller.settings.has_unsaved_edits());
+
+        // Switch to Advice and ignore a recommendation.
+        controller.settings.switch_tab("advice");
+        settle();
+        let ignore_btn = descendants(&controller.settings.root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.widget_name() == "gsa-advice-card-ignore")
+            .expect("gsa-advice-card-ignore button");
+        ignore_btn.emit_clicked();
+        settle();
+        if let Some(alert) = descendants(&controller.window)
+            .into_iter()
+            .filter_map(|w| w.downcast::<adw::AlertDialog>().ok())
+            .find(|d| d.is_mapped())
+        {
+            button_by_label(&alert, "Ignore anyway").emit_clicked();
+            until(|| !alert.is_mapped());
+            settle();
+        }
+
+        // Staged draft must survive ignoring a rule!
+        assert!(controller.settings.has_unsaved_edits());
+        assert_eq!(
+            controller.settings.staged_draft_snapshot().as_ref(),
+            Some(&initial_draft)
+        );
+
+        // Restore the ignored rule -> staged draft must STILL survive!
+        let ignored_exp = descendants(&controller.settings.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "ignored-advice-expander")
+            .and_then(|w| w.downcast::<gtk::Expander>().ok())
+            .expect("ignored-advice-expander");
+        ignored_exp.set_expanded(true);
+        settle();
+        let restore_btn = descendants(&ignored_exp)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.widget_name() == "gsa-ignored-restore")
+            .expect("gsa-ignored-restore button");
+        restore_btn.emit_clicked();
+        settle();
+        assert!(controller.settings.has_unsaved_edits());
+        assert_eq!(
+            controller.settings.staged_draft_snapshot().as_ref(),
+            Some(&initial_draft)
+        );
+
+        // Discard workspace edits, open Global Profile, stage a tweak, ignore a global rec -> draft survives!
+        controller.settings.discard_unsaved_edits();
+        settle();
+        controller
+            .open_global_profile(crate::desktop::global_profile_view::GlobalProfileTab::Tweaks);
+        until(|| controller.visible_page_tag().as_deref() == Some("global-profile"));
+        settle();
+        let gp_ntsync = descendants(&controller.global_profile.tweaks.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-ctrl-PROTON_USE_NTSYNC")
+            .and_then(|w| w.downcast::<gtk::Switch>().ok())
+            .expect("global PROTON_USE_NTSYNC switch");
+        gp_ntsync.activate();
+        settle();
+        let gp_draft = controller.global_profile.tweaks.draft_snapshot();
+        assert!(!gp_draft.is_empty());
+
+        if let Some(gp_ignore) = descendants(&controller.global_profile.page)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.widget_name() == "global-rec-ignore")
+        {
+            gp_ignore.emit_clicked();
+            settle();
+            assert_eq!(controller.global_profile.tweaks.draft_snapshot(), gp_draft);
+        }
+
+        crate::desktop::settings_view::discard_pending_bar(
+            &controller.global_profile.tweaks.pending_bar,
+        );
+        settle();
+        controller.remove_source();
+        controller.history.finish();
+        controller.window.close();
+        until(|| !controller.window.is_visible());
+        controller.window.destroy();
+        settle();
+        assert!(controller.service.take().unwrap().finish_idle().is_ok());
+    });
+}

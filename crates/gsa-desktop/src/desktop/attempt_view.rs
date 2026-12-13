@@ -211,7 +211,104 @@ impl AttemptView {
             button.connect_clicked(move |_| handler(intent.clone()));
         }
     }
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn render(&self, session: &WorkspaceSession, library: bool) {
+        let snap = AttemptRenderSnapshot::from_session(session, library);
+        self.render_snapshot(&snap, library);
+    }
+
+    pub fn render_snapshot(&self, snap: &AttemptRenderSnapshot, library: bool) {
+        banner(&self.busy, &snap.busy_banner);
+        text(&self.owner, &snap.owner_label);
+        if self.heading.label() != snap.heading {
+            self.heading
+                .update_property(&[Property::Label(&snap.heading)]);
+        }
+        text(&self.heading, &snap.heading);
+        text(&self.explanation, &snap.explanation);
+        let has_recheck = snap.recheck_result.is_some();
+        for class in ["gsa-good", "gsa-medium", "gsa-neutral"] {
+            self.recheck.remove_css_class(class);
+        }
+        if let Some((status, message)) = &snap.recheck_result {
+            self.recheck.add_css_class(match status {
+                RecheckStatus::Confirmed => "gsa-good",
+                RecheckStatus::Different => "gsa-medium",
+                RecheckStatus::Unverified => "gsa-neutral",
+            });
+            text(&self.recheck, &format!("{}\n{message}", status.label()));
+        } else {
+            text(&self.recheck, "");
+        }
+        if snap.hide_explanation_for_complete {
+            self.explanation.set_visible(false);
+        }
+        text(&self.guard, snap.guard);
+        let diagnostic_text = if snap.inconsistent_report {
+            "The returned assessment and guard statuses are inconsistent. This attempt is not a finalized result. Advice from this attempt is withheld."
+        } else {
+            ""
+        };
+        banner(&self.diagnostic, diagnostic_text);
+        text(&self.metadata, &snap.metadata);
+        banner(&self.payload_notice, snap.payload_notice);
+        // Ordinary text outside the status node; ticks are not live announcements.
+        text(&self.elapsed, &snap.elapsed);
+        let spinning = snap.running || (snap.discovery && library);
+        let finished = snap.record_is_some && !spinning;
+        self.details.set_visible(!self.compact && finished);
+        self.details_button.set_visible(self.compact && finished);
+        self.spinner.set_visible(spinning);
+        self.spinner.set_spinning(spinning);
+        self.spinner.update_state(&[State::Busy(spinning)]);
+        self.attempt.set_visible(snap.show_attempt);
+        self.previous.set_visible(snap.show_previous);
+        self.evidence.set_visible(snap.show_evidence);
+        self.new_result.set_visible(snap.show_new_result);
+        self.actions.set_visible(
+            snap.show_attempt || snap.show_previous || snap.show_evidence || snap.show_new_result,
+        );
+        let clean_success = self.quiet_on_clean_success
+            && !library
+            && !spinning
+            && snap.busy_banner.is_empty()
+            && diagnostic_text.is_empty()
+            && snap.payload_notice.is_empty()
+            && !has_recheck
+            && !snap.show_attempt
+            && !snap.show_previous
+            && !snap.show_evidence
+            && !snap.show_new_result
+            && snap.clean_completed_consistent;
+        self.root.set_visible(snap.has_content && !clean_success);
+    }
+}
+
+pub(super) struct AttemptRenderSnapshot {
+    pub has_content: bool,
+    pub discovery: bool,
+    pub busy_banner: String,
+    pub owner_label: String,
+    pub running: bool,
+    pub heading: String,
+    pub explanation: String,
+    pub hide_explanation_for_complete: bool,
+    pub recheck_result: Option<(RecheckStatus, String)>,
+    pub guard: &'static str,
+    pub inconsistent_report: bool,
+    pub metadata: String,
+    pub payload_notice: &'static str,
+    pub elapsed: String,
+    pub record_is_some: bool,
+    pub show_attempt: bool,
+    pub show_previous: bool,
+    pub show_evidence: bool,
+    pub show_new_result: bool,
+    pub clean_completed_consistent: bool,
+}
+
+impl AttemptRenderSnapshot {
+    pub fn from_session(session: &WorkspaceSession, library: bool) -> Self {
         let active = session.active();
         let selected = session.selected();
         let own = selected.and_then(|row| session.installation(&row.key));
@@ -228,7 +325,7 @@ impl AttemptView {
         };
         let discovery = matches!(active, Some(JobRequest::Discover { .. }));
         let running = record.is_some_and(|attempt| attempt.outcome.is_none());
-        let busy = if discovery {
+        let busy_banner = if discovery {
             "Library discovery is in progress. Wait for it to finish before starting an assessment."
                 .into()
         } else if let Some(attempt) = active_attempt {
@@ -243,64 +340,32 @@ impl AttemptView {
         } else {
             String::new()
         };
-        banner(&self.busy, &busy);
         let progress = session.progress();
-        text(
-            &self.owner,
-            &record.map_or_else(String::new, |attempt| attempt.installation.label()),
-        );
+        let owner_label = record.map_or_else(String::new, |attempt| attempt.installation.label());
         let heading = if discovery && library {
             progress.map_or("Starting discovery…", AttemptProgress::stage_label)
         } else if running {
             progress.map_or("Starting assessment…", AttemptProgress::stage_label)
         } else {
             record.map_or("", AttemptRecord::heading)
-        };
-        if self.heading.label() != heading {
-            self.heading.update_property(&[Property::Label(heading)]);
         }
-        text(&self.heading, heading);
-        text(
-            &self.explanation,
-            record
-                .filter(|_| !running)
-                .map_or("", AttemptRecord::explanation),
-        );
+        .to_owned();
+        let explanation = record
+            .filter(|_| !running)
+            .map_or("", AttemptRecord::explanation)
+            .to_owned();
         let report = record.and_then(AttemptRecord::report);
-        let result = own
+        let recheck_result = own
             .filter(|_| !library)
-            .and_then(InstallationSession::recheck_result);
-        let has_recheck = result.is_some();
-        for class in ["gsa-good", "gsa-medium", "gsa-neutral"] {
-            self.recheck.remove_css_class(class);
-        }
-        if let Some((status, message)) = result {
-            self.recheck.add_css_class(match status {
-                RecheckStatus::Confirmed => "gsa-good",
-                RecheckStatus::Different => "gsa-medium",
-                RecheckStatus::Unverified => "gsa-neutral",
-            });
-            text(&self.recheck, &format!("{}\n{message}", status.label()));
-        } else {
-            text(&self.recheck, "");
-        }
-        if report.is_some_and(|r| {
+            .and_then(InstallationSession::recheck_result)
+            .map(|(status, message)| (status, message.to_owned()));
+        let hide_explanation_for_complete = report.is_some_and(|r| {
             r.finalizable() && r.analysis_status() != gsa_core::model::AnalysisStatus::Partial
-        }) {
-            self.explanation.set_visible(false);
-        }
-        text(&self.guard, report.map_or("", |report| report.guard));
-        let diagnostic_text = if report.is_some_and(|report| !report.consistent()) {
-            "The returned assessment and guard statuses are inconsistent. This attempt is not a finalized result. Advice from this attempt is withheld."
-        } else {
-            ""
-        };
-        banner(&self.diagnostic, diagnostic_text);
-        text(
-            &self.metadata,
-            &record.map_or_else(String::new, attempt_metadata),
-        );
-        let payload_notice_text = if record.is_some_and(|attempt| {
+        });
+        let guard = report.map_or("", |report| report.guard);
+        let inconsistent_report = report.is_some_and(|report| !report.consistent());
+        let metadata = record.map_or_else(String::new, attempt_metadata);
+        let payload_notice = if record.is_some_and(|attempt| {
             matches!(attempt.outcome, Some(AttemptOutcome::ServiceFailure(_)))
         }) {
             if own.is_some_and(InstallationSession::can_view_previous) {
@@ -311,21 +376,12 @@ impl AttemptView {
         } else {
             ""
         };
-        banner(&self.payload_notice, payload_notice_text);
-        // Ordinary text outside the status node; ticks are not live announcements.
         let elapsed = if (discovery && library) || running {
             progress.map(AttemptProgress::elapsed_label)
         } else {
             record.map(|attempt| attempt.elapsed.clone())
-        };
-        text(&self.elapsed, elapsed.as_deref().unwrap_or(""));
-        let spinning = running || (discovery && library);
-        let finished = record.is_some() && !spinning;
-        self.details.set_visible(!self.compact && finished);
-        self.details_button.set_visible(self.compact && finished);
-        self.spinner.set_visible(spinning);
-        self.spinner.set_spinning(spinning);
-        self.spinner.update_state(&[State::Busy(spinning)]);
+        }
+        .unwrap_or_default();
         let show_attempt = active_attempt.is_some()
             && (library
                 || own.is_none_or(|state| state.viewed_result.is_some())
@@ -335,30 +391,34 @@ impl AttemptView {
         let show_previous = !library && own.is_some_and(InstallationSession::can_view_previous);
         let show_evidence = !library && own.is_some_and(InstallationSession::can_view_evidence);
         let show_new_result = !library && own.is_some_and(InstallationSession::can_view_new);
-        self.attempt.set_visible(show_attempt);
-        self.previous.set_visible(show_previous);
-        self.evidence.set_visible(show_evidence);
-        self.new_result.set_visible(show_new_result);
-        self.actions
-            .set_visible(show_attempt || show_previous || show_evidence || show_new_result);
         let has_content = record.is_some() || active.is_some();
-        let clean_success = self.quiet_on_clean_success
-            && !library
-            && !spinning
-            && busy.is_empty()
-            && diagnostic_text.is_empty()
-            && payload_notice_text.is_empty()
-            && !has_recheck
-            && !show_attempt
-            && !show_previous
-            && !show_evidence
-            && !show_new_result
-            && report.is_some_and(|r| {
-                r.finalizable()
-                    && r.analysis_status() == gsa_core::model::AnalysisStatus::Completed
-                    && r.consistent()
-            });
-        self.root.set_visible(has_content && !clean_success);
+        let clean_completed_consistent = report.is_some_and(|r| {
+            r.finalizable()
+                && r.analysis_status() == gsa_core::model::AnalysisStatus::Completed
+                && r.consistent()
+        });
+        Self {
+            has_content,
+            discovery,
+            busy_banner,
+            owner_label,
+            running,
+            heading,
+            explanation,
+            hide_explanation_for_complete,
+            recheck_result,
+            guard,
+            inconsistent_report,
+            metadata,
+            payload_notice,
+            elapsed,
+            record_is_some: record.is_some(),
+            show_attempt,
+            show_previous,
+            show_evidence,
+            show_new_result,
+            clean_completed_consistent,
+        }
     }
 }
 

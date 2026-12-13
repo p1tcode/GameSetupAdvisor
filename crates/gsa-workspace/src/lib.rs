@@ -241,7 +241,17 @@ impl InstallationView {
         let tail = game.key.strip_prefix(&format!("{prefix}-"))?;
         let hash = if instance.launcher == Launcher::Steam {
             if let Some(rest) = tail.strip_prefix("shortcut-") {
-                rest.rsplit_once('-').map(|(_, h)| h)?
+                rest.rsplit_once('-')
+                    .filter(|(sc, _)| {
+                        !sc.is_empty()
+                            && sc.len() <= 24
+                            && sc.bytes().all(|b| {
+                                b.is_ascii_lowercase()
+                                    || b.is_ascii_digit()
+                                    || matches!(b, b'-' | b'_')
+                            })
+                    })
+                    .map(|(_, h)| h)?
             } else {
                 let (id, hash) = tail.split_once('-')?;
                 if id.is_empty() || id.len() > 12 || !id.bytes().all(|b| b.is_ascii_digit()) {
@@ -2506,6 +2516,120 @@ mod gap_source_tests {
             assert_eq!(known_source(src), Some(src), "missing source: {src}");
         }
         assert!(known_source("/home/private/secret.txt").is_none());
+    }
+
+    #[test]
+    fn steam_non_steam_shortcut_discovery_projects_without_withholding() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let steam_root = home.join(".local/share/Steam");
+        std::fs::create_dir_all(steam_root.join("steamapps")).unwrap();
+        std::fs::write(
+            steam_root.join("steamapps/libraryfolders.vdf"),
+            format!(
+                "\"libraryfolders\" {{ \"0\" {{ \"path\" \"{}\" }} }}",
+                steam_root.display()
+            ),
+        )
+        .unwrap();
+
+        let shortcut_dir = home.join("games/custom-shortcut");
+        let shortcut_exe = shortcut_dir.join("game.exe");
+        std::fs::create_dir_all(&shortcut_dir).unwrap();
+        std::fs::write(&shortcut_exe, b"MZ").unwrap();
+
+        let mut sc = Vec::new();
+        sc.push(0x00);
+        sc.extend_from_slice(b"shortcuts\0");
+        sc.push(0x00);
+        sc.extend_from_slice(b"0\0");
+        sc.push(0x02);
+        sc.extend_from_slice(b"appid\0");
+        sc.extend_from_slice(&314_159_265u32.to_le_bytes());
+        sc.push(0x01);
+        sc.extend_from_slice(b"AppName\0Non-Steam Shortcut Game\0");
+        sc.push(0x01);
+        sc.extend_from_slice(b"Exe\0");
+        sc.extend_from_slice(format!("\"{}\"\0", shortcut_exe.display()).as_bytes());
+        sc.push(0x01);
+        sc.extend_from_slice(b"StartDir\0");
+        sc.extend_from_slice(format!("{}\0", shortcut_dir.display()).as_bytes());
+        sc.push(0x08);
+        // Second shortcut without appid (falls back to shortcut:idx-1)
+        sc.push(0x00);
+        sc.extend_from_slice(b"1\0");
+        sc.push(0x01);
+        sc.extend_from_slice(b"AppName\0Index Slot Shortcut\0");
+        sc.push(0x01);
+        sc.extend_from_slice(b"Exe\0");
+        sc.extend_from_slice(format!("\"{}\"\0", shortcut_exe.display()).as_bytes());
+        sc.push(0x01);
+        sc.extend_from_slice(b"StartDir\0");
+        sc.extend_from_slice(format!("{}\0", shortcut_dir.display()).as_bytes());
+        sc.push(0x08);
+        sc.push(0x08);
+        sc.push(0x08);
+
+        let shortcuts_path = steam_root.join("userdata/1001/config/shortcuts.vdf");
+        std::fs::create_dir_all(shortcuts_path.parent().unwrap()).unwrap();
+        std::fs::write(&shortcuts_path, &sc).unwrap();
+
+        let paths = collection::discovery::Paths {
+            home: home.to_path_buf(),
+            config: home.join(".config"),
+            data: home.join(".local/share"),
+            sys: "/sys".into(),
+            proc: "/proc".into(),
+            share: "/usr/share".into(),
+            etc: "/etc".into(),
+        };
+        let policies: collection::Policies = [(
+            "steam-native".into(),
+            collection::IntegrationPolicy::Enabled,
+        )]
+        .into_iter()
+        .collect();
+        let (games, report) = collection::discovery::discover(
+            &collection::io::ReadOnly::new(None),
+            &paths,
+            &policies,
+        );
+        assert_eq!(
+            games.len(),
+            2,
+            "expected both shortcuts discovered: {:?}",
+            report.games
+        );
+
+        let view = DiscoveryView::project(&report);
+        assert_eq!(view.withheld_installations, 0);
+        assert_eq!(view.installations.len(), 2);
+        for inst in &view.installations {
+            assert!(
+                inst.key.contains("-shortcut-"),
+                "projected key should contain -shortcut-: {}",
+                inst.key
+            );
+            assert_eq!(inst.steam_app_id(), None);
+            assert!(gsa_core::model::GameId::try_from(inst.key.clone()).is_ok());
+        }
+
+        // Malformed empty shortcut id must still be rejected.
+        let malformed_inst = Instance {
+            id: "steam-native".into(),
+            launcher: Launcher::Steam,
+            installation: InstallationKind::Native,
+            policy: collection::IntegrationPolicy::Enabled,
+            detected: true,
+            format: "keyvalues".into(),
+        };
+        let malformed_summary = GameSummary {
+            key: "steam-native-shortcut--0123456789ab".into(),
+            title: "Malformed".into(),
+            instance: "steam-native".into(),
+            build: None,
+        };
+        assert!(InstallationView::from_summary(&malformed_summary, &malformed_inst).is_none());
     }
 }
 

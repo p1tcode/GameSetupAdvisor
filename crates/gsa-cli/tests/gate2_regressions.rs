@@ -635,12 +635,33 @@ fn r2_links_network_corruption_symlink_url_validation_and_http_responses() {
     ));
 
     fs::remove_file(app_dir.join("network.json")).unwrap();
-    symlink("/etc/passwd", app_dir.join("network.json")).unwrap();
+    let outside = dir.path().join("outside-network.json");
+    fs::write(&outside, b"untouched").unwrap();
+    symlink(&outside, app_dir.join("network.json")).unwrap();
     assert!(matches!(
         load_preferences_from_config_dir(dir.path()),
         Err(NetworkError::Config(_))
     ));
-    // Saving preferences still works atomically without following the symlink.
+    // Saving preferences fails closed on symlinked network.json without touching the target.
+    assert!(matches!(
+        save_preferences_to_config_dir(
+            dir.path(),
+            &NetworkPreferences {
+                schema_version: 1,
+                enabled: false,
+            },
+        ),
+        Err(NetworkError::Config(_))
+    ));
+    assert!(
+        fs::symlink_metadata(app_dir.join("network.json"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(&outside).unwrap(), b"untouched");
+
+    fs::remove_file(app_dir.join("network.json")).unwrap();
     save_preferences_to_config_dir(
         dir.path(),
         &NetworkPreferences {

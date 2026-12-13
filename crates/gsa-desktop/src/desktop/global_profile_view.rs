@@ -6,14 +6,19 @@ use super::{
     apply_profile_dialog::{self, ApplyDialogOutcome, ProfileChangeSet, StagedReviewContext},
     clear,
     detail_view::DetailContent,
-    heading, label, show_toast, show_undo_toast,
+    expander, heading,
+    ignored_rules::{IgnoredRules, rule_key_for_profile_item_name},
+    label,
+    profile_switch::ProfileSwitchGuard,
+    show_toast, show_undo_toast,
     tweaks_view::{
         CatalogFilter, DiscoveredGpuOption, GlobalAdviceSummary, TweaksContext, TweaksView,
     },
 };
 use crate::{
     launch_profile::{
-        ApplyOperation, GsaProfileStore, display_compact_command, resolve_gsa_run_command,
+        ApplyOperation, GsaLaunchProfile, GsaProfileStore, display_compact_command,
+        resolve_gsa_run_command,
     },
     tweak_catalog::RelevanceContext,
     workspace::HostWrappersDiagnostic,
@@ -32,6 +37,8 @@ pub(super) enum GlobalProfileTab {
     Gamescope,
 }
 
+type GlobalIgnoreHooks = Rc<RefCell<Option<(Rc<RefCell<IgnoredRules>>, Rc<dyn Fn()>)>>>;
+
 #[derive(Clone)]
 pub(super) struct GlobalProfilePage {
     pub page: adw::NavigationPage,
@@ -42,15 +49,16 @@ pub(super) struct GlobalProfilePage {
     nav_tweaks_badge: gtk::Label,
     nav_gamescope_dot: gtk::Box,
     profile_active_switch: gtk::Switch,
-    suppress_active: Rc<Cell<bool>>,
-    active_in_flight: Rc<Cell<bool>>,
+    active_guard: ProfileSwitchGuard,
     unapplied_rec_count: Rc<Cell<usize>>,
     staged_count: Rc<Cell<usize>>,
     readiness_title: gtk::Label,
     readiness_detail: gtk::Label,
     recs_card: gtk::Box,
     last_summary: Rc<RefCell<GlobalAdviceSummary>>,
+    refresh_seq: Rc<Cell<u64>>,
     on_assess_all: Rc<dyn Fn()>,
+    ignore_hooks: GlobalIgnoreHooks,
 }
 
 impl GlobalProfilePage {
@@ -65,6 +73,7 @@ impl GlobalProfilePage {
         let on_assess_all_rc: Rc<dyn Fn()> = Rc::new(on_assess_all);
         let on_saved_cb: Rc<dyn Fn(ApplyDialogOutcome)> = Rc::new(on_saved);
         let last_summary = Rc::new(RefCell::new(GlobalAdviceSummary::default()));
+        let ignore_hooks: GlobalIgnoreHooks = Rc::default();
 
         let toolbar = adw::ToolbarView::new();
 
@@ -178,24 +187,43 @@ impl GlobalProfilePage {
         let recs_card_on_save = recs_card.downgrade();
         let summary_on_save = last_summary.clone();
         let assess_on_save = on_assess_all_rc.clone();
+        let ignore_on_save = ignore_hooks.clone();
         let tweaks_slot: Rc<RefCell<Option<TweaksView>>> = Rc::new(RefCell::new(None));
         let tweaks_slot_save = tweaks_slot.clone();
-        type SyncRailSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+        type SyncRailFn = Rc<dyn Fn(Option<&GsaLaunchProfile>)>;
+        type SyncRailSlot = Rc<RefCell<Option<SyncRailFn>>>;
         let sync_rail_slot: SyncRailSlot = Rc::new(RefCell::new(None));
         let sync_rail_on_save = sync_rail_slot.clone();
-        let tweaks = TweaksView::new(None, TweaksContext::default(), on_detail, move |out| {
-            on_saved_tw(out);
-            if let Some(sync_fn) = sync_rail_on_save.borrow().as_ref() {
-                sync_fn();
-            }
-            if let (Some(card), Some(tw)) = (
-                recs_card_on_save.upgrade(),
-                tweaks_slot_save.borrow().as_ref(),
-            ) {
-                let sum = summary_on_save.borrow().clone();
-                render_global_recs_card(&card, &sum, tw, &assess_on_save);
-            }
-        });
+        let tweaks = TweaksView::new_with_profiles(
+            None,
+            TweaksContext::default(),
+            Some((None, None)),
+            on_detail,
+            move |out| {
+                on_saved_tw(out);
+                let saved_global = tweaks_slot_save
+                    .borrow()
+                    .as_ref()
+                    .and_then(|tw| tw.saved_global_snapshot());
+                if let Some(sync_fn) = sync_rail_on_save.borrow().as_ref() {
+                    sync_fn(saved_global.as_ref());
+                }
+                if let (Some(card), Some(tw)) = (
+                    recs_card_on_save.upgrade(),
+                    tweaks_slot_save.borrow().as_ref(),
+                ) {
+                    let sum = summary_on_save.borrow().clone();
+                    render_global_recs_card(
+                        &card,
+                        &sum,
+                        tw,
+                        &assess_on_save,
+                        &ignore_on_save,
+                        saved_global.as_ref(),
+                    );
+                }
+            },
+        );
         tweaks_slot.replace(Some(tweaks.clone()));
 
         // Tab 1: Tweaks Profile body
@@ -370,8 +398,7 @@ impl GlobalProfilePage {
 
         let unapplied_rec_count = Rc::new(Cell::new(0usize));
         let staged_count = Rc::new(Cell::new(0usize));
-        let suppress_active = Rc::new(Cell::new(false));
-        let active_in_flight = Rc::new(Cell::new(false));
+        let active_guard = ProfileSwitchGuard::new();
 
         // Keep rail & narrow More popover Profile active switches synced
         profile_active_switch
@@ -384,26 +411,21 @@ impl GlobalProfilePage {
             .sync_create()
             .build();
 
-        let sync_rail_fn: Rc<dyn Fn()> = {
+        let sync_rail_fn: SyncRailFn = {
             let badge_w = nav_tweaks_badge.downgrade();
             let dot_w = nav_gamescope_dot.downgrade();
             let sw_w = profile_active_switch.downgrade();
-            let sup = suppress_active.clone();
-            let in_flight = active_in_flight.clone();
+            let guard = active_guard.clone();
             let sum_rc = last_summary.clone();
             let rec_c = unapplied_rec_count.clone();
             let staged_c = staged_count.clone();
-            Rc::new(move || {
-                let saved_global = GsaProfileStore::from_environment()
-                    .and_then(|s| s.load_global())
-                    .ok()
-                    .flatten();
-                let unapplied = sum_rc.borrow().unapplied_items(saved_global.as_ref()).len();
+            Rc::new(move |saved_global: Option<&GsaLaunchProfile>| {
+                let unapplied = sum_rc.borrow().unapplied_items(saved_global).len();
                 rec_c.set(unapplied);
                 if let Some(badge) = badge_w.upgrade() {
                     sync_global_tweaks_badge(&badge, staged_c.get(), unapplied);
                 }
-                let gs_active = saved_global.as_ref().is_some_and(|p| {
+                let gs_active = saved_global.is_some_and(|p| {
                     p.enabled
                         && p.gamescope
                             .as_ref()
@@ -412,27 +434,27 @@ impl GlobalProfilePage {
                 if let Some(dot) = dot_w.upgrade() {
                     dot.set_visible(gs_active);
                 }
-                if !in_flight.get()
+                if !guard.is_in_flight()
                     && let Some(sw) = sw_w.upgrade()
                 {
-                    let enabled = saved_global.as_ref().is_none_or(|p| p.enabled);
-                    sup.set(true);
-                    sw.set_active(enabled);
-                    sw.set_state(enabled);
-                    sup.set(false);
+                    let enabled = saved_global.is_none_or(|p| p.enabled);
+                    guard.set_synced(&sw, enabled);
                 }
             })
         };
         sync_rail_slot.replace(Some(sync_rail_fn.clone()));
 
         {
-            let sup = suppress_active.clone();
-            let in_flight = active_in_flight.clone();
+            let guard = active_guard.clone();
             let tw_act = tweaks.clone();
             let on_saved_act = on_saved_cb.clone();
             let sync_act = sync_rail_fn.clone();
+            let recs_act = recs_card.downgrade();
+            let sum_act = last_summary.clone();
+            let assess_act = on_assess_all_rc.clone();
+            let ignore_act = ignore_hooks.clone();
             profile_active_switch.connect_state_set(move |switch, active| {
-                if sup.get() || in_flight.get() {
+                if guard.should_ignore_signal() {
                     return glib::Propagation::Proceed;
                 }
                 let review_ctx = StagedReviewContext {
@@ -457,47 +479,71 @@ impl GlobalProfilePage {
                     "Global Launch Profile paused".to_owned()
                 };
 
-                in_flight.set(true);
-                switch.set_sensitive(false);
+                guard.begin_flight(switch);
                 let sw_w = switch.downgrade();
-                let sup_done = sup.clone();
-                let flight_done = in_flight.clone();
+                let guard_done = guard.clone();
                 let tw_done = tw_act.clone();
                 let cb_done = on_saved_act.clone();
                 let sync_done = sync_act.clone();
+                let recs_done = recs_act.clone();
+                let sum_done = sum_act.clone();
+                let assess_done = assess_act.clone();
+                let ignore_done = ignore_act.clone();
 
                 apply_profile_dialog::apply_change_set_direct(
                     switch,
                     change_set,
                     summary,
                     move |res| {
-                        flight_done.set(false);
-                        if let Some(s) = sw_w.upgrade() {
-                            s.set_sensitive(true);
-                        }
-                        let actual = GsaProfileStore::from_environment()
-                            .and_then(|st| st.load_global())
-                            .ok()
-                            .flatten()
-                            .is_none_or(|p| p.enabled);
-                        if let Some(s) = sw_w.upgrade() {
-                            sup_done.set(true);
-                            s.set_active(actual);
-                            s.set_state(actual);
-                            sup_done.set(false);
-                            if let Err(err) = res {
-                                show_toast(
-                                    &s,
-                                    &format!("Could not update global profile state: {err}"),
-                                );
-                                return;
-                            }
-                        } else if res.is_err() {
-                            return;
-                        }
-                        tw_done.reload_from_store();
-                        sync_done();
-                        cb_done(ApplyDialogOutcome::default());
+                        let guard_cb = guard_done.clone();
+                        let tw_done2 = tw_done.clone();
+                        let cb_done2 = cb_done.clone();
+                        let sync_done2 = sync_done.clone();
+                        let recs_done2 = recs_done.clone();
+                        let sum_done2 = sum_done.clone();
+                        let assess_done2 = assess_done.clone();
+                        let ignore_done2 = ignore_done.clone();
+                        guard_done.finish_with_blocking_read(
+                            sw_w.clone(),
+                            res.map(|_| ()),
+                            || {
+                                GsaProfileStore::from_environment()
+                                    .and_then(|st| st.load_global())
+                                    .ok()
+                                    .flatten()
+                            },
+                            move |sw_opt, res, saved_global| {
+                                let actual = saved_global.as_ref().is_none_or(|p| p.enabled);
+                                if let Some(s) = sw_opt.as_ref() {
+                                    guard_cb.set_synced(s, actual);
+                                    if let Err(err) = res {
+                                        show_toast(
+                                            s,
+                                            &format!(
+                                                "Could not update global profile state: {err}"
+                                            ),
+                                        );
+                                        return;
+                                    }
+                                } else if res.is_err() {
+                                    return;
+                                }
+                                tw_done2.apply_loaded_profiles(saved_global.clone(), None);
+                                sync_done2(saved_global.as_ref());
+                                if let Some(card) = recs_done2.upgrade() {
+                                    let sum = sum_done2.borrow().clone();
+                                    render_global_recs_card(
+                                        &card,
+                                        &sum,
+                                        &tw_done2,
+                                        &assess_done2,
+                                        &ignore_done2,
+                                        saved_global.as_ref(),
+                                    );
+                                }
+                                cb_done2(ApplyDialogOutcome::default());
+                            },
+                        );
                     },
                 );
                 glib::Propagation::Stop
@@ -602,6 +648,7 @@ impl GlobalProfilePage {
             let recs_mgr = recs_card.downgrade();
             let sum_mgr = last_summary.clone();
             let assess_mgr = on_assess_all_rc.clone();
+            let ignore_mgr = ignore_hooks.clone();
             overrides_btn.connect_clicked(move |btn| {
                 if let Some(p) = pop_w.upgrade() {
                     p.popdown();
@@ -612,6 +659,7 @@ impl GlobalProfilePage {
                 let recs_r = recs_mgr.clone();
                 let sum_r = sum_mgr.clone();
                 let assess_r = assess_mgr.clone();
+                let ignore_r = ignore_mgr.clone();
                 let titles = discovered_titles();
                 apply_profile_dialog::present_manager_with_titles(
                     btn,
@@ -619,13 +667,38 @@ impl GlobalProfilePage {
                     None,
                     titles,
                     move || {
-                        tw_reload.reload_from_store();
-                        sync_r();
-                        on_saved_r(ApplyDialogOutcome::default());
-                        if let Some(card) = recs_r.upgrade() {
-                            let sum = sum_r.borrow().clone();
-                            render_global_recs_card(&card, &sum, &tw_reload, &assess_r);
-                        }
+                        let tw_reload2 = tw_reload.clone();
+                        let on_saved_r2 = on_saved_r.clone();
+                        let sync_r2 = sync_r.clone();
+                        let recs_r2 = recs_r.clone();
+                        let sum_r2 = sum_r.clone();
+                        let assess_r2 = assess_r.clone();
+                        let ignore_r2 = ignore_r.clone();
+                        glib::MainContext::default().spawn_local(async move {
+                            let saved_global = gtk::gio::spawn_blocking(|| {
+                                GsaProfileStore::from_environment()
+                                    .and_then(|st| st.load_global())
+                                    .ok()
+                                    .flatten()
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+                            tw_reload2.apply_loaded_profiles(saved_global.clone(), None);
+                            sync_r2(saved_global.as_ref());
+                            on_saved_r2(ApplyDialogOutcome::default());
+                            if let Some(card) = recs_r2.upgrade() {
+                                let sum = sum_r2.borrow().clone();
+                                render_global_recs_card(
+                                    &card,
+                                    &sum,
+                                    &tw_reload2,
+                                    &assess_r2,
+                                    &ignore_r2,
+                                    saved_global.as_ref(),
+                                );
+                            }
+                        });
                     },
                 );
             });
@@ -638,6 +711,7 @@ impl GlobalProfilePage {
             let recs_del = recs_card.downgrade();
             let sum_del = last_summary.clone();
             let assess_del = on_assess_all_rc.clone();
+            let ignore_del = ignore_hooks.clone();
             delete_btn.connect_clicked(move |_btn| {
                 if let Some(p) = pop_w.upgrade() {
                     p.popdown();
@@ -659,6 +733,7 @@ impl GlobalProfilePage {
                 let recs_c = recs_del.clone();
                 let sum_c = sum_del.clone();
                 let assess_c = assess_del.clone();
+                let ignore_c = ignore_del.clone();
                 let parent = tw.root.clone();
                 dialog.choose(Some(&parent), gtk::gio::Cancellable::NONE, move |resp| {
                     if resp != "delete" {
@@ -671,12 +746,14 @@ impl GlobalProfilePage {
                     let recs_d = recs_c.clone();
                     let sum_d = sum_c.clone();
                     let assess_d = assess_c.clone();
+                    let ignore_d = ignore_c.clone();
                     glib::MainContext::default().spawn_local(async move {
                         let res = gtk::gio::spawn_blocking(|| {
                             let store = GsaProfileStore::from_environment()?;
                             let backup = store.load_global()?;
                             let deleted = store.delete_global()?;
-                            Ok::<_, String>((deleted, backup))
+                            let current = store.load_global().ok().flatten();
+                            Ok::<_, String>((deleted, backup, current))
                         })
                         .await
                         .unwrap_or_else(|_| Err("Background delete failed.".to_owned()));
@@ -685,13 +762,20 @@ impl GlobalProfilePage {
                             return;
                         };
                         match res {
-                            Ok((true, backup)) => {
-                                tw_d.reload_from_store();
-                                sync_d();
+                            Ok((true, backup, current_global)) => {
+                                tw_d.apply_loaded_profiles(current_global.clone(), None);
+                                sync_d(current_global.as_ref());
                                 on_saved_d(ApplyDialogOutcome::default());
                                 if let Some(card) = recs_d.upgrade() {
                                     let sum = sum_d.borrow().clone();
-                                    render_global_recs_card(&card, &sum, &tw_d, &assess_d);
+                                    render_global_recs_card(
+                                        &card,
+                                        &sum,
+                                        &tw_d,
+                                        &assess_d,
+                                        &ignore_d,
+                                        current_global.as_ref(),
+                                    );
                                 }
                                 if let Some(saved_backup) = backup {
                                     let anchor_u = anchor.downgrade();
@@ -701,6 +785,7 @@ impl GlobalProfilePage {
                                     let recs_u = recs_d.clone();
                                     let sum_u = sum_d.clone();
                                     let assess_u = assess_d.clone();
+                                    let ignore_u = ignore_d.clone();
                                     show_undo_toast(&anchor, "Deleted global profile", move || {
                                         let restored = saved_backup.clone();
                                         let anchor_r = anchor_u.clone();
@@ -710,11 +795,12 @@ impl GlobalProfilePage {
                                         let recs_r = recs_u.clone();
                                         let sum_r = sum_u.clone();
                                         let assess_r = assess_u.clone();
+                                        let ignore_r = ignore_u.clone();
                                         glib::MainContext::default().spawn_local(async move {
                                             let res = gtk::gio::spawn_blocking(move || {
                                                 let store = GsaProfileStore::from_environment()?;
                                                 store.save_global(&restored)?;
-                                                Ok::<_, String>(())
+                                                Ok::<_, String>(restored)
                                             })
                                             .await
                                             .unwrap_or_else(|_| {
@@ -722,14 +808,22 @@ impl GlobalProfilePage {
                                             });
                                             if let Some(a) = anchor_r.upgrade() {
                                                 match res {
-                                                    Ok(()) => {
-                                                        tw_r.reload_from_store();
-                                                        sync_r();
+                                                    Ok(restored_profile) => {
+                                                        tw_r.apply_loaded_profiles(
+                                                            Some(restored_profile.clone()),
+                                                            None,
+                                                        );
+                                                        sync_r(Some(&restored_profile));
                                                         on_saved_r(ApplyDialogOutcome::default());
                                                         if let Some(card) = recs_r.upgrade() {
                                                             let sum = sum_r.borrow().clone();
                                                             render_global_recs_card(
-                                                                &card, &sum, &tw_r, &assess_r,
+                                                                &card,
+                                                                &sum,
+                                                                &tw_r,
+                                                                &assess_r,
+                                                                &ignore_r,
+                                                                Some(&restored_profile),
                                                             );
                                                         }
                                                         show_toast(&a, "Restored global profile");
@@ -748,7 +842,7 @@ impl GlobalProfilePage {
                                     show_toast(&anchor, "Deleted global profile");
                                 }
                             }
-                            Ok((false, _)) => {
+                            Ok((false, _, _)) => {
                                 show_toast(&anchor, "No global profile saved");
                             }
                             Err(err) => {
@@ -778,16 +872,26 @@ impl GlobalProfilePage {
             nav_tweaks_badge,
             nav_gamescope_dot,
             profile_active_switch,
-            suppress_active,
-            active_in_flight,
+            active_guard,
             unapplied_rec_count,
             staged_count,
             readiness_title,
             readiness_detail,
             recs_card,
             last_summary,
+            refresh_seq: Rc::new(Cell::new(0)),
             on_assess_all: on_assess_all_rc,
+            ignore_hooks,
         }
+    }
+
+    pub fn set_ignored_rules(
+        &self,
+        rules: Rc<RefCell<IgnoredRules>>,
+        on_changed: impl Fn() + 'static,
+    ) {
+        self.ignore_hooks
+            .replace(Some((rules, Rc::new(on_changed))));
     }
 
     pub fn select_tab(&self, tab: GlobalProfileTab) {
@@ -828,48 +932,91 @@ impl GlobalProfilePage {
             );
         }
 
-        let saved_global = GsaProfileStore::from_environment()
-            .and_then(|s| s.load_global())
+        *self.last_summary.borrow_mut() = global_advice.clone();
+        self.tweaks.set_context_with_profiles(
+            TweaksContext {
+                is_global_page: true,
+                initial_filter,
+                relevance: host_relevance,
+                gpus: host_gpus,
+                host_wrappers,
+                advice_by_id: global_advice.advice_by_id.clone(),
+                ..Default::default()
+            },
+            self.tweaks.saved_global_snapshot(),
+            None,
+        );
+        if global_advice.assessed_games == 0 {
+            render_global_recs_card(
+                &self.recs_card,
+                &global_advice,
+                &self.tweaks,
+                &self.on_assess_all,
+                &self.ignore_hooks,
+                None,
+            );
+        }
+
+        let seq = self.refresh_seq.get().wrapping_add(1);
+        self.refresh_seq.set(seq);
+        let refresh_seq = self.refresh_seq.clone();
+        let badge_w = self.nav_tweaks_badge.downgrade();
+        let dot_w = self.nav_gamescope_dot.downgrade();
+        let sw_w = self.profile_active_switch.downgrade();
+        let recs_w = self.recs_card.downgrade();
+        let active_guard = self.active_guard.clone();
+        let unapplied_rec_count = self.unapplied_rec_count.clone();
+        let staged_count = self.staged_count.clone();
+        let tweaks = self.tweaks.clone();
+        let on_assess_all = self.on_assess_all.clone();
+        let ignore_hooks = self.ignore_hooks.clone();
+        let advice_bg = global_advice;
+
+        glib::MainContext::default().spawn_local(async move {
+            let saved_global = gtk::gio::spawn_blocking(|| {
+                GsaProfileStore::from_environment()
+                    .and_then(|s| s.load_global())
+                    .ok()
+                    .flatten()
+            })
+            .await
             .ok()
             .flatten();
-        let unapplied_count = global_advice.unapplied_items(saved_global.as_ref()).len();
-        self.unapplied_rec_count.set(unapplied_count);
-        sync_global_tweaks_badge(
-            &self.nav_tweaks_badge,
-            self.staged_count.get(),
-            unapplied_count,
-        );
-        if !self.active_in_flight.get() {
-            let enabled = saved_global.as_ref().is_none_or(|p| p.enabled);
-            self.suppress_active.set(true);
-            self.profile_active_switch.set_active(enabled);
-            self.profile_active_switch.set_state(enabled);
-            self.suppress_active.set(false);
-        }
-        let gs_active = saved_global.as_ref().is_some_and(|p| {
-            p.enabled
-                && p.gamescope
-                    .as_ref()
-                    .is_some_and(|g| g.enabled == Some(true))
+            if refresh_seq.get() != seq {
+                return;
+            }
+            let unapplied_count = advice_bg.unapplied_items(saved_global.as_ref()).len();
+            unapplied_rec_count.set(unapplied_count);
+            if let Some(badge) = badge_w.upgrade() {
+                sync_global_tweaks_badge(&badge, staged_count.get(), unapplied_count);
+            }
+            if !active_guard.is_in_flight()
+                && let Some(sw) = sw_w.upgrade()
+            {
+                let enabled = saved_global.as_ref().is_none_or(|p| p.enabled);
+                active_guard.set_synced(&sw, enabled);
+            }
+            let gs_active = saved_global.as_ref().is_some_and(|p| {
+                p.enabled
+                    && p.gamescope
+                        .as_ref()
+                        .is_some_and(|g| g.enabled == Some(true))
+            });
+            if let Some(dot) = dot_w.upgrade() {
+                dot.set_visible(gs_active);
+            }
+            tweaks.apply_loaded_profiles(saved_global.clone(), None);
+            if let Some(card) = recs_w.upgrade() {
+                render_global_recs_card(
+                    &card,
+                    &advice_bg,
+                    &tweaks,
+                    &on_assess_all,
+                    &ignore_hooks,
+                    saved_global.as_ref(),
+                );
+            }
         });
-        self.nav_gamescope_dot.set_visible(gs_active);
-
-        *self.last_summary.borrow_mut() = global_advice.clone();
-        self.tweaks.set_context(TweaksContext {
-            is_global_page: true,
-            initial_filter,
-            relevance: host_relevance,
-            gpus: host_gpus,
-            host_wrappers,
-            advice_by_id: global_advice.advice_by_id.clone(),
-            ..Default::default()
-        });
-        render_global_recs_card(
-            &self.recs_card,
-            &global_advice,
-            &self.tweaks,
-            &self.on_assess_all,
-        );
     }
 }
 
@@ -962,12 +1109,10 @@ fn render_global_recs_card(
     summary: &GlobalAdviceSummary,
     tweaks: &TweaksView,
     on_assess_all: &Rc<dyn Fn()>,
+    ignore_hooks: &GlobalIgnoreHooks,
+    saved_global: Option<&GsaLaunchProfile>,
 ) {
     clear(container);
-    let saved_global = GsaProfileStore::from_environment()
-        .and_then(|s| s.load_global())
-        .ok()
-        .flatten();
 
     if summary.assessed_games == 0 {
         let card = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -995,10 +1140,11 @@ fn render_global_recs_card(
         assess_btn.connect_clicked(move |_| cb());
         card.append(&assess_btn);
         container.append(&card);
+        append_global_ignored_expander(container, ignore_hooks);
         return;
     }
 
-    let unapplied = summary.unapplied_items(saved_global.as_ref());
+    let unapplied = summary.unapplied_items(saved_global);
     if unapplied.is_empty() {
         let card = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         card.add_css_class("gsa-status-strip");
@@ -1017,6 +1163,7 @@ fn render_global_recs_card(
         ));
         card.append(&text);
         container.append(&card);
+        append_global_ignored_expander(container, ignore_hooks);
         return;
     }
 
@@ -1052,12 +1199,7 @@ fn render_global_recs_card(
     let tw_stage = tweaks.clone();
     stage_all_btn.connect_clicked(move |btn| {
         let count = tw_stage.stage_recommended(&items_to_stage);
-        if count > 0 {
-            show_toast(
-                btn,
-                &format!("Staged {count} global recommendations — click Apply Changes below"),
-            );
-        } else {
+        if count == 0 {
             show_toast(
                 btn,
                 "All global recommendations are already staged or active",
@@ -1075,12 +1217,25 @@ fn render_global_recs_card(
         left.set_hexpand(true);
         let top_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         top_line.append(&label(&agg.headline, "gsa-setting-title"));
-        let val_str = match &agg.item.value {
-            Some(v) => format!("{}={v}", agg.item.name),
-            None => agg.item.name.clone(),
+        let (val_str, chip_class) = if agg.item.action == gsa_workspace::ProfileAction::Disable {
+            (
+                match &agg.item.value {
+                    Some(v) => format!("{}={v}", agg.item.name),
+                    None => format!("Remove {}", agg.item.name),
+                },
+                "gsa-medium",
+            )
+        } else {
+            (
+                match &agg.item.value {
+                    Some(v) => format!("{}={v}", agg.item.name),
+                    None => agg.item.name.clone(),
+                },
+                "gsa-accent",
+            )
         };
         let key_chip = label(&val_str, "gsa-tweak-micro-chip");
-        key_chip.add_css_class("gsa-accent");
+        key_chip.add_css_class(chip_class);
         key_chip.set_valign(gtk::Align::Center);
         top_line.append(&key_chip);
         let count_noun = if agg.game_count == 1 { "game" } else { "games" };
@@ -1100,15 +1255,7 @@ fn render_global_recs_card(
         let tw_one = tweaks.clone();
         let item_one = agg.item.clone();
         stage_one.connect_clicked(move |btn| {
-            if tw_one.stage_single_item(&item_one) {
-                show_toast(
-                    btn,
-                    &format!(
-                        "Staged {} — click Apply Changes below to save",
-                        item_one.name
-                    ),
-                );
-            } else {
+            if !tw_one.stage_single_item(&item_one) {
                 show_toast(
                     btn,
                     &format!("{} is already staged or active", item_one.name),
@@ -1116,8 +1263,100 @@ fn render_global_recs_card(
             }
         });
         row.append(&stage_one);
+
+        if let Some((rules_rc, on_changed)) = ignore_hooks.borrow().clone() {
+            let ignore_one = gtk::Button::with_label("Ignore");
+            ignore_one.set_widget_name("global-rec-ignore");
+            ignore_one.add_css_class("flat");
+            ignore_one.add_css_class("gsa-action-btn");
+            ignore_one.add_css_class("dim-label");
+            ignore_one.set_valign(gtk::Align::Center);
+            ignore_one.set_tooltip_text(Some(
+                "Hide this recommendation across all games (restorable below)",
+            ));
+            let r_key = rule_key_for_profile_item_name(&agg.item.name);
+            ignore_one.connect_clicked(move |btn| {
+                if !rules_rc.borrow_mut().ignore_global(&r_key) {
+                    return;
+                }
+                let rules_u = rules_rc.clone();
+                let on_changed_u = on_changed.clone();
+                let r_key_u = r_key.clone();
+                show_undo_toast(btn, "Ignored for all games", move || {
+                    rules_u.borrow_mut().global.remove(&r_key_u);
+                    on_changed_u();
+                });
+                on_changed();
+            });
+            row.append(&ignore_one);
+        }
+
         list.append(&row);
     }
     card.append(&list);
     container.append(&card);
+    append_global_ignored_expander(container, ignore_hooks);
+}
+
+fn append_global_ignored_expander(container: &gtk::Box, ignore_hooks: &GlobalIgnoreHooks) {
+    let Some((rules_rc, on_changed)) = ignore_hooks.borrow().clone() else {
+        return;
+    };
+    let keys: Vec<String> = rules_rc.borrow().global.iter().cloned().collect();
+    if keys.is_empty() {
+        return;
+    }
+    let exp = expander(&format!("Ignored globally ({})", keys.len()));
+    exp.set_widget_name("global-ignored-expander");
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    for key in keys {
+        let row = gtk::ListBoxRow::builder()
+            .activatable(false)
+            .selectable(false)
+            .build();
+        let outer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        outer.set_margin_top(8);
+        outer.set_margin_bottom(8);
+        outer.set_margin_start(12);
+        outer.set_margin_end(12);
+        let display = key
+            .strip_prefix("env:")
+            .map(|name| {
+                gsa_launch::tweak_catalog::find_spec(name).map_or_else(
+                    || name.to_owned(),
+                    |spec| format!("{} ({name})", spec.title),
+                )
+            })
+            .or_else(|| key.strip_prefix("target:").map(str::to_owned))
+            .or_else(|| key.strip_prefix("title:").map(str::to_owned))
+            .unwrap_or_else(|| key.clone());
+        let lbl = label(&display, "body");
+        lbl.set_hexpand(true);
+        lbl.set_valign(gtk::Align::Center);
+        outer.append(&lbl);
+
+        let restore = gtk::Button::with_label("Restore");
+        restore.set_widget_name("global-ignored-restore");
+        restore.add_css_class("gsa-action-btn");
+        restore.set_valign(gtk::Align::Center);
+        let rules_r = rules_rc.clone();
+        let on_changed_r = on_changed.clone();
+        let key_r = key.clone();
+        restore.connect_clicked(move |btn| {
+            if rules_r.borrow_mut().global.remove(&key_r) {
+                show_toast(btn, "Restored global recommendation");
+                on_changed_r();
+            }
+        });
+        outer.append(&restore);
+        row.set_child(Some(&outer));
+        list.append(&row);
+    }
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    body.set_margin_top(8);
+    body.append(&list);
+    exp.set_child(Some(&body));
+    container.append(&exp);
 }

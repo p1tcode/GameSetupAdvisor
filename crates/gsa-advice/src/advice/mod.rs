@@ -169,18 +169,11 @@ fn evaluate(
         .is_some_and(|e| e.platform == LaunchPlatform::Windows);
     let mut f = finding_base(rule, r, context, catalog);
     let proposed = match rule.evaluator {
-        Evaluator::Dsl => return None,
+        Evaluator::Dsl | Evaluator::Proactive => return None,
         Evaluator::SteamWrapper => {
             Some(steam_wrappers::Edit::from_capture(r, &rule.id)?.action(&mut f))
         }
-        Evaluator::Proactive => {
-            let result = proactive::evaluate(&rule.id, r, context, &mut f);
-            if result.is_none() && f.missing.is_empty() {
-                return None;
-            }
-            result
-        }
-        Evaluator::CyberpunkFrameGeneration => Some(cyberpunk::evaluate(r, &mut f)?),
+        Evaluator::CyberpunkFrameGeneration => Some(cyberpunk::evaluate(r, facts, &mut f)?),
         Evaluator::ProtonDefault => {
             let check = defaults::Check::from_rule(&rule.id)?;
             Some(check.evaluate(r, context, &mut f)?)
@@ -348,26 +341,22 @@ fn evaluate(
             } else {
                 gsa_collect::collection::graphics_config::Key::Software
             };
-            let setting = gsa_collect::collection::graphics_config::settings(r)
-                .into_iter()
-                .find(|s| s.key == key)?;
+            let setting = facts.graphics_setting(key)?;
             // An absent or already-false override is not a new recommendation.
             if setting.value.as_deref() != Some("true") || setting.disabled {
                 return None;
             }
-            graphics::restore(r, &setting, &mut f)
+            graphics::restore(r, setting, &mut f)
         }
         Evaluator::Vkd3dShaderCache => {
-            let setting = gsa_collect::collection::graphics_config::settings(r)
-                .into_iter()
-                .find(|s| s.key == gsa_collect::collection::graphics_config::Key::Vkd3dCache);
-            Some(graphics::vkd3d_cache(r, setting.as_ref(), context, &mut f)?)
+            let setting =
+                facts.graphics_setting(gsa_collect::collection::graphics_config::Key::Vkd3dCache);
+            Some(graphics::vkd3d_cache(r, setting, context, &mut f)?)
         }
         Evaluator::Vkd3dDescriptorHeap => {
-            let setting = gsa_collect::collection::graphics_config::settings(r)
-                .into_iter()
-                .find(|s| s.key == gsa_collect::collection::graphics_config::Key::Vkd3dConfig);
-            let result = graphics::vkd3d_descriptor_heap(r, setting.as_ref(), context, &mut f);
+            let setting =
+                facts.graphics_setting(gsa_collect::collection::graphics_config::Key::Vkd3dConfig);
+            let result = graphics::vkd3d_descriptor_heap(r, facts, setting, context, &mut f);
             if result.is_none() && f.missing.is_empty() {
                 return None;
             }
@@ -381,10 +370,9 @@ fn evaluate(
         }
         Evaluator::Wined3dLowLatency => Some(graphics::wined3d_low_latency(r, &mut f)?),
         Evaluator::VulkanDriverFilter => {
-            let setting = gsa_collect::collection::graphics_config::settings(r)
-                .into_iter()
-                .find(|s| s.key == gsa_collect::collection::graphics_config::Key::VulkanDisable)?;
-            Some(graphics::vulkan_driver_filter(r, &setting, &mut f)?)
+            let setting = facts
+                .graphics_setting(gsa_collect::collection::graphics_config::Key::VulkanDisable)?;
+            Some(graphics::vulkan_driver_filter(r, setting, &mut f)?)
         }
         Evaluator::StaleDriPrime | Evaluator::StaleMesaDevice => {
             let key = if matches!(rule.evaluator, Evaluator::StaleDriPrime) {
@@ -392,10 +380,8 @@ fn evaluate(
             } else {
                 gsa_collect::collection::graphics_config::Key::MesaDevice
             };
-            let setting = gsa_collect::collection::graphics_config::settings(r)
-                .into_iter()
-                .find(|s| s.key == key)?;
-            Some(graphics::stale_selector(r, &setting, &mut f)?)
+            let setting = facts.graphics_setting(key)?;
+            Some(graphics::stale_selector(r, facts, setting, &mut f)?)
         }
         Evaluator::CpuPriorityOverlap => {
             use gsa_collect::collection::controllers;
@@ -639,18 +625,97 @@ pub fn display_metadata(report: &AutomaticReport) -> (Vec<Source>, Vec<String>) 
         .collect();
     // Public action wording is produced by the embedded evaluator. Captured
     // instructions are allowed only when they match this trusted text exactly.
-    if let Some(context) = &report.assessment.advice_context {
-        let facts = facts::FactView::build(report, context);
-        for rule in &catalog.rules {
-            for (finding, candidate) in evaluate_many(report, context, rule, &facts, catalog) {
-                prose.push(finding.rationale);
-                if let Some(action) = candidate {
-                    prose.push(action.instruction);
-                    prose.extend(action.conditions);
-                    prose.extend(action.rollback);
-                }
+    if report.assessment.advice_context.is_some() {
+        let assessed = assess_with(report, catalog, false);
+        for finding in assessed.findings {
+            prose.push(finding.rationale);
+            prose.extend(finding.basis);
+            prose.extend(finding.limitations);
+            if let Some(action) = finding.action {
+                prose.push(action.instruction);
+                prose.extend(action.conditions);
+                prose.extend(action.rollback);
             }
         }
     }
     (catalog.sources.clone(), prose)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_fixtures::ReportBuilder;
+    use gsa_collect::collection::Launcher;
+
+    #[test]
+    fn display_metadata_respects_review_launcher_and_guard_gates() {
+        // 1. Reviewed + Steam-supported + Completed guard includes action instruction.
+        let mut reviewed = ReportBuilder::windows_steam(999_999).build();
+        reviewed.configuration.tools.insert(
+            "goverlay.fgmod.export.PROTON_ENABLE_NVAPI".into(),
+            SettingValue::Integer(1),
+        );
+        let (_, prose_ok) = display_metadata(&reviewed);
+        let legacy_instr = "Stop relying on PROTON_ENABLE_NVAPI to enable NVAPI in this runner.";
+        assert!(
+            prose_ok.iter().any(|p| p.contains(legacy_instr)),
+            "expected reviewed Steam rule prose when guard is Completed"
+        );
+
+        // 2. Non-completed guard excludes action instruction.
+        let mut incomplete = reviewed.clone();
+        incomplete.guard.state = GuardState::Aborted;
+        let (_, prose_aborted) = display_metadata(&incomplete);
+        assert!(
+            !prose_aborted.iter().any(|p| p.contains(legacy_instr)),
+            "non-completed guard must not expose action prose"
+        );
+
+        // 3. Unsupported launcher excludes rule completely.
+        let mut lutris = reviewed;
+        lutris.integration.launcher = Launcher::Lutris;
+        let (_, prose_lutris) = display_metadata(&lutris);
+        assert!(
+            !prose_lutris.iter().any(|p| p.contains(legacy_instr)),
+            "unsupported launcher must not expose action prose"
+        );
+
+        // 4. Unreviewed draft rule (cs2.in_game_low_latency) excludes proposed action prose.
+        let mut cs2 = crate::test_fixtures::advice_report_fixture(730, true);
+        cs2.system.gpus.push(gsa_collect::collection::Gpu {
+            vendor: GpuVendor::Nvidia,
+            pci_device: "2704".into(),
+            name: None,
+            driver: Some("nvidia".into()),
+            driver_version: None,
+        });
+        cs2.configuration
+            .game_declarations
+            .insert("cs2.saved.vendorid".into(), SettingValue::Integer(0x10de));
+        cs2.configuration
+            .game_declarations
+            .insert("cs2.saved.deviceid".into(), SettingValue::Integer(0x2704));
+        cs2.configuration.game_declarations.insert(
+            "cs2.saved.setting.r_low_latency".into(),
+            SettingValue::Integer(0),
+        );
+
+        let preview = assess(&cs2, true).unwrap();
+        let cs2_finding = preview
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "cs2.in_game_low_latency")
+            .unwrap();
+        let draft_instr = cs2_finding
+            .proposed_action
+            .as_ref()
+            .unwrap()
+            .instruction
+            .clone();
+        let (_, prose_cs2) = display_metadata(&cs2);
+        assert!(
+            !prose_cs2.iter().any(|p| p == &draft_instr),
+            "unreviewed draft action instruction must not enter display_metadata allowlist"
+        );
+    }
 }

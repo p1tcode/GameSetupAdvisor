@@ -67,6 +67,9 @@ impl ProfileItem {
     pub fn to_apply_operation(&self) -> Option<ApplyOperation> {
         if let Some(wrapper) = GsaWrapper::from_name(&self.name) {
             return Some(match self.action {
+                ProfileAction::Disable if self.scope == ProfileScopeAdvice::GlobalDefault => {
+                    ApplyOperation::ClearWrapper { wrapper }
+                }
                 ProfileAction::Disable => ApplyOperation::DisableWrapper { wrapper },
                 ProfileAction::Enable | ProfileAction::Keep => {
                     ApplyOperation::EnableWrapper { wrapper }
@@ -82,6 +85,11 @@ impl ProfileItem {
                     key: self.name.clone(),
                     value: val.clone(),
                 }),
+                None if self.scope == ProfileScopeAdvice::GlobalDefault => {
+                    Some(ApplyOperation::ClearEnv {
+                        key: self.name.clone(),
+                    })
+                }
                 None => Some(ApplyOperation::RemoveEnv {
                     key: self.name.clone(),
                 }),
@@ -142,6 +150,34 @@ pub fn classify_profile_scope(
             return (
                 ProfileScopeAdvice::PerGameOnly,
                 "Anti-cheat hints detected — turn off for this game only",
+            );
+        }
+        let is_host_wide_key = matches!(
+            name,
+            "MESA_SHADER_CACHE_MAX_SIZE"
+                | "__GL_SHADER_DISK_CACHE_SIZE"
+                | "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"
+                | "AMD_VULKAN_ICD"
+                | "PROTON_USE_NTSYNC"
+                | "PROTON_ENABLE_WAYLAND"
+                | "PROTON_USE_PIPEWIRE"
+                | "PROTON_NO_FSYNC"
+                | "PROTON_NO_ESYNC"
+                | "PROTON_PREFER_SDL"
+                | "PROTON_DISABLE_NVAPI"
+                | "DXVK_HUD"
+                | "DXVK_ASYNC"
+                | "DXVK_FRAME_RATE"
+                | "DXVK_STATE_CACHE"
+                | "RADV_DEBUG"
+                | "RADV_PERFTEST"
+                | "game-performance"
+                | "gamemoderun"
+        );
+        if is_host_wide_key && is_declared_in_gsa_global(report, name) {
+            return (
+                ProfileScopeAdvice::GlobalDefault,
+                "Configured in Global profile — remove globally so it does not apply to all games",
             );
         }
         return (
@@ -323,6 +359,22 @@ fn gsa_setup_details(
         ),
         Launcher::Itch | Launcher::Manual => (None, None, None),
     }
+}
+
+fn is_declared_in_gsa_global(report: &AutomaticReport, name: &str) -> bool {
+    let env_from_global = report
+        .assessment
+        .advice_context
+        .as_ref()
+        .and_then(|ctx| ctx.environment.get(name))
+        .is_some_and(|e| e.source == "gsa.global");
+    let graphics_from_global = report.configuration.graphics.iter().any(|d| {
+        d.key.name() == name && d.origin == Some(gsa_collect::collection::pacing::Origin::GsaGlobal)
+    });
+    let proton_from_global = report.configuration.proton.iter().any(|d| {
+        d.key.name() == name && d.origin == Some(gsa_collect::collection::pacing::Origin::GsaGlobal)
+    });
+    env_from_global || graphics_from_global || proton_from_global
 }
 
 fn format_action_value(target: &str, value: &Value) -> Option<String> {
@@ -1174,6 +1226,80 @@ mod m2_tests {
         assert_eq!(
             format_shell_assignment("FOO", "\"quoted\" `cmd` $HOME\nline2"),
             "FOO='\"quoted\" `cmd` $HOME\nline2'"
+        );
+    }
+
+    #[test]
+    fn global_mismatched_mesa_cache_scopes_disable_globally_and_emits_clear_env() {
+        let make_report = |source: &'static str| {
+            let mut r = gsa_advice::test_fixtures::advice_report_fixture(999_999, false);
+            r.launch.chain.status = ChainStatus::Supported;
+            r.launch.chain.wrappers = vec![Wrapper::GsaRun];
+            r.evidence.observations.push(Observation {
+                source: "steam.launch_options".into(),
+                method: Method::Configuration,
+                kind: FactKind::Configured,
+                sha256: Some("0".repeat(64)),
+            });
+            if source != "steam.launch_options" {
+                r.evidence.observations.push(Observation {
+                    source: source.into(),
+                    method: Method::Configuration,
+                    kind: FactKind::Configured,
+                    sha256: Some("1".repeat(64)),
+                });
+            }
+            r.system.gpus = vec![gsa_collect::collection::Gpu {
+                vendor: gsa_core::model::GpuVendor::Nvidia,
+                pci_device: "2684".into(),
+                name: None,
+                driver: Some("nvidia".into()),
+                driver_version: Some("570.124".into()),
+            }];
+            r.system.host_capabilities = Some(HostCapabilities::default());
+            graphics_config::record(
+                &mut r.configuration.graphics,
+                "MESA_SHADER_CACHE_MAX_SIZE",
+                "12G",
+                source,
+                Selection::Configured,
+            );
+            r.assessment.advice = Some(advice::assess(&r, false).unwrap());
+            r
+        };
+
+        // Declared in gsa.global -> GlobalDefault + Disable -> ClearEnv (clean removal from global.json)
+        let global_report = make_report("gsa.global");
+        let global_built = build(&global_report).expect("global report builds launch");
+        let global_item = global_built
+            .profile_items
+            .iter()
+            .find(|it| it.name == "MESA_SHADER_CACHE_MAX_SIZE")
+            .expect("MESA_SHADER_CACHE_MAX_SIZE item in global report");
+        assert_eq!(global_item.action, ProfileAction::Disable);
+        assert_eq!(global_item.scope, ProfileScopeAdvice::GlobalDefault);
+        assert_eq!(
+            global_item.to_apply_operation(),
+            Some(ApplyOperation::ClearEnv {
+                key: "MESA_SHADER_CACHE_MAX_SIZE".into(),
+            })
+        );
+
+        // Declared per-game in steam.launch_options -> PerGameOnly + Disable -> RemoveEnv
+        let game_report = make_report("steam.launch_options");
+        let game_built = build(&game_report).expect("per-game report builds launch");
+        let game_item = game_built
+            .profile_items
+            .iter()
+            .find(|it| it.name == "MESA_SHADER_CACHE_MAX_SIZE")
+            .expect("MESA_SHADER_CACHE_MAX_SIZE item in per-game report");
+        assert_eq!(game_item.action, ProfileAction::Disable);
+        assert_eq!(game_item.scope, ProfileScopeAdvice::PerGameOnly);
+        assert_eq!(
+            game_item.to_apply_operation(),
+            Some(ApplyOperation::RemoveEnv {
+                key: "MESA_SHADER_CACHE_MAX_SIZE".into(),
+            })
         );
     }
 }

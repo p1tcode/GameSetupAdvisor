@@ -68,6 +68,7 @@ pub mod selection;
 pub mod session_log;
 #[doc(hidden)]
 pub mod space_marine_2;
+pub(crate) mod sqlite;
 #[doc(hidden)]
 pub mod steam;
 #[doc(hidden)]
@@ -579,6 +580,17 @@ fn analyze_guarded_with_snapshot_and_log(
             if guard.reason().is_none() && !config.identity_changed {
                 let mut selected = game.clone();
                 selected.installation = root.to_owned();
+                selected.executable = game.executable.as_deref().and_then(|exe| {
+                    if let Ok(rel) = exe.strip_prefix(&game.installation) {
+                        Some(root.join(rel))
+                    } else if exe.starts_with(root) {
+                        Some(exe.to_owned())
+                    } else {
+                        host.resolve_root(exe)
+                            .ok()
+                            .filter(|resolved| resolved.starts_with(root))
+                    }
+                });
                 let game_fs_type = system::probe_filesystem_type(&selected.installation);
                 let prefix_fs_type = config
                     .prefix
@@ -834,3 +846,96 @@ pub fn discovery_schema() -> schemars::Schema {
 mod appinfo_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod executable_rebase_tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn symlinked_game_root_rebases_selected_executable_for_prioritization() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real_home = tmp.path().join("var_home/user");
+        let real_game = real_home.join("games/demo");
+        std::fs::create_dir_all(&real_game).unwrap();
+        let sym_home = tmp.path().join("home");
+        symlink(tmp.path().join("var_home"), &sym_home).unwrap();
+        let sym_game = sym_home.join("user/games/demo");
+
+        // Create >20 executables so alphabetical truncation would drop `z_selected.exe`
+        // unless `selected.executable` is rebased onto the canonicalized `root`.
+        for i in 0..24 {
+            std::fs::write(real_game.join(format!("{i:02}.exe")), b"MZ_OTHER").unwrap();
+        }
+        // Minimal valid PE32+ image so in-process inspection returns sha256 + evidence.
+        let mut pe = vec![0u8; 0x108];
+        pe[0..2].copy_from_slice(b"MZ");
+        pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        pe[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes()); // x86_64
+        pe[0x94..0x96].copy_from_slice(&0x0070u16.to_le_bytes()); // SizeOfOptionalHeader
+        pe[0x96..0x98].copy_from_slice(&0x0022u16.to_le_bytes()); // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+        pe[0x98..0x9a].copy_from_slice(&0x020bu16.to_le_bytes()); // PE32+ magic
+        std::fs::write(real_game.join("z_selected.exe"), &pe).unwrap();
+        let expected_sha = format!("{:x}", Sha256::digest(&pe));
+
+        let lutris_game = tmp.path().join("data/lutris/games/demo.yml");
+        std::fs::create_dir_all(lutris_game.parent().unwrap()).unwrap();
+        std::fs::write(
+            &lutris_game,
+            format!(
+                "runner: wine\ngame:\n  exe: {}\n",
+                sym_game.join("z_selected.exe").display()
+            ),
+        )
+        .unwrap();
+
+        let paths = Paths {
+            home: sym_home.join("user"),
+            config: tmp.path().join("config"),
+            data: tmp.path().join("data"),
+            sys: "/sys".into(),
+            proc: "/proc".into(),
+            share: "/usr/share".into(),
+            etc: "/etc".into(),
+        };
+        let policies: Policies = [("lutris-native".into(), IntegrationPolicy::Enabled)]
+            .into_iter()
+            .collect();
+        let host = ReadOnly::new(None);
+        let (games, _) = discovery::discover(&host, &paths, &policies);
+        let game = games
+            .into_iter()
+            .find(|g| g.instance.id == "lutris-native")
+            .expect("lutris demo game discovered");
+        assert_eq!(game.installation, sym_game);
+        assert_eq!(
+            game.executable.as_deref(),
+            Some(sym_game.join("z_selected.exe").as_path())
+        );
+
+        let guard = Guard::start(&real_game);
+        let report = analyze_guarded_observed(
+            &game,
+            &paths,
+            &real_game,
+            &guard,
+            &ReadOnly::new(Some(&guard)),
+            &mut |_| {},
+            &NoopAssessmentEngine,
+        )
+        .unwrap();
+        assert_eq!(report.inspection.binaries.len(), 20);
+        assert_eq!(report.inspection.binaries[0].role, "executable");
+        assert_eq!(report.inspection.binaries[0].result.slot, 1);
+        assert_eq!(
+            report.inspection.binaries[0]
+                .result
+                .sha256
+                .as_ref()
+                .map(|d| d.as_str()),
+            Some(expected_sha.as_str())
+        );
+    }
+}

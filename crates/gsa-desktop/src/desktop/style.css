@@ -201,12 +201,13 @@
 }
 .gsa-workspace .gsa-game-card:hover { border-color: @accent_color; }
 .gsa-workspace .gsa-game-card:focus-visible { outline: 3px solid @accent_color; outline-offset: 1px; }
-.gsa-workspace .gsa-game-caption { padding: 9px 11px 11px; }
+.gsa-workspace .gsa-game-card-body { min-height: 118px; }
+.gsa-workspace .gsa-game-caption { padding: 9px 11px 8px; }
 .gsa-workspace .gsa-library-result { padding: 0 11px 10px; }
 .gsa-workspace .gsa-library-result .metadata { font-size: 9pt; font-weight: 400; }
 .gsa-workspace .gsa-library-badge { font-size: 9pt; font-weight: 650; }
 .gsa-workspace .gsa-library-badge.needs-change { background: alpha(@warning_bg_color, 0.20); color: @gsa_medium_ink; padding: 3px 6px; border-radius: 6px; }
-.gsa-workspace .gsa-game-title { min-height: 2.5em; font-weight: 700; font-size: 11pt; }
+.gsa-workspace .gsa-game-title { min-height: 2.8em; font-weight: 700; font-size: 11pt; }
 .gsa-workspace .gsa-game-caption .metadata { font-weight: 400; font-size: 9pt; }
 .gsa-workspace .gsa-launcher-steam { color: mix(@window_fg_color, #228fde, 0.58); }
 .gsa-workspace .gsa-launcher-lutris { color: mix(@window_fg_color, #dc8b21, 0.54); }
@@ -1022,4 +1023,51 @@
   padding: 8px 10px;
   border-radius: 8px;
   background: alpha(@window_fg_color, 0.04);
+}
+
+/* Cohesive themed toasts matching the app's card/popover palette */
+toast {
+  background-color: mix(@popover_bg_color, @accent_color, 0.05);
+  background-image: none;
+  color: @popover_fg_color;
+  border-radius: 12px;
+  border: 1px solid alpha(@accent_color, 0.34);
+  border-left: 3px solid @accent_color;
+  box-shadow: 0 6px 20px alpha(black, 0.36);
+  padding: 2px 6px;
+}
+toast > label.heading {
+  font-size: 10pt;
+  font-weight: 600;
+  color: @popover_fg_color;
+}
+toast button {
+  color: @gsa_action_ink;
+  border-radius: 8px;
+}
+toast button.circular {
+  color: alpha(@popover_fg_color, 0.72);
+}
+toast button.circular:hover {
+  color: @popover_fg_color;
+  background: alpha(@window_fg_color, 0.10);
+}
+
+/* Readable, breathable themed tooltips across Tweaks & Gamescope */
+tooltip,
+tooltip.background {
+  background-color: mix(@popover_bg_color, @accent_color, 0.05);
+  background-image: none;
+  background-clip: padding-box;
+  color: @popover_fg_color;
+  border: 1px solid alpha(@accent_color, 0.32);
+  border-left: 3px solid @accent_color;
+  box-shadow: 0 8px 24px alpha(black, 0.38);
+  padding: 10px 14px;
+  border-radius: 11px;
+}
+tooltip label {
+  color: @popover_fg_color;
+  padding: 2px 2px;
+  line-height: 1.4;
 }

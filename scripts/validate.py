@@ -46,14 +46,24 @@ def run(arguments, *, environment=None, directory=ROOT):
 
 FAST_PYTHON_TESTS = [
     "tests/test_appimage_package.py",
-    "tests/test_collection_progress.py",
     "tests/test_desktop_driver.py",
     "tests/test_desktop_install.py",
     "tests/test_release_package.py",
-    "tests/test_shared_dispatch.py",
-    "tests/test_workspace_contract.py",
-    "tests/test_workspace_projection.py",
 ]
+
+
+def resolve_desktop_binary():
+    raw_target = os.environ.get("CARGO_TARGET_DIR")
+    if raw_target:
+        target_dir = Path(raw_target)
+        if not target_dir.is_absolute():
+            target_dir = ROOT / target_dir
+    else:
+        target_dir = ROOT / "target"
+    binary = target_dir / "debug" / "gsadvisor-desktop"
+    if binary.is_file() and os.access(binary, os.X_OK):
+        return binary
+    raise FileNotFoundError(str(binary))
 
 
 def run_unittest_files(paths):
@@ -95,7 +105,7 @@ def main():
             run(["cargo", "lint"])
             run(["cargo", "test-all"])
             run_unittest_files(FAST_PYTHON_TESTS)
-            run(["appstreamcli", "validate", "--no-net", "data/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml"])
+            run(["appstreamcli", "validate", "--pedantic", "--no-net", "--strict", "data/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml"])
             run([sys.executable, "-I", "-B", str(ROOT / "scripts/generate_pe_fixtures.py"), "--check"])
 
         if arguments.group in ("all", "code"):
@@ -116,7 +126,13 @@ def main():
                 if path.name != "test_rust_lsp.py"
             )
             run_unittest_files(code_python_tests)
-            run(["appstreamcli", "validate", "--no-net", "data/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml"])
+            desktop_binary = resolve_desktop_binary()
+            for suite in ("tracer", "guard"):
+                run([
+                    sys.executable, "-I", "-B", str(ROOT / "scripts/check_desktop.py"),
+                    "--suite", suite, "--backend", "x11", "--binary", str(desktop_binary),
+                ])
+            run(["appstreamcli", "validate", "--pedantic", "--no-net", "--strict", "data/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml"])
             environment = os.environ.copy()
             environment["RUSTDOCFLAGS"] = (
                 environment.get("RUSTDOCFLAGS", "") + " -D warnings"
@@ -131,7 +147,7 @@ def main():
 
         if arguments.group in ("all", "dependencies"):
             run(["cargo", "deny", "--locked", "check"])
-            run(["cargo", "deny", "--locked", "--config", "../deny.toml", "check"], directory=ROOT / "fuzz")
+            run(["cargo", "deny", "--locked", "--config", "deny.toml", "check"], directory=ROOT / "fuzz")
     except FileNotFoundError as error:
         print(f"Required development tool is unavailable: {error.filename}", file=sys.stderr)
         return 1

@@ -222,24 +222,24 @@ pub fn disable_gsa_run(
                 LauncherWriteScope::PerGame => game_yaml,
                 LauncherWriteScope::Global => system_yaml,
             };
-            disable_lutris(path, scope)
+            disable_lutris(target, path, scope)
         }
         LauncherTarget::Heroic {
             local_id,
             game_json,
             global_json,
         } => match scope {
-            LauncherWriteScope::PerGame => disable_heroic_game(game_json, local_id),
-            LauncherWriteScope::Global => disable_heroic_global(global_json),
+            LauncherWriteScope::PerGame => disable_heroic_game(target, game_json, local_id),
+            LauncherWriteScope::Global => disable_heroic_global(target, global_json),
         },
         LauncherTarget::Faugus {
             local_id,
             games_json,
-        } => disable_faugus(games_json, local_id),
+        } => disable_faugus(target, games_json, local_id),
         LauncherTarget::Steam {
             app_id,
             localconfig_vdf,
-        } => disable_steam(localconfig_vdf, app_id),
+        } => disable_steam(target, localconfig_vdf, app_id),
     }
 }
 
@@ -366,6 +366,9 @@ fn restore_launcher_backup_with_suffix(
         }
     }
 
+    // Re-verify launcher is still closed under the exclusive flock right before publishing.
+    ensure_launcher_not_running(target)?;
+
     let existing_mode = match statat(&dir_fd, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(target_st) if FileType::from_raw_mode(target_st.st_mode) != FileType::RegularFile => {
             return Err("Refusing to overwrite symlink or non-regular launcher config.".into());
@@ -413,7 +416,7 @@ pub(crate) fn enable_gsa_run_with_command(
                 LauncherWriteScope::PerGame => game_yaml,
                 LauncherWriteScope::Global => system_yaml,
             };
-            enable_lutris(path, gsa_cmd, scope)
+            enable_lutris(target, path, gsa_cmd, scope)
         }
         LauncherTarget::Heroic {
             local_id,
@@ -421,18 +424,18 @@ pub(crate) fn enable_gsa_run_with_command(
             global_json,
         } => match scope {
             LauncherWriteScope::PerGame => {
-                enable_heroic_game(game_json, global_json, local_id, gsa_cmd)
+                enable_heroic_game(target, game_json, global_json, local_id, gsa_cmd)
             }
-            LauncherWriteScope::Global => enable_heroic_global(global_json, gsa_cmd),
+            LauncherWriteScope::Global => enable_heroic_global(target, global_json, gsa_cmd),
         },
         LauncherTarget::Faugus {
             local_id,
             games_json,
-        } => enable_faugus(games_json, local_id, gsa_cmd),
+        } => enable_faugus(target, games_json, local_id, gsa_cmd),
         LauncherTarget::Steam {
             app_id,
             localconfig_vdf,
-        } => enable_steam(localconfig_vdf, app_id, gsa_cmd),
+        } => enable_steam(target, localconfig_vdf, app_id, gsa_cmd),
     }
 }
 
@@ -561,12 +564,13 @@ fn remove_gsa_from_command(text: &str) -> Option<String> {
 }
 
 fn enable_lutris(
+    guard_target: &LauncherTarget,
     path: &Path,
     gsa_cmd: &str,
     scope: LauncherWriteScope,
 ) -> Result<LauncherSetupOutcome, String> {
     let create_missing = scope == LauncherWriteScope::Global;
-    update_file_pinned(path, create_missing, |existing| {
+    update_file_pinned(guard_target, path, create_missing, |existing| {
         let original = match existing {
             Some(bytes) => std::str::from_utf8(bytes)
                 .map_err(|_| "Lutris YAML file is not valid UTF-8.".to_owned())?
@@ -962,6 +966,7 @@ fn patch_lutris_prefix_command(text: &str, gsa_cmd: &str) -> Result<(String, boo
     };
 
     let mut system_line: Option<usize> = None;
+    let mut system_null_replacement: Option<String> = None;
     let mut system_end: usize = lines.len();
     let mut prefix_line: Option<usize> = None;
     let mut child_indent: Option<usize> = None;
@@ -997,9 +1002,11 @@ fn patch_lutris_prefix_command(text: &str, gsa_cmd: &str) -> Result<(String, boo
             }
             if let Some((raw_key, raw_rest)) = split_yaml_mapping_line(trimmed) {
                 let (val_part, _) = split_yaml_inline_comment(raw_rest);
-                if Some(indent) == child_indent && unquote_yaml_key(raw_key) == "prefix_command" {
+                if prefix_line.is_none()
+                    && Some(indent) == child_indent
+                    && unquote_yaml_key(raw_key) == "prefix_command"
+                {
                     prefix_line = Some(idx);
-                    break;
                 }
                 if starts_block_scalar(val_part) {
                     in_block_scalar = Some(indent);
@@ -1012,6 +1019,9 @@ fn patch_lutris_prefix_command(text: &str, gsa_cmd: &str) -> Result<(String, boo
             if unquote_yaml_key(raw_key) == "system" {
                 if val_part.is_empty() {
                     system_line = Some(idx);
+                } else if matches!(val_part, "null" | "Null" | "NULL" | "~") {
+                    system_line = Some(idx);
+                    system_null_replacement = Some(format!("{raw_key}:{comment_part}"));
                 } else if val_part.starts_with('{') {
                     let (flow_end, flow_text, flow_comment) =
                         collect_flow_mapping_span(&lines, idx)?;
@@ -1100,6 +1110,9 @@ fn patch_lutris_prefix_command(text: &str, gsa_cmd: &str) -> Result<(String, boo
         );
         lines.splice(p_idx..block_end, std::iter::once(replacement));
     } else if let Some(sys_idx) = system_line {
+        if let Some(replacement) = system_null_replacement {
+            lines[sys_idx] = replacement;
+        }
         let indent_str = " ".repeat(child_indent.unwrap_or(2));
         let insert_at = (sys_idx + 1).min(system_end);
         lines.insert(
@@ -1121,8 +1134,12 @@ fn patch_lutris_prefix_command(text: &str, gsa_cmd: &str) -> Result<(String, boo
     Ok((out, true))
 }
 
-fn disable_lutris(path: &Path, scope: LauncherWriteScope) -> Result<LauncherSetupOutcome, String> {
-    update_existing_file_pinned(path, |bytes| {
+fn disable_lutris(
+    guard_target: &LauncherTarget,
+    path: &Path,
+    scope: LauncherWriteScope,
+) -> Result<LauncherSetupOutcome, String> {
+    update_existing_file_pinned(guard_target, path, |bytes| {
         let original = std::str::from_utf8(bytes)
             .map_err(|_| "Lutris YAML file is not valid UTF-8.".to_owned())?;
         let (updated, changed) = unpatch_lutris_prefix_command(original)?;
@@ -1198,9 +1215,11 @@ fn unpatch_lutris_prefix_command(text: &str) -> Result<(String, bool), String> {
             }
             if let Some((raw_key, raw_rest)) = split_yaml_mapping_line(trimmed) {
                 let (val_part, _) = split_yaml_inline_comment(raw_rest);
-                if Some(indent) == child_indent && unquote_yaml_key(raw_key) == "prefix_command" {
+                if prefix_line.is_none()
+                    && Some(indent) == child_indent
+                    && unquote_yaml_key(raw_key) == "prefix_command"
+                {
                     prefix_line = Some(idx);
-                    break;
                 }
                 if starts_block_scalar(val_part) {
                     in_block_scalar = Some(indent);
@@ -1336,6 +1355,7 @@ fn heroic_wrapper_list_has_gsa(list: &[Value]) -> bool {
 }
 
 fn enable_heroic_game(
+    guard_target: &LauncherTarget,
     game_json: &Path,
     global_json: &Path,
     local_id: &str,
@@ -1355,7 +1375,7 @@ fn enable_heroic_game(
         })
         .unwrap_or_default();
 
-    update_file_pinned(game_json, true, |existing| {
+    update_file_pinned(guard_target, game_json, true, |existing| {
         let mut root: Value = match existing {
             Some(bytes) => serde_json::from_slice(bytes)
                 .map_err(|e| format!("Heroic game config JSON is invalid: {e}"))?,
@@ -1403,8 +1423,12 @@ fn enable_heroic_game(
     })
 }
 
-fn enable_heroic_global(global_json: &Path, gsa_cmd: &str) -> Result<LauncherSetupOutcome, String> {
-    update_file_pinned(global_json, false, |existing| {
+fn enable_heroic_global(
+    guard_target: &LauncherTarget,
+    global_json: &Path,
+    gsa_cmd: &str,
+) -> Result<LauncherSetupOutcome, String> {
+    update_file_pinned(guard_target, global_json, false, |existing| {
         let bytes = existing.ok_or("Heroic config.json was not found.")?;
         let mut root: Value = serde_json::from_slice(bytes)
             .map_err(|e| format!("Heroic config.json is invalid: {e}"))?;
@@ -1450,8 +1474,12 @@ fn strip_heroic_gsa_wrappers(wrappers: &mut Vec<Value>) -> bool {
     wrappers.len() != before
 }
 
-fn disable_heroic_game(game_json: &Path, local_id: &str) -> Result<LauncherSetupOutcome, String> {
-    update_existing_file_pinned(game_json, |bytes| {
+fn disable_heroic_game(
+    guard_target: &LauncherTarget,
+    game_json: &Path,
+    local_id: &str,
+) -> Result<LauncherSetupOutcome, String> {
+    update_existing_file_pinned(guard_target, game_json, |bytes| {
         let mut root: Value = serde_json::from_slice(bytes)
             .map_err(|e| format!("Heroic game config JSON is invalid: {e}"))?;
         let root_obj = root
@@ -1492,8 +1520,11 @@ fn disable_heroic_game(game_json: &Path, local_id: &str) -> Result<LauncherSetup
     })
 }
 
-fn disable_heroic_global(global_json: &Path) -> Result<LauncherSetupOutcome, String> {
-    update_existing_file_pinned(global_json, |bytes| {
+fn disable_heroic_global(
+    guard_target: &LauncherTarget,
+    global_json: &Path,
+) -> Result<LauncherSetupOutcome, String> {
+    update_existing_file_pinned(guard_target, global_json, |bytes| {
         let mut root: Value = serde_json::from_slice(bytes)
             .map_err(|e| format!("Heroic config.json is invalid: {e}"))?;
         let Some(defaults) = root
@@ -1609,11 +1640,12 @@ fn insert_gsa_into_faugus_args(existing: &str, gsa_cmd: &str) -> Option<String> 
 }
 
 fn enable_faugus(
+    guard_target: &LauncherTarget,
     games_json: &Path,
     local_id: &str,
     gsa_cmd: &str,
 ) -> Result<LauncherSetupOutcome, String> {
-    update_file_pinned(games_json, false, |existing| {
+    update_file_pinned(guard_target, games_json, false, |existing| {
         let bytes = existing.ok_or("Faugus games.json was not found.")?;
         let mut root: Value = serde_json::from_slice(bytes)
             .map_err(|e| format!("Faugus games.json is invalid: {e}"))?;
@@ -1654,8 +1686,12 @@ fn enable_faugus(
     })
 }
 
-fn disable_faugus(games_json: &Path, local_id: &str) -> Result<LauncherSetupOutcome, String> {
-    update_existing_file_pinned(games_json, |bytes| {
+fn disable_faugus(
+    guard_target: &LauncherTarget,
+    games_json: &Path,
+    local_id: &str,
+) -> Result<LauncherSetupOutcome, String> {
+    update_existing_file_pinned(guard_target, games_json, |bytes| {
         let mut root: Value = serde_json::from_slice(bytes)
             .map_err(|e| format!("Faugus games.json is invalid: {e}"))?;
         let arr = root
@@ -1874,17 +1910,21 @@ impl<'a> VdfCursor<'a> {
                     }
                     if b == b'\\' {
                         self.pos += 1;
-                        let Some(&esc) = self.bytes.get(self.pos) else {
+                        let Some(ch) = self.src[self.pos..].chars().next() else {
                             return Err("Unterminated escape sequence in VDF string.".into());
                         };
-                        match esc {
-                            b'n' => value.push('\n'),
-                            b't' => value.push('\t'),
-                            b'\\' => value.push('\\'),
-                            b'"' => value.push('"'),
-                            other => value.push(other as char),
+                        match ch {
+                            'n' => value.push('\n'),
+                            'r' => value.push('\r'),
+                            't' => value.push('\t'),
+                            '\\' => value.push('\\'),
+                            '"' => value.push('"'),
+                            other => {
+                                value.push('\\');
+                                value.push(other);
+                            }
                         }
-                        self.pos += 1;
+                        self.pos += ch.len_utf8();
                         continue;
                     }
                     let ch = self.src[self.pos..]
@@ -2030,7 +2070,7 @@ fn escape_vdf_quoted(value: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
-            '\r' => {}
+            '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             c => out.push(c),
         }
@@ -2142,7 +2182,19 @@ fn insert_lines_before_brace(
     }
 }
 
-fn patch_steam_localconfig_app_text(
+fn validate_steam_localconfig_vdf(text: &str) -> Result<(), String> {
+    formats::vdf(text.as_bytes()).map_err(|_| {
+        "Refusing to write localconfig.vdf: patched VDF failed validation.".to_owned()
+    })?;
+    let parsed_apps = adapters::parse_localconfig_launch_options(text.as_bytes())
+        .map_err(|_| "Refusing to write localconfig.vdf: failed to validate apps table.")?;
+    if parsed_apps.is_none() {
+        return Err("Refusing to write localconfig.vdf: apps section is invalid.".into());
+    }
+    Ok(())
+}
+
+fn patch_steam_localconfig_app_text_raw(
     src: &str,
     app_id: &str,
     transform: impl FnOnce(Option<&str>) -> Option<String>,
@@ -2217,19 +2269,23 @@ fn patch_steam_localconfig_app_text(
     if has_bom {
         patched.insert(0, '\u{FEFF}');
     }
+    Ok(Some(patched))
+}
 
-    formats::vdf(patched.as_bytes()).map_err(|_| {
-        "Refusing to write localconfig.vdf: patched VDF failed validation.".to_owned()
-    })?;
-    let parsed_apps = adapters::parse_localconfig_launch_options(patched.as_bytes())
-        .map_err(|_| "Refusing to write localconfig.vdf: failed to validate apps table.")?;
-    if parsed_apps.is_none() {
-        return Err("Refusing to write localconfig.vdf: apps section is invalid.".into());
-    }
+fn patch_steam_localconfig_app_text(
+    src: &str,
+    app_id: &str,
+    transform: impl FnOnce(Option<&str>) -> Option<String>,
+) -> Result<Option<String>, String> {
+    let Some(patched) = patch_steam_localconfig_app_text_raw(src, app_id, transform)? else {
+        return Ok(None);
+    };
+    validate_steam_localconfig_vdf(&patched)?;
     Ok(Some(patched))
 }
 
 fn enable_steam(
+    guard_target: &LauncherTarget,
     localconfig_vdf: &Path,
     app_id: &str,
     gsa_cmd: &str,
@@ -2238,6 +2294,7 @@ fn enable_steam(
         return Err(format!("Invalid Steam app ID `{app_id}`."));
     }
     update_file_pinned_with_limit(
+        guard_target,
         localconfig_vdf,
         false,
         MAX_STEAM_LOCALCONFIG_BYTES,
@@ -2266,21 +2323,30 @@ fn enable_steam(
     })
 }
 
-fn disable_steam(localconfig_vdf: &Path, app_id: &str) -> Result<LauncherSetupOutcome, String> {
+fn disable_steam(
+    guard_target: &LauncherTarget,
+    localconfig_vdf: &Path,
+    app_id: &str,
+) -> Result<LauncherSetupOutcome, String> {
     if !valid_steam_app_id(app_id) {
         return Err(format!("Invalid Steam app ID `{app_id}`."));
     }
-    update_existing_file_pinned_with_limit(localconfig_vdf, MAX_STEAM_LOCALCONFIG_BYTES, |bytes| {
-        let text =
-            std::str::from_utf8(bytes).map_err(|_| "Steam localconfig.vdf is not valid UTF-8.")?;
-        let Some(updated) = patch_steam_localconfig_app_text(text, app_id, |cur| {
-            cur.and_then(remove_gsa_from_steam_launch_options)
-        })?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(updated.into_bytes()))
-    })
+    update_existing_file_pinned_with_limit(
+        guard_target,
+        localconfig_vdf,
+        MAX_STEAM_LOCALCONFIG_BYTES,
+        |bytes| {
+            let text = std::str::from_utf8(bytes)
+                .map_err(|_| "Steam localconfig.vdf is not valid UTF-8.")?;
+            let Some(updated) = patch_steam_localconfig_app_text(text, app_id, |cur| {
+                cur.and_then(remove_gsa_from_steam_launch_options)
+            })?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(updated.into_bytes()))
+        },
+    )
     .map(|(modified, backup_file)| LauncherSetupOutcome {
         written_file: localconfig_vdf.to_owned(),
         backup_file,
@@ -2293,23 +2359,25 @@ fn disable_steam(localconfig_vdf: &Path, app_id: &str) -> Result<LauncherSetupOu
     })
 }
 
-/// Inspect whether `gsa-run` is currently configured in `LaunchOptions` for `app_id`.
-pub fn is_gsa_run_enabled_for_steam_app(
+/// Inspect whether `gsa-run` is currently configured in `LaunchOptions` for each requested
+/// `app_id` in `localconfig_vdf`, reading and parsing the VDF file only once.
+pub fn gsa_run_enabled_for_steam_apps(
     localconfig_vdf: &Path,
-    app_id: &str,
-) -> Result<bool, String> {
-    if !valid_steam_app_id(app_id) || !physical_syntax(localconfig_vdf) {
-        return Ok(false);
+    app_ids: &[&str],
+) -> Result<BTreeMap<String, bool>, String> {
+    let mut out = BTreeMap::new();
+    if app_ids.is_empty() || !physical_syntax(localconfig_vdf) {
+        return Ok(out);
     }
     let Some(dir) = localconfig_vdf.parent() else {
-        return Ok(false);
+        return Ok(out);
     };
     let Some(name) = localconfig_vdf.file_name().and_then(|n| n.to_str()) else {
-        return Ok(false);
+        return Ok(out);
     };
     let dir_fd = match open_dir_pinned(dir, false) {
         Ok(fd) => fd,
-        Err(OpenDirErr::Missing) => return Ok(false),
+        Err(OpenDirErr::Missing) => return Ok(out),
         Err(OpenDirErr::Error(msg)) => return Err(msg),
     };
     let fd = match openat(
@@ -2319,7 +2387,7 @@ pub fn is_gsa_run_enabled_for_steam_app(
         Mode::empty(),
     ) {
         Ok(fd) => fd,
-        Err(Errno::NOENT) => return Ok(false),
+        Err(Errno::NOENT) => return Ok(out),
         Err(Errno::LOOP) => return Err("Refusing to read symlinked localconfig.vdf.".into()),
         Err(err) => return Err(format!("Could not open localconfig.vdf: {err}")),
     };
@@ -2338,10 +2406,30 @@ pub fn is_gsa_run_enabled_for_steam_app(
     let apps = adapters::parse_localconfig_launch_options(&bytes)
         .map_err(|_| "Could not parse Steam localconfig.vdf.".to_owned())?
         .unwrap_or_default();
-    Ok(apps
+    for &app_id in app_ids {
+        if valid_steam_app_id(app_id) {
+            let enabled = apps
+                .get(app_id)
+                .and_then(|v| v.as_deref())
+                .is_some_and(has_gsa_run_in_command);
+            out.insert(app_id.to_owned(), enabled);
+        }
+    }
+    Ok(out)
+}
+
+/// Inspect whether `gsa-run` is currently configured in `LaunchOptions` for `app_id`.
+pub fn is_gsa_run_enabled_for_steam_app(
+    localconfig_vdf: &Path,
+    app_id: &str,
+) -> Result<bool, String> {
+    if !valid_steam_app_id(app_id) {
+        return Ok(false);
+    }
+    Ok(gsa_run_enabled_for_steam_apps(localconfig_vdf, &[app_id])?
         .get(app_id)
-        .and_then(|v| v.as_deref())
-        .is_some_and(has_gsa_run_in_command))
+        .copied()
+        .unwrap_or(false))
 }
 
 /// Enable `gsa-run` offline across a batch of `(app_id, localconfig_vdf)` Steam targets.
@@ -2383,17 +2471,23 @@ pub(crate) fn enable_steam_bulk_with_command(
     for (path, app_ids) in by_file {
         let mut updated_here = 0usize;
         let mut skipped_here = 0usize;
-        let (already, backup) =
-            update_file_pinned_with_limit(path, false, MAX_STEAM_LOCALCONFIG_BYTES, |existing| {
+        let (already, backup) = update_file_pinned_with_limit(
+            &dummy,
+            path,
+            false,
+            MAX_STEAM_LOCALCONFIG_BYTES,
+            |existing| {
                 let bytes = existing.ok_or("Steam localconfig.vdf was not found.")?;
                 let mut current = std::str::from_utf8(bytes)
                     .map_err(|_| "Steam localconfig.vdf is not valid UTF-8.")?
                     .to_owned();
                 let mut changed = false;
                 for app_id in &app_ids {
-                    if let Some(next) = patch_steam_localconfig_app_text(&current, app_id, |cur| {
-                        insert_gsa_into_steam_launch_options(cur.unwrap_or(""), gsa_cmd)
-                    })? {
+                    if let Some(next) =
+                        patch_steam_localconfig_app_text_raw(&current, app_id, |cur| {
+                            insert_gsa_into_steam_launch_options(cur.unwrap_or(""), gsa_cmd)
+                        })?
+                    {
                         current = next;
                         changed = true;
                         updated_here += 1;
@@ -2402,11 +2496,13 @@ pub(crate) fn enable_steam_bulk_with_command(
                     }
                 }
                 if changed {
+                    validate_steam_localconfig_vdf(&current)?;
                     Ok(Some(current.into_bytes()))
                 } else {
                     Ok(None)
                 }
-            })?;
+            },
+        )?;
         outcome.updated_apps += updated_here;
         outcome.skipped_already_enabled += skipped_here;
         if !already {
@@ -2638,7 +2734,6 @@ fn check_launcher_not_running_in_proc(
         Mode::empty(),
     ) {
         Ok(fd) => fd,
-        Err(Errno::NOENT) => return Ok(()),
         Err(err) => {
             return Err(format!(
                 "Could not verify whether {} is running via /proc: {err}",
@@ -2646,6 +2741,38 @@ fn check_launcher_not_running_in_proc(
             ));
         }
     };
+    let self_pid = std::process::id();
+    if proc_root == Path::new("/proc") {
+        for marker in ["/.flatpak-info", "/.dockerenv", "/run/.containerenv"] {
+            if Path::new(marker).try_exists().unwrap_or(true) {
+                return Err(format!(
+                    "Cannot verify whether {} is running on the host from inside a container or sandbox.",
+                    target.launcher_name()
+                ));
+            }
+        }
+        if let Ok(self_dir) = openat(
+            &root,
+            self_pid.to_string(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        ) && let Some(self_status) = read_proc_bounded(&self_dir, "status")
+            && self_status
+                .split(|b| *b == b'\n')
+                .find(|s| s.starts_with(b"NSpid:"))
+                .is_some_and(|line| {
+                    line.split(|b| b.is_ascii_whitespace())
+                        .filter(|s| !s.is_empty())
+                        .count()
+                        > 2
+                })
+        {
+            return Err(format!(
+                "Cannot verify whether {} is running on the host from inside an isolated PID namespace.",
+                target.launcher_name()
+            ));
+        }
+    }
     let entries = match Dir::read_from(&root) {
         Ok(d) => d,
         Err(err) => {
@@ -2655,10 +2782,12 @@ fn check_launcher_not_running_in_proc(
             ));
         }
     };
-    let self_pid = std::process::id();
     for (scanned, entry) in entries.enumerate() {
         if scanned >= MAX_PROC_SCAN_PIDS {
-            break;
+            return Err(format!(
+                "Process table exceeded safety scan limit while checking whether {} is running.",
+                target.launcher_name()
+            ));
         }
         let Ok(entry) = entry else {
             continue;
@@ -2818,15 +2947,23 @@ fn write_backups_and_publish(
 }
 
 fn update_file_pinned(
+    guard_target: &LauncherTarget,
     path: &Path,
     create_missing: bool,
     transform: impl FnOnce(Option<&[u8]>) -> Result<Option<Vec<u8>>, String>,
 ) -> Result<(bool, Option<PathBuf>), String> {
-    update_file_pinned_with_limit(path, create_missing, MAX_LAUNCHER_CONFIG_BYTES, transform)
+    update_file_pinned_with_limit(
+        guard_target,
+        path,
+        create_missing,
+        MAX_LAUNCHER_CONFIG_BYTES,
+        transform,
+    )
 }
 
 /// Returns `(already_enabled, backup_file)`.
 fn update_file_pinned_with_limit(
+    guard_target: &LauncherTarget,
     path: &Path,
     create_missing: bool,
     max_bytes: u64,
@@ -2881,6 +3018,8 @@ fn update_file_pinned_with_limit(
     if new_bytes.len() as u64 > max_bytes {
         return Err("Encoded launcher config exceeds safety size limit.".into());
     }
+    // Re-verify launcher is still closed under the exclusive flock right before publishing.
+    ensure_launcher_not_running(guard_target)?;
 
     let backup = write_backups_and_publish(
         &dir_fd,
@@ -2894,14 +3033,16 @@ fn update_file_pinned_with_limit(
 }
 
 fn update_existing_file_pinned(
+    guard_target: &LauncherTarget,
     path: &Path,
     transform: impl FnOnce(&[u8]) -> Result<Option<Vec<u8>>, String>,
 ) -> Result<(bool, Option<PathBuf>), String> {
-    update_existing_file_pinned_with_limit(path, MAX_LAUNCHER_CONFIG_BYTES, transform)
+    update_existing_file_pinned_with_limit(guard_target, path, MAX_LAUNCHER_CONFIG_BYTES, transform)
 }
 
 /// Returns `(modified, backup_file)`. Missing directory/file returns `Ok((false, None))` cleanly.
 fn update_existing_file_pinned_with_limit(
+    guard_target: &LauncherTarget,
     path: &Path,
     max_bytes: u64,
     transform: impl FnOnce(&[u8]) -> Result<Option<Vec<u8>>, String>,
@@ -2955,6 +3096,8 @@ fn update_existing_file_pinned_with_limit(
     if new_bytes.len() as u64 > max_bytes {
         return Err("Encoded launcher config exceeds safety size limit.".into());
     }
+    // Re-verify launcher is still closed under the exclusive flock right before publishing.
+    ensure_launcher_not_running(guard_target)?;
 
     let backup = write_backups_and_publish(
         &dir_fd,
@@ -2968,1050 +3111,5 @@ fn update_existing_file_pinned_with_limit(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::symlink;
-
-    #[test]
-    fn lutris_enables_per_game_and_global_preserves_existing_prefix_and_is_idempotent() {
-        let tmp = tempfile::tempdir().unwrap();
-        let game_yaml = tmp.path().join("games/cyberpunk-1700000000.yml");
-        let system_yaml = tmp.path().join("system.yml");
-        std::fs::create_dir_all(game_yaml.parent().unwrap()).unwrap();
-        std::fs::write(
-            &game_yaml,
-            "game:\n  exe: /games/Cyberpunk/bin/Cyberpunk.exe\nsystem:\n  env:\n    FOO: '1'\n  prefix_command: gamemoderun\n",
-        )
-        .unwrap();
-
-        let target = LauncherTarget::Lutris {
-            game_yaml: game_yaml.clone(),
-            system_yaml: system_yaml.clone(),
-        };
-        let out =
-            enable_gsa_run_with_command(&target, LauncherWriteScope::PerGame, "gsa-run").unwrap();
-        assert!(!out.already_enabled);
-        assert!(out.backup_file.unwrap().exists());
-        let saved = std::fs::read_to_string(&game_yaml).unwrap();
-        assert!(
-            saved.contains("prefix_command: 'gamemoderun gsa-run'"),
-            "{saved}"
-        );
-        assert!(saved.contains("FOO: '1'"), "{saved}");
-
-        // Second call is idempotent
-        let out2 =
-            enable_gsa_run_with_command(&target, LauncherWriteScope::PerGame, "gsa-run").unwrap();
-        assert!(out2.already_enabled);
-
-        // Global system.yml creation works when absent
-        let out_g =
-            enable_gsa_run_with_command(&target, LauncherWriteScope::Global, "gsa-run").unwrap();
-        assert!(!out_g.already_enabled);
-        let saved_g = std::fs::read_to_string(&system_yaml).unwrap();
-        assert!(
-            saved_g.contains("system:\n  prefix_command: gsa-run"),
-            "{saved_g}"
-        );
-
-        // Inserting into system: that only has nested env: preserves 2-space indent and valid YAML
-        let nested_yaml = tmp.path().join("games/nested.yml");
-        std::fs::write(
-            &nested_yaml,
-            "game:\n  exe: /games/N/n.exe\nsystem:\n  env:\n    FOO: '1'\n",
-        )
-        .unwrap();
-        let nested_target = LauncherTarget::Lutris {
-            game_yaml: nested_yaml.clone(),
-            system_yaml: system_yaml.clone(),
-        };
-        let out_nested =
-            enable_gsa_run_with_command(&nested_target, LauncherWriteScope::PerGame, "gsa-run")
-                .unwrap();
-        assert!(!out_nested.already_enabled);
-        let saved_nested = std::fs::read_to_string(&nested_yaml).unwrap();
-        assert!(
-            saved_nested.contains("system:\n  prefix_command: gsa-run\n  env:\n    FOO: '1'"),
-            "{saved_nested}"
-        );
-
-        // system: {} flow mapping expands cleanly into a block mapping
-        let empty_sys_yaml = tmp.path().join("games/empty_sys.yml");
-        std::fs::write(&empty_sys_yaml, "game:\n  exe: /g/a.exe\nsystem: {}\n").unwrap();
-        let empty_target = LauncherTarget::Lutris {
-            game_yaml: empty_sys_yaml.clone(),
-            system_yaml: system_yaml.clone(),
-        };
-        enable_gsa_run_with_command(&empty_target, LauncherWriteScope::PerGame, "gsa-run").unwrap();
-        let saved_empty = std::fs::read_to_string(&empty_sys_yaml).unwrap();
-        assert!(
-            saved_empty.contains("system:\n  prefix_command: gsa-run\n"),
-            "{saved_empty}"
-        );
-
-        // Symlinked YAML is rejected
-        let decoy = tmp.path().join("decoy.yml");
-        std::fs::write(&decoy, "system:\n").unwrap();
-        std::fs::remove_file(&system_yaml).unwrap();
-        symlink(&decoy, &system_yaml).unwrap();
-        assert!(
-            enable_gsa_run_with_command(&target, LauncherWriteScope::Global, "gsa-run").is_err()
-        );
-    }
-
-    #[test]
-    fn heroic_enables_per_game_seeding_global_wrappers_and_supports_global_mode() {
-        let tmp = tempfile::tempdir().unwrap();
-        let global_json = tmp.path().join("config.json");
-        let game_json = tmp.path().join("GamesConfig/Sugar.json");
-        std::fs::write(
-            &global_json,
-            r#"{"defaultSettings":{"wrapperOptions":[{"exe":"gamemoderun","args":""}]},"version":"v0"}"#,
-        )
-        .unwrap();
-
-        let target = LauncherTarget::Heroic {
-            local_id: "Sugar".into(),
-            game_json: game_json.clone(),
-            global_json: global_json.clone(),
-        };
-        let out =
-            enable_gsa_run_with_command(&target, LauncherWriteScope::PerGame, "gsa-run").unwrap();
-        assert!(!out.already_enabled);
-        let doc: Value =
-            serde_json::from_str(&std::fs::read_to_string(&game_json).unwrap()).unwrap();
-        let wrappers = doc["Sugar"]["wrapperOptions"].as_array().unwrap();
-        assert_eq!(wrappers.len(), 2);
-        assert_eq!(wrappers[0]["exe"], "gamemoderun");
-        assert_eq!(wrappers[1]["exe"], "gsa-run");
-
-        // Idempotent
-        assert!(
-            enable_gsa_run_with_command(&target, LauncherWriteScope::PerGame, "gsa-run")
-                .unwrap()
-                .already_enabled
-        );
-
-        // Global mode appends to defaultSettings.wrapperOptions
-        let out_g =
-            enable_gsa_run_with_command(&target, LauncherWriteScope::Global, "gsa-run").unwrap();
-        assert!(!out_g.already_enabled);
-        assert!(out_g.backup_file.unwrap().exists());
-        let gdoc: Value =
-            serde_json::from_str(&std::fs::read_to_string(&global_json).unwrap()).unwrap();
-        let gwrappers = gdoc["defaultSettings"]["wrapperOptions"]
-            .as_array()
-            .unwrap();
-        assert_eq!(gwrappers.len(), 2);
-        assert_eq!(gwrappers[1]["exe"], "gsa-run");
-    }
-
-    #[test]
-    fn faugus_inserts_gsa_run_cleanly_preserving_bgmod_env_and_flags() {
-        assert_eq!(
-            insert_gsa_into_faugus_args("", "gsa-run").as_deref(),
-            Some("gsa-run")
-        );
-        assert_eq!(
-            insert_gsa_into_faugus_args("-dx11 -fullscreen", "gsa-run").as_deref(),
-            Some("gsa-run -dx11 -fullscreen")
-        );
-        assert_eq!(
-            insert_gsa_into_faugus_args("FOO=1 gamemoderun -dx11", "gsa-run").as_deref(),
-            Some("FOO=1 gamemoderun gsa-run -dx11")
-        );
-        assert_eq!(
-            insert_gsa_into_faugus_args("\"/opt/bgmod\" %command% -dx11", "gsa-run").as_deref(),
-            Some("\"/opt/bgmod\" gsa-run %command% -dx11")
-        );
-        assert_eq!(
-            insert_gsa_into_faugus_args("gsa-run -dx11", "gsa-run"),
-            None
-        );
-
-        let tmp = tempfile::tempdir().unwrap();
-        let games_json = tmp.path().join("games.json");
-        std::fs::write(
-            &games_json,
-            r#"[{"gameid":"umu-42","title":"Test","path":"/games/T/t.exe","launch_arguments":"-dx11"}]"#,
-        )
-        .unwrap();
-        let target = LauncherTarget::Faugus {
-            local_id: "umu-42".into(),
-            games_json: games_json.clone(),
-        };
-        let out =
-            enable_gsa_run_with_command(&target, LauncherWriteScope::PerGame, "gsa-run").unwrap();
-        assert!(!out.already_enabled);
-        assert!(out.backup_file.unwrap().exists());
-        let saved: Value =
-            serde_json::from_str(&std::fs::read_to_string(&games_json).unwrap()).unwrap();
-        assert_eq!(saved[0]["launch_arguments"], "gsa-run -dx11");
-        assert!(
-            enable_gsa_run_with_command(&target, LauncherWriteScope::PerGame, "gsa-run")
-                .unwrap()
-                .already_enabled
-        );
-    }
-
-    #[test]
-    fn lutris_disable_removes_token_and_empty_key_and_restores_backup() {
-        let tmp = tempfile::tempdir().unwrap();
-        let game_yaml = tmp.path().join("games/cyberpunk-1700000000.yml");
-        let system_yaml = tmp.path().join("system.yml");
-        std::fs::create_dir_all(game_yaml.parent().unwrap()).unwrap();
-        let original_game = "game:\n  exe: /games/Cyberpunk/bin/Cyberpunk.exe\nsystem:\n  env:\n    FOO: '1'\n  prefix_command: gamemoderun\n";
-        std::fs::write(&game_yaml, original_game).unwrap();
-
-        let target = LauncherTarget::Lutris {
-            game_yaml: game_yaml.clone(),
-            system_yaml: system_yaml.clone(),
-        };
-        assert!(has_launcher_backup(&target, LauncherWriteScope::PerGame).is_none());
-
-        enable_gsa_run_with_command(
-            &target,
-            LauncherWriteScope::PerGame,
-            "/home/user/.local/bin/gsa-run",
-        )
-        .unwrap();
-        let bak_path = has_launcher_backup(&target, LauncherWriteScope::PerGame).unwrap();
-        assert_eq!(std::fs::read_to_string(&bak_path).unwrap(), original_game);
-
-        // Disable preserves gamemoderun and creates backup of enabled state
-        let dis = disable_gsa_run(&target, LauncherWriteScope::PerGame).unwrap();
-        assert!(!dis.already_enabled);
-        assert!(dis.backup_file.is_some());
-        let after_dis = std::fs::read_to_string(&game_yaml).unwrap();
-        assert!(
-            after_dis.contains("prefix_command: gamemoderun"),
-            "{after_dis}"
-        );
-        assert!(!after_dis.contains("gsa-run"), "{after_dis}");
-
-        // Second disable is idempotent
-        let dis2 = disable_gsa_run(&target, LauncherWriteScope::PerGame).unwrap();
-        assert!(!dis2.already_enabled);
-        assert!(dis2.backup_file.is_none());
-
-        // When prefix_command only contained gsa-run, disable removes prefix_command key cleanly
-        let solo_yaml = tmp.path().join("games/solo.yml");
-        std::fs::write(&solo_yaml, "game:\n  exe: /g/a.exe\n").unwrap();
-        let solo_target = LauncherTarget::Lutris {
-            game_yaml: solo_yaml.clone(),
-            system_yaml: system_yaml.clone(),
-        };
-        enable_gsa_run_with_command(&solo_target, LauncherWriteScope::PerGame, "gsa-run").unwrap();
-        // Restoring .bak right after enable reverts to original exact bytes
-        restore_launcher_backup(&solo_target, LauncherWriteScope::PerGame).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&solo_yaml).unwrap(),
-            "game:\n  exe: /g/a.exe\n"
-        );
-
-        // Re-enable, then disable removes prefix_command key cleanly
-        enable_gsa_run_with_command(&solo_target, LauncherWriteScope::PerGame, "gsa-run").unwrap();
-        disable_gsa_run(&solo_target, LauncherWriteScope::PerGame).unwrap();
-        let solo_after = std::fs::read_to_string(&solo_yaml).unwrap();
-        assert!(!solo_after.contains("prefix_command"), "{solo_after}");
-        assert!(formats::yaml(solo_after.as_bytes()).is_ok());
-
-        // Restoring .bak after disable restores the enabled state prior to disable
-        restore_launcher_backup(&solo_target, LauncherWriteScope::PerGame).unwrap();
-        assert!(
-            std::fs::read_to_string(&solo_yaml)
-                .unwrap()
-                .contains("prefix_command: gsa-run")
-        );
-
-        // Global disable removes gsa-run from system.yml
-        enable_gsa_run_with_command(&target, LauncherWriteScope::Global, "gsa-run").unwrap();
-        let dis_g = disable_gsa_run(&target, LauncherWriteScope::Global).unwrap();
-        assert!(dis_g.backup_file.is_some());
-        assert!(
-            !std::fs::read_to_string(&system_yaml)
-                .unwrap()
-                .contains("prefix_command")
-        );
-    }
-
-    #[test]
-    fn heroic_disable_and_restore_backup_work_for_game_and_global() {
-        let tmp = tempfile::tempdir().unwrap();
-        let global_json = tmp.path().join("config.json");
-        let game_json = tmp.path().join("GamesConfig/Sugar.json");
-        let original_global = r#"{"defaultSettings":{"wrapperOptions":[{"exe":"gamemoderun","args":""}]},"version":"v0"}"#;
-        std::fs::write(&global_json, original_global).unwrap();
-
-        let target = LauncherTarget::Heroic {
-            local_id: "Sugar".into(),
-            game_json: game_json.clone(),
-            global_json: global_json.clone(),
-        };
-
-        // Missing game_json -> disable is an idempotent no-op
-        let no_op = disable_gsa_run(&target, LauncherWriteScope::PerGame).unwrap();
-        assert!(no_op.backup_file.is_none());
-        assert!(!game_json.exists());
-
-        enable_gsa_run_with_command(
-            &target,
-            LauncherWriteScope::PerGame,
-            "/tmp/target/debug/gsa-run",
-        )
-        .unwrap();
-        let dis = disable_gsa_run(&target, LauncherWriteScope::PerGame).unwrap();
-        assert!(dis.backup_file.is_some());
-        let doc: Value =
-            serde_json::from_str(&std::fs::read_to_string(&game_json).unwrap()).unwrap();
-        let wrappers = doc["Sugar"]["wrapperOptions"].as_array().unwrap();
-        assert_eq!(wrappers.len(), 1);
-        assert_eq!(wrappers[0]["exe"], "gamemoderun");
-
-        // Idempotent second call
-        assert!(
-            disable_gsa_run(&target, LauncherWriteScope::PerGame)
-                .unwrap()
-                .backup_file
-                .is_none()
-        );
-
-        // Global enable + disable + restore
-        enable_gsa_run_with_command(&target, LauncherWriteScope::Global, "gsa-run").unwrap();
-        let dis_g = disable_gsa_run(&target, LauncherWriteScope::Global).unwrap();
-        assert!(dis_g.backup_file.is_some());
-        let gdoc: Value =
-            serde_json::from_str(&std::fs::read_to_string(&global_json).unwrap()).unwrap();
-        assert_eq!(
-            gdoc["defaultSettings"]["wrapperOptions"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
-
-        // Restore global backup (which was written by disable_gsa_run, i.e., had gsa-run)
-        restore_launcher_backup(&target, LauncherWriteScope::Global).unwrap();
-        let restored: Value =
-            serde_json::from_str(&std::fs::read_to_string(&global_json).unwrap()).unwrap();
-        assert_eq!(
-            restored["defaultSettings"]["wrapperOptions"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
-    }
-
-    #[test]
-    fn faugus_disable_preserves_env_wrappers_and_quoted_tokens_and_rejects_bad_backups() {
-        let tmp = tempfile::tempdir().unwrap();
-        let games_json = tmp.path().join("games.json");
-        let original = r#"[{"gameid":"umu-42","title":"Test","path":"/games/T/t.exe","launch_arguments":"\"/opt/bgmod\" FOO=\"bar baz\" %command% -dx11"}]"#;
-        std::fs::write(&games_json, original).unwrap();
-        let target = LauncherTarget::Faugus {
-            local_id: "umu-42".into(),
-            games_json: games_json.clone(),
-        };
-
-        enable_gsa_run_with_command(&target, LauncherWriteScope::PerGame, "/opt/gsa/bin/gsa-run")
-            .unwrap();
-        let enabled: Value =
-            serde_json::from_str(&std::fs::read_to_string(&games_json).unwrap()).unwrap();
-        assert_eq!(
-            enabled[0]["launch_arguments"],
-            "\"/opt/bgmod\" FOO=\"bar baz\" /opt/gsa/bin/gsa-run %command% -dx11"
-        );
-
-        let dis = disable_gsa_run(&target, LauncherWriteScope::PerGame).unwrap();
-        assert!(dis.backup_file.is_some());
-        let disabled: Value =
-            serde_json::from_str(&std::fs::read_to_string(&games_json).unwrap()).unwrap();
-        assert_eq!(
-            disabled[0]["launch_arguments"],
-            "\"/opt/bgmod\" FOO=\"bar baz\" %command% -dx11"
-        );
-        // Idempotent
-        assert!(
-            disable_gsa_run(&target, LauncherWriteScope::PerGame)
-                .unwrap()
-                .backup_file
-                .is_none()
-        );
-
-        // Corrupt .bak must fail validation before touching target
-        let bak = has_launcher_backup(&target, LauncherWriteScope::PerGame).unwrap();
-        std::fs::write(&bak, "{not valid json").unwrap();
-        assert!(restore_launcher_backup(&target, LauncherWriteScope::PerGame).is_err());
-        // Symlinked .bak must be rejected by both has_launcher_backup and restore_launcher_backup
-        let decoy = tmp.path().join("decoy.json");
-        std::fs::write(&decoy, "[]").unwrap();
-        std::fs::remove_file(&bak).unwrap();
-        symlink(&decoy, &bak).unwrap();
-        assert!(has_launcher_backup(&target, LauncherWriteScope::PerGame).is_none());
-        assert!(restore_launcher_backup(&target, LauncherWriteScope::PerGame).is_err());
-    }
-
-    #[test]
-    fn faugus_round_trip_preserves_quoted_whitespace_env_vars_without_percent_command() {
-        let tmp = tempfile::tempdir().unwrap();
-        let games_json = tmp.path().join("games.json");
-        std::fs::write(
-            &games_json,
-            r#"[
-  {"gameid":"umu-1","title":"One","path":"/games/1/g.exe","launch_arguments":"FOO=\"a b\" gamemoderun -dx11"},
-  {"gameid":"umu-2","title":"Two","path":"/games/2/g.exe","launch_arguments":"PROTON_LOG_DIR=\"/tmp/My Logs\" -dx11"}
-]"#,
-        )
-        .unwrap();
-
-        let target1 = LauncherTarget::Faugus {
-            local_id: "umu-1".into(),
-            games_json: games_json.clone(),
-        };
-        let target2 = LauncherTarget::Faugus {
-            local_id: "umu-2".into(),
-            games_json: games_json.clone(),
-        };
-
-        enable_gsa_run_with_command(
-            &target1,
-            LauncherWriteScope::PerGame,
-            "/opt/gsa/bin/gsa-run",
-        )
-        .unwrap();
-        enable_gsa_run_with_command(
-            &target2,
-            LauncherWriteScope::PerGame,
-            "/opt/gsa/bin/gsa-run",
-        )
-        .unwrap();
-
-        let enabled: Value =
-            serde_json::from_str(&std::fs::read_to_string(&games_json).unwrap()).unwrap();
-        assert_eq!(
-            enabled[0]["launch_arguments"],
-            "FOO=\"a b\" gamemoderun /opt/gsa/bin/gsa-run -dx11"
-        );
-        assert_eq!(
-            enabled[1]["launch_arguments"],
-            "PROTON_LOG_DIR=\"/tmp/My Logs\" /opt/gsa/bin/gsa-run -dx11"
-        );
-
-        let dis1 = disable_gsa_run(&target1, LauncherWriteScope::PerGame).unwrap();
-        assert!(dis1.backup_file.is_some());
-        let dis2 = disable_gsa_run(&target2, LauncherWriteScope::PerGame).unwrap();
-        assert!(dis2.backup_file.is_some());
-
-        let disabled: Value =
-            serde_json::from_str(&std::fs::read_to_string(&games_json).unwrap()).unwrap();
-        assert_eq!(
-            disabled[0]["launch_arguments"],
-            "FOO=\"a b\" gamemoderun -dx11"
-        );
-        assert_eq!(
-            disabled[1]["launch_arguments"],
-            "PROTON_LOG_DIR=\"/tmp/My Logs\" -dx11"
-        );
-    }
-
-    #[test]
-    fn launcher_setup_allows_symlinked_user_base_such_as_var_home() {
-        let tmp = tempfile::tempdir().unwrap();
-        let real_home = tmp.path().join("var_home/deck");
-        std::fs::create_dir_all(real_home.join(".config/lutris/games")).unwrap();
-        let sym_home = tmp.path().join("home");
-        symlink(tmp.path().join("var_home"), &sym_home).unwrap();
-
-        let game_yaml = sym_home.join("deck/.config/lutris/games/demo.yml");
-        let system_yaml = sym_home.join("deck/.config/lutris/system.yml");
-        std::fs::write(&game_yaml, "game:\n  exe: /games/demo/game.exe\n").unwrap();
-
-        let target = LauncherTarget::Lutris {
-            game_yaml: game_yaml.clone(),
-            system_yaml,
-        };
-        let out =
-            enable_gsa_run_with_command(&target, LauncherWriteScope::PerGame, "gsa-run").unwrap();
-        assert!(!out.already_enabled);
-        assert!(
-            std::fs::read_to_string(&game_yaml)
-                .unwrap()
-                .contains("prefix_command: gsa-run")
-        );
-    }
-
-    #[test]
-    fn proc_running_check_detects_lutris_heroic_and_faugus_without_false_positives() {
-        use std::os::unix::fs::symlink;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let proc_root = tmp.path();
-        let uid = rustix::process::getuid().as_raw();
-
-        let write_proc = |pid: u32,
-                          proc_uid: u32,
-                          state: &str,
-                          comm: &str,
-                          cmdline: &[u8],
-                          exe: Option<&str>| {
-            let pdir = proc_root.join(pid.to_string());
-            std::fs::create_dir_all(&pdir).unwrap();
-            std::fs::write(
-                pdir.join("status"),
-                format!("Uid:\t{proc_uid}\t{proc_uid}\t{proc_uid}\t{proc_uid}\n"),
-            )
-            .unwrap();
-            let mut fields = vec!["0"; 22];
-            fields[0] = state;
-            fields[1] = "1";
-            fields[6] = "0";
-            std::fs::write(
-                pdir.join("stat"),
-                format!("{pid} ({comm}) {}", fields.join(" ")),
-            )
-            .unwrap();
-            std::fs::write(pdir.join("comm"), format!("{comm}\n")).unwrap();
-            std::fs::write(pdir.join("cmdline"), cmdline).unwrap();
-            if let Some(exe_path) = exe {
-                symlink(exe_path, pdir.join("exe")).unwrap();
-            }
-        };
-
-        // Unrelated test runner with "lutris" in test filter arg must NOT trigger false positive.
-        write_proc(
-            100,
-            uid,
-            "S",
-            "e2e_launchers",
-            b"/tmp/target/debug/e2e_launchers\0--exact\0lutris_test\0",
-            Some("/tmp/target/debug/e2e_launchers"),
-        );
-        // Zombie lutris or different-UID heroic must be ignored.
-        write_proc(
-            101,
-            uid,
-            "Z",
-            "lutris",
-            b"/usr/bin/lutris\0",
-            Some("/usr/bin/lutris"),
-        );
-        write_proc(
-            102,
-            uid + 1,
-            "S",
-            "heroic",
-            b"/usr/bin/heroic\0",
-            Some("/usr/bin/heroic"),
-        );
-
-        let lutris_target = LauncherTarget::Lutris {
-            game_yaml: tmp.path().join("g.yml"),
-            system_yaml: tmp.path().join("s.yml"),
-        };
-        let heroic_target = LauncherTarget::Heroic {
-            local_id: "Sugar".into(),
-            game_json: tmp.path().join("Sugar.json"),
-            global_json: tmp.path().join("config.json"),
-        };
-        let faugus_target = LauncherTarget::Faugus {
-            local_id: "umu-1".into(),
-            games_json: tmp.path().join("games.json"),
-        };
-
-        assert!(check_launcher_not_running_in_proc(&lutris_target, proc_root, uid, false).is_ok());
-        assert!(check_launcher_not_running_in_proc(&heroic_target, proc_root, uid, false).is_ok());
-        assert!(check_launcher_not_running_in_proc(&faugus_target, proc_root, uid, false).is_ok());
-
-        // Live Python Lutris -> blocked
-        write_proc(
-            201,
-            uid,
-            "S",
-            "python3",
-            b"/usr/bin/python3\0/usr/bin/lutris\0",
-            Some("/usr/bin/python3.13"),
-        );
-        let err_l =
-            check_launcher_not_running_in_proc(&lutris_target, proc_root, uid, false).unwrap_err();
-        assert!(err_l.contains("Lutris") && err_l.contains("201"), "{err_l}");
-        assert!(check_launcher_not_running_in_proc(&heroic_target, proc_root, uid, false).is_ok());
-
-        // Live Electron Heroic -> blocked
-        write_proc(
-            202,
-            uid,
-            "S",
-            "heroic",
-            b"/opt/Heroic/heroic\0--no-sandbox\0",
-            Some("/opt/Heroic/heroic"),
-        );
-        let err_h =
-            check_launcher_not_running_in_proc(&heroic_target, proc_root, uid, false).unwrap_err();
-        assert!(err_h.contains("Heroic") && err_h.contains("202"), "{err_h}");
-
-        // Live Faugus -> blocked
-        write_proc(
-            203,
-            uid,
-            "S",
-            "faugus-launcher",
-            b"python3\0/usr/bin/faugus-launcher\0",
-            Some("/usr/bin/python3"),
-        );
-        let err_f =
-            check_launcher_not_running_in_proc(&faugus_target, proc_root, uid, false).unwrap_err();
-        assert!(err_f.contains("Faugus") && err_f.contains("203"), "{err_f}");
-    }
-
-    #[test]
-    fn immutable_gsa_orig_bak_ring_rotation_and_mode_preservation() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let games_json = tmp.path().join("games.json");
-        let original = r#"[
-  {
-    "title": "Zebra",
-    "gameid": "umu-1",
-    "launch_arguments": "-dx11"
-  },
-  {
-    "title": "Alpha",
-    "gameid": "umu-2",
-    "launch_arguments": "-vulkan"
-  }
-]
-"#;
-        std::fs::write(&games_json, original).unwrap();
-        std::fs::set_permissions(&games_json, std::fs::Permissions::from_mode(0o644)).unwrap();
-
-        let target1 = LauncherTarget::Faugus {
-            local_id: "umu-1".into(),
-            games_json: games_json.clone(),
-        };
-        let target2 = LauncherTarget::Faugus {
-            local_id: "umu-2".into(),
-            games_json: games_json.clone(),
-        };
-
-        // Edit 1 (enable game 1) creates .gsa-orig.bak and .bak, preserves 0o644 mode, and preserves JSON key order.
-        enable_gsa_run_with_command(&target1, LauncherWriteScope::PerGame, "gsa-run").unwrap();
-        let orig_bak = has_original_launcher_backup(&target1, LauncherWriteScope::PerGame).unwrap();
-        assert_eq!(std::fs::read_to_string(&orig_bak).unwrap(), original);
-        assert_eq!(
-            std::fs::metadata(&games_json).unwrap().permissions().mode() & 0o777,
-            0o644
-        );
-        let after_e1 = std::fs::read_to_string(&games_json).unwrap();
-        let title_pos = after_e1.find("\"title\"").unwrap();
-        let gameid_pos = after_e1.find("\"gameid\"").unwrap();
-        let args_pos = after_e1.find("\"launch_arguments\"").unwrap();
-        assert!(
-            title_pos < gameid_pos && gameid_pos < args_pos,
-            "JSON key order was not preserved:\n{after_e1}"
-        );
-
-        // Edit 2 (enable game 2) and Edit 3 (disable game 1) rotate .bak -> .bak.1 -> .bak.2
-        // while keeping .gsa-orig.bak untouched!
-        enable_gsa_run_with_command(&target2, LauncherWriteScope::PerGame, "gsa-run").unwrap();
-        disable_gsa_run(&target1, LauncherWriteScope::PerGame).unwrap();
-        disable_gsa_run(&target2, LauncherWriteScope::PerGame).unwrap();
-
-        assert_eq!(std::fs::read_to_string(&orig_bak).unwrap(), original);
-        assert!(tmp.path().join("games.json.bak").is_file());
-        assert!(tmp.path().join("games.json.bak.1").is_file());
-        assert!(tmp.path().join("games.json.bak.2").is_file());
-        assert!(tmp.path().join("games.json.bak.3").is_file());
-
-        // Restoring original backup restores the exact pre-GSA JSON and preserves mode.
-        restore_original_launcher_backup(&target1, LauncherWriteScope::PerGame).unwrap();
-        assert_eq!(std::fs::read_to_string(&games_json).unwrap(), original);
-        assert_eq!(
-            std::fs::metadata(&games_json).unwrap().permissions().mode() & 0o777,
-            0o644
-        );
-    }
-
-    #[test]
-    fn disable_heroic_game_removes_empty_wrapper_options_and_preserves_key_order() {
-        let tmp = tempfile::tempdir().unwrap();
-        let global_json = tmp.path().join("config.json");
-        let game_json = tmp.path().join("GamesConfig/OrderApp.json");
-        std::fs::create_dir_all(game_json.parent().unwrap()).unwrap();
-
-        std::fs::write(
-            &global_json,
-            r#"{
-  "version": "v0",
-  "defaultSettings": {}
-}
-"#,
-        )
-        .unwrap();
-        std::fs::write(
-            &game_json,
-            r#"{
-  "OrderApp": {
-    "wineVersion": "proton",
-    "autoInstallDxvk": true
-  },
-  "version": "v0"
-}
-"#,
-        )
-        .unwrap();
-
-        let target = LauncherTarget::Heroic {
-            local_id: "OrderApp".into(),
-            game_json: game_json.clone(),
-            global_json,
-        };
-        enable_gsa_run_with_command(&target, LauncherWriteScope::PerGame, "gsa-run").unwrap();
-        let enabled_text = std::fs::read_to_string(&game_json).unwrap();
-        assert!(enabled_text.contains("\"wrapperOptions\""));
-        assert!(
-            enabled_text.find("\"OrderApp\"").unwrap() < enabled_text.find("\"version\"").unwrap()
-        );
-
-        disable_gsa_run(&target, LauncherWriteScope::PerGame).unwrap();
-        let disabled: Value =
-            serde_json::from_str(&std::fs::read_to_string(&game_json).unwrap()).unwrap();
-        assert!(
-            disabled["OrderApp"].get("wrapperOptions").is_none(),
-            "empty wrapperOptions must be removed so Heroic global wrappers are not silenced: {disabled}"
-        );
-    }
-
-    #[test]
-    fn lutris_yaml_patcher_handles_comments_flow_mappings_and_block_scalars() {
-        // 1. Inline comments preserved on both enable and disable.
-        let commented = concat!(
-            "game:\n",
-            "  exe: /games/Test/game.exe # main binary\n",
-            "system: # system section comment\n",
-            "  prefix_command: gamemoderun # keep gamemode\n",
-        );
-        let (patched, changed) = patch_lutris_prefix_command(commented, "gsa-run").unwrap();
-        assert!(changed);
-        assert!(
-            patched.contains("prefix_command: 'gamemoderun gsa-run' # keep gamemode"),
-            "{patched}"
-        );
-        assert!(
-            patched.contains("system: # system section comment"),
-            "{patched}"
-        );
-        assert!(formats::yaml(patched.as_bytes()).is_ok(), "{patched}");
-
-        let (unpatched, changed2) = unpatch_lutris_prefix_command(&patched).unwrap();
-        assert!(changed2);
-        assert!(
-            unpatched.contains("prefix_command: gamemoderun # keep gamemode"),
-            "{unpatched}"
-        );
-        assert!(formats::yaml(unpatched.as_bytes()).is_ok(), "{unpatched}");
-
-        // 2. Non-empty flow mapping system: {...} expands cleanly without duplicate `system:` key.
-        let flow = "game:\n  exe: /games/T/t.exe\nsystem: {disable_runtime: true, env: {FOO: '1'}} # flow\n";
-        let (flow_patched, changed3) = patch_lutris_prefix_command(flow, "gsa-run").unwrap();
-        assert!(changed3);
-        assert_eq!(
-            flow_patched.matches("\nsystem:").count(),
-            1,
-            "{flow_patched}"
-        );
-        assert!(
-            flow_patched.contains("prefix_command: gsa-run"),
-            "{flow_patched}"
-        );
-        assert!(
-            flow_patched.contains("disable_runtime: true"),
-            "{flow_patched}"
-        );
-        assert!(
-            formats::yaml(flow_patched.as_bytes()).is_ok(),
-            "{flow_patched}"
-        );
-
-        let (flow_unpatched, changed4) = unpatch_lutris_prefix_command(&flow_patched).unwrap();
-        assert!(changed4);
-        assert!(
-            !flow_unpatched.contains("prefix_command"),
-            "{flow_unpatched}"
-        );
-        assert!(
-            formats::yaml(flow_unpatched.as_bytes()).is_ok(),
-            "{flow_unpatched}"
-        );
-
-        // 3. Block scalars inside game: and system: are not misparsed as keys.
-        let with_scalar = concat!(
-            "game:\n",
-            "  notes: |\n",
-            "    system:\n",
-            "      prefix_command: fake\n",
-            "  exe: /games/B/b.exe\n",
-            "system:\n",
-            "  notes: >-\n",
-            "    prefix_command: fake2\n",
-            "  prefix_command: gamemoderun\n",
-        );
-        let (scalar_patched, changed5) =
-            patch_lutris_prefix_command(with_scalar, "gsa-run").unwrap();
-        assert!(changed5);
-        assert!(
-            scalar_patched.contains("prefix_command: fake\n"),
-            "{scalar_patched}"
-        );
-        assert!(
-            scalar_patched.contains("prefix_command: fake2\n"),
-            "{scalar_patched}"
-        );
-        assert!(
-            scalar_patched.contains("  prefix_command: 'gamemoderun gsa-run'\n"),
-            "{scalar_patched}"
-        );
-    }
-
-    #[test]
-    fn remove_gsa_strips_flags_and_faugus_uses_token_spans_for_percent_command() {
-        assert_eq!(
-            remove_gsa_from_command("gsa-run --game steam-native-730-abcd -- -dx11").as_deref(),
-            Some("-dx11")
-        );
-        assert_eq!(
-            remove_gsa_from_command(
-                "gamemoderun /home/u/.local/bin/gsa-run --strict --game=id1 -- mangohud -novid"
-            )
-            .as_deref(),
-            Some("gamemoderun mangohud -novid")
-        );
-        assert_eq!(
-            remove_gsa_from_command("gsa-run --global-only --dry-run --").as_deref(),
-            Some("")
-        );
-
-        // Quoted %command% inside an env var value must NOT be split!
-        assert_eq!(
-            insert_gsa_into_faugus_args("NOTE=\"contains %command% text\" -dx11", "gsa-run")
-                .as_deref(),
-            Some("NOTE=\"contains %command% text\" gsa-run -dx11")
-        );
-        assert_eq!(
-            insert_gsa_into_faugus_args("NOTE=\"contains %command%\" %command% -dx11", "gsa-run")
-                .as_deref(),
-            Some("NOTE=\"contains %command%\" gsa-run %command% -dx11")
-        );
-    }
-
-    #[test]
-    fn steam_localconfig_preserves_formatting_comments_and_backups() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_dir = dir.path().join("userdata/1001/config");
-        std::fs::create_dir_all(&config_dir).unwrap();
-        let vdf_path = config_dir.join("localconfig.vdf");
-        let original = concat!(
-            "\"UserLocalConfigStore\"\n",
-            "{\n",
-            "\t// User comment preserved verbatim\n",
-            "\t\"Software\"\n",
-            "\t{\n",
-            "\t\t\"Valve\"\n",
-            "\t\t{\n",
-            "\t\t\t\"Steam\"\n",
-            "\t\t\t{\n",
-            "\t\t\t\t\"apps\"\n",
-            "\t\t\t\t{\n",
-            "\t\t\t\t\t\"730\"\n",
-            "\t\t\t\t\t{\n",
-            "\t\t\t\t\t\t\"LastPlayed\"\t\t\"1700000000\"\n",
-            "\t\t\t\t\t\t\"LaunchOptions\"\t\t\"MANGOHUD=1 gamemoderun %command% -novid\"\n",
-            "\t\t\t\t\t\t\"cloud\" [$LINUX]\n",
-            "\t\t\t\t\t\t{\n",
-            "\t\t\t\t\t\t\t\"enabled\"\t\t\"1\"\n",
-            "\t\t\t\t\t\t}\n",
-            "\t\t\t\t\t}\n",
-            "\t\t\t\t\t\"1091500\"\n",
-            "\t\t\t\t\t{\n",
-            "\t\t\t\t\t\t\"LastPlayed\"\t\t\"1700000100\"\n",
-            "\t\t\t\t\t}\n",
-            "\t\t\t\t}\n",
-            "\t\t\t}\n",
-            "\t\t}\n",
-            "\t}\n",
-            "}\n",
-        );
-        std::fs::write(&vdf_path, original).unwrap();
-
-        let target_730 = LauncherTarget::Steam {
-            app_id: "730".into(),
-            localconfig_vdf: vdf_path.clone(),
-        };
-        assert!(!is_gsa_run_enabled_for_steam_app(&vdf_path, "730").unwrap());
-        assert!(!is_gsa_run_enabled_for_steam_app(&vdf_path, "2358720").unwrap());
-
-        let bulk = enable_steam_bulk_with_command(
-            &[
-                ("730", vdf_path.as_path()),
-                ("1091500", vdf_path.as_path()),
-                ("2358720", vdf_path.as_path()),
-            ],
-            "/home/user/.local/bin/gsa-run",
-        )
-        .unwrap();
-        assert_eq!(bulk.updated_apps, 3);
-        assert_eq!(bulk.skipped_already_enabled, 0);
-        assert_eq!(bulk.modified_files, vec![vdf_path.clone()]);
-
-        let updated = std::fs::read_to_string(&vdf_path).unwrap();
-        assert!(updated.contains("// User comment preserved verbatim"));
-        assert!(updated.contains("\"cloud\" [$LINUX]"));
-        assert!(updated.contains(
-            "\"LaunchOptions\"\t\t\"MANGOHUD=1 gamemoderun /home/user/.local/bin/gsa-run %command% -novid\""
-        ));
-        assert!(
-            updated.contains("\"LaunchOptions\"\t\t\"/home/user/.local/bin/gsa-run %command%\"")
-        );
-        assert!(is_gsa_run_enabled_for_steam_app(&vdf_path, "730").unwrap());
-        assert!(is_gsa_run_enabled_for_steam_app(&vdf_path, "1091500").unwrap());
-        assert!(is_gsa_run_enabled_for_steam_app(&vdf_path, "2358720").unwrap());
-
-        // Parsed VDF structure stays valid
-        let parsed = adapters::parse_localconfig_launch_options(updated.as_bytes())
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            parsed.get("730").and_then(|v| v.as_deref()),
-            Some("MANGOHUD=1 gamemoderun /home/user/.local/bin/gsa-run %command% -novid")
-        );
-        assert_eq!(
-            parsed.get("1091500").and_then(|v| v.as_deref()),
-            Some("/home/user/.local/bin/gsa-run %command%")
-        );
-        assert_eq!(
-            parsed.get("2358720").and_then(|v| v.as_deref()),
-            Some("/home/user/.local/bin/gsa-run %command%")
-        );
-
-        // Idempotent second bulk call leaves immutable .gsa-orig.bak untouched and skips all 3
-        let second = enable_steam_bulk_with_command(
-            &[
-                ("730", vdf_path.as_path()),
-                ("1091500", vdf_path.as_path()),
-                ("2358720", vdf_path.as_path()),
-            ],
-            "/home/user/.local/bin/gsa-run",
-        )
-        .unwrap();
-        assert_eq!(second.updated_apps, 0);
-        assert_eq!(second.skipped_already_enabled, 3);
-        assert_eq!(
-            std::fs::read_to_string(config_dir.join("localconfig.vdf.gsa-orig.bak")).unwrap(),
-            original
-        );
-
-        // Disable removes gsa-run cleanly without disturbing sibling options
-        let dis = disable_steam(&vdf_path, "730").unwrap();
-        assert!(dis.backup_file.is_some());
-        let after_dis = std::fs::read_to_string(&vdf_path).unwrap();
-        assert!(
-            after_dis.contains("\"LaunchOptions\"\t\t\"MANGOHUD=1 gamemoderun %command% -novid\"")
-        );
-        assert!(!is_gsa_run_enabled_for_steam_app(&vdf_path, "730").unwrap());
-
-        // Restore original immutable backup recovers initial byte-for-byte contents
-        restore_original_launcher_backup(&target_730, LauncherWriteScope::PerGame).unwrap();
-        assert_eq!(std::fs::read_to_string(&vdf_path).unwrap(), original);
-    }
-
-    #[test]
-    fn steam_running_check_blocks_steam_and_steamwebhelper_in_fake_proc() {
-        let dir = tempfile::tempdir().unwrap();
-        let proc_root = dir.path();
-        let uid = rustix::process::getuid().as_raw();
-        let pid_dir = proc_root.join("424242");
-        std::fs::create_dir_all(&pid_dir).unwrap();
-        std::fs::write(
-            pid_dir.join("status"),
-            format!("Name:\tsteamwebhelper\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n"),
-        )
-        .unwrap();
-        std::fs::write(
-            pid_dir.join("stat"),
-            "424242 (steamwebhelper) S 1 1 1 0 -1 0\n",
-        )
-        .unwrap();
-        std::fs::write(pid_dir.join("comm"), "steamwebhelper\n").unwrap();
-        std::fs::write(
-            pid_dir.join("cmdline"),
-            b"/home/user/.local/share/Steam/ubuntu12_64/steamwebhelper\0",
-        )
-        .unwrap();
-
-        let target = LauncherTarget::Steam {
-            app_id: "730".into(),
-            localconfig_vdf: dir.path().join("localconfig.vdf"),
-        };
-        let err = check_launcher_not_running_in_proc(&target, proc_root, uid, true).unwrap_err();
-        assert!(err.contains("currently running"));
-        assert!(err.contains("Steam"));
-    }
-
-    #[test]
-    fn steam_localconfig_bom_prefixed_parses_patches_and_preserves_bom() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_dir = dir.path().join("userdata/1001/config");
-        std::fs::create_dir_all(&config_dir).unwrap();
-        let vdf_path = config_dir.join("localconfig.vdf");
-        let original = concat!(
-            "\u{FEFF}",
-            "\"UserLocalConfigStore\"\n",
-            "{\n",
-            "\t\"Software\"\n",
-            "\t{\n",
-            "\t\t\"Valve\"\n",
-            "\t\t{\n",
-            "\t\t\t\"Steam\"\n",
-            "\t\t\t{\n",
-            "\t\t\t\t\"apps\"\n",
-            "\t\t\t\t{\n",
-            "\t\t\t\t\t\"730\"\n",
-            "\t\t\t\t\t{\n",
-            "\t\t\t\t\t\t\"LastPlayed\"\t\t\"1700000000\"\n",
-            "\t\t\t\t\t}\n",
-            "\t\t\t\t}\n",
-            "\t\t\t}\n",
-            "\t\t}\n",
-            "\t}\n",
-            "}\n",
-        );
-        std::fs::write(&vdf_path, original.as_bytes()).unwrap();
-
-        // VdfCursor & root finder parse past leading UTF-8 BOM cleanly.
-        assert!(find_vdf_root_store_and_steam(original).is_ok());
-
-        let bulk = enable_steam_bulk_with_command(&[("730", vdf_path.as_path())], "gsa-run")
-            .expect("BOM-prefixed localconfig.vdf should patch without error");
-        assert_eq!(bulk.updated_apps, 1);
-
-        let enabled_bytes = std::fs::read(&vdf_path).unwrap();
-        assert!(
-            enabled_bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
-            "leading UTF-8 BOM must be preserved on output"
-        );
-        let enabled_str = std::str::from_utf8(&enabled_bytes).unwrap();
-        assert!(enabled_str.contains("\"LaunchOptions\"\t\t\"gsa-run %command%\""));
-        assert!(is_gsa_run_enabled_for_steam_app(&vdf_path, "730").unwrap());
-
-        // Disable also works on BOM-prefixed file and preserves leading BOM.
-        let dis = disable_steam(&vdf_path, "730").unwrap();
-        assert!(dis.backup_file.is_some());
-        let disabled_bytes = std::fs::read(&vdf_path).unwrap();
-        assert!(
-            disabled_bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
-            "leading UTF-8 BOM must remain preserved after disable"
-        );
-        assert!(!is_gsa_run_enabled_for_steam_app(&vdf_path, "730").unwrap());
-    }
-}
+#[path = "launcher_setup_tests.rs"]
+mod tests;

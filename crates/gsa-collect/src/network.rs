@@ -8,8 +8,8 @@ use gsa_storage::{atomic, dir_entry_kind, open_user_dir_pinned, physical_syntax}
 use rustix::{
     fd::OwnedFd,
     fs::{
-        AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, flock, fstat, mkdirat, open, openat,
-        statat, unlinkat,
+        AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, flock, fstat, openat, statat,
+        unlinkat,
     },
     io::Errno,
 };
@@ -19,7 +19,7 @@ use std::{
     collections::BTreeMap,
     error::Error,
     fmt,
-    fs::{DirBuilder, File},
+    fs::File,
     io::Read,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -106,9 +106,9 @@ fn xdg_config_dir() -> Result<PathBuf, NetworkError> {
         .map(PathBuf::from)
         .or_else(|| home.map(|h| h.join(".config")))
         .ok_or_else(|| NetworkError::Config("HOME or XDG_CONFIG_HOME is required".into()))?;
-    if !config.is_absolute() {
+    if !config.is_absolute() || !physical_syntax(&config) {
         return Err(NetworkError::Config(
-            "XDG_CONFIG_HOME / HOME must be absolute".into(),
+            "XDG_CONFIG_HOME / HOME must be an absolute physical path".into(),
         ));
     }
     Ok(config)
@@ -154,54 +154,21 @@ fn verify_user_dir_permissions(dir_fd: &OwnedFd, label: &str) -> Result<(), Netw
 }
 
 fn open_app_config_dir(config_dir: &Path, create: bool) -> Result<Option<OwnedFd>, NetworkError> {
-    if !config_dir.is_absolute() {
+    if !config_dir.is_absolute() || !physical_syntax(config_dir) {
         return Err(NetworkError::Config(
-            "Config directory path must be absolute".into(),
+            "Config directory path must be an absolute physical path".into(),
         ));
     }
-    if create {
-        DirBuilder::new()
-            .recursive(true)
-            .create(config_dir)
-            .map_err(|_| NetworkError::Config("Cannot create config directory".into()))?;
-    }
-    let base_fd = match open(
-        config_dir,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(fd) => fd,
-        Err(Errno::NOENT) if !create => return Ok(None),
-        Err(_) => {
-            return Err(NetworkError::Config(
-                "Cannot open config base directory".into(),
-            ));
+    match open_user_dir_pinned(config_dir, &[gsa_core::TOOL_ID], create) {
+        Ok(fd) => {
+            verify_user_dir_permissions(&fd, "Application config directory")?;
+            Ok(Some(fd))
         }
-    };
-    if create
-        && let Err(e) = mkdirat(&base_fd, gsa_core::TOOL_ID, Mode::RWXU)
-        && e != Errno::EXIST
-    {
-        return Err(NetworkError::Config(
-            "Cannot create application config directory".into(),
-        ));
+        Err(Errno::NOENT) if !create => Ok(None),
+        Err(_) => Err(NetworkError::Config(
+            "Application config directory is unsafe or unavailable".into(),
+        )),
     }
-    let app_fd = match openat(
-        &base_fd,
-        gsa_core::TOOL_ID,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::empty(),
-    ) {
-        Ok(fd) => fd,
-        Err(Errno::NOENT) if !create => return Ok(None),
-        Err(_) => {
-            return Err(NetworkError::Config(
-                "Application config directory is unsafe or unavailable".into(),
-            ));
-        }
-    };
-    verify_user_dir_permissions(&app_fd, "Application config directory")?;
-    Ok(Some(app_fd))
 }
 
 fn open_app_cache_dir(cache_dir: &Path, create: bool) -> Result<Option<OwnedFd>, NetworkError> {
@@ -252,27 +219,38 @@ pub fn load_preferences_from_config_dir(
             ));
         }
     };
-    let file = File::from(file_fd);
-    let meta = file
+    let mut file = File::from(file_fd);
+    let before = file
         .metadata()
         .map_err(|_| NetworkError::Config("Cannot stat network.json".into()))?;
-    if !meta.is_file() {
+    let uid = rustix::process::getuid().as_raw();
+    if !before.is_file()
+        || before.len() > MAX_PREFS_BYTES
+        || before.mode() & 0o077 != 0
+        || before.nlink() != 1
+        || before.uid() != uid
+    {
         return Err(NetworkError::Config(
-            "network.json is not a regular file".into(),
-        ));
-    }
-    if meta.len() > MAX_PREFS_BYTES {
-        return Err(NetworkError::Config(
-            "network.json exceeds size limit".into(),
+            "network.json must be a private, bounded, regular, singly linked file".into(),
         ));
     }
     let mut bytes = Vec::new();
-    file.take(MAX_PREFS_BYTES + 1)
+    Read::by_ref(&mut file)
+        .take(MAX_PREFS_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| NetworkError::Config("Cannot read network.json".into()))?;
-    if bytes.len() as u64 > MAX_PREFS_BYTES {
+    let after = file
+        .metadata()
+        .map_err(|_| NetworkError::Config("Cannot recheck network.json".into()))?;
+    if bytes.len() as u64 > MAX_PREFS_BYTES
+        || before.len() != after.len()
+        || before.mtime() != after.mtime()
+        || before.mtime_nsec() != after.mtime_nsec()
+        || before.ctime() != after.ctime()
+        || before.ctime_nsec() != after.ctime_nsec()
+    {
         return Err(NetworkError::Config(
-            "network.json exceeds size limit".into(),
+            "network.json changed or exceeded size limit".into(),
         ));
     }
     let prefs: NetworkPreferences = serde_json::from_slice(&bytes)
@@ -293,13 +271,16 @@ pub fn save_preferences_to_config_dir(
         schema_version: 1,
         enabled: prefs.enabled,
     };
-    let app_fd = open_app_config_dir(config_dir, true)?
+    let _app_fd = open_app_config_dir(config_dir, true)?
         .ok_or_else(|| NetworkError::Config("Config directory unavailable".into()))?;
     let mut bytes = serde_json::to_vec_pretty(&normalized)
         .map_err(|_| NetworkError::Config("Cannot serialize network preferences".into()))?;
     bytes.push(b'\n');
-    atomic::publish(&app_fd, "network.json", &bytes, true)
-        .map_err(|e| NetworkError::Config(e.to_owned()))?;
+    atomic::write_private_file(
+        &config_dir.join(gsa_core::TOOL_ID).join("network.json"),
+        &bytes,
+    )
+    .map_err(NetworkError::Config)?;
     Ok(())
 }
 
@@ -1438,6 +1419,101 @@ mod tests {
             );
         }
         std::fs::set_permissions(&app_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn network_preferences_reject_symlinks_wide_modes_and_hardlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_dir = dir.path().join(gsa_core::TOOL_ID);
+        let prefs_path = app_dir.join("network.json");
+
+        save_preferences_to_config_dir(
+            dir.path(),
+            &NetworkPreferences {
+                schema_version: 1,
+                enabled: true,
+            },
+        )
+        .unwrap();
+
+        // Wider file mode (0o644) must be rejected on load, and save must restore 0o600.
+        std::fs::set_permissions(&prefs_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            load_preferences_from_config_dir(dir.path()),
+            Err(NetworkError::Config(_))
+        ));
+        save_preferences_to_config_dir(
+            dir.path(),
+            &NetworkPreferences {
+                schema_version: 1,
+                enabled: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::metadata(&prefs_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(
+            !load_preferences_from_config_dir(dir.path())
+                .unwrap()
+                .enabled
+        );
+
+        // Hard-linked network.json (nlink > 1) must be rejected on load.
+        let alias = dir.path().join("hardlink.json");
+        std::fs::hard_link(&prefs_path, &alias).unwrap();
+        assert!(matches!(
+            load_preferences_from_config_dir(dir.path()),
+            Err(NetworkError::Config(_))
+        ));
+        std::fs::remove_file(&alias).unwrap();
+
+        // Symlinked network.json must be rejected on load and save without mutating outside target.
+        let outside = dir.path().join("outside.json");
+        std::fs::write(&outside, br#"{"schema_version":1,"enabled":true}"#).unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::remove_file(&prefs_path).unwrap();
+        symlink(&outside, &prefs_path).unwrap();
+        assert!(matches!(
+            load_preferences_from_config_dir(dir.path()),
+            Err(NetworkError::Config(_))
+        ));
+        assert!(matches!(
+            save_preferences_to_config_dir(
+                dir.path(),
+                &NetworkPreferences {
+                    schema_version: 1,
+                    enabled: false,
+                },
+            ),
+            Err(NetworkError::Config(_))
+        ));
+        assert_eq!(
+            std::fs::read(&outside).unwrap(),
+            br#"{"schema_version":1,"enabled":true}"#
+        );
+
+        // Symlinked app config directory must be rejected on load and save.
+        let decoy = dir.path().join("decoy");
+        std::fs::create_dir_all(&decoy).unwrap();
+        std::fs::set_permissions(&decoy, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir_all(&app_dir).unwrap();
+        symlink(&decoy, &app_dir).unwrap();
+        assert!(matches!(
+            load_preferences_from_config_dir(dir.path()),
+            Err(NetworkError::Config(_))
+        ));
+        assert!(matches!(
+            save_preferences_to_config_dir(
+                dir.path(),
+                &NetworkPreferences {
+                    schema_version: 1,
+                    enabled: true,
+                },
+            ),
+            Err(NetworkError::Config(_))
+        ));
     }
 
     #[test]

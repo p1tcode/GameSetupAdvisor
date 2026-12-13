@@ -156,16 +156,50 @@ pub fn discover(
     (games, report)
 }
 
+fn sanitize_shortcut_id(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(24));
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        let mapped = if ch.is_ascii_alphanumeric() {
+            prev_dash = false;
+            ch.to_ascii_lowercase()
+        } else if ch == '_' {
+            prev_dash = false;
+            '_'
+        } else {
+            if prev_dash || out.is_empty() {
+                continue;
+            }
+            prev_dash = true;
+            '-'
+        };
+        out.push(mapped);
+        if out.len() >= 24 {
+            break;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        out.push('x');
+    }
+    out
+}
+
 pub(crate) fn key(instance: &Instance, id: &str, path: &Path) -> String {
     let digest = format!(
         "{:x}",
         Sha256::digest([id.as_bytes(), path.as_os_str().as_encoded_bytes()].concat())
     );
-    let public = if instance.launcher == Launcher::Steam
-        && id.bytes().all(|b| b.is_ascii_digit())
-        && id.len() <= 12
-    {
-        format!("{id}-")
+    let public = if instance.launcher == Launcher::Steam {
+        if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && id.len() <= 12 {
+            format!("{id}-")
+        } else if let Some(sc) = id.strip_prefix("shortcut:") {
+            format!("shortcut-{}-", sanitize_shortcut_id(sc))
+        } else {
+            String::new()
+        }
     } else {
         String::new()
     };
@@ -377,5 +411,46 @@ mod tests {
                 .iter()
                 .any(|g| g.source == "heroic.gog" && g.issue == CollectionIssue::UnsupportedFormat)
         );
+    }
+
+    #[test]
+    fn steam_shortcut_keys_preserve_shortcut_prefix_and_satisfy_game_id() {
+        let path = Path::new("/games/non-steam");
+        for inst_id in ["steam-native", "steam-flatpak", "steam-snap"] {
+            let instance = Instance {
+                id: inst_id.into(),
+                launcher: Launcher::Steam,
+                installation: InstallationKind::Native,
+                policy: IntegrationPolicy::Enabled,
+                detected: true,
+                format: "keyvalues".into(),
+            };
+            for (local_id, expected_mid) in [
+                ("shortcut:314159265", "-shortcut-314159265-"),
+                ("shortcut:idx-0", "-shortcut-idx-0-"),
+                ("shortcut:Slot Name/1!", "-shortcut-slot-name-1-"),
+                ("shortcut:", "-shortcut-x-"),
+                ("shortcut:---", "-shortcut-x-"),
+                (
+                    "shortcut:very_long_slot_name_exceeding_twenty_four_chars",
+                    "-shortcut-very_long_slot_name_exce-",
+                ),
+            ] {
+                let k = key(&instance, local_id, path);
+                assert!(
+                    k.contains(expected_mid),
+                    "key {k} for {local_id} should contain {expected_mid}"
+                );
+                assert!(k.len() <= 64, "key {k} exceeds 64 bytes: {}", k.len());
+                assert!(
+                    gsa_core::model::GameId::try_from(k.clone()).is_ok(),
+                    "key {k} must be a valid GameId"
+                );
+                assert!(
+                    gsa_launch::launch_profile::validate_profile_id(&k).is_ok(),
+                    "key {k} must be a valid launch profile id"
+                );
+            }
+        }
     }
 }

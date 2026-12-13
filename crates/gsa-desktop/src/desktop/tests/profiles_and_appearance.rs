@@ -227,7 +227,6 @@ fn desktop_preferences_roundtrip_and_invalid_json_fallback() {
         library_sort: "recent".into(),
         default_tweaks_filter: "compatible".into(),
         onboarding_dismissed: true,
-        online_lookups_enabled: false,
     };
     prefs.save_to(&path).unwrap();
     let loaded = DesktopPreferences::load_from(&path);
@@ -235,6 +234,26 @@ fn desktop_preferences_roundtrip_and_invalid_json_fallback() {
     assert_eq!(loaded.resolved_color_scheme(), adw::ColorScheme::ForceDark);
     assert_eq!(loaded.resolved_palette(), ThemePalette::CachyOsTeal);
     assert_eq!(loaded.resolved_sort(), LibrarySort::RecentlyAssessed);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    // Legacy desktop.json containing removed "online_lookups_enabled" field must still load cleanly.
+    std::fs::write(
+        &path,
+        r#"{"color_scheme":"light","palette":"obsidian-copper","library_sort":"title","default_tweaks_filter":"all","onboarding_dismissed":true,"online_lookups_enabled":false}"#,
+    )
+    .unwrap();
+    let legacy = DesktopPreferences::load_from(&path);
+    assert_eq!(legacy.color_scheme, "light");
+    assert_eq!(legacy.palette, "obsidian-copper");
+    assert!(legacy.onboarding_dismissed);
 }
 
 #[test]
@@ -329,6 +348,195 @@ fn preferences_and_shortcuts_dialogs_present_and_persist_cleanly() {
         until(|| controller.shortcuts_dialog.borrow().is_none());
 
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::Default);
+        controller.remove_source();
+        controller.history.finish();
+        controller.window.close();
+        until(|| !controller.window.is_visible());
+        controller.window.destroy();
+        settle();
+        controller.service.take().unwrap().shutdown();
+    });
+}
+
+#[test]
+fn relative_xdg_config_home_is_rejected_by_storage_and_preferences_path() {
+    if std::env::var_os("GSA_TEST_REL_XDG").is_some() {
+        let xdg_err =
+            gsa_storage::xdg_config_home().expect_err("relative XDG_CONFIG_HOME must fail");
+        assert!(
+            xdg_err.to_lowercase().contains("relative")
+                || xdg_err.to_lowercase().contains("absolute"),
+            "unexpected error: {xdg_err}"
+        );
+        assert!(crate::desktop::default_preferences_path().is_none());
+        assert!(crate::desktop::ignored_rules::default_ignored_rules_path().is_none());
+        return;
+    }
+    let exe = std::env::current_exe().expect("current test exe");
+    let out = std::process::Command::new(exe)
+        .env("XDG_CONFIG_HOME", "relative/config/path")
+        .env("GSA_TEST_REL_XDG", "1")
+        .args([
+            "--exact",
+            "desktop::tests::profiles_and_appearance::relative_xdg_config_home_is_rejected_by_storage_and_preferences_path",
+            "--nocapture",
+        ])
+        .output()
+        .expect("spawn subprocess for relative XDG_CONFIG_HOME test");
+    assert!(
+        out.status.success(),
+        "subprocess failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn stale_undo_and_rail_switch_callbacks_do_not_corrupt_switched_game_workspace() {
+    on_gtk_thread(|| {
+        let assess_log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let assess_log_bg = assess_log.clone();
+        struct SwitchGateBackend {
+            log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        }
+        impl Backend for SwitchGateBackend {
+            fn discover(
+                &mut self,
+                observer: &mut AnalysisObserver<'_>,
+            ) -> Result<DiscoveryReport, ServiceError> {
+                observer(AnalysisStage::DiscoveringGames);
+                Ok(multi_launcher_discovery())
+            }
+
+            fn assess(
+                &mut self,
+                key: &str,
+                observer: &mut AnalysisObserver<'_>,
+            ) -> Result<AutomaticReport, ServiceError> {
+                observer(AnalysisStage::CheckingGame);
+                self.log.lock().unwrap().push(key.to_owned());
+                let mut report = rich_steam_report();
+                if key == "lutris-native-0123456789ab" {
+                    report.game = GameSummary {
+                        key: "lutris-native-0123456789ab".into(),
+                        title: "Cyberpunk 2077".into(),
+                        instance: "lutris-native".into(),
+                        build: None,
+                    };
+                    report.integration = Instance {
+                        id: "lutris-native".into(),
+                        launcher: Launcher::Lutris,
+                        installation: InstallationKind::Native,
+                        policy: IntegrationPolicy::Enabled,
+                        detected: true,
+                        format: "lutris-sqlite".into(),
+                    };
+                }
+                report.status = AnalysisStatus::Completed;
+                report.guard.state = GuardState::Completed;
+                report.guard.reason = None;
+                Ok(report)
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let history = history::Service::with_store(Store::testing(
+            temp.path().join("data"),
+            temp.path().join("state"),
+        ))
+        .unwrap();
+        let service =
+            WorkspaceService::with_backend(SwitchGateBackend { log: assess_log_bg }).unwrap();
+        let app = adw::Application::builder()
+            .application_id("io.github.p1tcode.GameSetupAdvisor.StaleCallbackGateTest")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let controller = DesktopController::with_test_services(
+            &app,
+            "Display backend: X11",
+            false,
+            Some(service),
+            Some(history),
+        );
+
+        until(|| {
+            controller.window.is_mapped()
+                && !controller.session.borrow().busy()
+                && controller.session.borrow().discovery().is_some()
+        });
+        settle();
+
+        // 1. Open Game A (Space Marine 2) and assess it so render_workspace captures Game A's key.
+        let card_a = descendants(&controller.library.root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| {
+                b.has_css_class("gsa-game-card")
+                    && all_labels(b).iter().any(|t| t == "Space Marine 2")
+            })
+            .expect("Space Marine 2 card");
+        card_a.emit_clicked();
+        until(|| controller.visible_page_tag().as_deref() == Some("workspace"));
+        settle();
+
+        // Capture Game A's UnassessedContext on_saved + on_profile_saved hooks before assessing.
+        let saved_hook = controller
+            .settings
+            .on_profile_saved_for_test()
+            .expect("on_profile_saved hook");
+
+        controller.workspace_rail.assess_btn.emit_clicked();
+        until(|| !controller.session.borrow().busy() && assess_log.lock().unwrap().len() == 1);
+        settle();
+        let reassess_game_a = controller
+            .settings
+            .on_reassess_for_test()
+            .expect("Game A on_reassess hook");
+
+        // 2. Navigate back and open Game B (Cyberpunk 2077), mark wrapper active on Game B.
+        controller.workspace_rail.back_btn.emit_clicked();
+        until(|| controller.visible_page_tag().as_deref() == Some("library"));
+        let card_b = descendants(&controller.library.root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| {
+                b.has_css_class("gsa-game-card")
+                    && all_labels(b).iter().any(|t| t == "Cyberpunk 2077")
+            })
+            .expect("Cyberpunk 2077 card");
+        card_b.emit_clicked();
+        until(|| {
+            controller.visible_page_tag().as_deref() == Some("workspace")
+                && controller
+                    .session
+                    .borrow()
+                    .selected()
+                    .is_some_and(|s| s.key == "lutris-native-0123456789ab")
+        });
+        controller.workspace_rail.set_wrapper_active(true);
+        let status_lbl_b = descendants(&controller.workspace_rail.root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Label>().ok())
+            .find(|l| l.text() == "gsa-run active")
+            .expect("Game B gsa-run active label");
+
+        // 3. Fire stale Game A Undo callbacks -> must NOT overwrite Game B's gsa-run active
+        // status or launch SessionIntent::Assess against Game B.
+        saved_hook(
+            Some("steam-native-2183900-0123456789ab".to_owned()),
+            Some(false),
+        );
+        reassess_game_a();
+        settle();
+        assert_eq!(status_lbl_b.text(), "gsa-run active");
+        assert_eq!(assess_log.lock().unwrap().len(), 1);
+        assert_eq!(
+            assess_log.lock().unwrap()[0],
+            "steam-native-2183900-0123456789ab"
+        );
+
         controller.remove_source();
         controller.history.finish();
         controller.window.close();

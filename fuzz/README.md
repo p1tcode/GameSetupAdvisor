@@ -18,7 +18,7 @@ synthetic corpus files only. Production parsing always runs in the bounded worke
 the public byte-parser entry point exists for this harness and direct fixture tests.
 
 The pinned libfuzzer-sys 0.4.13 runtime additionally uses the permissive NCSA license.
-`deny.exceptions.toml` scopes that license to this development-only crate. The shared
+`fuzz/deny.toml` scopes that license to this development-only crate. The shared
 dependency gate checks both workspaces; it also checks test dependencies. The target
 was compile-checked with `cargo check --locked --manifest-path fuzz/Cargo.toml`;
 the recorded Phase 2 fuzz run is the deterministic regression corpus, not an

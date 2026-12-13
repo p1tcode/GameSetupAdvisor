@@ -40,106 +40,262 @@ pub struct EnvVarEntry {
 
 static REGISTRY: OnceLock<Vec<EnvVarEntry>> = OnceLock::new();
 
-fn unquote_toml_str(raw: &'static str) -> &'static str {
-    // All slices come from `&'static str` `ENV_VARS_TOML`.
+fn parse_toml_string(
+    raw: &'static str,
+    field: &str,
+    line_num: usize,
+) -> Result<&'static str, String> {
     let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        inner
-    } else {
-        trimmed
+    let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return Err(format!(
+            "Line {line_num}: expected double-quoted string for '{field}', got '{trimmed}'"
+        ));
+    };
+    if inner.contains('"') || inner.contains('\\') {
+        return Err(format!(
+            "Line {line_num}: unsupported quote or escape in '{field}'"
+        ));
+    }
+    Ok(inner)
+}
+
+fn parse_toml_bool(raw: &str, field: &str, line_num: usize) -> Result<bool, String> {
+    match raw.trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(format!(
+            "Line {line_num}: invalid boolean '{other}' for '{field}' (expected true or false)"
+        )),
     }
 }
 
-fn parse_registry() -> Vec<EnvVarEntry> {
+fn strip_toml_comment(raw: &'static str, line_num: usize) -> Result<&'static str, String> {
+    let bytes = raw.as_bytes();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_quotes = false;
+            }
+        } else if b == b'#' {
+            return Ok(raw[..idx].trim());
+        } else if b == b'"' {
+            in_quotes = true;
+        }
+    }
+    if in_quotes {
+        return Err(format!("Line {line_num}: unclosed double-quoted string"));
+    }
+    Ok(raw.trim())
+}
+
+pub fn parse_registry_from(src: &'static str) -> Result<Vec<EnvVarEntry>, String> {
     #[derive(Default)]
     struct Draft {
         key: Option<&'static str>,
         tier: Option<EnvTier>,
         scope: Option<EnvScope>,
-        windows_only: bool,
-        private_path: bool,
-        advice_key: bool,
-        nvapi: bool,
+        windows_only: Option<bool>,
+        private_path: Option<bool>,
+        advice_key: Option<bool>,
+        nvapi: Option<bool>,
         conflict_group: Option<&'static str>,
-        grammar: &'static str,
+        grammar: Option<&'static str>,
         default_value: Option<&'static str>,
     }
 
-    fn flush(draft: &mut Option<Draft>, out: &mut Vec<EnvVarEntry>) {
+    fn flush(draft: &mut Option<Draft>, out: &mut Vec<EnvVarEntry>) -> Result<(), String> {
         let Some(d) = draft.take() else {
-            return;
+            return Ok(());
         };
-        let (Some(key), Some(tier), Some(scope)) = (d.key, d.tier, d.scope) else {
-            return;
-        };
+        let key = d
+            .key
+            .ok_or_else(|| "[[vars]] entry missing required field 'key'".to_owned())?;
+        let tier = d
+            .tier
+            .ok_or_else(|| format!("[[vars]] entry '{key}' missing required field 'tier'"))?;
+        let scope = d
+            .scope
+            .ok_or_else(|| format!("[[vars]] entry '{key}' missing required field 'scope'"))?;
         out.push(EnvVarEntry {
             key,
             tier,
             scope,
-            windows_only: d.windows_only,
-            private_path: d.private_path,
-            advice_key: d.advice_key,
-            nvapi: d.nvapi,
+            windows_only: d.windows_only.unwrap_or(false),
+            private_path: d.private_path.unwrap_or(false),
+            advice_key: d.advice_key.unwrap_or(false),
+            nvapi: d.nvapi.unwrap_or(false),
             conflict_group: d.conflict_group,
-            grammar: d.grammar,
+            grammar: d.grammar.unwrap_or(""),
             default_value: d.default_value,
         });
+        Ok(())
     }
 
     let mut entries = Vec::new();
     let mut current: Option<Draft> = None;
+    let mut seen_version = false;
 
-    for raw_line in ENV_VARS_TOML.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
+    for (idx, raw_line) in src.lines().enumerate() {
+        let line_num = idx + 1;
+        let line = strip_toml_comment(raw_line, line_num)?;
+        if line.is_empty() {
             continue;
         }
         if line == "[[vars]]" {
-            flush(&mut current, &mut entries);
+            flush(&mut current, &mut entries)?;
             current = Some(Draft::default());
             continue;
         }
-        let Some(draft) = current.as_mut() else {
-            continue;
-        };
+        if line.starts_with('[') {
+            return Err(format!(
+                "Line {line_num}: unexpected table header '{line}' (expected [[vars]])"
+            ));
+        }
         let Some((lhs, rhs)) = line.split_once('=') else {
-            continue;
+            return Err(format!("Line {line_num}: malformed TOML line '{line}'"));
         };
         let field = lhs.trim();
         let val = rhs.trim();
+        let Some(draft) = current.as_mut() else {
+            if field == "version" {
+                if seen_version {
+                    return Err(format!(
+                        "Line {line_num}: duplicate top-level key 'version'"
+                    ));
+                }
+                let version = parse_toml_string(val, "version", line_num)?;
+                if version.is_empty() {
+                    return Err(format!(
+                        "Line {line_num}: top-level 'version' must not be empty"
+                    ));
+                }
+                seen_version = true;
+                continue;
+            }
+            return Err(format!(
+                "Line {line_num}: unexpected top-level key '{field}' outside [[vars]]"
+            ));
+        };
         match field {
-            "key" => draft.key = Some(unquote_toml_str(val)),
+            "key" => {
+                if draft.key.is_some() {
+                    return Err(format!(
+                        "Line {line_num}: duplicate field 'key' in [[vars]]"
+                    ));
+                }
+                let k = parse_toml_string(val, "key", line_num)?;
+                if k.is_empty() {
+                    return Err(format!("Line {line_num}: 'key' must not be empty"));
+                }
+                draft.key = Some(k);
+            }
             "tier" => {
-                draft.tier = match unquote_toml_str(val) {
-                    "tier1" => Some(EnvTier::Tier1),
-                    "collect_only" => Some(EnvTier::CollectOnly),
-                    _ => None,
-                };
+                if draft.tier.is_some() {
+                    return Err(format!(
+                        "Line {line_num}: duplicate field 'tier' in [[vars]]"
+                    ));
+                }
+                draft.tier = Some(match parse_toml_string(val, "tier", line_num)? {
+                    "tier1" => EnvTier::Tier1,
+                    "collect_only" => EnvTier::CollectOnly,
+                    other => {
+                        return Err(format!("Line {line_num}: unknown tier '{other}'"));
+                    }
+                });
             }
             "scope" => {
-                draft.scope = match unquote_toml_str(val) {
-                    "graphics" => Some(EnvScope::Graphics),
-                    "proton" => Some(EnvScope::Proton),
-                    "nvapi" => Some(EnvScope::Nvapi),
-                    "pacing" => Some(EnvScope::Pacing),
-                    "wine" => Some(EnvScope::Wine),
-                    "wsi" => Some(EnvScope::Wsi),
-                    "overlay" => Some(EnvScope::Overlay),
-                    _ => None,
-                };
+                if draft.scope.is_some() {
+                    return Err(format!(
+                        "Line {line_num}: duplicate field 'scope' in [[vars]]"
+                    ));
+                }
+                draft.scope = Some(match parse_toml_string(val, "scope", line_num)? {
+                    "graphics" => EnvScope::Graphics,
+                    "proton" => EnvScope::Proton,
+                    "nvapi" => EnvScope::Nvapi,
+                    "pacing" => EnvScope::Pacing,
+                    "wine" => EnvScope::Wine,
+                    "wsi" => EnvScope::Wsi,
+                    "overlay" => EnvScope::Overlay,
+                    other => {
+                        return Err(format!("Line {line_num}: unknown scope '{other}'"));
+                    }
+                });
             }
-            "windows_only" => draft.windows_only = val == "true",
-            "private_path" => draft.private_path = val == "true",
-            "advice_key" => draft.advice_key = val == "true",
-            "nvapi" => draft.nvapi = val == "true",
-            "conflict_group" => draft.conflict_group = Some(unquote_toml_str(val)),
-            "grammar" => draft.grammar = unquote_toml_str(val),
-            "default_value" => draft.default_value = Some(unquote_toml_str(val)),
-            _ => {}
+            "windows_only" => {
+                if draft.windows_only.is_some() {
+                    return Err(format!(
+                        "Line {line_num}: duplicate field 'windows_only' in [[vars]]"
+                    ));
+                }
+                draft.windows_only = Some(parse_toml_bool(val, "windows_only", line_num)?);
+            }
+            "private_path" => {
+                if draft.private_path.is_some() {
+                    return Err(format!(
+                        "Line {line_num}: duplicate field 'private_path' in [[vars]]"
+                    ));
+                }
+                draft.private_path = Some(parse_toml_bool(val, "private_path", line_num)?);
+            }
+            "advice_key" => {
+                if draft.advice_key.is_some() {
+                    return Err(format!(
+                        "Line {line_num}: duplicate field 'advice_key' in [[vars]]"
+                    ));
+                }
+                draft.advice_key = Some(parse_toml_bool(val, "advice_key", line_num)?);
+            }
+            "nvapi" => {
+                if draft.nvapi.is_some() {
+                    return Err(format!(
+                        "Line {line_num}: duplicate field 'nvapi' in [[vars]]"
+                    ));
+                }
+                draft.nvapi = Some(parse_toml_bool(val, "nvapi", line_num)?);
+            }
+            "conflict_group" => {
+                if draft.conflict_group.is_some() {
+                    return Err(format!(
+                        "Line {line_num}: duplicate field 'conflict_group' in [[vars]]"
+                    ));
+                }
+                draft.conflict_group = Some(parse_toml_string(val, "conflict_group", line_num)?);
+            }
+            "grammar" => {
+                if draft.grammar.is_some() {
+                    return Err(format!(
+                        "Line {line_num}: duplicate field 'grammar' in [[vars]]"
+                    ));
+                }
+                draft.grammar = Some(parse_toml_string(val, "grammar", line_num)?);
+            }
+            "default_value" => {
+                if draft.default_value.is_some() {
+                    return Err(format!(
+                        "Line {line_num}: duplicate field 'default_value' in [[vars]]"
+                    ));
+                }
+                draft.default_value = Some(parse_toml_string(val, "default_value", line_num)?);
+            }
+            other => {
+                return Err(format!("Line {line_num}: unknown [[vars]] field '{other}'"));
+            }
         }
     }
-    flush(&mut current, &mut entries);
-    entries
+    flush(&mut current, &mut entries)?;
+    Ok(entries)
+}
+
+fn parse_registry() -> Vec<EnvVarEntry> {
+    parse_registry_from(ENV_VARS_TOML)
+        .unwrap_or_else(|err| panic!("Invalid embedded env_vars.toml: {err}"))
 }
 
 pub fn registry() -> &'static [EnvVarEntry] {
@@ -647,5 +803,185 @@ mod tests {
 
         assert_eq!(validate_wine_cpu_topology("4:0-3").unwrap(), "4:0,1,2,3");
         assert!(validate_wine_cpu_topology("4:0,1").is_err());
+    }
+
+    #[test]
+    fn registry_matches_full_toml_deserialization_field_for_field() {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct TomlRegistry {
+            #[allow(dead_code)]
+            version: String,
+            vars: Vec<TomlVarEntry>,
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct TomlVarEntry {
+            key: String,
+            tier: String,
+            scope: String,
+            #[serde(default)]
+            windows_only: bool,
+            #[serde(default)]
+            private_path: bool,
+            #[serde(default)]
+            advice_key: bool,
+            #[serde(default)]
+            nvapi: bool,
+            #[serde(default)]
+            conflict_group: Option<String>,
+            #[serde(default)]
+            grammar: String,
+            #[serde(default)]
+            default_value: Option<String>,
+        }
+
+        let parsed_toml: TomlRegistry =
+            toml::from_str(ENV_VARS_TOML).expect("ENV_VARS_TOML must be valid TOML");
+        let reg = registry();
+        assert_eq!(
+            reg.len(),
+            parsed_toml.vars.len(),
+            "registry entry count must match toml::from_str"
+        );
+        for (idx, (entry, expected)) in reg.iter().zip(parsed_toml.vars.iter()).enumerate() {
+            let expected_tier = match expected.tier.as_str() {
+                "tier1" => EnvTier::Tier1,
+                "collect_only" => EnvTier::CollectOnly,
+                other => panic!("unexpected tier {other}"),
+            };
+            let expected_scope = match expected.scope.as_str() {
+                "graphics" => EnvScope::Graphics,
+                "proton" => EnvScope::Proton,
+                "nvapi" => EnvScope::Nvapi,
+                "pacing" => EnvScope::Pacing,
+                "wine" => EnvScope::Wine,
+                "wsi" => EnvScope::Wsi,
+                "overlay" => EnvScope::Overlay,
+                other => panic!("unexpected scope {other}"),
+            };
+            assert_eq!(entry.key, expected.key, "entry {idx} key");
+            assert_eq!(entry.tier, expected_tier, "entry {idx} tier");
+            assert_eq!(entry.scope, expected_scope, "entry {idx} scope");
+            assert_eq!(
+                entry.windows_only, expected.windows_only,
+                "entry {idx} windows_only"
+            );
+            assert_eq!(
+                entry.private_path, expected.private_path,
+                "entry {idx} private_path"
+            );
+            assert_eq!(
+                entry.advice_key, expected.advice_key,
+                "entry {idx} advice_key"
+            );
+            assert_eq!(entry.nvapi, expected.nvapi, "entry {idx} nvapi");
+            assert_eq!(
+                entry.conflict_group,
+                expected.conflict_group.as_deref(),
+                "entry {idx} conflict_group"
+            );
+            assert_eq!(entry.grammar, expected.grammar, "entry {idx} grammar");
+            assert_eq!(
+                entry.default_value,
+                expected.default_value.as_deref(),
+                "entry {idx} default_value"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_registry_from_strips_inline_comments_and_rejects_malformed_entries() {
+        let valid_with_comments = r#"
+version = "1.0.0" # schema version
+
+[[vars]] # first entry
+key = "PROTON_USE_NTSYNC" # inline comment
+tier = "tier1" # tier comment
+scope = "proton"
+windows_only = true # bool comment
+private_path = false
+advice_key = true
+nvapi = false
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "HASH_IN_VALUE"
+tier = "collect_only"
+scope = "graphics"
+default_value = "foo#bar" # comment after quoted #
+"#;
+        let parsed = parse_registry_from(valid_with_comments).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].key, "PROTON_USE_NTSYNC");
+        assert_eq!(parsed[0].tier, EnvTier::Tier1);
+        assert_eq!(parsed[0].scope, EnvScope::Proton);
+        assert!(parsed[0].windows_only);
+        assert!(parsed[0].advice_key);
+        assert_eq!(parsed[0].grammar, "bool01");
+        assert_eq!(parsed[0].default_value, Some("1"));
+        assert_eq!(parsed[1].key, "HASH_IN_VALUE");
+        assert_eq!(parsed[1].default_value, Some("foo#bar"));
+
+        // Unknown field inside [[vars]].
+        assert!(
+            parse_registry_from(
+                "[[vars]]\nkey = \"FOO\"\ntier = \"tier1\"\nscope = \"proton\"\nunknown_field = true\n"
+            )
+            .is_err()
+        );
+        // Unexpected top-level key outside [[vars]].
+        assert!(
+            parse_registry_from(
+                "unexpected_top = \"x\"\n[[vars]]\nkey = \"FOO\"\ntier = \"tier1\"\nscope = \"proton\"\n"
+            )
+            .is_err()
+        );
+        // Unexpected table header.
+        assert!(parse_registry_from("[other]\nkey = \"FOO\"\n").is_err());
+        // Missing required key / tier / scope.
+        assert!(parse_registry_from("[[vars]]\ntier = \"tier1\"\nscope = \"proton\"\n").is_err());
+        assert!(parse_registry_from("[[vars]]\nkey = \"FOO\"\nscope = \"proton\"\n").is_err());
+        assert!(parse_registry_from("[[vars]]\nkey = \"FOO\"\ntier = \"tier1\"\n").is_err());
+        // Invalid tier / scope / boolean / unclosed quotes / unquoted string.
+        assert!(
+            parse_registry_from("[[vars]]\nkey = \"FOO\"\ntier = \"tier99\"\nscope = \"proton\"\n")
+                .is_err()
+        );
+        assert!(
+            parse_registry_from("[[vars]]\nkey = \"FOO\"\ntier = \"tier1\"\nscope = \"audio\"\n")
+                .is_err()
+        );
+        for (label, src) in [
+            (
+                "yes",
+                "[[vars]]\nkey = \"FOO\"\ntier = \"tier1\"\nscope = \"proton\"\nwindows_only = yes\n",
+            ),
+            (
+                "1",
+                "[[vars]]\nkey = \"FOO\"\ntier = \"tier1\"\nscope = \"proton\"\nwindows_only = 1\n",
+            ),
+            (
+                "\"true\"",
+                "[[vars]]\nkey = \"FOO\"\ntier = \"tier1\"\nscope = \"proton\"\nwindows_only = \"true\"\n",
+            ),
+        ] {
+            assert!(
+                parse_registry_from(src).is_err(),
+                "windows_only={label} must fail"
+            );
+        }
+        assert!(
+            parse_registry_from(
+                "[[vars]]\nkey = \"UNCLOSED\ntier = \"tier1\"\nscope = \"proton\"\n"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_registry_from("[[vars]]\nkey = UNQUOTED\ntier = \"tier1\"\nscope = \"proton\"\n")
+                .is_err()
+        );
     }
 }

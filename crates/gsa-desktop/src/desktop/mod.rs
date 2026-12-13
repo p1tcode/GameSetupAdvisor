@@ -5,10 +5,12 @@ mod detail_view;
 mod gamescope_section;
 mod global_profile_view;
 mod history_view;
+mod ignored_rules;
 mod launch_splash;
 mod launcher_actions;
 mod library_view;
 mod online_panel;
+mod profile_switch;
 mod session_log_dialog;
 mod settings_view;
 mod system_fix;
@@ -40,7 +42,6 @@ pub(super) struct DesktopPreferences {
     pub library_sort: String,
     pub default_tweaks_filter: String,
     pub onboarding_dismissed: bool,
-    pub online_lookups_enabled: bool,
 }
 
 impl Default for DesktopPreferences {
@@ -51,13 +52,18 @@ impl Default for DesktopPreferences {
             library_sort: library_view::LibrarySort::TitleAsc.key().to_owned(),
             default_tweaks_filter: "recommended_active".to_owned(),
             onboarding_dismissed: false,
-            online_lookups_enabled: true,
         }
     }
 }
 
 impl DesktopPreferences {
     pub fn load_from(path: &Path) -> Self {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return Self::default();
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 64 * 1024 {
+            return Self::default();
+        }
         std::fs::read_to_string(path)
             .ok()
             .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
@@ -65,15 +71,9 @@ impl DesktopPreferences {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("create config directory: {e}"))?;
-        }
         let body = serde_json::to_string_pretty(self)
             .map_err(|e| format!("serialize preferences: {e}"))?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, body).map_err(|e| format!("write preferences: {e}"))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("commit preferences: {e}"))?;
-        Ok(())
+        gsa_storage::atomic::write_private_file(path, body.as_bytes())
     }
 
     fn resolved_color_scheme(&self) -> adw::ColorScheme {
@@ -111,11 +111,9 @@ impl DesktopPreferences {
 }
 
 fn default_preferences_path() -> Option<PathBuf> {
-    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|s| !s.is_empty()) {
-        Some(path) => PathBuf::from(path),
-        None => PathBuf::from(std::env::var_os("HOME")?).join(".config"),
-    };
-    Some(base.join("gamesetupadvisor").join("desktop.json"))
+    gsa_storage::xdg_config_home()
+        .ok()
+        .map(|base| base.join(gsa_storage::TOOL_ID).join("desktop.json"))
 }
 
 const fn palette_key(palette: ThemePalette) -> &'static str {
@@ -290,15 +288,25 @@ pub(super) fn safe_announce(
     }
 }
 
+pub(super) fn toast_overlay_for(widget: &impl IsA<gtk::Widget>) -> Option<adw::ToastOverlay> {
+    widget
+        .clone()
+        .upcast::<gtk::Widget>()
+        .downcast::<adw::ToastOverlay>()
+        .ok()
+        .or_else(|| {
+            widget
+                .ancestor(adw::ToastOverlay::static_type())
+                .and_then(|w| w.downcast::<adw::ToastOverlay>().ok())
+        })
+}
+
 pub(super) fn show_undo_toast(
     widget: &impl IsA<gtk::Widget>,
     message: &str,
     on_undo: impl Fn() + 'static,
 ) {
-    let Some(overlay) = widget
-        .ancestor(adw::ToastOverlay::static_type())
-        .and_then(|w| w.downcast::<adw::ToastOverlay>().ok())
-    else {
+    let Some(overlay) = toast_overlay_for(widget) else {
         return;
     };
     let toast = adw::Toast::builder()
@@ -312,10 +320,7 @@ pub(super) fn show_undo_toast(
 }
 
 fn show_toast_for(widget: &impl IsA<gtk::Widget>, message: &str, timeout: u32) {
-    let Some(overlay) = widget
-        .ancestor(adw::ToastOverlay::static_type())
-        .and_then(|w| w.downcast::<adw::ToastOverlay>().ok())
-    else {
+    let Some(overlay) = toast_overlay_for(widget) else {
         return;
     };
     let toast = adw::Toast::builder()
@@ -664,6 +669,12 @@ pub struct DesktopController {
     theme: Rc<ThemeState>,
     prefs: RefCell<DesktopPreferences>,
     prefs_path: Option<PathBuf>,
+    prefs_save_in_flight: Cell<bool>,
+    prefs_save_dirty: Cell<bool>,
+    ignored_rules: Rc<RefCell<ignored_rules::IgnoredRules>>,
+    ignored_rules_path: Option<PathBuf>,
+    ignored_save_in_flight: Cell<bool>,
+    ignored_save_dirty: Cell<bool>,
     prefs_dialog: RefCell<Option<adw::PreferencesDialog>>,
     shortcuts_dialog: RefCell<Option<adw::Dialog>>,
     source: RefCell<Option<glib::SourceId>>,
@@ -722,6 +733,15 @@ impl DesktopController {
             .as_deref()
             .map(DesktopPreferences::load_from)
             .unwrap_or_default();
+        let ignored_rules_path = prefs_path
+            .as_ref()
+            .and_then(|_| ignored_rules::default_ignored_rules_path());
+        let ignored_rules = Rc::new(RefCell::new(
+            ignored_rules_path
+                .as_deref()
+                .map(ignored_rules::IgnoredRules::load_from)
+                .unwrap_or_default(),
+        ));
         let theme = ThemeState::new(&display);
         theme.set_color_scheme(initial_prefs.resolved_color_scheme());
         theme.set_palette(initial_prefs.resolved_palette());
@@ -788,6 +808,7 @@ impl DesktopController {
         library_prefs.update_property(&[Property::Label("Preferences")]);
 
         let library = LibraryView::new();
+        library.set_ignored_rules(ignored_rules.clone());
         library.set_sort(initial_prefs.resolved_sort());
         library.set_onboarding_dismissed(initial_prefs.onboarding_dismissed);
         library.attach_chrome_controls(
@@ -1052,32 +1073,50 @@ impl DesktopController {
                     c.submit(false);
                 }
             },
-            move |was_wrapper_active| {
+            move |gamescope_target| {
                 if let Some(c) = rail_gs_slot
                     .borrow()
                     .as_ref()
                     .and_then(std::rc::Weak::upgrade)
                 {
-                    c.settings.reload_active_tweaks_after_gamescope();
                     c.refresh_global_profile_badge();
-                    if was_wrapper_active
-                        && !c.settings.has_unsaved_edits()
-                        && !c.session.borrow().busy()
-                        && !c.history.busy()
-                        && c.batch.borrow().is_none()
+                    if let Some((target_key, was_wrapper_active)) = gamescope_target
+                        && !c.session.borrow().library_visible()
+                        && c.visible_page_tag().as_deref() == Some("workspace")
+                        && c.session
+                            .borrow()
+                            .selected()
+                            .is_some_and(|s| s.key == target_key)
                     {
-                        c.submit_intent(SessionIntent::Assess);
+                        c.settings.reload_active_tweaks_after_gamescope();
+                        if was_wrapper_active
+                            && !c.settings.has_unsaved_edits()
+                            && !c.session.borrow().busy()
+                            && !c.history.busy()
+                            && c.batch.borrow().is_none()
+                        {
+                            c.submit_intent(SessionIntent::Assess);
+                        }
                     }
                 }
             },
-            move || {
+            move |active_target| {
                 if let Some(c) = rail_active_slot
                     .borrow()
                     .as_ref()
                     .and_then(std::rc::Weak::upgrade)
                 {
-                    c.settings.reload_active_tweaks();
                     c.refresh_global_profile_badge();
+                    if let Some(target_key) = active_target
+                        && !c.session.borrow().library_visible()
+                        && c.visible_page_tag().as_deref() == Some("workspace")
+                        && c.session
+                            .borrow()
+                            .selected()
+                            .is_some_and(|s| s.key == target_key)
+                    {
+                        c.settings.reload_active_tweaks();
+                    }
                 }
             },
         );
@@ -1106,16 +1145,21 @@ impl DesktopController {
         }
         {
             let saved_slot = controller_slot.clone();
-            settings.set_on_profile_saved(move |launcher_enabled| {
+            settings.set_on_profile_saved(move |target_key, launcher_state| {
                 if let Some(c) = saved_slot
                     .borrow()
                     .as_ref()
                     .and_then(std::rc::Weak::upgrade)
                 {
-                    if launcher_enabled {
-                        c.workspace_rail.set_wrapper_active(true);
-                    }
                     c.refresh_global_profile_badge();
+                    let is_current = target_key.as_deref().is_none_or(|k| {
+                        !c.session.borrow().library_visible()
+                            && c.visible_page_tag().as_deref() == Some("workspace")
+                            && c.session.borrow().selected().is_some_and(|s| s.key == k)
+                    });
+                    if is_current && let Some(active) = launcher_state {
+                        c.workspace_rail.set_wrapper_active(active);
+                    }
                 }
             });
         }
@@ -1375,6 +1419,12 @@ impl DesktopController {
             theme,
             prefs: RefCell::new(initial_prefs),
             prefs_path,
+            prefs_save_in_flight: Cell::new(false),
+            prefs_save_dirty: Cell::new(false),
+            ignored_rules: ignored_rules.clone(),
+            ignored_rules_path,
+            ignored_save_in_flight: Cell::new(false),
+            ignored_save_dirty: Cell::new(false),
             prefs_dialog: RefCell::new(None),
             shortcuts_dialog: RefCell::new(None),
             source: RefCell::new(None),
@@ -1385,6 +1435,24 @@ impl DesktopController {
             pending_workspace_push: Cell::new(false),
         });
         controller_slot.replace(Some(Rc::downgrade(&controller)));
+        {
+            let weak_ignored = Rc::downgrade(&controller);
+            controller
+                .settings
+                .set_ignored_rules(ignored_rules.clone(), move || {
+                    if let Some(c) = weak_ignored.upgrade() {
+                        c.on_ignored_rules_changed();
+                    }
+                });
+            let weak_ignored_g = Rc::downgrade(&controller);
+            controller
+                .global_profile
+                .set_ignored_rules(ignored_rules, move || {
+                    if let Some(c) = weak_ignored_g.upgrade() {
+                        c.on_ignored_rules_changed();
+                    }
+                });
+        }
         controller.refresh_global_profile_badge();
         let weak = Rc::downgrade(&controller);
         library_prefs.connect_clicked(move |_| {
@@ -1974,13 +2042,13 @@ impl DesktopController {
         dialog.present(Some(&self.window));
         glib::Propagation::Stop
     }
-    fn workspace_in_stack(&self) -> bool {
+    fn page_in_stack(&self, tag: &str) -> bool {
         let stack = self.nav.navigation_stack();
         (0..stack.n_items()).any(|idx| {
             stack
                 .item(idx)
                 .and_then(|obj| obj.downcast::<adw::NavigationPage>().ok())
-                .is_some_and(|page| page.tag().as_deref() == Some("workspace"))
+                .is_some_and(|page| page.tag().as_deref() == Some(tag))
         })
     }
     fn push_workspace(&self) {
@@ -1990,7 +2058,7 @@ impl DesktopController {
             .and_then(|page| page.tag())
             .as_deref()
             == Some("workspace");
-        if self.popping_workspace.get() || (!on_workspace && self.workspace_in_stack()) {
+        if self.popping_workspace.get() || (!on_workspace && self.page_in_stack("workspace")) {
             self.pending_workspace_push.set(true);
             return;
         }
@@ -2044,12 +2112,24 @@ impl DesktopController {
         );
     }
     fn sensitivity(&self) {
-        let session = self.session.borrow().clone();
+        let (busy, can_assess, can_assess_any, retry, selected, unavailable) = {
+            let session = self.session.borrow();
+            let selected = session.selected().cloned();
+            let unavailable = selected
+                .as_ref()
+                .is_some_and(|row| !session.available(&row.key));
+            (
+                session.busy(),
+                session.can_assess(),
+                session.can_assess_any(),
+                session.retryable(),
+                selected,
+                unavailable,
+            )
+        };
         let batch_active = self.batch.borrow().is_some();
-        self.history
-            .set_collection_busy(session.busy() || batch_active);
-        let idle = !session.busy() && !self.history.busy() && !batch_active;
-        let selected = session.selected().cloned();
+        self.history.set_collection_busy(busy || batch_active);
+        let idle = !busy && !self.history.busy() && !batch_active;
         let is_steam = selected.as_ref().is_some_and(|s| s.launcher == "Steam");
         let steam_app_id = selected.as_ref().and_then(InstallationView::steam_app_id);
         let has_folder = selected.as_ref().is_some_and(|inst| {
@@ -2059,19 +2139,18 @@ impl DesktopController {
                 .and_then(|svc| svc.lookup_entry(&inst.key))
                 .is_some_and(|entry| !entry.install_dir.trim().is_empty())
         });
-        self.assess.set_sensitive(idle && session.can_assess());
+        self.assess.set_sensitive(idle && can_assess);
         self.launch_game.set_visible(steam_app_id.is_some());
         self.launch_game.set_sensitive(steam_app_id.is_some());
         self.open_folder.set_sensitive(has_folder);
         self.import_log.set_visible(is_steam);
         self.import_log
-            .set_sensitive(idle && session.can_assess() && is_steam);
+            .set_sensitive(idle && can_assess && is_steam);
         self.more_menu.set_sensitive(selected.is_some());
         self.collection_details.set_sensitive(selected.is_some());
-        let retry = session.retryable();
         self.assess
             .set_label(if retry { "Retry" } else { "Assess" });
-        if let Some(installation) = session.selected() {
+        if let Some(installation) = selected.as_ref() {
             let description = if retry {
                 installation.retry_description()
             } else {
@@ -2085,19 +2164,19 @@ impl DesktopController {
         self.refresh.set_sensitive(idle);
         self.library
             .assess_all
-            .set_sensitive(idle && session.can_assess_any());
+            .set_sensitive(idle && can_assess_any);
         self.library.history.set_sensitive(idle);
-        let unavailable = session
-            .selected()
-            .is_some_and(|row| !session.available(&row.key));
         self.availability.set_revealed(unavailable);
         self.sync_banners();
     }
     fn render_library(&self) {
         // GTK may synchronously emit focus signals while rows are reconciled.
         // Never hold the reducer's RefCell borrow across widget mutations.
-        let snapshot = self.session.borrow().clone();
-        self.library.render(&snapshot);
+        let snapshot = {
+            let session = self.session.borrow();
+            self.library.snapshot_from_session(&session)
+        };
+        self.library.render_snapshot(&snapshot);
     }
     fn submit(self: &Rc<Self>, discover: bool) {
         let retry = self.session.borrow().retryable();
@@ -2305,7 +2384,7 @@ impl DesktopController {
             .map(AttemptProgress::stage_label);
         self.library.render_batch(progress.as_ref(), stage);
     }
-    fn finish_batch(&self, summary: BatchSummary) {
+    fn finish_batch(self: &Rc<Self>, summary: BatchSummary) {
         self.batch.take();
         self.render_batch();
         self.render_attempts();
@@ -2447,9 +2526,10 @@ impl DesktopController {
                             .and_then(|s| s.latest_attempt.as_ref())
                             .and_then(AttemptRecord::report);
                         match report {
-                            Some(report) if report.finalizable() => {
-                                (true, report.suggested_changes().next().is_some())
-                            }
+                            Some(report) if report.finalizable() => (
+                                true,
+                                self.ignored_rules.borrow().active_change_count(report) > 0,
+                            ),
                             _ => (false, false),
                         }
                     };
@@ -2498,13 +2578,21 @@ impl DesktopController {
         }
     }
     fn render_attempts(&self) {
-        let session = self.session.borrow().clone();
-        self.attempt.render(&session, false);
+        let batch_active = self.batch.borrow().is_some();
+        let (ws_snap, lib_snap) = {
+            let session = self.session.borrow();
+            (
+                attempt_view::AttemptRenderSnapshot::from_session(&session, false),
+                (!batch_active)
+                    .then(|| attempt_view::AttemptRenderSnapshot::from_session(&session, true)),
+            )
+        };
+        self.attempt.render_snapshot(&ws_snap, false);
         self.sync_banners();
-        if self.batch.borrow().is_some() {
-            self.library_attempt.root.set_visible(false);
+        if let Some(lib_snap) = lib_snap {
+            self.library_attempt.render_snapshot(&lib_snap, true);
         } else {
-            self.library_attempt.render(&session, true);
+            self.library_attempt.root.set_visible(false);
         }
     }
     fn remember_reading(&self) {
@@ -2529,37 +2617,42 @@ impl DesktopController {
         }
     }
     fn render_workspace(self: &Rc<Self>) {
-        let session = self.session.borrow().clone();
-        let Some(installation) = session.selected() else {
-            return;
+        let (installation, viewed, view_anchor, summary) = {
+            let session = self.session.borrow();
+            let Some(installation) = session.selected().cloned() else {
+                return;
+            };
+            let state = session.installation(&installation.key);
+            let viewed = state.and_then(|state| state.viewed_result.clone());
+            let view_anchor = state.and_then(|state| state.view_anchor.item.clone());
+            let clean_finalized = viewed.as_ref().is_some_and(|view| {
+                matches!(view, ViewedResult::Finalized(attempt)
+                if state.is_some_and(|s| {
+                    s.latest_attempt
+                        .as_ref()
+                        .is_none_or(|latest| latest.token == attempt.token)
+                }) && attempt.report().is_some_and(|r| {
+                    r.finalizable()
+                        && r.analysis_status() == gsa_core::model::AnalysisStatus::Completed
+                        && r.consistent()
+                }))
+            });
+            let summary = if clean_finalized {
+                String::new()
+            } else {
+                attempt_view::workspace_summary_text(state)
+            };
+            (installation, viewed, view_anchor, summary)
         };
         self.workspace_title.set_title(&installation.title);
         self.workspace_page.set_title(&installation.title);
-        let state = session.installation(&installation.key);
-        let viewed = state.and_then(|state| state.viewed_result.as_ref());
         let subtitle = viewed
+            .as_ref()
             .and_then(|view| view.attempt().report())
             .map_or_else(|| installation.subtitle(), |report| report.game_subtitle());
         self.workspace_title.set_subtitle(&subtitle);
         self.workspace_title
             .set_tooltip_text(Some(&installation.label()));
-        let clean_finalized = viewed.is_some_and(|view| {
-            matches!(view, ViewedResult::Finalized(attempt)
-            if state.is_some_and(|s| {
-                s.latest_attempt
-                    .as_ref()
-                    .is_none_or(|latest| latest.token == attempt.token)
-            }) && attempt.report().is_some_and(|r| {
-                r.finalizable()
-                    && r.analysis_status() == gsa_core::model::AnalysisStatus::Completed
-                    && r.consistent()
-            }))
-        });
-        let summary = if clean_finalized {
-            String::new()
-        } else {
-            attempt_view::workspace_summary_text(state)
-        };
         if *self.summary.borrow() != summary {
             attempt_view::render_summary(&self.outcome, &summary);
             self.summary.replace(summary);
@@ -2567,11 +2660,11 @@ impl DesktopController {
         self.sync_banners();
         self.history.set_context(
             installation.clone(),
-            viewed.map(|view| view.attempt().clone()),
+            viewed.as_ref().map(|view| view.attempt().clone()),
         );
         let next = Some((
             installation.key.clone(),
-            viewed.map(|view| view.attempt().token),
+            viewed.as_ref().map(|view| view.attempt().token),
         ));
         if *self.rendered.borrow() == next {
             self.workspace_rail.refresh_profile_state(&installation.key);
@@ -2582,7 +2675,7 @@ impl DesktopController {
         self.rendered.replace(next);
         self.selected_item.take();
         clear(&self.detail.root);
-        if let Some(view) = viewed {
+        if let Some(view) = viewed.as_ref() {
             let report = view.attempt().report().expect("viewed report");
             self.report(report);
             self.settings.root.set_widget_name(
@@ -2592,11 +2685,9 @@ impl DesktopController {
                     "setup-groups"
                 },
             );
-            if let Some(state) = state {
-                self.selected_item.replace(state.view_anchor.item.clone());
-                if let Some(id) = state.view_anchor.item.as_deref() {
-                    self.settings.select_advice_item(id);
-                }
+            self.selected_item.replace(view_anchor.clone());
+            if let Some(id) = view_anchor.as_deref() {
+                self.settings.select_advice_item(id);
             }
         } else {
             let lookup = self
@@ -2627,12 +2718,25 @@ impl DesktopController {
                             c.show_detail(content);
                         }
                     })),
-                    on_saved: Some(Rc::new(move |outcome| {
-                        if let Some(c) = saved_weak.upgrade() {
-                            if outcome.launcher.is_some() {
-                                c.workspace_rail.set_wrapper_active(true);
+                    on_saved: Some(Rc::new({
+                        let saved_key = installation.key.clone();
+                        move |outcome| {
+                            if let Some(c) = saved_weak.upgrade() {
+                                c.refresh_global_profile_badge();
+                                if !c.session.borrow().library_visible()
+                                    && c.visible_page_tag().as_deref() == Some("workspace")
+                                    && c.session
+                                        .borrow()
+                                        .selected()
+                                        .is_some_and(|s| s.key == saved_key)
+                                {
+                                    if outcome.launcher.is_some() {
+                                        c.workspace_rail.set_wrapper_active(true);
+                                    } else if outcome.launcher_reverted {
+                                        c.workspace_rail.set_wrapper_active(false);
+                                    }
+                                }
                             }
-                            c.refresh_global_profile_badge();
                         }
                     })),
                 });
@@ -2651,7 +2755,7 @@ impl DesktopController {
             .as_ref()
             .and_then(|svc| svc.launcher_target(&installation.key));
         self.workspace_rail.bind_game(
-            installation,
+            &installation,
             &subtitle,
             self.settings.wrapper_active(),
             self.settings.actionable_count(),
@@ -2748,7 +2852,13 @@ impl DesktopController {
                     return;
                 };
                 let files_opt = (!files.is_empty()).then_some(files);
-                if let Some(entry) = remediate_lookup.clone() {
+                let entry_opt = remediate_lookup.clone().or_else(|| {
+                    c.service
+                        .borrow()
+                        .as_ref()
+                        .and_then(|svc| svc.lookup_entry(&remediate_key))
+                });
+                if let Some(entry) = entry_opt {
                     let has_service_entry = c
                         .service
                         .borrow()
@@ -2789,13 +2899,15 @@ impl DesktopController {
                     });
                     return;
                 }
-                let res = match c.service.borrow().as_ref() {
-                    Some(svc) => svc.remediate_mods(&remediate_key, action, files_opt),
-                    None => Err("Workspace service unavailable.".to_owned()),
+                let err = if c.service.borrow().is_some() {
+                    "Installation unavailable. Refresh the library and try again.".to_owned()
+                } else {
+                    "Workspace service unavailable.".to_owned()
                 };
-                on_done(res);
+                on_done(Err(err));
             },
         ));
+        let reassess_key = view.installation.key.clone();
         self.settings.render_with_full_context(
             view,
             move |evidence| {
@@ -2814,8 +2926,17 @@ impl DesktopController {
             Some(Rc::new(move || {
                 if let Some(c) = reassess.upgrade() {
                     c.refresh_global_profile_badge();
+                    let same_game = !c.session.borrow().library_visible()
+                        && c.visible_page_tag().as_deref() == Some("workspace")
+                        && c.session
+                            .borrow()
+                            .selected()
+                            .is_some_and(|s| s.key == reassess_key);
                     // Respect WorkspaceService single-slot busy gate before auto-reassessing
-                    if !c.session.borrow().busy() && !c.history.busy() && c.batch.borrow().is_none()
+                    if same_game
+                        && !c.session.borrow().busy()
+                        && !c.history.busy()
+                        && c.batch.borrow().is_none()
                     {
                         c.submit_intent(SessionIntent::Assess);
                     }
@@ -2836,14 +2957,81 @@ impl DesktopController {
             .map(|inst| (inst.key.clone(), inst.title.clone()))
             .collect()
     }
-    fn save_preferences(&self) {
+    fn save_preferences(self: &Rc<Self>) {
         let Some(path) = self.prefs_path.clone() else {
             return;
         };
+        if self.prefs_save_in_flight.get() {
+            self.prefs_save_dirty.set(true);
+            return;
+        }
+        self.prefs_save_in_flight.set(true);
+        self.prefs_save_dirty.set(false);
         let prefs = self.prefs.borrow().clone();
+        let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             let _ = gtk::gio::spawn_blocking(move || prefs.save_to(&path)).await;
+            if let Some(c) = weak.upgrade() {
+                c.prefs_save_in_flight.set(false);
+                if c.prefs_save_dirty.replace(false) {
+                    c.save_preferences();
+                }
+            }
         });
+    }
+    fn save_ignored_rules(self: &Rc<Self>) {
+        let Some(path) = self.ignored_rules_path.clone() else {
+            return;
+        };
+        if self.ignored_save_in_flight.get() {
+            self.ignored_save_dirty.set(true);
+            return;
+        }
+        self.ignored_save_in_flight.set(true);
+        self.ignored_save_dirty.set(false);
+        let rules = self.ignored_rules.borrow().clone();
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let _ = gtk::gio::spawn_blocking(move || rules.save_to(&path)).await;
+            if let Some(c) = weak.upgrade() {
+                c.ignored_save_in_flight.set(false);
+                if c.ignored_save_dirty.replace(false) {
+                    c.save_ignored_rules();
+                }
+            }
+        });
+    }
+    fn on_ignored_rules_changed(self: &Rc<Self>) {
+        self.save_ignored_rules();
+        match self.visible_page_tag().as_deref() {
+            Some("workspace") => {
+                let prev_tab = self.settings.visible_tab();
+                let saved_draft = self.settings.staged_draft_snapshot();
+                self.rendered.take();
+                self.render_workspace();
+                if let Some(draft) = saved_draft {
+                    self.settings.restore_staged_draft(draft);
+                }
+                if let Some(tab) = prev_tab {
+                    self.settings.switch_tab(&tab);
+                }
+            }
+            Some("global-profile") => {
+                if !self.settings.has_unsaved_edits() {
+                    self.rendered.take();
+                }
+                let gp_draft = self.global_profile.tweaks.draft_snapshot();
+                self.refresh_global_profile_page();
+                self.global_profile.tweaks.restore_draft(gp_draft);
+            }
+            _ => {
+                if !self.settings.has_unsaved_edits() {
+                    self.rendered.take();
+                }
+            }
+        }
+        self.render_library();
+        self.refresh_global_recommendations_bar(None);
     }
     fn visible_page_tag(&self) -> Option<String> {
         self.nav
@@ -3119,8 +3307,6 @@ impl DesktopController {
                 let enabled = row.is_active();
                 c.settings
                     .set_online_opted_in(enabled, Some(c.window.upcast_ref()));
-                c.prefs.borrow_mut().online_lookups_enabled = enabled;
-                c.save_preferences();
             });
         }
         network_group.add(&online_row);
@@ -3165,6 +3351,7 @@ impl DesktopController {
                     mode: "preview".into(),
                     profile_id: None,
                     env: eff.env,
+                    custom_env: eff.custom_env,
                     unset: eff.unset,
                     wrappers: eff.wrappers,
                     skipped_wrappers: Vec::new(),
@@ -3183,17 +3370,34 @@ impl DesktopController {
             });
         });
 
-        let splash_initial = gsa_launch::launch_profile::GsaProfileStore::from_environment()
-            .and_then(|s| s.load_global())
-            .ok()
-            .flatten()
-            .is_some_and(|g| g.show_launch_splash);
         let splash_switch = gtk::Switch::new();
         splash_switch.set_valign(gtk::Align::Center);
-        splash_switch.set_active(splash_initial);
+        splash_switch.set_sensitive(false);
         splash_switch.set_widget_name("global-splash-switch");
         splash_switch.update_property(&[Property::Label("Launch summary popup")]);
         let suppress_splash = Rc::new(Cell::new(false));
+        {
+            let sw_w = splash_switch.downgrade();
+            let sup_w = suppress_splash.clone();
+            glib::MainContext::default().spawn_local(async move {
+                let splash_initial = gtk::gio::spawn_blocking(|| {
+                    gsa_launch::launch_profile::GsaProfileStore::from_environment()
+                        .and_then(|s| s.load_global())
+                        .ok()
+                        .flatten()
+                        .is_some_and(|g| g.show_launch_splash)
+                })
+                .await
+                .unwrap_or(false);
+                if let Some(sw) = sw_w.upgrade() {
+                    sup_w.set(true);
+                    sw.set_active(splash_initial);
+                    sw.set_state(splash_initial);
+                    sup_w.set(false);
+                    sw.set_sensitive(true);
+                }
+            });
+        }
         {
             let suppress_c = suppress_splash.clone();
             let weak_dlg = dialog.downgrade();
@@ -3442,8 +3646,11 @@ impl DesktopController {
         let host_wrappers = reports
             .iter()
             .find_map(|r| r.diagnostics.system.wrappers.clone());
-        let advice =
-            tweaks_view::aggregate_global_recommendations(reports.iter().copied(), total_games);
+        let advice = tweaks_view::aggregate_global_recommendations(
+            reports.iter().copied(),
+            total_games,
+            &self.ignored_rules.borrow(),
+        );
         let summary = if rel.known_gpus {
             let mut vendors = Vec::new();
             if rel.has_nvidia {
@@ -3465,24 +3672,39 @@ impl DesktopController {
         (rel, summary, gpus, host_wrappers, advice)
     }
     fn refresh_global_recommendations_bar(
-        &self,
+        self: &Rc<Self>,
         saved_global: Option<&gsa_launch::launch_profile::GsaLaunchProfile>,
     ) {
         let (_, _, _, _, advice) = self.collect_global_advice();
-        let loaded;
-        let global_ref = match saved_global {
-            Some(g) => Some(g),
-            None => {
-                loaded = gsa_launch::launch_profile::GsaProfileStore::from_environment()
+        if let Some(g) = saved_global {
+            let unapplied = advice.unapplied_items(Some(g));
+            let names: Vec<String> = unapplied.iter().map(|a| a.item.name.clone()).collect();
+            self.library
+                .set_global_recommendations(unapplied.len(), advice.assessed_games, &names);
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let loaded = gtk::gio::spawn_blocking(|| {
+                gsa_launch::launch_profile::GsaProfileStore::from_environment()
                     .ok()
-                    .and_then(|s| s.load_global().ok().flatten());
-                loaded.as_ref()
-            }
-        };
-        let unapplied = advice.unapplied_items(global_ref);
-        let names: Vec<String> = unapplied.iter().map(|a| a.item.name.clone()).collect();
-        self.library
-            .set_global_recommendations(unapplied.len(), advice.assessed_games, &names);
+                    .and_then(|s| s.load_global().ok().flatten())
+            })
+            .await
+            .ok()
+            .flatten();
+            let Some(c) = weak.upgrade() else {
+                return;
+            };
+            let (_, _, _, _, fresh_advice) = c.collect_global_advice();
+            let unapplied = fresh_advice.unapplied_items(loaded.as_ref());
+            let names: Vec<String> = unapplied.iter().map(|a| a.item.name.clone()).collect();
+            c.library.set_global_recommendations(
+                unapplied.len(),
+                fresh_advice.assessed_games,
+                &names,
+            );
+        });
     }
     fn refresh_global_profile_page(&self) {
         let (host_rel, host_summary, host_gpus, host_wrappers, global_advice) =
@@ -3506,7 +3728,11 @@ impl DesktopController {
         self.library.dismiss_narrow_sidebar();
         self.refresh_global_profile_page();
         self.global_profile.select_tab(tab);
-        self.nav.push_by_tag("global-profile");
+        if self.visible_page_tag().as_deref() != Some("global-profile")
+            && !self.page_in_stack("global-profile")
+        {
+            self.nav.push_by_tag("global-profile");
+        }
     }
     fn show_detail(self: &Rc<Self>, content: detail_view::DetailContent) {
         let evidence_id = content.evidence_opt().map(|e| e.id.clone());

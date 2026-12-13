@@ -69,30 +69,71 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn replace_token_bounded(haystack: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return haystack.to_owned();
+    }
+    let mut result = String::with_capacity(haystack.len());
+    let mut cursor = 0;
+    while let Some(rel) = haystack[cursor..].find(needle) {
+        let start = cursor + rel;
+        let end = start + needle.len();
+        let prev_ok = haystack[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_ident_char(c));
+        let next_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !is_ident_char(c));
+        if prev_ok && next_ok {
+            result.push_str(&haystack[cursor..start]);
+            result.push_str(replacement);
+            cursor = end;
+        } else {
+            let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
+            result.push_str(&haystack[cursor..start + step]);
+            cursor = start + step;
+        }
+    }
+    result.push_str(&haystack[cursor..]);
+    result
+}
+
 /// Scrub private user identifiers and filesystem paths from free-form log/panic text.
 pub fn redact_sensitive_text(raw: &str) -> String {
-    let mut sanitized: String = raw
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-
-    for key in [
+    let env_paths: Vec<String> = [
         "HOME",
         "XDG_CONFIG_HOME",
         "XDG_DATA_HOME",
         "XDG_STATE_HOME",
         "XDG_CACHE_HOME",
-        "USER",
-        "LOGNAME",
-    ] {
-        if let Ok(val) = std::env::var(key)
-            && val.len() >= 2
-        {
-            sanitized = sanitized.replace(&val, "<redacted>");
-        }
-    }
+    ]
+    .into_iter()
+    .filter_map(|key| std::env::var(key).ok())
+    .collect();
+    let env_users: Vec<String> = ["USER", "LOGNAME"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .collect();
+    let path_refs: Vec<&str> = env_paths.iter().map(String::as_str).collect();
+    let user_refs: Vec<&str> = env_users.iter().map(String::as_str).collect();
+    redact_sensitive_text_with(raw, &path_refs, &user_refs)
+}
 
-    let mut out = String::with_capacity(sanitized.len());
+fn redact_sensitive_text_with(raw: &str, env_paths: &[&str], env_users: &[&str]) -> String {
+    let sanitized: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+
+    // Redact full filesystem paths (including quoted paths containing spaces) BEFORE
+    // substituting $HOME / $XDG_* so subpaths under $HOME are completely scrubbed.
+    let mut path_scrubbed = String::with_capacity(sanitized.len());
     let bytes = sanitized.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -102,22 +143,44 @@ pub fn redact_sensitive_text(raw: &str) -> String {
                 bytes[i - 1],
                 b' ' | b'\t' | b'\'' | b'"' | b'=' | b'(' | b'[' | b':' | b','
             );
-        let token_end = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | ')' | ']' | ',' | ';'))
-            .unwrap_or(rest.len());
+        let opening_quote = if i > 0 && matches!(bytes[i - 1], b'\'' | b'"') {
+            Some(bytes[i - 1] as char)
+        } else {
+            None
+        };
+        let token_end = if let Some(q) = opening_quote {
+            rest.find(q).unwrap_or(rest.len())
+        } else {
+            rest.find(|c: char| {
+                c.is_whitespace() || matches!(c, '\'' | '"' | ')' | ']' | ',' | ';')
+            })
+            .unwrap_or(rest.len())
+        };
         let token = &rest[..token_end];
         let is_path_prefix = at_boundary
             && (token.starts_with("file://")
                 || token.starts_with("~/")
                 || (token.starts_with('/') && token.len() > 1 && token[1..].contains('/')));
         if is_path_prefix {
-            out.push_str("<redacted-path>");
+            path_scrubbed.push_str("<redacted-path>");
             i += token_end;
         } else if let Some(ch) = rest.chars().next() {
-            out.push(ch);
+            path_scrubbed.push(ch);
             i += ch.len_utf8();
         } else {
             break;
+        }
+    }
+
+    let mut out = path_scrubbed;
+    for val in env_paths {
+        if val.len() >= 2 {
+            out = out.replace(val, "<redacted>");
+        }
+    }
+    for val in env_users {
+        if val.len() >= 2 {
+            out = replace_token_bounded(&out, val, "<redacted>");
         }
     }
 
@@ -422,6 +485,21 @@ mod tests {
         assert!(!redacted.contains("global.json"), "{redacted}");
         assert!(!redacted.contains("Games/Foo"), "{redacted}");
         assert!(redacted.contains("<redacted-path>"), "{redacted}");
+
+        // Live $HOME subpath and quoted path with spaces must be completely scrubbed.
+        if let Ok(home) = std::env::var("HOME")
+            && home.starts_with('/')
+            && home.len() > 1
+        {
+            let sample =
+                format!("cannot open '{home}/My Games/Secret Title/save.dat' at {home}/Games/Foo");
+            let scrubbed = redact_sensitive_text(&sample);
+            assert!(!scrubbed.contains("My Games"), "{scrubbed}");
+            assert!(!scrubbed.contains("Secret Title"), "{scrubbed}");
+            assert!(!scrubbed.contains("save.dat"), "{scrubbed}");
+            assert!(!scrubbed.contains("Games/Foo"), "{scrubbed}");
+            assert!(!scrubbed.contains(&home), "{scrubbed}");
+        }
     }
 
     #[test]
@@ -452,5 +530,23 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
         assert_eq!(parsed.schema_version, DIAGNOSTICS_SCHEMA_VERSION);
         assert!(!parsed.notes[0].contains("secretuser"));
+    }
+
+    #[test]
+    fn user_redaction_respects_token_boundaries_and_preserves_substrings() {
+        let out = redact_sensitive_text_with(
+            "nvidia vulkan driver valid id_token user=id \"id\" /home/id/Games home/id/saves",
+            &["/home/id"],
+            &["id"],
+        );
+        assert!(out.contains("nvidia"), "{out}");
+        assert!(out.contains("valid"), "{out}");
+        assert!(out.contains("id_token"), "{out}");
+        assert!(out.contains("user=<redacted>"), "{out}");
+        assert!(out.contains("\"<redacted>\""), "{out}");
+        assert!(out.contains("<redacted-path>"), "{out}");
+        assert!(out.contains("home/<redacted>/saves"), "{out}");
+        assert!(!out.contains("/home/id"), "{out}");
+        assert!(!out.contains("user=id"), "{out}");
     }
 }

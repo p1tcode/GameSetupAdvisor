@@ -4,6 +4,7 @@ use super::*;
 pub(super) fn eval_ntsync(
     report: &AutomaticReport,
     context: &Context,
+    facts: &FactView<'_>,
     finding: &mut Finding,
 ) -> Option<Action> {
     if !is_windows(report) {
@@ -12,8 +13,8 @@ pub(super) fn eval_ntsync(
     let host_caps = report.system.host_capabilities.as_ref()?;
     let supported = runner_supports(report, "PROTON_USE_NTSYNC");
     let supported_no = runner_supports(report, "PROTON_NO_NTSYNC");
-    let use_on = proton_enabled(report, PKey::UseNtsync);
-    let no_on = proton_enabled(report, PKey::NoNtsync);
+    let use_on = proton_enabled(facts, PKey::UseNtsync);
+    let no_on = proton_enabled(facts, PKey::NoNtsync);
     let location = edit_location(report)?;
 
     if use_on && !host_caps.ntsync_device {
@@ -67,10 +68,10 @@ pub(super) fn eval_ntsync(
     if use_on && host_caps.ntsync_device && supported != Some(false) {
         let mut conflicts = Vec::new();
         let mut forced_wine_sync = false;
-        if proton_enabled(report, PKey::NoFsync) {
+        if proton_enabled(facts, PKey::NoFsync) {
             conflicts.push("PROTON_NO_FSYNC".to_owned());
         }
-        if proton_enabled(report, PKey::NoEsync) {
+        if proton_enabled(facts, PKey::NoEsync) {
             conflicts.push("PROTON_NO_ESYNC".to_owned());
         }
         for key in ["WINEFSYNC", "WINEESYNC"] {
@@ -167,15 +168,19 @@ pub(super) fn eval_ntsync(
     None
 }
 
-pub(super) fn eval_wayland(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
+pub(super) fn eval_wayland(
+    report: &AutomaticReport,
+    facts: &FactView<'_>,
+    finding: &mut Finding,
+) -> Option<Action> {
     if !is_windows(report) {
         return None;
     }
     let session = report.system.session.as_deref()?;
     let supported = runner_supports(report, "PROTON_ENABLE_WAYLAND");
     let use_supported = runner_supports(report, "PROTON_USE_WAYLAND");
-    let enable_on = proton_enabled(report, PKey::EnableWayland);
-    let use_on = proton_enabled(report, PKey::UseWayland);
+    let enable_on = proton_enabled(facts, PKey::EnableWayland);
+    let use_on = proton_enabled(facts, PKey::UseWayland);
     let use_active = use_on && use_supported != Some(false);
     let any_wayland = enable_on || use_on;
     let effective_wayland = enable_on || use_active;
@@ -254,13 +259,17 @@ pub(super) fn eval_wayland(report: &AutomaticReport, finding: &mut Finding) -> O
     None
 }
 
-pub(super) fn eval_hdr(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
-    if !is_windows(report) || !proton_enabled(report, PKey::EnableHdr) {
+pub(super) fn eval_hdr(
+    report: &AutomaticReport,
+    facts: &FactView<'_>,
+    finding: &mut Finding,
+) -> Option<Action> {
+    if !is_windows(report) || !proton_enabled(facts, PKey::EnableHdr) {
         return None;
     }
     let session = report.system.session.as_deref()?;
-    let wayland_on = proton_enabled(report, PKey::EnableWayland)
-        || (proton_enabled(report, PKey::UseWayland)
+    let wayland_on = proton_enabled(facts, PKey::EnableWayland)
+        || (proton_enabled(facts, PKey::UseWayland)
             && runner_supports(report, "PROTON_USE_WAYLAND") != Some(false));
     let in_gamescope = in_gamescope(report);
     if in_gamescope || (session == "wayland" && wayland_on) {
@@ -305,12 +314,13 @@ pub(super) fn eval_hdr(report: &AutomaticReport, finding: &mut Finding) -> Optio
 
 pub(super) fn eval_local_shader_cache(
     report: &AutomaticReport,
+    facts: &FactView<'_>,
     finding: &mut Finding,
 ) -> Option<Action> {
     if !is_windows(report) || runner_supports(report, "PROTON_LOCAL_SHADER_CACHE") != Some(true) {
         return None;
     }
-    let enabled = proton_enabled(report, PKey::LocalShaderCache);
+    let enabled = proton_enabled(facts, PKey::LocalShaderCache);
     let location = edit_location(report)?;
     finding.basis.push(
         "The selected Proton script supports PROTON_LOCAL_SHADER_CACHE for per-game shader caching."
@@ -369,7 +379,7 @@ pub(super) fn eval_wow64_and_laa_many(
     if !has_32bit
         && has_64bit
         && game_binary_scan_complete(report)
-        && proton_enabled(report, PKey::LargeAddressAware)
+        && proton_enabled(facts, PKey::LargeAddressAware)
     {
         let mut finding = super::super::finding_base(rule, report, context, catalog);
         finding.basis.push(
@@ -393,7 +403,7 @@ pub(super) fn eval_wow64_and_laa_many(
         && runner_supports(report, "PROTON_USE_WOW64") == Some(true)
     {
         if facts.has_anti_cheat {
-            if proton_enabled(report, PKey::UseWow64) {
+            if proton_enabled(facts, PKey::UseWow64) {
                 let mut finding = super::super::finding_base(rule, report, context, catalog);
                 finding.basis.push(
                     "PROTON_USE_WOW64=1 is enabled alongside detected anti-cheat files, which can cause anti-cheat compatibility issues in 32-bit games."
@@ -409,15 +419,14 @@ pub(super) fn eval_wow64_and_laa_many(
                 );
                 results.push((finding, Some(act)));
             }
-        } else if proton_enabled(report, PKey::UseWow64)
-            || !proton_enabled(report, PKey::NvidiaLibs)
+        } else if proton_enabled(facts, PKey::UseWow64) || !proton_enabled(facts, PKey::NvidiaLibs)
         {
             let mut finding = super::super::finding_base(rule, report, context, catalog);
             finding.basis.push(
                 "Game binary inspection found 32-bit Windows executable(s) with no anti-cheat markers, and your Proton build supports PROTON_USE_WOW64."
                     .into(),
             );
-            let act = if proton_enabled(report, PKey::UseWow64) {
+            let act = if proton_enabled(facts, PKey::UseWow64) {
                 action(
                     Operation::Keep,
                     "PROTON_USE_WOW64",
@@ -445,80 +454,6 @@ pub(super) fn eval_wow64_and_laa_many(
     results
 }
 
-pub(super) fn eval_wow64_and_laa(
-    report: &AutomaticReport,
-    facts: &FactView<'_>,
-    finding: &mut Finding,
-) -> Option<Action> {
-    if !is_windows(report) {
-        return None;
-    }
-    let exes: Vec<_> = report
-        .inspection
-        .binaries
-        .iter()
-        .filter(|b| b.area == Area::Game && b.role == "executable" && b.result.issue.is_none())
-        .filter_map(|b| b.result.evidence.as_ref())
-        .collect();
-    if exes.is_empty() {
-        return None;
-    }
-    let has_32bit = exes.iter().any(|e| e.format == PeFormat::Pe32);
-    let has_64bit = exes.iter().any(|e| e.format == PeFormat::Pe32Plus);
-    let location = edit_location(report)?;
-
-    if !has_32bit
-        && has_64bit
-        && game_binary_scan_complete(report)
-        && proton_enabled(report, PKey::LargeAddressAware)
-    {
-        finding.basis.push(
-            "PROTON_FORCE_LARGE_ADDRESS_AWARE is set, but every inspected game executable is a 64-bit Windows executable."
-                .into(),
-        );
-        return Some(remove_env_action(
-            "PROTON_FORCE_LARGE_ADDRESS_AWARE",
-            location,
-            "Large Address Aware only affects 32-bit Windows games.",
-            &["Keep this variable only if a separate 32-bit companion binary needs it."],
-        ));
-    }
-
-    if !facts.has_anti_cheat
-        && game_binary_scan_complete(report)
-        && has_32bit
-        && !has_64bit
-        && runner_supports(report, "PROTON_USE_WOW64") == Some(true)
-        && (proton_enabled(report, PKey::UseWow64) || !proton_enabled(report, PKey::NvidiaLibs))
-    {
-        finding.basis.push(
-            "Game binary inspection identified 32-bit Windows executable(s) and the selected Proton script supports PROTON_USE_WOW64."
-                .into(),
-        );
-        if proton_enabled(report, PKey::UseWow64) {
-            return Some(action(
-                Operation::Keep,
-                "PROTON_USE_WOW64",
-                None,
-                "Keep PROTON_USE_WOW64=1 for modern 32-bit WoW64 execution.",
-                &[],
-                None,
-            ));
-        }
-        return Some(set_env_action(
-            report,
-            "PROTON_USE_WOW64",
-            1,
-            location,
-            &[
-                "Optional opt-in: runs 32-bit Windows binaries through Wine's modern WoW64 layer without relying on legacy 32-bit host libraries.",
-                "Some older 32-bit DRM or mod loaders prefer traditional multilib Wine; revert if the game fails to start.",
-            ],
-        ));
-    }
-    None
-}
-
 pub(super) fn eval_pipewire(
     report: &AutomaticReport,
     facts: &FactView<'_>,
@@ -532,7 +467,7 @@ pub(super) fn eval_pipewire(
         return None;
     }
     let location = edit_location(report)?;
-    if proton_enabled(report, PKey::UsePipewire) {
+    if proton_enabled(facts, PKey::UsePipewire) {
         finding
             .basis
             .push("PipeWire is installed on the host and PROTON_USE_PIPEWIRE=1 is enabled.".into());
@@ -573,6 +508,7 @@ pub(super) fn eval_pipewire(
 
 pub(super) fn eval_unsupported_flag(
     report: &AutomaticReport,
+    facts: &FactView<'_>,
     finding: &mut Finding,
 ) -> Option<Action> {
     if !is_windows(report) {
@@ -587,7 +523,7 @@ pub(super) fn eval_unsupported_flag(
     // Skip PROTON_ENABLE_NVAPI when the dedicated cachyos.legacy_nvapi_toggle rule handles it.
     let cachyos_pinned = super::super::scoped_runner(report);
     let mut unsupported = Vec::new();
-    for setting in proton_config::settings(report) {
+    for setting in facts.proton_settings() {
         if setting.disabled || !setting.resolved {
             continue;
         }
@@ -628,7 +564,11 @@ pub(super) fn eval_unsupported_flag(
     ))
 }
 
-pub(super) fn eval_dxvk_d3d8(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
+pub(super) fn eval_dxvk_d3d8(
+    report: &AutomaticReport,
+    facts: &FactView<'_>,
+    finding: &mut Finding,
+) -> Option<Action> {
     let lutris_dxvk_off = report
         .launch
         .launcher_configuration
@@ -639,8 +579,8 @@ pub(super) fn eval_dxvk_d3d8(report: &AutomaticReport, finding: &mut Finding) ->
         == Some(false);
     if !is_windows(report)
         || lutris_dxvk_off
-        || proton_enabled(report, PKey::UseWined3d)
-        || proton_enabled(report, PKey::UseWined3d11)
+        || proton_enabled(facts, PKey::UseWined3d)
+        || proton_enabled(facts, PKey::UseWined3d11)
         || matches!(
             gsa_collect::collection::renderer::wined3d(report),
             gsa_collect::collection::renderer::Wined3d::Requested(_)
@@ -657,7 +597,7 @@ pub(super) fn eval_dxvk_d3d8(report: &AutomaticReport, finding: &mut Finding) ->
                 .as_ref()
                 .is_some_and(|e| e.imported_libraries.contains(&Library::D3d8))
     });
-    let enabled = proton_enabled(report, PKey::DxvkD3d8);
+    let enabled = proton_enabled(facts, PKey::DxvkD3d8);
     let supported = runner_supports(report, "PROTON_DXVK_D3D8");
 
     if d3d8_imported && supported == Some(true) {
@@ -702,7 +642,11 @@ pub(super) fn eval_dxvk_d3d8(report: &AutomaticReport, finding: &mut Finding) ->
     None
 }
 
-pub(super) fn eval_nvapi_policy(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
+pub(super) fn eval_nvapi_policy(
+    report: &AutomaticReport,
+    facts: &FactView<'_>,
+    finding: &mut Finding,
+) -> Option<Action> {
     if !is_windows(report) {
         return None;
     }
@@ -722,7 +666,7 @@ pub(super) fn eval_nvapi_policy(report: &AutomaticReport, finding: &mut Finding)
                 })
         });
 
-    if has_nvidia && nvapi_needed && proton_enabled(report, PKey::DisableNvapi) {
+    if has_nvidia && nvapi_needed && proton_enabled(facts, PKey::DisableNvapi) {
         finding.basis.push(
             "PROTON_DISABLE_NVAPI is enabled on an NVIDIA host for a game with DLSS, Streamline, or NVAPI support."
                 .into(),
@@ -737,8 +681,8 @@ pub(super) fn eval_nvapi_policy(report: &AutomaticReport, finding: &mut Finding)
         ));
     }
 
-    if proton_enabled(report, PKey::HideNvidia)
-        && (proton_enabled(report, PKey::DlssUpgrade) || proton_enabled(report, PKey::ForceNvapi))
+    if proton_enabled(facts, PKey::HideNvidia)
+        && (proton_enabled(facts, PKey::DlssUpgrade) || proton_enabled(facts, PKey::ForceNvapi))
     {
         finding.basis.push(
             "PROTON_HIDE_NVIDIA_GPU is combined with PROTON_DLSS_UPGRADE or PROTON_FORCE_NVAPI."
@@ -754,7 +698,7 @@ pub(super) fn eval_nvapi_policy(report: &AutomaticReport, finding: &mut Finding)
         ));
     }
 
-    if proton_enabled(report, PKey::NvidiaLibs) {
+    if proton_enabled(facts, PKey::NvidiaLibs) {
         if !has_nvidia && !report.system.gpus.is_empty() {
             finding.basis.push(
                 "PROTON_NVIDIA_LIBS is enabled, but no NVIDIA GPU was detected in the host inventory."
@@ -767,7 +711,7 @@ pub(super) fn eval_nvapi_policy(report: &AutomaticReport, finding: &mut Finding)
                 &["Keep this variable only if you switch to an NVIDIA GPU."],
             ));
         }
-        if proton_enabled(report, PKey::UseWow64) {
+        if proton_enabled(facts, PKey::UseWow64) {
             finding.basis.push(
                 "PROTON_NVIDIA_LIBS is combined with PROTON_USE_WOW64=1, which is incompatible in Proton-CachyOS."
                     .into(),
@@ -788,12 +732,13 @@ pub(super) fn eval_nvapi_policy(report: &AutomaticReport, finding: &mut Finding)
 
 pub(super) fn eval_optiscaler_anticheat(
     report: &AutomaticReport,
+    facts: &FactView<'_>,
     finding: &mut Finding,
 ) -> Option<Action> {
-    if !is_windows(report) || report.inspection.anti_cheat_hints.is_empty() {
+    if !is_windows(report) || !facts.has_anti_cheat {
         return None;
     }
-    let proton_on = proton_enabled(report, PKey::UseOptiscaler);
+    let proton_on = proton_enabled(facts, PKey::UseOptiscaler);
     let goverlay_on = report
         .configuration
         .tools
@@ -802,7 +747,7 @@ pub(super) fn eval_optiscaler_anticheat(
     if !proton_on && !goverlay_on {
         return None;
     }
-    let ac = anti_cheat_label(&report.inspection.anti_cheat_hints);
+    let ac = facts.anti_cheat_label();
     if !proton_on && goverlay_on {
         finding.basis.push(format!(
             "GOVERLAY_OPTISCALER=1 is enabled in GOverlay, and {ac} files were detected in the game installation."
@@ -832,10 +777,14 @@ pub(super) fn eval_optiscaler_anticheat(
     ))
 }
 
-pub(super) fn eval_sdl_alias(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
+pub(super) fn eval_sdl_alias(
+    report: &AutomaticReport,
+    facts: &FactView<'_>,
+    finding: &mut Finding,
+) -> Option<Action> {
     if !is_windows(report)
-        || !proton_enabled(report, PKey::PreferSdl)
-        || proton_setting(report, PKey::UseSdl).is_none()
+        || !proton_enabled(facts, PKey::PreferSdl)
+        || proton_setting(facts, PKey::UseSdl).is_none()
     {
         return None;
     }

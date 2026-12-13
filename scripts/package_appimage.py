@@ -3,21 +3,28 @@
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import re
 import shutil
-import struct
 import subprocess
 import tempfile
 import tomllib
 
 
 ROOT = Path(__file__).resolve().parent.parent
-APP_ID = "io.github.p1tcode.GameSetupAdvisor"
-BINARIES = ("gsadvisor", "gsadvisor-desktop", "gsa-run")
-ICON_SIZES = (64, 128, 256, 512)
+_COMMON_SPEC = importlib.util.spec_from_file_location(
+    "package_common", Path(__file__).resolve().with_name("package_common.py")
+)
+assert _COMMON_SPEC is not None and _COMMON_SPEC.loader is not None
+_COMMON = importlib.util.module_from_spec(_COMMON_SPEC)
+_COMMON_SPEC.loader.exec_module(_COMMON)
+
+APP_ID = _COMMON.APP_ID
+BINARIES = _COMMON.BINARIES
+ICON_SIZES = _COMMON.ICON_SIZES
 DESKTOP_TEMPLATE_PATH = ROOT / f"data/applications/{APP_ID}.desktop.in"
 ICON_PATH = ROOT / f"data/icons/{APP_ID}.svg"
 SYMBOLIC_ICON_PATH = ROOT / f"data/icons/{APP_ID}-symbolic.svg"
@@ -44,19 +51,7 @@ def sha256_file(path):
     return hasher.hexdigest()
 
 
-def read_elf_header(path):
-    if path.is_symlink() or not path.is_file():
-        raise ValueError(f"Release binary is not a regular file: {path.name}")
-    if not os.access(path, os.X_OK):
-        raise ValueError(f"Release binary is not executable: {path.name}")
-    with path.open("rb") as handle:
-        header = handle.read(64)
-    if len(header) < 64 or header[:6] != b"\x7fELF\x02\x01":
-        raise ValueError(f"Release binary must be a 64-bit little-endian Linux ELF: {path.name}")
-    machine = struct.unpack_from("<H", header, 18)[0]
-    if machine not in (62, 183):
-        raise ValueError(f"Unsupported ELF architecture ({machine}) in {path.name}")
-    return {62: "x86_64", 183: "aarch64"}[machine]
+read_elf_header = _COMMON.read_elf_header
 
 
 def validate_inputs(binary_dir, version):
@@ -92,110 +87,13 @@ def desktop_entry():
     return template.replace("Exec=@EXEC@", "Exec=gsadvisor-desktop", 1)
 
 
-def read_regular(path, maximum=4 * 1024 * 1024):
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > maximum:
-        raise ValueError(f"Not a regular bounded license/notice input: {path}")
-    return path.read_bytes()
-
-
-def cargo_metadata_for_arch(architecture):
-    target = {
-        "x86_64": "x86_64-unknown-linux-gnu",
-        "aarch64": "aarch64-unknown-linux-gnu",
-    }[architecture]
-    output = subprocess.check_output(
-        [
-            "cargo",
-            "metadata",
-            "--locked",
-            "--all-features",
-            "--filter-platform",
-            target,
-            "--format-version",
-            "1",
-        ],
-        cwd=ROOT,
-        text=True,
-    )
-    return json.loads(output)
-
-
-def production_packages(metadata):
-    nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
-    workspace_members = set(metadata.get("workspace_members") or ())
-    if workspace_members:
-        pending = list(workspace_members)
-        excluded = workspace_members
-    else:
-        root = metadata["resolve"]["root"]
-        pending = [root]
-        excluded = {root}
-    selected = set()
-    while pending:
-        package = pending.pop()
-        if package in selected:
-            continue
-        selected.add(package)
-        pending.extend(
-            dep["pkg"]
-            for dep in nodes[package]["deps"]
-            if any(kind["kind"] != "dev" for kind in dep["dep_kinds"])
-        )
-    return sorted(
-        (p for p in metadata["packages"] if p["id"] in selected and p["id"] not in excluded),
-        key=lambda p: (p["name"], p["version"]),
-    )
+read_regular = _COMMON.read_regular
+cargo_metadata_for_arch = _COMMON.cargo_metadata_for_arch
+production_packages = _COMMON.production_packages
 
 
 def cargo_dependency_notices(metadata):
-    files, inventory = {}, []
-    for package in production_packages(metadata):
-        root = Path(package["manifest_path"]).parent.resolve()
-        label = f"{package['name']}-{package['version']}"
-        if not re.fullmatch(r"[A-Za-z0-9_.+-]+", label):
-            raise ValueError(f"Unexpected dependency name/version: {label}")
-        candidates = [
-            p
-            for p in root.iterdir()
-            if p.is_file()
-            and p.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT"))
-        ]
-        if package.get("license_file"):
-            candidates.append(root / package["license_file"])
-        for directory in (root / "LICENSES", root / "licenses"):
-            if directory.is_dir() and not directory.is_symlink():
-                candidates.extend(p for p in directory.iterdir() if p.is_file())
-        candidates = sorted(set(candidates))
-        if not candidates or len(candidates) > 64 or not package.get("license"):
-            raise ValueError(f"Dependency notice review required: {label}")
-        notice_names = []
-        for path in candidates:
-            if not path.resolve().is_relative_to(root):
-                raise ValueError(f"Dependency license escapes its package: {label}")
-            relative = path.relative_to(root).as_posix()
-            destination = f"cargo/{label}/{relative}"
-            files[destination] = read_regular(path, 1024 * 1024)
-            notice_names.append(destination)
-        if package["name"] == "libsqlite3-sys":
-            with (root / "sqlite3/sqlite3.c").open("r", encoding="utf-8") as source:
-                header = source.read(8192)
-            notice = re.search(r"/\*\n\*\* 2001 September 15.*?\*/", header, re.S)
-            if notice is None or "disclaims copyright" not in notice.group():
-                raise ValueError("Bundled SQLite notice needs review")
-            destination = f"cargo/{label}/SQLite-NOTICE.txt"
-            files[destination] = (
-                notice.group() + "\nhttps://sqlite.org/copyright.html\n"
-            ).encode("utf-8")
-            notice_names.append(destination)
-        inventory.append(
-            {
-                "name": package["name"],
-                "version": package["version"],
-                "license": package["license"],
-                "notices": notice_names,
-            }
-        )
-    return files, inventory
+    return _COMMON.collect_cargo_dependency_notices(metadata, prefix="cargo", with_mode=False)
 
 
 def is_shared_library_name(filename):
@@ -345,7 +243,8 @@ def collect_system_library_notices(
     if not lib_names:
         return {}, []
 
-    files = {}
+    package_files = {}
+    common_files = {}
     inventory = []
     host_paths = resolve_host_library_paths(lib_names, lib_dirs=lib_dirs)
 
@@ -393,9 +292,9 @@ def collect_system_library_notices(
                 copyright_file = doc_root / candidate_pkg / "copyright"
                 if copyright_file.is_file() and not copyright_file.is_symlink():
                     dest = f"system/{candidate_pkg}/copyright"
-                    if dest not in files:
+                    if dest not in package_files:
                         data = read_regular(copyright_file, 2 * 1024 * 1024)
-                        files[dest] = data
+                        package_files[dest] = data
                         text = data.decode("utf-8", errors="replace")
                         for match in re.findall(r"/usr/share/common-licenses/([A-Za-z0-9_.+-]+)", text):
                             referenced_common.add(match)
@@ -411,8 +310,8 @@ def collect_system_library_notices(
                                 continue
                             rel = lic_file.relative_to(pkg_lic_dir).as_posix()
                             dest = f"system/{candidate_pkg}/{rel}"
-                            if dest not in files:
-                                files[dest] = read_regular(lic_file, 2 * 1024 * 1024)
+                            if dest not in package_files:
+                                package_files[dest] = read_regular(lic_file, 2 * 1024 * 1024)
                             pkg_notices.append(dest)
                     break
             # Arch SPDX /usr/share/licenses/spdx/<id>.txt
@@ -423,8 +322,8 @@ def collect_system_library_notices(
                     candidate = spdx_root / f"{spdx_id}.txt"
                     if candidate.is_file() and not candidate.is_symlink():
                         dest = f"common/{spdx_id}.txt"
-                        if dest not in files:
-                            files[dest] = read_regular(candidate, 2 * 1024 * 1024)
+                        if dest not in package_files:
+                            package_files[dest] = read_regular(candidate, 2 * 1024 * 1024)
                         pkg_notices.append(dest)
         inventory.append(
             {
@@ -441,20 +340,28 @@ def collect_system_library_notices(
                 continue
             candidate = common_licenses_root / common_name
             if candidate.is_file() and not candidate.is_symlink():
-                files[f"common/{common_name}"] = read_regular(candidate, 2 * 1024 * 1024)
+                dest = f"common/{common_name}"
+                if dest not in package_files:
+                    common_files[dest] = read_regular(candidate, 2 * 1024 * 1024)
 
     if spdx_root.is_dir() and not spdx_root.is_symlink():
         for spdx_id in ("LGPL-2.1-only", "LGPL-2.1-or-later"):
             candidate = spdx_root / f"{spdx_id}.txt"
             if candidate.is_file() and not candidate.is_symlink():
                 dest = f"common/{spdx_id}.txt"
-                if dest not in files:
-                    files[dest] = read_regular(candidate, 2 * 1024 * 1024)
+                if dest not in package_files:
+                    common_files[dest] = read_regular(candidate, 2 * 1024 * 1024)
 
+    files = {**common_files, **package_files}
     if not files:
         raise ValueError(
             "Bundled shared libraries require system/LGPL license notices, "
             "but none could be collected on this host"
+        )
+    if lib_names and (not package_files or not any(item["notices"] for item in inventory)):
+        raise ValueError(
+            "Bundled shared libraries require per-package system/LGPL license notices, "
+            "but none of the bundled libraries resolved to a package notice"
         )
     return files, inventory
 

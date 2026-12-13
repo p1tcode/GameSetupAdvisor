@@ -43,7 +43,10 @@ fn capability(gpu: &collection::Gpu) -> Option<Capability> {
     })
 }
 
-fn configured_gpu(r: &AutomaticReport) -> Option<(&collection::Gpu, &'static str)> {
+fn configured_gpu<'a>(
+    r: &'a AutomaticReport,
+    settings: &[graphics_config::Setting],
+) -> Option<(&'a collection::Gpu, &'static str)> {
     if r.integration.installation != InstallationKind::Native
         || !collection::environment::selected_steam_sources_read(r)
         || r.launch.chain.wrappers.iter().any(|w| {
@@ -75,7 +78,6 @@ fn configured_gpu(r: &AutomaticReport) -> Option<(&collection::Gpu, &'static str
     {
         return None;
     }
-    let settings = graphics_config::settings(r);
     let mut selectors = settings.iter().filter(|s| {
         !s.disabled
             && !matches!(
@@ -141,7 +143,8 @@ pub fn coverage(r: &AutomaticReport) -> &'static str {
         None => return "Graphics component directory unread",
         _ => {}
     }
-    let Some((gpu, _)) = configured_gpu(r) else {
+    let settings = graphics_config::settings(r);
+    let Some((gpu, _)) = configured_gpu(r, &settings) else {
         return "The graphics setup could not be tied to one adapter";
     };
     match (capability(gpu), saved.multiplier) {
@@ -156,12 +159,16 @@ pub fn coverage(r: &AutomaticReport) -> &'static str {
     }
 }
 
-pub(super) fn evaluate(r: &AutomaticReport, f: &mut Finding) -> Option<Action> {
+pub(super) fn evaluate(
+    r: &AutomaticReport,
+    facts: &super::facts::FactView<'_>,
+    f: &mut Finding,
+) -> Option<Action> {
     let saved = collection::cyberpunk::saved(r)?;
     if saved.mode != Mode::Dlss || saved.replacement_detected != Some(false) {
         return None;
     }
-    let (gpu, why) = configured_gpu(r)?;
+    let (gpu, why) = configured_gpu(r, facts.graphics_settings())?;
     let (target, value, instruction, undo) = match capability(gpu)? {
         Capability::NoNativeDlssFg => (
             "FrameGeneration",

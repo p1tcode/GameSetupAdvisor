@@ -5,6 +5,8 @@ mod model;
 mod store;
 pub use compare::{compare, comparison_text};
 pub use model::*;
+#[doc(hidden)]
+pub use store::SnapshotLookup;
 pub use store::Store;
 
 use gsa_collect::{catalog::Catalog, collection};
@@ -43,15 +45,29 @@ pub fn sort_json_keys(value: &mut serde_json::Value) {
     }
 }
 
-fn canonical(value: &impl Serialize) -> Result<Vec<u8>, &'static str> {
+pub(crate) fn canonical_sorted_value(
+    value: &impl Serialize,
+) -> Result<serde_json::Value, &'static str> {
     // Round-trip via serde_json::Value and sort object keys recursively so
     // canonical bytes match regardless of struct-field order or preserve_order.
     let mut v = serde_json::to_value(value).map_err(|_| "cannot encode snapshot data")?;
     sort_json_keys(&mut v);
-    serde_json::to_vec(&v).map_err(|_| "cannot encode snapshot data")
+    Ok(v)
+}
+
+pub(crate) fn encode_sorted_value(value: &serde_json::Value) -> Result<Vec<u8>, &'static str> {
+    serde_json::to_vec(value).map_err(|_| "cannot encode snapshot data")
+}
+
+pub(crate) fn hash_sorted_value(value: &serde_json::Value) -> Result<Id, &'static str> {
+    Id::try_from(format!("{:x}", Sha256::digest(encode_sorted_value(value)?)))
+}
+
+fn canonical(value: &impl Serialize) -> Result<Vec<u8>, &'static str> {
+    encode_sorted_value(&canonical_sorted_value(value)?)
 }
 fn hash(value: &impl Serialize) -> Result<Id, &'static str> {
-    Id::try_from(format!("{:x}", Sha256::digest(canonical(value)?)))
+    hash_sorted_value(&canonical_sorted_value(value)?)
 }
 impl Snapshot {
     pub fn new(capture: Capture) -> Result<Self, &'static str> {
@@ -64,12 +80,18 @@ impl Snapshot {
         snapshot.validate()?;
         Ok(snapshot)
     }
-    pub fn validate(&self) -> Result<(), &'static str> {
+    pub(crate) fn validate_metadata(&self) -> Result<(), &'static str> {
         if self.capture.key.game.to_string() != self.capture.report.game.key
             || self.capture.key.profile.to_string() != "automatic"
             || self.capture.finished_unix_ms < self.capture.started_unix_ms
-            || self.id != hash(&self.capture)?
         {
+            return Err("snapshot identity, capture interval or content hash mismatch");
+        }
+        Ok(())
+    }
+    pub fn validate(&self) -> Result<(), &'static str> {
+        self.validate_metadata()?;
+        if self.id != hash(&self.capture)? {
             return Err("snapshot identity, capture interval or content hash mismatch");
         }
         Ok(())

@@ -6,7 +6,9 @@ use crate::desktop::{
     apply_profile_dialog::{self, ProfileChangeSet, StagedReviewContext},
     clear, code_preview_block,
     detail_view::DetailContent,
-    expander, heading, label, show_toast,
+    expander, heading,
+    ignored_rules::{IgnoredRules, rule_key_for_profile_item_name, rule_key_for_setting},
+    label, show_toast, show_undo_toast,
     system_fix::{
         AdminApplyAvailability, HostSystemEnv, SystemFixKind, build_plan, present_apply_dialog,
     },
@@ -24,12 +26,49 @@ use gsa_launch::launch_profile::{
 };
 use gsa_launch::tweak_catalog::{self, StagedProfileDraft};
 use gsa_workspace::*;
-use gtk::accessible::Property;
+use gtk::{accessible::Property, glib};
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, RefCell},
     collections::BTreeMap,
+    path::PathBuf,
     rc::Rc,
 };
+
+type HostEnvWaiter = Box<dyn FnOnce(&HostSystemEnv)>;
+
+#[derive(Clone, Default)]
+pub(super) struct HostEnvCache {
+    env: Rc<RefCell<Option<HostSystemEnv>>>,
+    loading: Rc<Cell<bool>>,
+    waiters: Rc<RefCell<Vec<HostEnvWaiter>>>,
+}
+
+impl HostEnvCache {
+    fn with_env(&self, cb: impl FnOnce(&HostSystemEnv) + 'static) {
+        if let Some(env) = self.env.borrow().as_ref() {
+            cb(env);
+            return;
+        }
+        self.waiters.borrow_mut().push(Box::new(cb));
+        if self.loading.replace(true) {
+            return;
+        }
+        let cache = self.clone();
+        glib::MainContext::default().spawn_local(async move {
+            let detected = gtk::gio::spawn_blocking(HostSystemEnv::detect)
+                .await
+                .unwrap_or_else(|_| HostSystemEnv::detect());
+            *cache.env.borrow_mut() = Some(detected);
+            cache.loading.set(false);
+            let pending = std::mem::take(&mut *cache.waiters.borrow_mut());
+            if let Some(env) = cache.env.borrow().as_ref() {
+                for waiter in pending {
+                    waiter(env);
+                }
+            }
+        });
+    }
+}
 
 #[derive(Clone)]
 struct InspectorItem {
@@ -39,6 +78,20 @@ struct InspectorItem {
     can_recheck: bool,
     token: AttemptToken,
 }
+
+fn launcher_state_for_outcome(
+    outcome: &crate::desktop::apply_profile_dialog::ApplyDialogOutcome,
+) -> Option<bool> {
+    if outcome.launcher.is_some() {
+        Some(true)
+    } else if outcome.launcher_reverted {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+type ProfileSavedCallback = Rc<dyn Fn(Option<String>, Option<bool>)>;
 
 #[derive(Clone)]
 struct InspectorApplyCtx {
@@ -53,10 +106,12 @@ struct InspectorApplyCtx {
     setup_note: Option<String>,
     is_live: bool,
     editable_native: bool,
-    host_env: OnceCell<HostSystemEnv>,
+    host_env: HostEnvCache,
     tweaks: TweaksView,
+    ignored_rules: Rc<RefCell<IgnoredRules>>,
+    on_ignored_changed: Option<Rc<dyn Fn()>>,
     on_reassess: Option<Rc<dyn Fn()>>,
-    on_profile_saved: Option<Rc<dyn Fn(bool)>>,
+    on_profile_saved: Option<ProfileSavedCallback>,
 }
 
 pub(super) struct WorkspaceAdvice {
@@ -70,6 +125,8 @@ pub(super) struct WorkspaceAdvice {
     selected: Rc<RefCell<Option<String>>>,
     card_ids: Vec<(String, gtk::glib::WeakRef<gtk::Widget>)>,
     lists: Vec<(gtk::ListBox, Vec<String>, Option<gtk::Expander>)>,
+    #[cfg(test)]
+    pub on_reassess: Option<Rc<dyn Fn()>>,
 }
 
 impl WorkspaceAdvice {
@@ -108,7 +165,7 @@ pub(super) fn build(
     recheck: Option<(RecheckAction, &gtk::Button)>,
     on_switch_tab: Rc<dyn Fn(&'static str)>,
     on_reassess: Option<Rc<dyn Fn()>>,
-    on_profile_saved: Option<Rc<dyn Fn(bool)>>,
+    on_profile_saved: Option<ProfileSavedCallback>,
     default_tweaks_filter: crate::desktop::tweaks_view::CatalogFilter,
     lookup: Option<gsa_launch::launch_profile::GsaLookupEntry>,
     launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
@@ -117,6 +174,9 @@ pub(super) fn build(
     on_remediate: Option<RemediateAction>,
     remediation_inventory: Option<gsa_collect::remediation::RemediationInventory>,
     online: &Rc<crate::desktop::online_panel::OnlineController>,
+    ignored_rules: Rc<RefCell<IgnoredRules>>,
+    on_ignored_changed: Option<Rc<dyn Fn()>>,
+    host_env_cache: HostEnvCache,
 ) -> WorkspaceAdvice {
     let advice_col = gtk::Box::new(gtk::Orientation::Vertical, 14);
     advice_col.set_margin_top(16);
@@ -138,6 +198,20 @@ pub(super) fn build(
         .child(&advice_clamp)
         .build();
     advice_scroll.set_widget_name("gsa-advice-scroll");
+
+    let advice_bin = adw::BreakpointBin::builder()
+        .width_request(280)
+        .height_request(80)
+        .hexpand(true)
+        .vexpand(true)
+        .child(&advice_scroll)
+        .build();
+    let narrow_advice = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        480.0,
+        adw::LengthUnit::Sp,
+    ));
+    advice_bin.add_breakpoint(narrow_advice.clone());
 
     let is_live = on_reassess.is_some();
     let is_flatpak = view
@@ -198,21 +272,24 @@ pub(super) fn build(
         setup_label.clone(),
         setup_cmd_fallback.clone(),
         setup_note.clone(),
+        &ignored_rules.borrow(),
     );
 
     let open_for_tweaks = open.clone();
     let reassess_for_tweaks = on_reassess.clone();
     let saved_for_tweaks = on_profile_saved.clone();
-    let tweaks = TweaksView::new(
+    let tweaks_game_key = view.installation.key.clone();
+    let tweaks = TweaksView::new_with_profiles(
         None,
         tweaks_ctx,
+        Some((None, None)),
         move |content| open_for_tweaks(content),
         move |outcome| {
-            let launcher_enabled = outcome.launcher.is_some();
+            let launcher_state = launcher_state_for_outcome(&outcome);
             if let Some(cb) = &saved_for_tweaks {
-                cb(launcher_enabled);
+                cb(Some(tweaks_game_key.clone()), launcher_state);
             }
-            if (wrapper_active || launcher_enabled)
+            if (wrapper_active || outcome.launcher.is_some() || outcome.launcher_reverted)
                 && let Some(cb) = &reassess_for_tweaks
             {
                 cb();
@@ -262,8 +339,8 @@ pub(super) fn build(
     }
 
     // 3. Compact gsa-run Status / Setup Strip (also exposes Disable / Restore backup for native launchers)
-    if is_live {
-        advice_col.append(&build_gsa_status_strip(
+    let strip_hydration = if is_live {
+        let (strip, hydration) = build_gsa_status_strip(
             view,
             wrapper_active,
             is_flatpak,
@@ -271,29 +348,37 @@ pub(super) fn build(
             lookup.clone(),
             launcher_target.clone(),
             on_reassess.clone(),
-        ));
-    }
+        );
+        advice_col.append(&strip);
+        hydration
+    } else {
+        None
+    };
 
-    // 4. Recommended Changes & Findings
+    // 4. Recommended Changes & Findings (partitioned by IgnoredRules)
     let finalizable = view.finalizable();
-    let recommended: Vec<SettingView> = if finalizable {
-        view.settings
-            .iter()
-            .filter(|s| s.state != FindingState::Keep && s.reviewed_change().is_some())
-            .cloned()
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let overlaps: Vec<SettingView> = if finalizable {
-        view.settings
-            .iter()
-            .filter(|s| s.state == FindingState::Overlap)
-            .cloned()
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let game_key = &view.installation.key;
+    let mut recommended: Vec<SettingView> = Vec::new();
+    let mut overlaps: Vec<SettingView> = Vec::new();
+    let mut ignored_items: Vec<SettingView> = Vec::new();
+    if finalizable {
+        let ignored_ref = ignored_rules.borrow();
+        for s in &view.settings {
+            if s.state != FindingState::Keep && s.reviewed_change().is_some() {
+                if ignored_ref.is_ignored(game_key, &rule_key_for_setting(s)) {
+                    ignored_items.push(s.clone());
+                } else {
+                    recommended.push(s.clone());
+                }
+            } else if s.state == FindingState::Overlap {
+                if ignored_ref.is_ignored(game_key, &rule_key_for_setting(s)) {
+                    ignored_items.push(s.clone());
+                } else {
+                    overlaps.push(s.clone());
+                }
+            }
+        }
+    }
     let keeps: Vec<SettingView> = if finalizable {
         view.settings
             .iter()
@@ -315,6 +400,7 @@ pub(super) fn build(
     ));
     let mut card_ids: Vec<(String, gtk::glib::WeakRef<gtk::Widget>)> = Vec::new();
     let mut lists: Vec<(gtk::ListBox, Vec<String>, Option<gtk::Expander>)> = Vec::new();
+    let mut global_card_hydrations: Vec<GlobalCardHydration> = Vec::new();
 
     let to_item = |setting: &SettingView| InspectorItem {
         setting: setting.clone(),
@@ -336,13 +422,40 @@ pub(super) fn build(
         setup_note,
         is_live,
         editable_native,
-        host_env: OnceCell::new(),
+        host_env: host_env_cache,
         tweaks: tweaks.clone(),
+        ignored_rules: ignored_rules.clone(),
+        on_ignored_changed: on_ignored_changed.clone(),
         on_reassess: on_reassess.clone(),
         on_profile_saved: on_profile_saved.clone(),
     });
     let recheck_action = recheck.as_ref().map(|(action, _)| action.clone());
     let assess_btn_ref = recheck.as_ref().map(|(_, btn)| *btn);
+
+    // Quick Apply card at the top of the advice list (below alerts & gsa-run status strip)
+    // so one-click apply / copy-ready launch options are immediately reachable without scrolling.
+    let has_actionable = !recommended.is_empty() || !overlaps.is_empty();
+    let quick_apply_hydration = if let Some(launch) = &view.suggested_launch
+        && (!wrapper_active || !editable_native)
+        && (has_actionable || !editable_native)
+    {
+        let (qa_card, qa_hydration) = quick_apply_card(
+            launch,
+            view.installation.launcher,
+            &view.installation.title,
+            &view.installation.key,
+            lookup,
+            launcher_target.clone(),
+            on_reassess.clone(),
+            on_profile_saved,
+            Some(quick_apply_modes),
+            discovered_titles,
+        );
+        advice_col.append(&qa_card);
+        qa_hydration
+    } else {
+        None
+    };
 
     if !recommended.is_empty() {
         let header_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -356,37 +469,42 @@ pub(super) fn build(
         header.set_valign(gtk::Align::Center);
         header_row.append(&header);
 
-        if editable_native
-            && let Some(launch) = &view.suggested_launch
-            && !launch.profile_items.is_empty()
-        {
+        let active_profile_items: Vec<ProfileItem> = view
+            .suggested_launch
+            .as_ref()
+            .map(|launch| {
+                let ignored_ref = ignored_rules.borrow();
+                launch
+                    .profile_items
+                    .iter()
+                    .filter(|item| {
+                        !ignored_ref.is_ignored(
+                            &view.installation.key,
+                            &rule_key_for_profile_item_name(&item.name),
+                        )
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if editable_native && !active_profile_items.is_empty() {
             let stage_all_btn = gtk::Button::with_label("Stage all");
             stage_all_btn.set_widget_name("gsa-stage-all-recommended");
-            stage_all_btn.add_css_class("suggested-action");
+            if !wrapper_active {
+                stage_all_btn.add_css_class("suggested-action");
+            }
             stage_all_btn.add_css_class("gsa-action-btn");
             stage_all_btn.set_tooltip_text(Some(
                 "Stage all recommended GSA profile tweaks and switch to the Tweaks tab",
             ));
             let tw_stage = tweaks.clone();
-            let items_stage = launch.profile_items.clone();
+            let items_stage = active_profile_items.clone();
             let switch_tw = on_switch_tab.clone();
             stage_all_btn.connect_clicked(move |btn| {
                 let count = tw_stage.stage_recommended(&items_stage);
                 switch_tw("tweaks");
-                if count > 0 {
-                    let apply_cta = if wrapper_active {
-                        "Apply Changes"
-                    } else {
-                        "Review & Apply…"
-                    };
-                    show_toast(
-                        btn,
-                        &format!(
-                            "Staged {count} tweak{} (not saved yet) — review highlighted rows and click {apply_cta}",
-                            if count == 1 { "" } else { "s" }
-                        ),
-                    );
-                } else {
+                if count == 0 {
                     show_toast(
                         btn,
                         "All recommended tweaks are already active in your profile",
@@ -394,19 +512,66 @@ pub(super) fn build(
                 }
             });
             header_row.append(&stage_all_btn);
+
+            if wrapper_active {
+                let quick_apply_btn = gtk::Button::with_label("Quick apply…");
+                quick_apply_btn.set_widget_name("gsa-compact-quick-apply");
+                quick_apply_btn.add_css_class("suggested-action");
+                quick_apply_btn.add_css_class("gsa-action-btn");
+                quick_apply_btn.set_tooltip_text(Some(
+                    "Review and save all recommended settings directly to your GSA launch profile",
+                ));
+                let ctx_qa = inspector_ctx.clone();
+                let items_qa = active_profile_items;
+                quick_apply_btn.connect_clicked(move |btn| {
+                    let change_set = ProfileChangeSet::from_recommendations(
+                        &ctx_qa.launcher,
+                        &ctx_qa.game_title,
+                        &ctx_qa.game_key,
+                        ctx_qa.lookup.clone(),
+                        ctx_qa.launcher_target.clone(),
+                        ctx_qa.wrapper_active,
+                        ctx_qa.setup_label.as_deref(),
+                        ctx_qa.setup_command.as_deref(),
+                        ctx_qa.setup_note.as_deref(),
+                        &items_qa,
+                    );
+                    let tw_reload = ctx_qa.tweaks.downgrade();
+                    let reassess_cb = ctx_qa.on_reassess.clone();
+                    let saved_cb = ctx_qa.on_profile_saved.clone();
+                    let saved_key = ctx_qa.game_key.clone();
+                    apply_profile_dialog::present_change_set(btn, change_set, move |outcome| {
+                        if let Some(tw) = tw_reload.upgrade() {
+                            tw.reload_from_store();
+                        }
+                        let launcher_state = launcher_state_for_outcome(&outcome);
+                        if let Some(cb) = &saved_cb {
+                            cb(Some(saved_key.clone()), launcher_state);
+                        }
+                        if let Some(cb) = &reassess_cb {
+                            cb();
+                        }
+                    });
+                });
+                header_row.append(&quick_apply_btn);
+            }
         }
         advice_col.append(&header_row);
 
         for setting in &recommended {
             let item = to_item(setting);
-            let card = build_advice_card(
+            let (card, global_hydration) = build_advice_card(
                 &item,
                 recheck_action.as_ref(),
                 assess_btn_ref,
                 &inspector_ctx,
                 &open,
                 &selected,
+                &narrow_advice,
             );
+            if let Some(h) = global_hydration {
+                global_card_hydrations.push(h);
+            }
             card_ids.push((
                 setting.detail.id.clone(),
                 card.upcast_ref::<gtk::Widget>().downgrade(),
@@ -422,14 +587,18 @@ pub(super) fn build(
 
         for setting in &overlaps {
             let item = to_item(setting);
-            let card = build_advice_card(
+            let (card, global_hydration) = build_advice_card(
                 &item,
                 recheck_action.as_ref(),
                 assess_btn_ref,
                 &inspector_ctx,
                 &open,
                 &selected,
+                &narrow_advice,
             );
+            if let Some(h) = global_hydration {
+                global_card_hydrations.push(h);
+            }
             card_ids.push((
                 setting.detail.id.clone(),
                 card.upcast_ref::<gtk::Widget>().downgrade(),
@@ -438,13 +607,162 @@ pub(super) fn build(
         }
     }
 
-    // Empty / all-good summary when there are no recommendations or overlaps
+    {
+        let tw_w = tweaks.downgrade();
+        let game_key_bg = view.installation.key.clone();
+        let load_active_details = is_live && !is_flatpak && !is_manual && wrapper_active;
+        let target_bg = if load_active_details {
+            launcher_target.clone()
+        } else {
+            None
+        };
+        glib::MainContext::default().spawn_local(async move {
+            let loaded = gtk::gio::spawn_blocking(move || {
+                let store = gsa_launch::launch_profile::GsaProfileStore::from_environment().ok();
+                let saved_global = store.as_ref().and_then(|s| s.load_global().ok().flatten());
+                let saved_game = store
+                    .as_ref()
+                    .and_then(|s| s.load_game(&game_key_bg).ok().flatten());
+                let effective = if load_active_details {
+                    store
+                        .as_ref()
+                        .and_then(|s| s.load_effective(Some(&game_key_bg)).ok())
+                } else {
+                    None
+                };
+                let receipt = if load_active_details {
+                    store.as_ref().and_then(|s| {
+                        s.load_receipt(&game_key_bg)
+                            .ok()
+                            .flatten()
+                            .or_else(|| s.load_receipt("global").ok().flatten())
+                    })
+                } else {
+                    None
+                };
+                let backup_path = target_bg
+                    .as_ref()
+                    .and_then(|t| has_launcher_backup(t, LauncherWriteScope::PerGame));
+                (saved_global, saved_game, effective, receipt, backup_path)
+            })
+            .await;
+            let Ok((saved_global, saved_game, effective, receipt, backup_path)) = loaded else {
+                return;
+            };
+            let mut covered_by_global = 0usize;
+            if !wrapper_active && saved_global.is_some() {
+                for h in &global_card_hydrations {
+                    if crate::desktop::tweaks_view::is_global_item_satisfied(
+                        &h.item,
+                        saved_global.as_ref(),
+                    ) {
+                        covered_by_global += 1;
+                        if let Some(pill) = h.scope_pill.upgrade() {
+                            pill.set_label("In Global Profile");
+                            pill.remove_css_class("gsa-accent");
+                            pill.add_css_class("gsa-good");
+                        }
+                        if let Some(note) = h.already_saved_note.upgrade() {
+                            note.set_visible(true);
+                        }
+                        if let Some(btn) = h.stage_btn.as_ref().and_then(glib::WeakRef::upgrade) {
+                            btn.set_visible(false);
+                        }
+                        if let Some(btn) = h.apply_btn.as_ref().and_then(glib::WeakRef::upgrade) {
+                            h.already_in_global.set(true);
+                            btn.set_label("Enable gsa-run…");
+                            btn.set_tooltip_text(Some(
+                                "Already saved in your Global Profile — enable gsa-run for this game to apply it",
+                            ));
+                        }
+                    }
+                }
+                if let Some(qa) = &quick_apply_hydration {
+                    let mut pending = Vec::new();
+                    let mut saved_global_hits = 0usize;
+                    for it in &qa.all_items {
+                        if it.scope == ProfileScopeAdvice::GlobalDefault
+                            && crate::desktop::tweaks_view::is_global_item_satisfied(
+                                it,
+                                saved_global.as_ref(),
+                            )
+                        {
+                            saved_global_hits += 1;
+                        } else {
+                            pending.push(it.clone());
+                        }
+                    }
+                    if saved_global_hits > 0 {
+                        let pending_global = pending
+                            .iter()
+                            .filter(|it| it.scope == ProfileScopeAdvice::GlobalDefault)
+                            .count();
+                        let pending_game = pending.len() - pending_global;
+                        *qa.items_slot.borrow_mut() = pending;
+                        if let Some(pill) = qa.pill.upgrade() {
+                            let summary = match (pending_global, pending_game) {
+                                (g, p) if g > 0 && p > 0 => {
+                                    format!("{g} global · {p} this game ({saved_global_hits} already global)")
+                                }
+                                (g, 0) if g > 0 => {
+                                    format!("{g} global ({saved_global_hits} already global)")
+                                }
+                                (0, p) if p > 0 => {
+                                    format!("{p} this game · {saved_global_hits} in Global Profile")
+                                }
+                                _ => format!("{saved_global_hits} in Global Profile"),
+                            };
+                            pill.set_label(&summary);
+                        }
+                        if pending_global == 0
+                            && pending_game == 0
+                            && let Some(btn) = qa.apply_btn.upgrade()
+                        {
+                            btn.set_label("Enable gsa-run…");
+                            btn.set_tooltip_text(Some(
+                                "All recommended settings are already in your Global Profile — enable gsa-run for this game",
+                            ));
+                        }
+                    }
+                }
+            }
+            if let Some(tw) = tw_w.upgrade() {
+                tw.apply_loaded_profiles(saved_global, saved_game.clone());
+            }
+            if let Some(hydration) = strip_hydration {
+                hydrate_gsa_status_strip(
+                    hydration,
+                    saved_game,
+                    covered_by_global,
+                    effective,
+                    receipt,
+                    backup_path,
+                );
+            }
+        });
+    }
+
+    // Empty / all-good summary when there are no active recommendations or overlaps
     if recommended.is_empty() && overlaps.is_empty() {
         let empty_summary = if !finalizable {
             (
                 "Recommendations unavailable".to_owned(),
                 "Retry to check which changes apply. Diagnostics & Evidence holds the details of this attempt."
                     .to_owned(),
+            )
+        } else if !ignored_items.is_empty() {
+            let n_ign = ignored_items.len();
+            let title = if keeps.is_empty() {
+                format!("All recommendations ignored · {n_ign} ignored")
+            } else {
+                format!(
+                    "No active recommendations · {} good · {n_ign} ignored",
+                    keeps.len()
+                )
+            };
+            (
+                title,
+                "Ignored recommendations stay hidden from counts and Stage all. Expand Ignored below to restore any setting.".to_owned(),
             )
         } else if !keeps.is_empty() {
             let title = if keeps.len() == 1 {
@@ -485,30 +803,6 @@ pub(super) fn build(
         advice_col.append(&summary_card);
     }
 
-    // Quick Apply command snippet card when gsa-run is not active yet (or read-only launcher)
-    let has_actionable = view.finalizable()
-        && view.settings.iter().any(|s| {
-            s.state == FindingState::Overlap
-                || (s.state != FindingState::Keep && s.reviewed_change().is_some())
-        });
-    if let Some(launch) = &view.suggested_launch
-        && (!wrapper_active || !editable_native)
-        && (has_actionable || !editable_native)
-    {
-        advice_col.append(&quick_apply_card(
-            launch,
-            view.installation.launcher,
-            &view.installation.title,
-            &view.installation.key,
-            lookup,
-            launcher_target,
-            on_reassess,
-            on_profile_saved,
-            Some(quick_apply_modes),
-            discovered_titles,
-        ));
-    }
-
     if !keeps.is_empty() {
         let keep_exp = expander(&format!("Already good ({})", keeps.len()));
         keep_exp.add_css_class("gsa-section-good");
@@ -541,6 +835,29 @@ pub(super) fn build(
         advice_col.append(&keep_exp);
         let ids = keeps.iter().map(|s| s.detail.id.clone()).collect();
         lists.push((keep_list, ids, Some(keep_exp)));
+    }
+
+    if !ignored_items.is_empty() {
+        let ignored_exp = expander(&format!("Ignored ({})", ignored_items.len()));
+        ignored_exp.set_widget_name("ignored-advice-expander");
+        let ignored_list = gtk::ListBox::new();
+        ignored_list.add_css_class("boxed-list");
+        ignored_list.set_selection_mode(gtk::SelectionMode::None);
+        for setting in &ignored_items {
+            ignored_list.append(&build_ignored_row(
+                setting,
+                &view.installation.key,
+                &ignored_rules,
+                &on_ignored_changed,
+                &open,
+                is_live,
+            ));
+        }
+        let ignored_body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        ignored_body.set_margin_top(8);
+        ignored_body.append(&ignored_list);
+        ignored_exp.set_child(Some(&ignored_body));
+        advice_col.append(&ignored_exp);
     }
 
     // Build Tab 2 ("Tweaks") and Tab 3 ("Gamescope") bodies cleanly
@@ -576,7 +893,7 @@ pub(super) fn build(
     let outer_root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     outer_root.set_hexpand(true);
     outer_root.set_vexpand(true);
-    outer_root.append(&advice_scroll);
+    outer_root.append(&advice_bin);
 
     let pending_bar = tweaks.pending_bar.clone();
     WorkspaceAdvice {
@@ -590,6 +907,8 @@ pub(super) fn build(
         selected,
         card_ids,
         lists,
+        #[cfg(test)]
+        on_reassess,
     }
 }
 
@@ -604,6 +923,7 @@ fn build_tweaks_context(
     setup_label: Option<String>,
     setup_command: String,
     setup_note: Option<String>,
+    ignored: &IgnoredRules,
 ) -> TweaksContext {
     let mut advice_by_id: BTreeMap<String, AdviceOverlay> = BTreeMap::new();
     let mut external_by_id: BTreeMap<String, String> = BTreeMap::new();
@@ -622,15 +942,17 @@ fn build_tweaks_context(
             if let Some(val) = &cur_opt {
                 external_by_id.insert(ctrl.name.to_owned(), val.clone());
             }
-            advice_by_id.insert(
-                ctrl.name.to_owned(),
-                AdviceOverlay {
-                    priority: s.priority,
-                    state: s.state,
-                    recommended_value: s.reviewed_change().and_then(|c| c.set_value.clone()),
-                    setting: Some(Box::new(s.clone())),
-                },
-            );
+            if !ignored.is_ignored(&view.installation.key, &rule_key_for_setting(s)) {
+                advice_by_id.insert(
+                    ctrl.name.to_owned(),
+                    AdviceOverlay {
+                        priority: s.priority,
+                        state: s.state,
+                        recommended_value: s.reviewed_change().and_then(|c| c.set_value.clone()),
+                        setting: Some(Box::new(s.clone())),
+                    },
+                );
+            }
         }
     }
     TweaksContext {
@@ -655,6 +977,44 @@ fn build_tweaks_context(
     }
 }
 
+struct GlobalCardHydration {
+    item: ProfileItem,
+    already_in_global: Rc<std::cell::Cell<bool>>,
+    scope_pill: glib::WeakRef<gtk::Label>,
+    already_saved_note: glib::WeakRef<gtk::Label>,
+    stage_btn: Option<glib::WeakRef<gtk::Button>>,
+    apply_btn: Option<glib::WeakRef<gtk::Button>>,
+}
+
+struct QuickApplyHydration {
+    all_items: Vec<ProfileItem>,
+    items_slot: Rc<RefCell<Vec<ProfileItem>>>,
+    pill: glib::WeakRef<gtk::Label>,
+    apply_btn: glib::WeakRef<gtk::Button>,
+}
+
+enum StatusStripHydration {
+    Active {
+        strip: glib::WeakRef<gtk::Box>,
+        active_pill: glib::WeakRef<gtk::Label>,
+        summary_lbl: glib::WeakRef<gtk::Label>,
+        details_slot: glib::WeakRef<gtk::Box>,
+        ctrl_row: Option<glib::WeakRef<gtk::Box>>,
+        game_title: String,
+        game_key: String,
+        launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
+        on_reassess: Option<Rc<dyn Fn()>>,
+    },
+    Inactive {
+        strip: glib::WeakRef<gtk::Box>,
+        saved_pill: glib::WeakRef<gtk::Label>,
+        msg_lbl: glib::WeakRef<gtk::Label>,
+        launcher: String,
+        launcher_target_present: bool,
+        display_cmd: String,
+    },
+}
+
 fn build_gsa_status_strip(
     view: &ReportView,
     wrapper_active: bool,
@@ -663,7 +1023,7 @@ fn build_gsa_status_strip(
     lookup: Option<gsa_launch::launch_profile::GsaLookupEntry>,
     launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
     on_reassess: Option<Rc<dyn Fn()>>,
-) -> gtk::Box {
+) -> (gtk::Box, Option<StatusStripHydration>) {
     let strip = gtk::Box::new(gtk::Orientation::Vertical, 6);
     strip.add_css_class("gsa-status-strip");
     strip.set_widget_name("gsa-run-status-strip");
@@ -681,7 +1041,7 @@ fn build_gsa_status_strip(
             "metadata",
         ));
         strip.append(&text_col);
-        return strip;
+        return (strip, None);
     }
 
     if is_flatpak {
@@ -691,175 +1051,36 @@ fn build_gsa_status_strip(
             "metadata",
         ));
         strip.append(&text_col);
-        return strip;
+        return (strip, None);
     }
 
     if wrapper_active {
         strip.add_css_class("gsa-active");
-        let store = gsa_launch::launch_profile::GsaProfileStore::from_environment().ok();
-        let effective = store
-            .as_ref()
-            .and_then(|s| s.load_effective(Some(&view.installation.key)).ok())
-            .unwrap_or_default();
-        let receipt = store.as_ref().and_then(|s| {
-            s.load_receipt(&view.installation.key)
-                .ok()
-                .flatten()
-                .or_else(|| s.load_receipt("global").ok().flatten())
-        });
-        let total_active = effective.env.len()
-            + effective.wrappers.len()
-            + effective.unset.len()
-            + usize::from(effective.gamescope.is_some());
-
         let head_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let head_lbl = label("gsa-run active", "heading");
         head_lbl.set_hexpand(true);
         head_row.append(&head_lbl);
-        if total_active > 0 {
-            let pill = gtk::Label::new(Some(&format!("{total_active} active")));
-            pill.add_css_class("gsa-active-pill");
-            pill.set_valign(gtk::Align::Center);
-            head_row.append(&pill);
-        }
+
+        let active_pill = gtk::Label::new(None);
+        active_pill.add_css_class("gsa-active-pill");
+        active_pill.set_valign(gtk::Align::Center);
+        active_pill.set_visible(false);
+        head_row.append(&active_pill);
         text_col.append(&head_row);
 
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
-            .unwrap_or(0);
-        let summary_text = if let Some(rcpt) = &receipt {
-            let age = gsa_launch::launch_profile::format_relative_age(rcpt.timestamp_ms, now_ms);
-            let n = rcpt.total_overrides();
-            format!(
-                "Last launch: {age} · {n} {} applied automatically.",
-                if n == 1 { "override" } else { "overrides" }
-            )
-        } else if total_active > 0 {
-            format!(
-                "{total_active} {} configured — will apply automatically next time you launch this game.",
-                if total_active == 1 {
-                    "override"
-                } else {
-                    "overrides"
-                }
-            )
-        } else {
-            "Your Global & per-game GSA launch profiles apply automatically when you launch this game."
-                .to_owned()
-        };
-        text_col.append(&label(&summary_text, "metadata"));
+        let summary_lbl = label(
+            "Your Global & per-game GSA launch profiles apply automatically when you launch this game.",
+            "metadata",
+        );
+        text_col.append(&summary_lbl);
         strip.append(&text_col);
 
-        if total_active > 0 {
-            let exp = expander(&format!("Applied launch options ({total_active})"));
-            exp.set_widget_name("gsa-active-overrides-expander");
-            let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
-            body.set_margin_top(6);
-            if let Some(gs) = &effective.gamescope {
-                let r = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                let tok = gtk::Label::builder()
-                    .label(gs.display_command())
-                    .xalign(0.0)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .width_chars(0)
-                    .hexpand(true)
-                    .build();
-                tok.add_css_class("gsa-tweak-key");
-                r.append(&tok);
-                let chip = gtk::Label::new(Some(gs.scope.short_label()));
-                chip.add_css_class("gsa-tweak-micro-chip");
-                chip.add_css_class("gsa-good");
-                r.append(&chip);
-                body.append(&r);
-            }
-            for w in &effective.wrappers {
-                let r = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                let tok = gtk::Label::builder()
-                    .label(w.wrapper.binary_name())
-                    .xalign(0.0)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .width_chars(0)
-                    .hexpand(true)
-                    .build();
-                tok.add_css_class("gsa-tweak-key");
-                r.append(&tok);
-                let chip = gtk::Label::new(Some(w.scope.short_label()));
-                chip.add_css_class("gsa-tweak-micro-chip");
-                chip.add_css_class("gsa-good");
-                r.append(&chip);
-                body.append(&r);
-            }
-            for (k, e) in &effective.env {
-                let r = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                let tok = gtk::Label::builder()
-                    .label(format!("{k}={}", e.value))
-                    .xalign(0.0)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .width_chars(0)
-                    .hexpand(true)
-                    .build();
-                tok.add_css_class("gsa-tweak-key");
-                r.append(&tok);
-                let chip = gtk::Label::new(Some(e.scope.short_label()));
-                chip.add_css_class("gsa-tweak-micro-chip");
-                chip.add_css_class(match e.scope {
-                    gsa_launch::launch_profile::ProfileScope::Global => "gsa-accent",
-                    gsa_launch::launch_profile::ProfileScope::PerGame => "gsa-good",
-                });
-                r.append(&chip);
-                body.append(&r);
-            }
-            for k in &effective.unset {
-                let r = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                let tok = gtk::Label::builder()
-                    .label(format!("unset {k}"))
-                    .xalign(0.0)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .width_chars(0)
-                    .hexpand(true)
-                    .build();
-                tok.add_css_class("gsa-tweak-key");
-                r.append(&tok);
-                let chip = gtk::Label::new(Some("Unset"));
-                chip.add_css_class("gsa-tweak-micro-chip");
-                chip.add_css_class("gsa-medium");
-                r.append(&chip);
-                body.append(&r);
-            }
-            let preview_btn = gtk::Button::with_label("Preview launch popup");
-            preview_btn.add_css_class("flat");
-            preview_btn.add_css_class("gsa-action-btn");
-            preview_btn.set_halign(gtk::Align::Start);
-            preview_btn.set_margin_top(4);
-            let title_preview = view.installation.title.clone();
-            let key_preview = view.installation.key.clone();
-            let eff_preview = effective;
-            preview_btn.connect_clicked(move |btn| {
-                let rcpt = gsa_launch::launch_profile::GsaLaunchReceipt {
-                    schema_version: gsa_launch::launch_profile::RECEIPT_SCHEMA_VERSION,
-                    timestamp_ms: 0,
-                    mode: "preview".into(),
-                    profile_id: Some(key_preview.clone()),
-                    env: eff_preview.env.clone(),
-                    unset: eff_preview.unset.clone(),
-                    wrappers: eff_preview.wrappers.clone(),
-                    skipped_wrappers: Vec::new(),
-                    gamescope_args: eff_preview
-                        .gamescope
-                        .as_ref()
-                        .map(|g| g.to_argv())
-                        .unwrap_or_default(),
-                    gamescope_scope: eff_preview.gamescope.as_ref().map(|g| g.scope),
-                };
-                super::super::launch_splash::present_preview(btn, &title_preview, &rcpt);
-            });
-            body.append(&preview_btn);
-            exp.set_child(Some(&body));
-            strip.append(&exp);
-        }
+        let details_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        details_slot.set_visible(false);
+        strip.append(&details_slot);
 
-        if let Some(target) = launcher_target {
+        let mut ctrl_row_w = None;
+        if let Some(target) = launcher_target.as_ref() {
             let ctrl_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let launcher_name = target.launcher_name();
 
@@ -1000,8 +1221,326 @@ fn build_gsa_status_strip(
                 });
             }
             ctrl_row.append(&disable_btn);
+            ctrl_row_w = Some(ctrl_row.downgrade());
+            strip.append(&ctrl_row);
+        }
 
-            if let Some(bak_path) = has_launcher_backup(&target, LauncherWriteScope::PerGame) {
+        let hydration = StatusStripHydration::Active {
+            strip: strip.downgrade(),
+            active_pill: active_pill.downgrade(),
+            summary_lbl: summary_lbl.downgrade(),
+            details_slot: details_slot.downgrade(),
+            ctrl_row: ctrl_row_w,
+            game_title: view.installation.title.clone(),
+            game_key: view.installation.key.clone(),
+            launcher_target,
+            on_reassess,
+        };
+        return (strip, Some(hydration));
+    }
+
+    strip.add_css_class("gsa-setup");
+    let launcher = view.installation.launcher;
+    let head_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let head_lbl = label(&format!("gsa-run not yet enabled in {launcher}"), "heading");
+    head_lbl.set_hexpand(true);
+    head_row.append(&head_lbl);
+    let saved_pill = gtk::Label::new(None);
+    saved_pill.add_css_class("gsa-tweak-micro-chip");
+    saved_pill.add_css_class("gsa-medium");
+    saved_pill.set_valign(gtk::Align::Center);
+    saved_pill.set_visible(false);
+    head_row.append(&saved_pill);
+    text_col.append(&head_row);
+    let cmd = view
+        .suggested_launch
+        .as_ref()
+        .and_then(|l| l.gsa_setup_command.clone())
+        .unwrap_or_else(|| {
+            let base = resolve_gsa_run_command();
+            if launcher == "Steam" {
+                format!("{base} %command%")
+            } else {
+                base
+            }
+        });
+
+    let display_cmd = display_compact_command(&cmd);
+    let launcher_target_present = launcher_target.is_some();
+    let msg_lbl = if let Some(target) = launcher_target {
+        let msg_lbl = label(
+            &format!(
+                "Enable gsa-run automatically in {launcher} (with automatic backup) so tweaks take effect."
+            ),
+            "metadata",
+        );
+        text_col.append(&msg_lbl);
+        strip.append(&text_col);
+        let enable_btn = gtk::Button::with_label(&format!("Enable in {launcher}…"));
+        enable_btn.set_halign(gtk::Align::Start);
+        enable_btn.set_widget_name("gsa-status-enable-launcher");
+        enable_btn.add_css_class("gsa-notice-btn");
+        let review_ctx = StagedReviewContext {
+            launcher: launcher.to_owned(),
+            game_title: Some(view.installation.title.clone()),
+            game_key: Some(view.installation.key.clone()),
+            lookup,
+            launcher_target: Some(target),
+            gsa_wrapper_active: false,
+            setup_label: view
+                .suggested_launch
+                .as_ref()
+                .and_then(|l| l.gsa_setup_label.clone()),
+            setup_command: Some(cmd),
+            setup_note: view
+                .suggested_launch
+                .as_ref()
+                .and_then(|l| l.gsa_setup_note.clone()),
+        };
+        enable_btn.connect_clicked(move |btn| {
+            let overlay_w = super::super::toast_overlay_for(btn).map(|o| o.downgrade());
+            let host_w = btn.downgrade();
+            let reassess_cb = on_reassess.clone();
+            apply_profile_dialog::present_staged(
+                btn,
+                review_ctx.clone(),
+                StagedProfileDraft::default(),
+                move |outcome| {
+                    let target = overlay_w
+                        .as_ref()
+                        .and_then(gtk::glib::WeakRef::upgrade)
+                        .map(Cast::upcast::<gtk::Widget>)
+                        .or_else(|| host_w.upgrade().map(Cast::upcast::<gtk::Widget>));
+                    if let (Some(l_out), Some(toast_target)) = (&outcome.launcher, target) {
+                        show_toast(&toast_target, &l_out.summary);
+                    }
+                    if (outcome.launcher.is_some() || outcome.launcher_reverted)
+                        && let Some(cb) = &reassess_cb
+                    {
+                        cb();
+                    }
+                },
+            );
+        });
+        strip.append(&enable_btn);
+        msg_lbl
+    } else {
+        let launcher_place = if launcher == "Steam" {
+            "Steam Launch Options".to_owned()
+        } else {
+            format!("{launcher} launch settings")
+        };
+        let msg_lbl = label(
+            &format!(
+                "Add {display_cmd} once in {launcher_place} so GSA profiles apply automatically."
+            ),
+            "metadata",
+        );
+        text_col.append(&msg_lbl);
+        strip.append(&text_col);
+        let copy_btn = gtk::Button::with_label("Copy setup");
+        copy_btn.set_halign(gtk::Align::Start);
+        copy_btn.set_widget_name("gsa-status-copy-setup");
+        copy_btn.add_css_class("gsa-notice-btn");
+        copy_btn.connect_clicked(move |btn| {
+            btn.clipboard().set_text(&cmd);
+            show_toast(btn, "Copied gsa-run setup command");
+        });
+        strip.append(&copy_btn);
+        msg_lbl
+    };
+    let hydration = StatusStripHydration::Inactive {
+        strip: strip.downgrade(),
+        saved_pill: saved_pill.downgrade(),
+        msg_lbl: msg_lbl.downgrade(),
+        launcher: launcher.to_owned(),
+        launcher_target_present,
+        display_cmd,
+    };
+    (strip, Some(hydration))
+}
+
+fn hydrate_gsa_status_strip(
+    hydration: StatusStripHydration,
+    saved_game: Option<gsa_launch::launch_profile::GsaLaunchProfile>,
+    covered_by_global: usize,
+    effective: Option<gsa_launch::launch_profile::EffectiveGsaProfile>,
+    receipt: Option<gsa_launch::launch_profile::GsaLaunchReceipt>,
+    backup_path: Option<PathBuf>,
+) {
+    match hydration {
+        StatusStripHydration::Active {
+            strip,
+            active_pill,
+            summary_lbl,
+            details_slot,
+            ctrl_row,
+            game_title,
+            game_key,
+            launcher_target,
+            on_reassess,
+        } => {
+            if strip.upgrade().is_none() {
+                return;
+            }
+            let effective = effective.unwrap_or_default();
+            let total_active = effective.env.len()
+                + effective.custom_env.len()
+                + effective.wrappers.len()
+                + effective.unset.len()
+                + usize::from(effective.gamescope.is_some());
+            if total_active > 0
+                && let Some(pill) = active_pill.upgrade()
+            {
+                pill.set_label(&format!("{total_active} active"));
+                pill.set_visible(true);
+            }
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+                .unwrap_or(0);
+            let summary_text = if let Some(rcpt) = &receipt {
+                let age =
+                    gsa_launch::launch_profile::format_relative_age(rcpt.timestamp_ms, now_ms);
+                let n = rcpt.total_overrides();
+                format!(
+                    "Last launch: {age} · {n} {} applied automatically.",
+                    if n == 1 { "override" } else { "overrides" }
+                )
+            } else if total_active > 0 {
+                format!(
+                    "{total_active} {} configured — will apply automatically next time you launch this game.",
+                    if total_active == 1 {
+                        "override"
+                    } else {
+                        "overrides"
+                    }
+                )
+            } else {
+                "Your Global & per-game GSA launch profiles apply automatically when you launch this game."
+                    .to_owned()
+            };
+            if let Some(lbl) = summary_lbl.upgrade() {
+                lbl.set_label(&summary_text);
+            }
+            if total_active > 0
+                && let Some(slot) = details_slot.upgrade()
+            {
+                clear(&slot);
+                let exp = expander(&format!("Applied launch options ({total_active})"));
+                exp.set_widget_name("gsa-active-overrides-expander");
+                let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+                body.set_margin_top(6);
+                if let Some(gs) = &effective.gamescope {
+                    let r = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    let tok = gtk::Label::builder()
+                        .label(gs.display_command())
+                        .xalign(0.0)
+                        .ellipsize(gtk::pango::EllipsizeMode::End)
+                        .width_chars(0)
+                        .hexpand(true)
+                        .build();
+                    tok.add_css_class("gsa-tweak-key");
+                    r.append(&tok);
+                    let chip = gtk::Label::new(Some(gs.scope.short_label()));
+                    chip.add_css_class("gsa-tweak-micro-chip");
+                    chip.add_css_class("gsa-good");
+                    r.append(&chip);
+                    body.append(&r);
+                }
+                for w in &effective.wrappers {
+                    let r = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    let tok = gtk::Label::builder()
+                        .label(w.wrapper.binary_name())
+                        .xalign(0.0)
+                        .ellipsize(gtk::pango::EllipsizeMode::End)
+                        .width_chars(0)
+                        .hexpand(true)
+                        .build();
+                    tok.add_css_class("gsa-tweak-key");
+                    r.append(&tok);
+                    let chip = gtk::Label::new(Some(w.scope.short_label()));
+                    chip.add_css_class("gsa-tweak-micro-chip");
+                    chip.add_css_class("gsa-good");
+                    r.append(&chip);
+                    body.append(&r);
+                }
+                for (k, e) in effective.env.iter().chain(effective.custom_env.iter()) {
+                    let r = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    let tok = gtk::Label::builder()
+                        .label(format!("{k}={}", e.value))
+                        .xalign(0.0)
+                        .ellipsize(gtk::pango::EllipsizeMode::End)
+                        .width_chars(0)
+                        .hexpand(true)
+                        .build();
+                    tok.add_css_class("gsa-tweak-key");
+                    r.append(&tok);
+                    let chip = gtk::Label::new(Some(e.scope.short_label()));
+                    chip.add_css_class("gsa-tweak-micro-chip");
+                    chip.add_css_class(match e.scope {
+                        gsa_launch::launch_profile::ProfileScope::Global => "gsa-accent",
+                        gsa_launch::launch_profile::ProfileScope::PerGame => "gsa-good",
+                    });
+                    r.append(&chip);
+                    body.append(&r);
+                }
+                for k in &effective.unset {
+                    let r = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    let tok = gtk::Label::builder()
+                        .label(format!("unset {k}"))
+                        .xalign(0.0)
+                        .ellipsize(gtk::pango::EllipsizeMode::End)
+                        .width_chars(0)
+                        .hexpand(true)
+                        .build();
+                    tok.add_css_class("gsa-tweak-key");
+                    r.append(&tok);
+                    let chip = gtk::Label::new(Some("Unset"));
+                    chip.add_css_class("gsa-tweak-micro-chip");
+                    chip.add_css_class("gsa-medium");
+                    r.append(&chip);
+                    body.append(&r);
+                }
+                let preview_btn = gtk::Button::with_label("Preview launch popup");
+                preview_btn.add_css_class("flat");
+                preview_btn.add_css_class("gsa-action-btn");
+                preview_btn.set_halign(gtk::Align::Start);
+                preview_btn.set_margin_top(4);
+                let title_preview = game_title;
+                let key_preview = game_key;
+                let eff_preview = effective;
+                preview_btn.connect_clicked(move |btn| {
+                    let rcpt = gsa_launch::launch_profile::GsaLaunchReceipt {
+                        schema_version: gsa_launch::launch_profile::RECEIPT_SCHEMA_VERSION,
+                        timestamp_ms: 0,
+                        mode: "preview".into(),
+                        profile_id: Some(key_preview.clone()),
+                        env: eff_preview.env.clone(),
+                        custom_env: eff_preview.custom_env.clone(),
+                        unset: eff_preview.unset.clone(),
+                        wrappers: eff_preview.wrappers.clone(),
+                        skipped_wrappers: Vec::new(),
+                        gamescope_args: eff_preview
+                            .gamescope
+                            .as_ref()
+                            .map(|g| g.to_argv())
+                            .unwrap_or_default(),
+                        gamescope_scope: eff_preview.gamescope.as_ref().map(|g| g.scope),
+                    };
+                    super::super::launch_splash::present_preview(btn, &title_preview, &rcpt);
+                });
+                body.append(&preview_btn);
+                exp.set_child(Some(&body));
+                slot.append(&exp);
+                slot.set_visible(true);
+            }
+            if let (Some(bak_path), Some(ctrl_row), Some(target)) = (
+                backup_path,
+                ctrl_row.and_then(|r| r.upgrade()),
+                launcher_target,
+            ) {
+                let launcher_name = target.launcher_name();
                 let restore_btn = gtk::Button::with_label("Restore launcher backup");
                 restore_btn.add_css_class("flat");
                 restore_btn.add_css_class("gsa-action-btn");
@@ -1011,12 +1550,10 @@ fn build_gsa_status_strip(
                     display_compact_path(target.target_path(LauncherWriteScope::PerGame)),
                     display_compact_path(&bak_path)
                 )));
-                let target_r = target.clone();
-                let reassess_r = on_reassess;
                 restore_btn.connect_clicked(move |btn| {
                     let host = btn.clone();
                     let target_path =
-                        display_compact_path(target_r.target_path(LauncherWriteScope::PerGame));
+                        display_compact_path(target.target_path(LauncherWriteScope::PerGame));
                     let bak_display = display_compact_path(&bak_path);
                     let prompt = adw::AlertDialog::builder()
                         .heading(format!("Restore {launcher_name} backup?"))
@@ -1026,8 +1563,8 @@ fn build_gsa_status_strip(
                     prompt.set_default_response(Some("cancel"));
                     prompt.set_close_response("cancel");
                     prompt.set_response_appearance("restore", adw::ResponseAppearance::Suggested);
-                    let t_exec = target_r.clone();
-                    let r_exec = reassess_r.clone();
+                    let t_exec = target.clone();
+                    let r_exec = on_reassess.clone();
                     prompt.connect_response(Some("restore"), move |_, _| {
                         let host_w = host.downgrade();
                         let t_bg = t_exec.clone();
@@ -1065,141 +1602,79 @@ fn build_gsa_status_strip(
                 });
                 ctrl_row.append(&restore_btn);
             }
-
-            strip.append(&ctrl_row);
         }
-        return strip;
-    }
-
-    strip.add_css_class("gsa-setup");
-    let launcher = view.installation.launcher;
-    let saved_game_overrides = gsa_launch::launch_profile::GsaProfileStore::from_environment()
-        .ok()
-        .and_then(|s| s.load_game(&view.installation.key).ok().flatten())
-        .map_or(0, |p| {
-            p.env.len()
-                + p.unset.len()
-                + p.wrappers.len()
-                + p.disable_wrappers.len()
-                + usize::from(p.gamescope.is_some())
-        });
-    let head_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let head_lbl = label(&format!("gsa-run not yet enabled in {launcher}"), "heading");
-    head_lbl.set_hexpand(true);
-    head_row.append(&head_lbl);
-    if saved_game_overrides > 0 {
-        let pill = gtk::Label::new(Some(&format!("{saved_game_overrides} saved waiting")));
-        pill.add_css_class("gsa-tweak-micro-chip");
-        pill.add_css_class("gsa-medium");
-        pill.set_valign(gtk::Align::Center);
-        head_row.append(&pill);
-    }
-    text_col.append(&head_row);
-    let cmd = view
-        .suggested_launch
-        .as_ref()
-        .and_then(|l| l.gsa_setup_command.clone())
-        .unwrap_or_else(|| {
-            let base = resolve_gsa_run_command();
-            if launcher == "Steam" {
-                format!("{base} %command%")
-            } else {
-                base
+        StatusStripHydration::Inactive {
+            strip,
+            saved_pill,
+            msg_lbl,
+            launcher,
+            launcher_target_present,
+            display_cmd,
+        } => {
+            if strip.upgrade().is_none() {
+                return;
             }
-        });
-
-    if let Some(target) = launcher_target {
-        let msg = if saved_game_overrides > 0 {
-            format!(
-                "You have {saved_game_overrides} saved GSA {} for this game. Enable gsa-run in {launcher} (with automatic backup) so recommendations update and tweaks take effect.",
-                if saved_game_overrides == 1 {
-                    "override"
+            let saved_game_overrides = saved_game.map_or(0, |p| {
+                p.env.len()
+                    + p.custom_env.len()
+                    + p.unset.len()
+                    + p.wrappers.len()
+                    + p.disable_wrappers.len()
+                    + usize::from(p.gamescope.is_some())
+            });
+            if saved_game_overrides == 0 && covered_by_global == 0 {
+                return;
+            }
+            if let Some(pill) = saved_pill.upgrade() {
+                let pill_text = match (covered_by_global, saved_game_overrides) {
+                    (g, o) if g > 0 && o > 0 => format!("{g} global + {o} game ready"),
+                    (g, 0) => format!("{g} global default{} ready", if g == 1 { "" } else { "s" }),
+                    (_, o) => format!("{o} saved waiting"),
+                };
+                pill.set_label(&pill_text);
+                pill.set_visible(true);
+            }
+            if let Some(lbl) = msg_lbl.upgrade() {
+                let launcher_place = if launcher == "Steam" {
+                    "Steam Launch Options".to_owned()
                 } else {
-                    "overrides"
-                }
-            )
-        } else {
-            format!(
-                "Enable gsa-run automatically in {launcher} (with automatic backup) so tweaks take effect."
-            )
-        };
-        text_col.append(&label(&msg, "metadata"));
-        strip.append(&text_col);
-        let enable_btn = gtk::Button::with_label(&format!("Enable in {launcher}…"));
-        enable_btn.set_halign(gtk::Align::Start);
-        enable_btn.set_widget_name("gsa-status-enable-launcher");
-        enable_btn.add_css_class("gsa-notice-btn");
-        let review_ctx = StagedReviewContext {
-            launcher: launcher.to_owned(),
-            game_title: Some(view.installation.title.clone()),
-            game_key: Some(view.installation.key.clone()),
-            lookup,
-            launcher_target: Some(target),
-            gsa_wrapper_active: false,
-            setup_label: view
-                .suggested_launch
-                .as_ref()
-                .and_then(|l| l.gsa_setup_label.clone()),
-            setup_command: Some(cmd),
-            setup_note: view
-                .suggested_launch
-                .as_ref()
-                .and_then(|l| l.gsa_setup_note.clone()),
-        };
-        enable_btn.connect_clicked(move |btn| {
-            let host = btn.clone();
-            let reassess_cb = on_reassess.clone();
-            apply_profile_dialog::present_staged(
-                btn,
-                review_ctx.clone(),
-                StagedProfileDraft::default(),
-                move |outcome| {
-                    if let Some(l_out) = &outcome.launcher {
-                        show_toast(&host, &l_out.summary);
+                    format!("{launcher} launch settings")
+                };
+                let msg = if covered_by_global > 0 && saved_game_overrides == 0 {
+                    let rec_noun = if covered_by_global == 1 {
+                        "recommendation is"
+                    } else {
+                        "recommendations are"
+                    };
+                    if launcher_target_present {
+                        format!(
+                            "{covered_by_global} {rec_noun} already saved in your Global Profile. Enable gsa-run in {launcher} (with automatic backup) so they apply automatically."
+                        )
+                    } else {
+                        format!(
+                            "{covered_by_global} {rec_noun} already saved in your Global Profile, but {launcher_place} doesn't include {display_cmd} yet — add it and reassess so they apply automatically."
+                        )
                     }
-                    if outcome.launcher.is_some()
-                        && let Some(cb) = &reassess_cb
-                    {
-                        cb();
-                    }
-                },
-            );
-        });
-        strip.append(&enable_btn);
-    } else {
-        let display_cmd = display_compact_command(&cmd);
-        let launcher_place = if launcher == "Steam" {
-            "Steam Launch Options".to_owned()
-        } else {
-            format!("{launcher} launch settings")
-        };
-        let msg = if saved_game_overrides > 0 {
-            format!(
-                "You have {saved_game_overrides} saved GSA {} for this game, but {launcher_place} doesn't include {display_cmd} yet — recommendations won't update until you add it and reassess.",
-                if saved_game_overrides == 1 {
-                    "override"
                 } else {
-                    "overrides"
-                }
-            )
-        } else {
-            format!(
-                "Add {display_cmd} once in {launcher_place} so GSA profiles apply automatically."
-            )
-        };
-        text_col.append(&label(&msg, "metadata"));
-        strip.append(&text_col);
-        let copy_btn = gtk::Button::with_label("Copy setup");
-        copy_btn.set_halign(gtk::Align::Start);
-        copy_btn.set_widget_name("gsa-status-copy-setup");
-        copy_btn.add_css_class("gsa-notice-btn");
-        copy_btn.connect_clicked(move |btn| {
-            btn.clipboard().set_text(&cmd);
-            show_toast(btn, "Copied gsa-run setup command");
-        });
-        strip.append(&copy_btn);
+                    let noun = if saved_game_overrides == 1 {
+                        "override"
+                    } else {
+                        "overrides"
+                    };
+                    if launcher_target_present {
+                        format!(
+                            "You have {saved_game_overrides} saved GSA {noun} for this game. Enable gsa-run in {launcher} (with automatic backup) so recommendations update and tweaks take effect."
+                        )
+                    } else {
+                        format!(
+                            "You have {saved_game_overrides} saved GSA {noun} for this game, but {launcher_place} doesn't include {display_cmd} yet — recommendations won't update until you add it and reassess."
+                        )
+                    }
+                };
+                lbl.set_label(&msg);
+            }
+        }
     }
-    strip
 }
 
 fn checklist_box() -> gtk::ListBox {
@@ -1307,6 +1782,7 @@ fn check_row(item: &InspectorItem) -> gtk::ListBoxRow {
     row
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_advice_card(
     item: &InspectorItem,
     recheck: Option<&RecheckAction>,
@@ -1314,7 +1790,8 @@ fn build_advice_card(
     apply_ctx: &InspectorApplyCtx,
     open: &OpenDetail,
     selected: &Rc<RefCell<Option<String>>>,
-) -> gtk::Box {
+    narrow_bp: &adw::Breakpoint,
+) -> (gtk::Box, Option<GlobalCardHydration>) {
     let setting = &item.setting;
     let keep = setting.state == FindingState::Keep;
     let (tone, icon) = priority_style(setting);
@@ -1339,21 +1816,14 @@ fn build_advice_card(
     meta.append(&badge);
 
     let change_opt = setting.change(false);
-    let system_fix_bundle = if apply_ctx.is_live && !keep && item.profile_item.is_none() {
-        change_opt
-            .and_then(|c| SystemFixKind::from_targets(&c.targets))
-            .map(|kind| {
-                let env = apply_ctx
-                    .host_env
-                    .get_or_init(HostSystemEnv::detect)
-                    .clone();
-                let plan = build_plan(kind, &env);
-                (plan, env)
-            })
+    let system_fix_kind = if apply_ctx.is_live && !keep && item.profile_item.is_none() {
+        change_opt.and_then(|c| SystemFixKind::from_targets(&c.targets))
     } else {
         None
     };
 
+    let is_system_fix = system_fix_kind.is_some();
+    let mut scope_pill_ref: Option<gtk::Label> = None;
     if let Some(scope) = item.scope {
         let scope_pill = label(scope.label(), "gsa-scope-pill");
         scope_pill.add_css_class(if scope == ProfileScopeAdvice::GlobalDefault {
@@ -1364,7 +1834,8 @@ fn build_advice_card(
         scope_pill.set_valign(gtk::Align::Center);
         scope_pill.set_wrap(false);
         meta.append(&scope_pill);
-    } else if system_fix_bundle.is_some() {
+        scope_pill_ref = Some(scope_pill);
+    } else if is_system_fix {
         let sys_pill = label("System setting · Admin required", "gsa-scope-pill");
         sys_pill.add_css_class("gsa-neutral");
         sys_pill.set_valign(gtk::Align::Center);
@@ -1395,17 +1866,51 @@ fn build_advice_card(
         card.append(&label(&setting.card_summary(false).description, "body"));
     }
 
-    if let Some((plan, _)) = &system_fix_bundle {
-        let why = label(plan.why_manual, "caption");
-        why.add_css_class("dim-label");
-        card.append(&why);
-    }
+    let already_saved_note = if !apply_ctx.wrapper_active
+        && !keep
+        && item.scope == Some(ProfileScopeAdvice::GlobalDefault)
+        && item.profile_item.is_some()
+    {
+        let note = label(
+            "Already saved in your Global Profile — enable gsa-run for this game to apply it.",
+            "caption",
+        );
+        note.add_css_class("dim-label");
+        note.set_visible(false);
+        card.append(&note);
+        Some(note)
+    } else {
+        None
+    };
 
-    // Action row: Stage / Apply / Recheck (or System Copy / Apply as admin) on left, Details on right
-    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let sys_why_lbl = if is_system_fix {
+        let why = label("", "caption");
+        why.add_css_class("dim-label");
+        why.set_visible(false);
+        card.append(&why);
+        Some(why)
+    } else {
+        None
+    };
+
+    // Action row: Stage / Apply / Recheck (or System Copy / Apply as admin) on left,
+    // Ignore / Details on right; stacks vertically on narrow widths (<= 480sp).
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     actions.set_widget_name("inspector-actions-row");
+    narrow_bp.add_setter(
+        &actions,
+        "orientation",
+        Some(&gtk::Orientation::Vertical.to_value()),
+    );
+    let left_actions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    left_actions.set_hexpand(true);
+    left_actions.set_halign(gtk::Align::Start);
+    left_actions.set_valign(gtk::Align::Center);
 
     let mut has_left_action = false;
+    let mut stage_btn_ref: Option<gtk::Button> = None;
+    let mut apply_btn_ref: Option<gtk::Button> = None;
+    let already_in_global = Rc::new(std::cell::Cell::new(false));
     if apply_ctx.editable_native
         && !keep
         && let Some(profile_item) = item.profile_item.clone()
@@ -1423,22 +1928,9 @@ fn build_advice_card(
             let p_item = profile_item.clone();
             let sel = selected.clone();
             let id = setting.detail.id.clone();
-            let apply_cta = if apply_ctx.wrapper_active {
-                "Apply Changes"
-            } else {
-                "Review & Apply…"
-            };
             stage_btn.connect_clicked(move |btn| {
                 *sel.borrow_mut() = Some(id.clone());
-                if tw.stage_single_item(&p_item) {
-                    show_toast(
-                        btn,
-                        &format!(
-                            "Staged {} (not saved yet) — click {apply_cta} below",
-                            p_item.name
-                        ),
-                    );
-                } else {
+                if !tw.stage_single_item(&p_item) {
                     show_toast(
                         btn,
                         &format!("{} is already active in your profile", p_item.name),
@@ -1446,7 +1938,8 @@ fn build_advice_card(
                 }
             });
         }
-        actions.append(&stage_btn);
+        left_actions.append(&stage_btn);
+        stage_btn_ref = Some(stage_btn);
 
         let apply_btn = gtk::Button::with_label("Apply…");
         apply_btn.set_widget_name("inspector-apply-tweak");
@@ -1458,8 +1951,14 @@ fn build_advice_card(
             let ctx_a = apply_ctx.clone();
             let sel = selected.clone();
             let id = setting.detail.id.clone();
+            let already_saved_flag = already_in_global.clone();
             apply_btn.connect_clicked(move |btn| {
                 *sel.borrow_mut() = Some(id.clone());
+                let items_slice: &[ProfileItem] = if already_saved_flag.get() {
+                    &[]
+                } else {
+                    std::slice::from_ref(&profile_item)
+                };
                 let change_set = ProfileChangeSet::from_recommendations(
                     &ctx_a.launcher,
                     &ctx_a.game_title,
@@ -1470,19 +1969,22 @@ fn build_advice_card(
                     ctx_a.setup_label.as_deref(),
                     ctx_a.setup_command.as_deref(),
                     ctx_a.setup_note.as_deref(),
-                    std::slice::from_ref(&profile_item),
+                    items_slice,
                 );
-                let tw_reload = ctx_a.tweaks.clone();
+                let tw_reload = ctx_a.tweaks.downgrade();
                 let reassess_cb = ctx_a.on_reassess.clone();
                 let saved_cb = ctx_a.on_profile_saved.clone();
+                let saved_key = ctx_a.game_key.clone();
                 let was_active = ctx_a.wrapper_active;
                 apply_profile_dialog::present_change_set(btn, change_set, move |outcome| {
-                    tw_reload.reload_from_store();
-                    let launcher_enabled = outcome.launcher.is_some();
-                    if let Some(cb) = &saved_cb {
-                        cb(launcher_enabled);
+                    if let Some(tw) = tw_reload.upgrade() {
+                        tw.reload_from_store();
                     }
-                    if (was_active || launcher_enabled)
+                    let launcher_state = launcher_state_for_outcome(&outcome);
+                    if let Some(cb) = &saved_cb {
+                        cb(Some(saved_key.clone()), launcher_state);
+                    }
+                    if (was_active || outcome.launcher.is_some() || outcome.launcher_reverted)
                         && let Some(cb) = &reassess_cb
                     {
                         cb();
@@ -1490,59 +1992,85 @@ fn build_advice_card(
                 });
             });
         }
-        actions.append(&apply_btn);
-    } else if let Some((plan, host_env)) = system_fix_bundle {
+        left_actions.append(&apply_btn);
+        apply_btn_ref = Some(apply_btn);
+    } else if let Some(kind) = system_fix_kind {
         has_left_action = true;
-        let copy_btn = gtk::Button::with_label(plan.copy_label);
-        copy_btn.set_widget_name("system-fix-copy-command");
-        copy_btn.add_css_class("gsa-action-btn");
-        copy_btn.set_tooltip_text(Some(
-            "Copy the terminal command to apply this change manually",
-        ));
-        {
-            let cmd = plan.copy_command.clone();
-            let toast_msg = if plan.copy_label.contains("NixOS") {
-                "Copied NixOS configuration snippet"
-            } else {
-                "Copied terminal command"
-            };
-            copy_btn.connect_clicked(move |btn| {
-                btn.clipboard().set_text(&cmd);
-                show_toast(btn, toast_msg);
-            });
-        }
-        actions.append(&copy_btn);
+        let sys_actions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        sys_actions.set_visible(false);
+        left_actions.append(&sys_actions);
 
-        if apply_ctx.is_live {
-            let admin_btn = gtk::Button::with_label("Apply as admin…");
-            admin_btn.set_widget_name("system-fix-apply-admin");
-            admin_btn.add_css_class("gsa-action-btn");
-            match plan.admin_apply {
-                AdminApplyAvailability::Available => {
-                    admin_btn.set_tooltip_text(Some(
-                        "Review exact drop-in file and apply with an administrator password prompt",
-                    ));
-                    let plan_c = plan.clone();
-                    let env_c = host_env.clone();
-                    let reassess_cb = apply_ctx.on_reassess.clone();
-                    admin_btn.connect_clicked(move |btn| {
-                        let on_ok: Option<Rc<dyn Fn(bool)>> = reassess_cb.clone().map(|r| {
-                            Rc::new(move |immediate: bool| {
-                                if immediate {
-                                    r();
-                                }
-                            }) as Rc<dyn Fn(bool)>
-                        });
-                        present_apply_dialog(btn, plan_c.clone(), env_c.clone(), on_ok);
-                    });
-                }
-                AdminApplyAvailability::Unavailable(reason) => {
-                    admin_btn.set_sensitive(false);
-                    admin_btn.set_tooltip_text(Some(reason));
-                }
+        let card_w = card.downgrade();
+        let why_w = sys_why_lbl.as_ref().map(glib::object::ObjectExt::downgrade);
+        let sys_actions_w = sys_actions.downgrade();
+        let is_live = apply_ctx.is_live;
+        let reassess_cb = apply_ctx.on_reassess.clone();
+        apply_ctx.host_env.with_env(move |env| {
+            let Some(_card) = card_w.upgrade() else {
+                return;
+            };
+            let Some(sys_box) = sys_actions_w.upgrade() else {
+                return;
+            };
+            let plan = build_plan(kind, env);
+            if let Some(why) = why_w.as_ref().and_then(glib::WeakRef::upgrade) {
+                why.set_label(plan.why_manual);
+                why.set_visible(true);
             }
-            actions.append(&admin_btn);
-        }
+            clear(&sys_box);
+
+            let copy_btn = gtk::Button::with_label(plan.copy_label);
+            copy_btn.set_widget_name("system-fix-copy-command");
+            copy_btn.add_css_class("gsa-action-btn");
+            copy_btn.set_tooltip_text(Some(
+                "Copy the terminal command to apply this change manually",
+            ));
+            {
+                let cmd = plan.copy_command.clone();
+                let toast_msg = if plan.copy_label.contains("NixOS") {
+                    "Copied NixOS configuration snippet"
+                } else {
+                    "Copied terminal command"
+                };
+                copy_btn.connect_clicked(move |btn| {
+                    btn.clipboard().set_text(&cmd);
+                    show_toast(btn, toast_msg);
+                });
+            }
+            sys_box.append(&copy_btn);
+
+            if is_live {
+                let admin_btn = gtk::Button::with_label("Apply as admin…");
+                admin_btn.set_widget_name("system-fix-apply-admin");
+                admin_btn.add_css_class("gsa-action-btn");
+                match plan.admin_apply {
+                    AdminApplyAvailability::Available => {
+                        admin_btn.set_tooltip_text(Some(
+                            "Review exact drop-in file and apply with an administrator password prompt",
+                        ));
+                        let plan_c = plan.clone();
+                        let env_c = env.clone();
+                        let r_cb = reassess_cb.clone();
+                        admin_btn.connect_clicked(move |btn| {
+                            let on_ok: Option<Rc<dyn Fn(bool)>> = r_cb.clone().map(|r| {
+                                Rc::new(move |immediate: bool| {
+                                    if immediate {
+                                        r();
+                                    }
+                                }) as Rc<dyn Fn(bool)>
+                            });
+                            present_apply_dialog(btn, plan_c.clone(), env_c.clone(), on_ok);
+                        });
+                    }
+                    AdminApplyAvailability::Unavailable(reason) => {
+                        admin_btn.set_sensitive(false);
+                        admin_btn.set_tooltip_text(Some(reason));
+                    }
+                }
+                sys_box.append(&admin_btn);
+            }
+            sys_box.set_visible(true);
+        });
     }
 
     if let (Some(run), Some(assess_btn)) = (recheck.filter(|_| item.can_recheck), assess) {
@@ -1567,20 +2095,112 @@ fn build_advice_card(
             *sel.borrow_mut() = Some(id.clone());
             run(token, id.clone());
         });
-        actions.append(&recheck_btn);
+        left_actions.append(&recheck_btn);
     }
 
     if !has_left_action && !keep {
         let manual_note = label("Manual change — see Details", "caption");
         manual_note.add_css_class("dim-label");
-        manual_note.set_wrap(false);
         manual_note.set_valign(gtk::Align::Center);
-        actions.append(&manual_note);
+        left_actions.append(&manual_note);
     }
 
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    actions.append(&spacer);
+    actions.append(&left_actions);
+
+    let right_actions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    right_actions.set_valign(gtk::Align::Start);
+    right_actions.set_halign(gtk::Align::End);
+
+    if apply_ctx.is_live && !keep {
+        let rule_key = rule_key_for_setting(setting);
+        let is_global_scope =
+            item.scope == Some(ProfileScopeAdvice::GlobalDefault) || is_system_fix;
+        let is_high = setting.priority == FindingPriority::High;
+        let ignore_btn = gtk::Button::with_label("Ignore");
+        ignore_btn.set_widget_name("gsa-advice-card-ignore");
+        ignore_btn.add_css_class("flat");
+        ignore_btn.add_css_class("gsa-action-btn");
+        ignore_btn.add_css_class("dim-label");
+        ignore_btn.set_tooltip_text(Some(if is_global_scope {
+            "Hide this recommendation across all games (restorable from Ignored below)"
+        } else {
+            "Hide this recommendation for this game (restorable from Ignored below)"
+        }));
+        {
+            let rules_rc = apply_ctx.ignored_rules.clone();
+            let on_changed = apply_ctx.on_ignored_changed.clone();
+            let game_key = apply_ctx.game_key.clone();
+            let headline = setting.headline(false).to_owned();
+            let r_key = rule_key;
+            let perform_ignore: Rc<dyn Fn(&gtk::Widget)> = Rc::new(move |anchor: &gtk::Widget| {
+                let changed = if is_global_scope {
+                    rules_rc.borrow_mut().ignore_global(&r_key)
+                } else {
+                    rules_rc.borrow_mut().ignore_game(&game_key, &r_key)
+                };
+                if !changed {
+                    return;
+                }
+                let toast_msg = if is_global_scope {
+                    "Ignored for all games"
+                } else {
+                    "Ignored for this game"
+                };
+                let rules_undo = rules_rc.clone();
+                let on_changed_undo = on_changed.clone();
+                let game_key_undo = game_key.clone();
+                let r_key_undo = r_key.clone();
+                show_undo_toast(anchor, toast_msg, move || {
+                    {
+                        let mut rules = rules_undo.borrow_mut();
+                        if is_global_scope {
+                            rules.global.remove(&r_key_undo);
+                        } else if let Some(set) = rules.per_game.get_mut(&game_key_undo) {
+                            set.remove(&r_key_undo);
+                            if set.is_empty() {
+                                rules.per_game.remove(&game_key_undo);
+                            }
+                        }
+                    }
+                    if let Some(cb) = &on_changed_undo {
+                        cb();
+                    }
+                });
+                if let Some(cb) = &on_changed {
+                    cb();
+                }
+            });
+
+            ignore_btn.connect_clicked(move |btn| {
+                if !is_high {
+                    perform_ignore(btn.upcast_ref());
+                    return;
+                }
+                let scope_phrase = if is_global_scope {
+                    "across all games"
+                } else {
+                    "for this game"
+                };
+                let dialog = adw::AlertDialog::builder()
+                    .heading("Ignore high-priority warning?")
+                    .body(format!(
+                        "\"{headline}\" is flagged as high priority. Ignoring it hides this warning {scope_phrase} from advice counts and Stage all. You can restore it anytime from Ignored below."
+                    ))
+                    .build();
+                dialog.add_responses(&[("cancel", "Cancel"), ("ignore", "Ignore anyway")]);
+                dialog.set_default_response(Some("cancel"));
+                dialog.set_close_response("cancel");
+                dialog.set_response_appearance("ignore", adw::ResponseAppearance::Destructive);
+                let run_ignore = perform_ignore.clone();
+                let host = btn.clone();
+                dialog.connect_response(Some("ignore"), move |_, _| {
+                    run_ignore(host.upcast_ref());
+                });
+                dialog.present(Some(btn));
+            });
+        }
+        right_actions.append(&ignore_btn);
+    }
 
     let details_btn = gtk::Button::with_label("Details");
     details_btn.set_widget_name("gsa-advice-card-details");
@@ -1602,9 +2222,125 @@ fn build_advice_card(
             });
         });
     }
-    actions.append(&details_btn);
+    right_actions.append(&details_btn);
+    actions.append(&right_actions);
     card.append(&actions);
-    card
+    let global_hydration = match (
+        scope_pill_ref,
+        already_saved_note,
+        item.profile_item.clone(),
+    ) {
+        (Some(pill), Some(note), Some(p_item)) => Some(GlobalCardHydration {
+            item: p_item,
+            already_in_global,
+            scope_pill: pill.downgrade(),
+            already_saved_note: note.downgrade(),
+            stage_btn: stage_btn_ref
+                .as_ref()
+                .map(glib::object::ObjectExt::downgrade),
+            apply_btn: apply_btn_ref
+                .as_ref()
+                .map(glib::object::ObjectExt::downgrade),
+        }),
+        _ => None,
+    };
+    (card, global_hydration)
+}
+
+fn build_ignored_row(
+    setting: &SettingView,
+    game_key: &str,
+    ignored_rules: &Rc<RefCell<IgnoredRules>>,
+    on_ignored_changed: &Option<Rc<dyn Fn()>>,
+    open: &OpenDetail,
+    is_live: bool,
+) -> gtk::ListBoxRow {
+    let row = gtk::ListBoxRow::builder()
+        .activatable(false)
+        .selectable(false)
+        .build();
+    let rule_key = rule_key_for_setting(setting);
+    let is_global = ignored_rules.borrow().is_ignored_globally(&rule_key);
+
+    let outer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    outer.set_margin_top(10);
+    outer.set_margin_bottom(10);
+    outer.set_margin_start(12);
+    outer.set_margin_end(12);
+
+    let info = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    info.set_hexpand(true);
+    info.set_valign(gtk::Align::Center);
+
+    let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let title_lbl = label(setting.headline(false), "heading");
+    title_lbl.set_valign(gtk::Align::Center);
+    title_row.append(&title_lbl);
+
+    let scope_chip = gtk::Label::new(Some(if is_global { "All games" } else { "This game" }));
+    scope_chip.add_css_class("gsa-tweak-micro-chip");
+    scope_chip.add_css_class(if is_global {
+        "gsa-accent"
+    } else {
+        "gsa-neutral"
+    });
+    scope_chip.set_valign(gtk::Align::Center);
+    title_row.append(&scope_chip);
+    info.append(&title_row);
+
+    let sub_text = if !setting.current.is_empty() {
+        format!("Current: {}", setting.current)
+    } else {
+        setting.card_summary(false).description
+    };
+    let sub_lbl = label(&sub_text, "caption");
+    sub_lbl.add_css_class("dim-label");
+    info.append(&sub_lbl);
+    outer.append(&info);
+
+    let btns = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    btns.set_valign(gtk::Align::Center);
+
+    let details_btn = gtk::Button::with_label("Details");
+    details_btn.set_widget_name("gsa-ignored-details");
+    details_btn.add_css_class("flat");
+    details_btn.add_css_class("gsa-action-btn");
+    {
+        let open_c = open.clone();
+        let setting_c = setting.clone();
+        details_btn.connect_clicked(move |_| {
+            open_c(DetailContent::Setting {
+                setting: Box::new(setting_c.clone()),
+                preview: false,
+            });
+        });
+    }
+    btns.append(&details_btn);
+
+    if is_live {
+        let restore_btn = gtk::Button::with_label("Restore");
+        restore_btn.set_widget_name("gsa-ignored-restore");
+        restore_btn.add_css_class("gsa-action-btn");
+        restore_btn.set_tooltip_text(Some("Show this recommendation in Advice again"));
+        let rules_rc = ignored_rules.clone();
+        let on_changed = on_ignored_changed.clone();
+        let gk = game_key.to_owned();
+        let rk = rule_key;
+        restore_btn.connect_clicked(move |btn| {
+            let (removed_global, removed_game) = rules_rc.borrow_mut().restore(&gk, &rk);
+            if removed_global || removed_game {
+                show_toast(btn, "Restored recommendation");
+                if let Some(cb) = &on_changed {
+                    cb();
+                }
+            }
+        });
+        btns.append(&restore_btn);
+    }
+
+    outer.append(&btns);
+    row.set_child(Some(&outer));
+    row
 }
 
 type WideEmptyActions = Option<(Rc<dyn Fn()>, Rc<dyn Fn()>)>;
@@ -1668,6 +2404,7 @@ pub(super) fn suggested_launch_card(launch: &SuggestedLaunch, launcher: &str) ->
         None,
         BTreeMap::new(),
     )
+    .0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1679,10 +2416,10 @@ fn quick_apply_card(
     lookup: Option<gsa_launch::launch_profile::GsaLookupEntry>,
     launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
     on_reassess: Option<Rc<dyn Fn()>>,
-    on_profile_saved: Option<Rc<dyn Fn(bool)>>,
+    on_profile_saved: Option<ProfileSavedCallback>,
     saved_modes: Option<super::QuickApplyModes>,
     discovered_titles: BTreeMap<String, String>,
-) -> gtk::Box {
+) -> (gtk::Box, Option<QuickApplyHydration>) {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
     card.set_widget_name("suggested-launch-options");
     card.add_css_class("card");
@@ -1853,6 +2590,7 @@ fn quick_apply_card(
     }
 
     let mut gsa_box_opt = None;
+    let mut qa_hydration = None;
     if has_gsa_profile {
         let gsa_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
 
@@ -1863,7 +2601,9 @@ fn quick_apply_card(
         apply_btn.set_tooltip_text(Some(
             "Review and save Global and Per-game settings into GSA's cascading launch profiles",
         ));
-        let items_owned = launch.profile_items.clone();
+        let all_items = launch.profile_items.clone();
+        let items_slot = Rc::new(RefCell::new(all_items.clone()));
+        let items_for_click = items_slot.clone();
         let launcher_owned = launcher.to_owned();
         let title_owned = game_title.to_owned();
         let key_owned = game_key.to_owned();
@@ -1878,6 +2618,7 @@ fn quick_apply_card(
         apply_btn.connect_clicked(move |btn| {
             let reassess_cb = reassess_apply.clone();
             let saved_cb = saved_apply.clone();
+            let saved_key = key_owned.clone();
             super::super::apply_profile_dialog::present(
                 btn,
                 &launcher_owned,
@@ -1889,13 +2630,13 @@ fn quick_apply_card(
                 setup_label_owned.as_deref(),
                 setup_cmd_owned.as_deref(),
                 setup_note_owned.as_deref(),
-                items_owned.clone(),
+                items_for_click.borrow().clone(),
                 move |outcome| {
-                    let launcher_enabled = outcome.launcher.is_some();
+                    let launcher_state = launcher_state_for_outcome(&outcome);
                     if let Some(cb) = &saved_cb {
-                        cb(launcher_enabled);
+                        cb(Some(saved_key.clone()), launcher_state);
                     }
-                    if (wrapper_active || launcher_enabled)
+                    if (wrapper_active || outcome.launcher.is_some() || outcome.launcher_reverted)
                         && let Some(cb) = &reassess_cb
                     {
                         cb();
@@ -1925,6 +2666,12 @@ fn quick_apply_card(
             "gsa-neutral"
         });
         meta_row.append(&pill);
+        qa_hydration = Some(QuickApplyHydration {
+            all_items,
+            items_slot,
+            pill: pill.downgrade(),
+            apply_btn: apply_btn.downgrade(),
+        });
 
         let manage_btn = gtk::Button::with_label("Manage…");
         manage_btn.set_widget_name("manage-gsa-profiles");
@@ -1948,7 +2695,7 @@ fn quick_apply_card(
                 move || {
                     show_toast(&host, "Updated GSA launch profiles");
                     if let Some(cb) = &saved_cb {
-                        cb(false);
+                        cb(None, None);
                     }
                     if wrapper_active && let Some(cb) = &reassess_cb {
                         cb();
@@ -2028,7 +2775,7 @@ fn quick_apply_card(
         ));
     }
 
-    card
+    (card, qa_hydration)
 }
 
 fn copy_button_with_feedback(
@@ -2445,4 +3192,127 @@ fn build_mod_restore_card(
     }
 
     card
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::tests::{all_labels, descendants, on_gtk_thread};
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn status_strip_hydration_counts_and_renders_custom_env() {
+        on_gtk_thread(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let store =
+                gsa_launch::launch_profile::GsaProfileStore::with_root(tmp.path().join("launch"));
+            let game_key = "steam-native-888-custom-strip";
+            let mut profile = gsa_launch::launch_profile::GsaLaunchProfile::new_empty();
+            profile
+                .set_custom_env("WINEDLLOVERRIDES", "dxgi=n,b")
+                .unwrap();
+            store.save_game(game_key, &profile).unwrap();
+            let effective = store.load_effective(Some(game_key)).unwrap();
+
+            let active_pill = gtk::Label::new(None);
+            active_pill.set_visible(false);
+            let summary_lbl = gtk::Label::new(None);
+            let details_slot = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            let ctrl_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let strip = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            strip.append(&active_pill);
+            strip.append(&summary_lbl);
+            strip.append(&details_slot);
+            strip.append(&ctrl_row);
+
+            hydrate_gsa_status_strip(
+                StatusStripHydration::Active {
+                    strip: strip.downgrade(),
+                    active_pill: active_pill.downgrade(),
+                    summary_lbl: summary_lbl.downgrade(),
+                    details_slot: details_slot.downgrade(),
+                    ctrl_row: Some(ctrl_row.downgrade()),
+                    game_title: "Custom Env Game".into(),
+                    game_key: game_key.into(),
+                    launcher_target: None,
+                    on_reassess: None,
+                },
+                Some(profile.clone()),
+                0,
+                Some(effective),
+                None,
+                None,
+            );
+
+            assert_eq!(active_pill.label().as_str(), "1 active");
+            assert!(active_pill.is_visible());
+            let exp = descendants(&details_slot)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-active-overrides-expander")
+                .and_then(|w| w.downcast::<gtk::Expander>().ok())
+                .expect("Applied launch options expander");
+            assert_eq!(exp.label().as_deref(), Some("Applied launch options (1)"));
+            let labels = all_labels(&exp.child().expect("expander child"));
+            assert!(
+                labels.iter().any(|l| l == "WINEDLLOVERRIDES=dxgi=n,b"),
+                "{labels:?}"
+            );
+
+            let inactive_strip = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            let saved_pill = gtk::Label::new(None);
+            saved_pill.set_visible(false);
+            let inactive_msg = gtk::Label::new(None);
+            inactive_strip.append(&saved_pill);
+            inactive_strip.append(&inactive_msg);
+
+            hydrate_gsa_status_strip(
+                StatusStripHydration::Inactive {
+                    strip: inactive_strip.downgrade(),
+                    saved_pill: saved_pill.downgrade(),
+                    msg_lbl: inactive_msg.downgrade(),
+                    launcher: "Steam".into(),
+                    launcher_target_present: true,
+                    display_cmd: "gsa-run %command%".into(),
+                },
+                Some(profile),
+                0,
+                None,
+                None,
+                None,
+            );
+
+            assert_eq!(saved_pill.label().as_str(), "1 saved waiting");
+            assert!(saved_pill.is_visible());
+            assert!(
+                inactive_msg
+                    .label()
+                    .contains("1 saved GSA override for this game")
+            );
+
+            // Global defaults already saved in Global Profile while gsa-run is inactive.
+            saved_pill.set_visible(false);
+            hydrate_gsa_status_strip(
+                StatusStripHydration::Inactive {
+                    strip: inactive_strip.downgrade(),
+                    saved_pill: saved_pill.downgrade(),
+                    msg_lbl: inactive_msg.downgrade(),
+                    launcher: "Steam".into(),
+                    launcher_target_present: true,
+                    display_cmd: "gsa-run %command%".into(),
+                },
+                None,
+                3,
+                None,
+                None,
+                None,
+            );
+            assert_eq!(saved_pill.label().as_str(), "3 global defaults ready");
+            assert!(saved_pill.is_visible());
+            assert!(
+                inactive_msg
+                    .label()
+                    .contains("3 recommendations are already saved in your Global Profile")
+            );
+        });
+    }
 }

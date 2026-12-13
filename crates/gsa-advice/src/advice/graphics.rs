@@ -99,6 +99,7 @@ pub(super) fn per_game(report: &AutomaticReport, setting: &Setting) -> bool {
 
 pub(super) fn stale_selector(
     report: &AutomaticReport,
+    facts: &facts::FactView<'_>,
     setting: &Setting,
     finding: &mut Finding,
 ) -> Option<Action> {
@@ -131,7 +132,7 @@ pub(super) fn stale_selector(
     }
     // Removing one selector should not silently expose an earlier assignment or
     // alter another collected device-selection/visibility policy.
-    if graphics_config::settings(report).iter().any(|other| {
+    if facts.graphics_settings().iter().any(|other| {
         other.key != setting.key
             && !other.disabled
             && !matches!(other.key, Key::MesaCache | Key::Software | Key::Vkd3dCache)
@@ -709,6 +710,7 @@ fn format_crash_basis(crash: &gsa_collect::collection::D3d12CrashEvidence) -> St
 
 pub(super) fn vkd3d_descriptor_heap(
     report: &AutomaticReport,
+    facts: &facts::FactView<'_>,
     setting: Option<&Setting>,
     context: &Context,
     finding: &mut Finding,
@@ -838,19 +840,17 @@ pub(super) fn vkd3d_descriptor_heap(
     }
 
     // 2. WineD3D override bypasses VKD3D-Proton altogether.
-    let proton_wined3d = gsa_collect::collection::proton_config::settings(report)
-        .into_iter()
-        .any(|s| {
-            !s.disabled
-                && matches!(
-                    s.key,
-                    gsa_collect::collection::proton_config::Key::UseWined3d
-                        | gsa_collect::collection::proton_config::Key::UseWined3d11
-                )
-                && s.value
-                    .as_deref()
-                    .is_some_and(|v| !v.is_empty() && v != "0")
-        });
+    let proton_wined3d = facts.proton_settings().iter().any(|s| {
+        !s.disabled
+            && matches!(
+                s.key,
+                gsa_collect::collection::proton_config::Key::UseWined3d
+                    | gsa_collect::collection::proton_config::Key::UseWined3d11
+            )
+            && s.value
+                .as_deref()
+                .is_some_and(|v| !v.is_empty() && v != "0")
+    });
     let lutris_dxvk_off = report
         .launch
         .launcher_configuration

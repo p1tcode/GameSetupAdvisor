@@ -55,13 +55,27 @@ impl SteamBulkExecutor {
                 })
                 .collect()
         };
+        let mut app_ids_by_file: BTreeMap<std::path::PathBuf, Vec<String>> = BTreeMap::new();
+        for (_, app_id, vdf_path) in &raw {
+            app_ids_by_file
+                .entry(vdf_path.clone())
+                .or_default()
+                .push(app_id.clone());
+        }
+        let mut enabled_by_file: BTreeMap<std::path::PathBuf, BTreeMap<String, bool>> =
+            BTreeMap::new();
+        for (vdf_path, app_ids) in &app_ids_by_file {
+            let refs: Vec<&str> = app_ids.iter().map(String::as_str).collect();
+            let map = gsa_collect::launcher_setup::gsa_run_enabled_for_steam_apps(vdf_path, &refs)
+                .unwrap_or_default();
+            enabled_by_file.insert(vdf_path.clone(), map);
+        }
         raw.into_iter()
             .map(|(key, app_id, localconfig_vdf)| {
-                let gsa_run_enabled =
-                    gsa_collect::launcher_setup::is_gsa_run_enabled_for_steam_app(
-                        &localconfig_vdf,
-                        &app_id,
-                    )
+                let gsa_run_enabled = enabled_by_file
+                    .get(&localconfig_vdf)
+                    .and_then(|m| m.get(&app_id))
+                    .copied()
                     .unwrap_or(false);
                 SteamLauncherCandidate {
                     key,
@@ -193,7 +207,6 @@ pub struct ProductionBackend {
     games: Vec<Game>,
     lookup_slot: LookupSlot,
     cancel: CancelToken,
-    host_snapshot: Option<Arc<collection::HostSnapshot>>,
 }
 impl ProductionBackend {
     fn with_lookup_slot_and_cancel(lookup_slot: LookupSlot, cancel: CancelToken) -> Self {
@@ -201,7 +214,6 @@ impl ProductionBackend {
             games: Vec::new(),
             lookup_slot,
             cancel,
-            host_snapshot: None,
         }
     }
 }
@@ -238,8 +250,6 @@ impl Backend for ProductionBackend {
             }
         }
         self.games = games;
-        // Refreshing library invalidates any cached host/Steam/runner snapshot.
-        self.host_snapshot = None;
         Ok(report)
     }
     #[cfg(feature = "desktop")]
@@ -279,16 +289,11 @@ impl Backend for ProductionBackend {
             .iter()
             .find(|game| game.key == key)
             .ok_or(ServiceError::Unavailable)?;
-        if self.host_snapshot.is_none()
-            && let Some(snap) =
-                collection::HostSnapshot::collect_for_games(&self.games, &self.cancel)
-        {
-            self.host_snapshot = Some(Arc::new(snap));
-        }
-        // Existing collection still revalidates root and launcher membership under its guard.
+        // Collect fresh host/launcher/VDF state on each assessment so Steam edits,
+        // bulk gsa-run updates, and controller changes are always visible to Recheck.
         let result = gsa_advice::analyze_with_snapshot_and_log(
             game,
-            self.host_snapshot.as_deref(),
+            None,
             log,
             Some(&self.cancel),
             observer,

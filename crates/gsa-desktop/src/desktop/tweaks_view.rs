@@ -184,6 +184,35 @@ pub(super) struct TweaksView {
     pub root: gtk::Box,
     pub gamescope_root: gtk::Box,
     pub pending_bar: gtk::Box,
+    inner: Rc<TweaksInner>,
+}
+
+#[derive(Clone)]
+pub(super) struct WeakTweaksView(std::rc::Weak<TweaksInner>);
+
+impl WeakTweaksView {
+    pub fn upgrade(&self) -> Option<TweaksView> {
+        self.0.upgrade().map(|inner| TweaksView {
+            root: inner.root.clone(),
+            gamescope_root: inner.gamescope_root.clone(),
+            pending_bar: inner.pending_bar.clone(),
+            inner,
+        })
+    }
+}
+
+impl std::ops::Deref for TweaksView {
+    type Target = TweaksInner;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+pub(super) struct TweaksInner {
+    root: gtk::Box,
+    gamescope_root: gtk::Box,
+    pending_bar: gtk::Box,
+    weak_self: std::cell::OnceCell<std::rc::Weak<TweaksInner>>,
     sections_box: gtk::Box,
     empty_box: gtk::Box,
     empty_label: gtk::Label,
@@ -208,6 +237,10 @@ pub(super) struct TweaksView {
     applying: Rc<Cell<bool>>,
     error_label: gtk::Label,
     store: Rc<Option<GsaProfileStore>>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    has_store_override: bool,
+    load_seq: Rc<Cell<u64>>,
+    user_changed_filter: Rc<Cell<bool>>,
     ctx: Rc<RefCell<TweaksContext>>,
     saved_global: Rc<RefCell<Option<GsaLaunchProfile>>>,
     saved_game: Rc<RefCell<Option<GsaLaunchProfile>>>,
@@ -226,12 +259,24 @@ type ControlUpdater = Rc<dyn Fn(&EffectiveRowState)>;
 type RowControlPair = (gtk::Widget, ControlUpdater);
 
 impl TweaksView {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(
         store_override: Option<GsaProfileStore>,
         initial_ctx: TweaksContext,
         on_detail: impl Fn(DetailContent) + 'static,
         on_saved: impl Fn(ApplyDialogOutcome) + 'static,
     ) -> Self {
+        Self::new_with_profiles(store_override, initial_ctx, None, on_detail, on_saved)
+    }
+
+    pub fn new_with_profiles(
+        store_override: Option<GsaProfileStore>,
+        initial_ctx: TweaksContext,
+        initial_profiles: Option<(Option<GsaLaunchProfile>, Option<GsaLaunchProfile>)>,
+        on_detail: impl Fn(DetailContent) + 'static,
+        on_saved: impl Fn(ApplyDialogOutcome) + 'static,
+    ) -> Self {
+        let has_store_override = store_override.is_some();
         let store = Rc::new(store_override.or_else(|| GsaProfileStore::from_environment().ok()));
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -391,10 +436,11 @@ impl TweaksView {
         pending_bar.append(&discard_btn);
         pending_bar.append(&review_btn);
 
-        let view = Self {
-            root,
-            gamescope_root,
-            pending_bar,
+        let inner = Rc::new(TweaksInner {
+            root: root.clone(),
+            gamescope_root: gamescope_root.clone(),
+            pending_bar: pending_bar.clone(),
+            weak_self: std::cell::OnceCell::new(),
             sections_box,
             empty_box,
             empty_label,
@@ -419,6 +465,9 @@ impl TweaksView {
             applying: Rc::new(Cell::new(false)),
             error_label,
             store,
+            has_store_override,
+            load_seq: Rc::new(Cell::new(0)),
+            user_changed_filter: Rc::new(Cell::new(false)),
             ctx: Rc::new(RefCell::new(initial_ctx)),
             saved_global: Rc::new(RefCell::new(None)),
             saved_game: Rc::new(RefCell::new(None)),
@@ -430,6 +479,13 @@ impl TweaksView {
             on_detail: Rc::new(on_detail),
             on_saved: Rc::new(on_saved),
             on_pending_changed: Rc::new(RefCell::new(None)),
+        });
+        let _ = inner.weak_self.set(Rc::downgrade(&inner));
+        let view = Self {
+            root,
+            gamescope_root,
+            pending_bar,
+            inner,
         };
 
         {
@@ -443,16 +499,20 @@ impl TweaksView {
 
         // Search updates visibility in place (zero widget destruction)
         {
-            let v = view.clone();
+            let v_w = view.weak();
             view.search_entry.connect_search_changed(move |_| {
-                v.sync_in_place();
+                if let Some(v) = v_w.upgrade() {
+                    v.sync_in_place();
+                }
             });
         }
         {
-            let v = view.clone();
+            let v_w = view.weak();
             view.gamescope_search_entry
                 .connect_search_changed(move |_| {
-                    v.sync_gamescope_in_place();
+                    if let Some(v) = v_w.upgrade() {
+                        v.sync_gamescope_in_place();
+                    }
                 });
         }
         for (btn, mode) in [
@@ -460,12 +520,14 @@ impl TweaksView {
             (f_compat, CatalogFilter::Compatible),
             (f_all, CatalogFilter::All),
         ] {
-            let v = view.clone();
+            let v_w = view.weak();
             btn.connect_toggled(move |b| {
+                let Some(v) = v_w.upgrade() else { return };
                 if v.suppress_filter_signal.get() {
                     return;
                 }
                 if b.is_active() {
+                    v.user_changed_filter.set(true);
                     v.filter.set(mode);
                     v.rebuild_tweaks_layout();
                 }
@@ -474,8 +536,11 @@ impl TweaksView {
 
         // Wire Profile Active switch
         {
-            let v = view.clone();
+            let v_w = view.weak();
             view.active_switch.connect_state_set(move |_, active| {
+                let Some(v) = v_w.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
                 if v.suppress_active_signal.get() {
                     return glib::Propagation::Proceed;
                 }
@@ -496,8 +561,9 @@ impl TweaksView {
 
         // Wire Discard & Apply
         {
-            let v = view.clone();
+            let v_w = view.weak();
             discard_btn.connect_clicked(move |_| {
+                let Some(v) = v_w.upgrade() else { return };
                 v.draft.borrow_mut().clear();
                 v.error_label.set_visible(false);
                 v.gamescope_error_label.set_visible(false);
@@ -505,14 +571,35 @@ impl TweaksView {
             });
         }
         {
-            let v = view.clone();
+            let v_w = view.weak();
             review_btn.connect_clicked(move |btn| {
-                v.on_apply_clicked(btn);
+                if let Some(v) = v_w.upgrade() {
+                    v.on_apply_clicked(btn);
+                }
             });
         }
 
-        view.reload_from_store_with_fallback(true);
+        if let Some((saved_g, saved_p)) = initial_profiles {
+            view.apply_loaded_profiles_internal(saved_g, saved_p, true);
+        } else if has_store_override {
+            view.reload_from_store_with_fallback(true);
+        } else {
+            view.apply_loaded_profiles_internal(None, None, true);
+            view.reload_from_store_async(true, None);
+        }
         view
+    }
+}
+
+impl TweaksInner {
+    fn weak(&self) -> std::rc::Weak<Self> {
+        self.weak_self.get().cloned().unwrap_or_default()
+    }
+
+    pub fn teardown(&self) {
+        self.gamescope_section.borrow_mut().take();
+        self.section_handles.borrow_mut().clear();
+        self.on_pending_changed.borrow_mut().take();
     }
 
     pub fn set_on_pending_changed(&self, cb: impl Fn(usize) + 'static) {
@@ -534,25 +621,135 @@ impl TweaksView {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_context(&self, ctx: TweaksContext) {
+        self.load_seq.set(self.load_seq.get().wrapping_add(1));
+        self.user_changed_filter.set(false);
         let initial_filter = ctx.initial_filter;
         self.ctx.replace(ctx);
         self.draft.borrow_mut().clear();
         self.error_label.set_visible(false);
         self.gamescope_error_label.set_visible(false);
         self.set_filter_programmatic(initial_filter);
-        self.reload_from_store_with_fallback(true);
+        if self.has_store_override {
+            self.reload_from_store_with_fallback(true);
+        } else {
+            self.apply_loaded_profiles_internal(None, None, true);
+            self.reload_from_store_async(true, None);
+        }
+    }
+
+    pub fn set_context_with_profiles(
+        &self,
+        ctx: TweaksContext,
+        saved_global: Option<GsaLaunchProfile>,
+        saved_game: Option<GsaLaunchProfile>,
+    ) {
+        self.load_seq.set(self.load_seq.get().wrapping_add(1));
+        self.user_changed_filter.set(false);
+        let initial_filter = ctx.initial_filter;
+        self.ctx.replace(ctx);
+        self.draft.borrow_mut().clear();
+        self.error_label.set_visible(false);
+        self.gamescope_error_label.set_visible(false);
+        self.set_filter_programmatic(initial_filter);
+        self.apply_loaded_profiles_internal(saved_global, saved_game, true);
+    }
+
+    pub fn apply_loaded_profiles(
+        &self,
+        saved_global: Option<GsaLaunchProfile>,
+        saved_game: Option<GsaLaunchProfile>,
+    ) {
+        self.load_seq.set(self.load_seq.get().wrapping_add(1));
+        self.apply_loaded_profiles_internal(
+            saved_global,
+            saved_game,
+            !self.user_changed_filter.get(),
+        );
+    }
+
+    pub fn saved_global_snapshot(&self) -> Option<GsaLaunchProfile> {
+        self.saved_global.borrow().clone()
+    }
+
+    pub fn draft_snapshot(&self) -> StagedProfileDraft {
+        self.draft.borrow().clone()
+    }
+
+    pub fn restore_draft(&self, draft: StagedProfileDraft) {
+        if draft.is_empty() {
+            return;
+        }
+        *self.draft.borrow_mut() = draft;
+        self.rebuild();
+    }
+
+    pub fn downgrade(&self) -> WeakTweaksView {
+        WeakTweaksView(self.weak())
     }
 
     pub fn reload_from_store(&self) {
-        self.reload_from_store_with_fallback(false);
+        self.reload_from_store_async(false, None);
     }
 
     /// Reload saved profiles after an out-of-band Gamescope toggle from the left rail,
     /// clearing any stale per-game Gamescope draft while preserving staged env/wrapper tweaks.
     pub fn reload_after_external_gamescope(&self) {
         self.draft.borrow_mut().game_gamescope = None;
-        self.reload_from_store_with_fallback(false);
+        self.reload_from_store_async(false, None);
+    }
+
+    fn apply_loaded_profiles_internal(
+        &self,
+        saved_global: Option<GsaLaunchProfile>,
+        saved_game: Option<GsaLaunchProfile>,
+        allow_fallback: bool,
+    ) {
+        self.saved_global.replace(saved_global);
+        self.saved_game.replace(saved_game);
+        if allow_fallback && self.ctx.borrow().initial_filter == CatalogFilter::RecommendedAndActive
+        {
+            let active_count = self.count_active_recommended_items();
+            self.set_filter_programmatic(if active_count == 0 {
+                CatalogFilter::Compatible
+            } else {
+                CatalogFilter::RecommendedAndActive
+            });
+        }
+        self.rebuild();
+    }
+
+    fn reload_from_store_async(&self, allow_fallback: bool, on_done: Option<Box<dyn FnOnce()>>) {
+        let seq = self.load_seq.get().wrapping_add(1);
+        self.load_seq.set(seq);
+        let store_opt = (*self.store).clone();
+        let game_key = self.ctx.borrow().game_key.clone();
+        let v_w = self.weak();
+        glib::MainContext::default().spawn_local(async move {
+            let loaded = gtk::gio::spawn_blocking(move || {
+                let store = store_opt.or_else(|| GsaProfileStore::from_environment().ok())?;
+                let g = store.load_global().ok().flatten();
+                let p = game_key
+                    .as_deref()
+                    .and_then(|k| store.load_game(k).ok().flatten());
+                Some((g, p))
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(v) = v_w.upgrade() {
+                if v.load_seq.get() == seq
+                    && let Some((g, p)) = loaded
+                {
+                    let fallback = allow_fallback && !v.user_changed_filter.get();
+                    v.apply_loaded_profiles_internal(g, p, fallback);
+                }
+                if let Some(cb) = on_done {
+                    cb();
+                }
+            }
+        });
     }
 
     fn reload_from_store_with_fallback(&self, allow_fallback: bool) {
@@ -564,16 +761,10 @@ impl TweaksView {
                 .game_key
                 .as_deref()
                 .and_then(|k| store.load_game(k).ok().flatten());
-            self.saved_global.replace(g);
-            self.saved_game.replace(p);
+            self.apply_loaded_profiles_internal(g, p, allow_fallback);
+        } else {
+            self.apply_loaded_profiles_internal(None, None, allow_fallback);
         }
-        if allow_fallback && self.filter.get() == CatalogFilter::RecommendedAndActive {
-            let active_count = self.count_active_recommended_items();
-            if active_count == 0 {
-                self.set_filter_programmatic(CatalogFilter::Compatible);
-            }
-        }
-        self.rebuild();
     }
 
     fn set_filter_programmatic(&self, mode: CatalogFilter) {
@@ -631,8 +822,7 @@ impl TweaksView {
                 continue;
             };
             let prev = draft.clone();
-            let to_global = item.scope == ProfileScopeAdvice::GlobalDefault
-                && matches!(item.action, ProfileAction::Enable | ProfileAction::Keep);
+            let to_global = item.scope == ProfileScopeAdvice::GlobalDefault;
             match (spec.target, item.action) {
                 (TweakTarget::Env(key), ProfileAction::Enable | ProfileAction::Keep) => {
                     let Some(mut val) = item
@@ -663,7 +853,35 @@ impl TweaksView {
                     };
                 }
                 (TweakTarget::Env(key), ProfileAction::Disable) => {
-                    let _ = draft.stage_game_env(saved_p.as_ref(), key, StagedEnvAction::Unset);
+                    if let Some(mut val) = item.value.clone() {
+                        if key == "VKD3D_CONFIG" {
+                            let eff = self.compute_effective_with(
+                                spec,
+                                to_global,
+                                &draft,
+                                saved_g.as_ref(),
+                                saved_p.as_ref(),
+                            );
+                            let mut merged = parse_csv_tokens(Some(&val));
+                            for tok in vkd3d_extra_tokens_of(&eff) {
+                                if !merged.iter().any(|t| t == &tok) {
+                                    merged.push(tok);
+                                }
+                            }
+                            val = merged.join(",");
+                        }
+                        let _ = if to_global {
+                            draft.stage_global_env(saved_g.as_ref(), key, StagedEnvAction::Set(val))
+                        } else {
+                            draft.stage_game_env(saved_p.as_ref(), key, StagedEnvAction::Set(val))
+                        };
+                    } else {
+                        let _ = if to_global {
+                            draft.stage_global_env(saved_g.as_ref(), key, StagedEnvAction::Clear)
+                        } else {
+                            draft.stage_game_env(saved_p.as_ref(), key, StagedEnvAction::Unset)
+                        };
+                    }
                 }
                 (TweakTarget::Wrapper(w), ProfileAction::Enable | ProfileAction::Keep) => {
                     if to_global {
@@ -677,7 +895,11 @@ impl TweaksView {
                     }
                 }
                 (TweakTarget::Wrapper(w), ProfileAction::Disable) => {
-                    draft.stage_game_wrapper(saved_p.as_ref(), w, StagedWrapperAction::Disable);
+                    if to_global {
+                        draft.stage_global_wrapper(saved_g.as_ref(), w, StagedWrapperAction::Clear);
+                    } else {
+                        draft.stage_game_wrapper(saved_p.as_ref(), w, StagedWrapperAction::Disable);
+                    }
                 }
             }
             if *draft != prev {
@@ -778,7 +1000,8 @@ impl TweaksView {
             );
             self.applying.set(true);
             self.apply_btn.set_sensitive(false);
-            let v = self.clone();
+            let v_w = self.weak();
+            let on_saved = self.on_saved.clone();
             let host = parent.clone();
             apply_profile_dialog::apply_change_set_direct_with_store(
                 store,
@@ -786,6 +1009,12 @@ impl TweaksView {
                 change_set,
                 summary,
                 move |res| {
+                    let Some(v) = v_w.upgrade() else {
+                        if let Ok(outcome) = res {
+                            on_saved(outcome);
+                        }
+                        return;
+                    };
                     v.applying.set(false);
                     v.apply_btn.set_sensitive(true);
                     match res {
@@ -793,8 +1022,16 @@ impl TweaksView {
                             v.draft.borrow_mut().clear();
                             v.error_label.set_visible(false);
                             v.gamescope_error_label.set_visible(false);
-                            v.reload_from_store();
-                            (v.on_saved)(outcome);
+                            if outcome.launcher_reverted {
+                                v.ctx.borrow_mut().gsa_wrapper_active = false;
+                            }
+                            let on_saved_cb = on_saved.clone();
+                            v.reload_from_store_async(
+                                false,
+                                Some(Box::new(move || {
+                                    on_saved_cb(outcome);
+                                })),
+                            );
                         }
                         Err(err) => {
                             v.show_apply_error(&host, &err);
@@ -805,21 +1042,33 @@ impl TweaksView {
             return;
         }
 
-        let v = self.clone();
+        let v_w = self.weak();
+        let on_saved = self.on_saved.clone();
         let anchor = parent.clone().upcast::<gtk::Widget>();
         let dialog = apply_profile_dialog::open_change_set_with_store(
             store,
             change_set,
             Some(anchor),
             move |outcome| {
+                let Some(v) = v_w.upgrade() else {
+                    on_saved(outcome);
+                    return;
+                };
                 v.draft.borrow_mut().clear();
                 v.error_label.set_visible(false);
                 v.gamescope_error_label.set_visible(false);
                 if outcome.launcher.is_some() {
                     v.ctx.borrow_mut().gsa_wrapper_active = true;
+                } else if outcome.launcher_reverted {
+                    v.ctx.borrow_mut().gsa_wrapper_active = false;
                 }
-                v.reload_from_store();
-                (v.on_saved)(outcome);
+                let on_saved_cb = on_saved.clone();
+                v.reload_from_store_async(
+                    false,
+                    Some(Box::new(move || {
+                        on_saved_cb(outcome);
+                    })),
+                );
             },
         );
         dialog.present(Some(parent));
@@ -892,7 +1141,7 @@ impl TweaksView {
         let g_gs = preview_g.gamescope.clone().unwrap_or_default();
         let p_gs = preview_p.gamescope.clone().unwrap_or_default();
 
-        let v_gs = self.clone();
+        let v_gs_w = self.weak();
         let is_global_gs = ctx.is_global_page;
         let gs_section = GamescopeSection::new(GamescopeSectionArgs {
             is_global_page: is_global_gs,
@@ -905,6 +1154,7 @@ impl TweaksView {
             host_gamescope_installed: ctx.host_wrappers.as_ref().map(|w| w.gamescope),
             adv_expanded: self.gamescope_adv_expanded.clone(),
             on_update: Rc::new(move |next_cfg| {
+                let Some(v_gs) = v_gs_w.upgrade() else { return };
                 let res = if is_global_gs {
                     v_gs.draft
                         .borrow_mut()
@@ -1040,7 +1290,12 @@ impl TweaksView {
             cat_help.set_pixel_size(15);
             cat_help.set_opacity(0.62);
             cat_help.set_valign(gtk::Align::Center);
-            cat_help.set_tooltip_text(Some(category.description()));
+            let cat_tip = format!(
+                "<b>{}</b>\n\n{}",
+                glib::markup_escape_text(category.title()),
+                glib::markup_escape_text(category.description())
+            );
+            cat_help.set_tooltip_markup(Some(&cat_tip));
             head_row.append(&cat_help);
 
             let head_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -1621,36 +1876,29 @@ impl TweaksView {
                 TweakTarget::Wrapper(GsaWrapper::GamePerformance) => !hw.game_performance,
                 TweakTarget::Env(_) => false,
             });
-        let tip_title = match handle.flavor {
-            RowFlavor::Vkd3dDescriptorHeap => "VKD3D Descriptor Heap",
-            RowFlavor::Vkd3dExtraFlags => "VKD3D-Proton Extra Flags",
-            RowFlavor::Standard => spec.title,
+        let (tip_title, tip_desc) = match handle.flavor {
+            RowFlavor::Vkd3dDescriptorHeap => (
+                "VKD3D Descriptor Heap",
+                "Controls VKD3D-Proton's descriptor_heap DX12 optimization (On = descriptor_heap, Off = no_descriptor_heap opt-out).",
+            ),
+            RowFlavor::Vkd3dExtraFlags => (
+                "VKD3D-Proton Extra Flags",
+                "Optional extra comma-separated VKD3D_CONFIG flags (dxr, upload_hvv, single_queue, etc.) combined with Descriptor Heap.",
+            ),
+            RowFlavor::Standard => (spec.title, spec.description),
         };
-        let mut tip_lines = vec![
-            format!("{} ({})", tip_title, spec.id),
-            spec.description.to_owned(),
-            format!("Current: {state_text}"),
-        ];
-        if let Some(ext) = external {
-            tip_lines.push(format!("Detected in {}: {ext}", ctx.launcher));
-        }
-        if let Some(rec) = advice.and_then(|a| a.recommended_value.as_ref()) {
-            tip_lines.push(format!("GSA recommends: {rec}"));
-        }
-        if spec.anti_cheat_caution {
-            tip_lines.push("Caution: anti-cheat games may reject this flag.".into());
-        }
-        if host_binary_missing {
-            tip_lines.push(format!(
-                "Warning: `{}` was not found on this system's PATH; gsa-run will skip it unless installed.",
-                spec.id
-            ));
-        }
-        tip_lines.push(format!("Allowed: {}", grammar_description(spec.control)));
-        tip_lines.push("Click ? for full details & inheritance rules.".into());
-        let tooltip = tip_lines.join("\n");
-        handle.info.set_tooltip_text(Some(&tooltip));
-        handle.detail_btn.set_tooltip_text(Some(&tooltip));
+        let tooltip_markup = build_tweak_tooltip_markup(
+            tip_title,
+            spec.id,
+            tip_desc,
+            &state_text,
+            external.map(|ext| (ctx.launcher.as_str(), ext.as_str())),
+            advice.and_then(|a| a.recommended_value.as_deref()),
+            spec.anti_cheat_caution,
+            host_binary_missing,
+        );
+        handle.info.set_tooltip_markup(Some(&tooltip_markup));
+        handle.detail_btn.set_tooltip_markup(Some(&tooltip_markup));
         *handle.detail_eff_text.borrow_mut() = state_text;
 
         self.suppress_control_signal.set(true);
@@ -2036,12 +2284,13 @@ impl TweaksView {
         group.append(&off_btn);
 
         let wire_mode = |btn: &gtk::ToggleButton, target_mode: DescriptorHeapMode| {
-            let v = self.clone();
+            let v_w = self.weak();
             let sup = self.suppress_control_signal.clone();
             btn.connect_toggled(move |b| {
                 if sup.get() || !b.is_active() {
                     return;
                 }
+                let Some(v) = v_w.upgrade() else { return };
                 let eff = v.current_effective_for(spec);
                 let mut tokens = vkd3d_extra_tokens_of(&eff);
                 match target_mode {
@@ -2094,17 +2343,17 @@ impl TweaksView {
                     Property::Label(spec.title),
                     Property::Description(spec.description),
                 ]);
-                let v = self.clone();
+                let v_w = self.weak();
                 let sup = self.suppress_control_signal.clone();
                 sw.connect_state_set(move |_, active| {
                     if sup.get() {
                         return glib::Propagation::Proceed;
                     }
-                    let was_global = matches!(
-                        v.current_effective_for(spec),
-                        EffectiveRowState::GlobalOnly(_)
-                    );
-                    let res = v.apply_toggle(spec, active, is_global_page, was_global);
+                    let Some(v) = v_w.upgrade() else {
+                        return glib::Propagation::Proceed;
+                    };
+                    let explicit_unset = !is_global_page && v.global_has_spec(spec);
+                    let res = v.apply_toggle(spec, active, is_global_page, explicit_unset);
                     if let Err(err) = res {
                         v.error_label.set_label(&err);
                         v.error_label.set_visible(true);
@@ -2124,6 +2373,7 @@ impl TweaksView {
                         }
                     };
                     sw_c.set_active(is_on);
+                    sw_c.set_state(is_on);
                 });
                 (sw.upcast(), sync)
             }
@@ -2139,19 +2389,17 @@ impl TweaksView {
                     Property::Label(spec.title),
                     Property::Description(spec.description),
                 ]);
-                let v = self.clone();
+                let v_w = self.weak();
                 let sup = self.suppress_control_signal.clone();
                 dropdown.connect_selected_notify(move |dd| {
                     if sup.get() {
                         return;
                     }
+                    let Some(v) = v_w.upgrade() else { return };
                     let idx = dd.selected();
-                    let was_global = matches!(
-                        v.current_effective_for(spec),
-                        EffectiveRowState::GlobalOnly(_)
-                    );
+                    let explicit_unset = !is_global_page && v.global_has_spec(spec);
                     let res = if idx == 0 {
-                        v.apply_clear_or_unset(spec, is_global_page, was_global)
+                        v.apply_clear_or_unset(spec, is_global_page, explicit_unset)
                     } else if let Some((val, _)) = options.get((idx - 1) as usize) {
                         v.apply_set_value(spec, val, is_global_page)
                     } else {
@@ -2272,10 +2520,11 @@ impl TweaksView {
             }
         }
         {
-            let v = self.clone();
+            let v_w = self.weak();
             let pop_w = popover.downgrade();
             let chks = checks_rc.clone();
             apply_btn.connect_clicked(move |_| {
+                let Some(v) = v_w.upgrade() else { return };
                 let mut picked: Vec<&str> = chks
                     .iter()
                     .filter(|(_, c)| c.is_active())
@@ -2307,9 +2556,10 @@ impl TweaksView {
             });
         }
         {
-            let v = self.clone();
+            let v_w = self.weak();
             let pop_w = popover.downgrade();
             clear_btn.connect_clicked(move |_| {
+                let Some(v) = v_w.upgrade() else { return };
                 if exclude_descriptor_heap {
                     match descriptor_heap_mode_of(&v.current_effective_for(spec)) {
                         DescriptorHeapMode::On => {
@@ -2383,9 +2633,10 @@ impl TweaksView {
         let popover = gtk::Popover::builder().child(&pop_box).build();
         for (val, lbl) in [("0", "Off (0)"), ("1", "Default (1)"), ("full", "Full")] {
             let b = gtk::Button::with_label(lbl);
-            let v = self.clone();
+            let v_w = self.weak();
             let pop_w = popover.downgrade();
             b.connect_clicked(move |_| {
+                let Some(v) = v_w.upgrade() else { return };
                 let _ = v.apply_set_value(spec, val, is_global_page);
                 if let Some(p) = pop_w.upgrade() {
                     p.popdown();
@@ -2413,10 +2664,11 @@ impl TweaksView {
 
         let checks_rc = Rc::new(checks);
         {
-            let v = self.clone();
+            let v_w = self.weak();
             let pop_w = popover.downgrade();
             let chks = checks_rc.clone();
             stage_btn.connect_clicked(move |_| {
+                let Some(v) = v_w.upgrade() else { return };
                 let picked: Vec<&str> = chks
                     .iter()
                     .filter(|(_, c)| c.is_active())
@@ -2441,9 +2693,10 @@ impl TweaksView {
             });
         }
         {
-            let v = self.clone();
+            let v_w = self.weak();
             let pop_w = popover.downgrade();
             clear_btn.connect_clicked(move |_| {
+                let Some(v) = v_w.upgrade() else { return };
                 let explicit_unset = !is_global_page && v.global_has_spec(spec);
                 let _ = v.apply_clear_or_unset(spec, is_global_page, explicit_unset);
                 if let Some(p) = pop_w.upgrade() {
@@ -2598,11 +2851,12 @@ impl TweaksView {
         ))]);
 
         {
-            let v = self.clone();
+            let v_w = self.weak();
             let e_w = entry.downgrade();
             let err_w = pop_err.downgrade();
             let pop_w = popover.downgrade();
             stage_btn.connect_clicked(move |_| {
+                let Some(v) = v_w.upgrade() else { return };
                 let raw = e_w
                     .upgrade()
                     .map(|e| e.text().to_string())
@@ -2639,9 +2893,10 @@ impl TweaksView {
             });
         }
         {
-            let v = self.clone();
+            let v_w = self.weak();
             let pop_w = popover.downgrade();
             clear_btn.connect_clicked(move |_| {
+                let Some(v) = v_w.upgrade() else { return };
                 let explicit_unset = !is_global_page && v.global_has_spec(spec);
                 let _ = v.apply_clear_or_unset(spec, is_global_page, explicit_unset);
                 if let Some(p) = pop_w.upgrade() {
@@ -2698,9 +2953,10 @@ impl TweaksView {
 
         let revert_btn = make_item("Revert to Global / Default");
         {
-            let v = self.clone();
+            let v_w = self.weak();
             let pop_w = popover.downgrade();
             revert_btn.connect_clicked(move |_| {
+                let Some(v) = v_w.upgrade() else { return };
                 let _ = v.apply_clear_or_unset(spec, false, false);
                 if let Some(p) = pop_w.upgrade() {
                     p.popdown();
@@ -2715,9 +2971,10 @@ impl TweaksView {
         };
         let unset_btn = make_item(unset_lbl);
         {
-            let v = self.clone();
+            let v_w = self.weak();
             let pop_w = popover.downgrade();
             unset_btn.connect_clicked(move |_| {
+                let Some(v) = v_w.upgrade() else { return };
                 let _ = v.apply_clear_or_unset(spec, false, true);
                 if let Some(p) = pop_w.upgrade() {
                     p.popdown();
@@ -2745,10 +3002,11 @@ impl TweaksView {
             global_btn.set_visible(false);
         }
         {
-            let v = self.clone();
+            let v_w = self.weak();
             let pop_w = popover.downgrade();
             let val_slot = global_val.clone();
             global_btn.connect_clicked(move |_| {
+                let Some(v) = v_w.upgrade() else { return };
                 let val = val_slot.borrow().clone();
                 if !val.is_empty() && val != "0000:0000" {
                     let _ = v.apply_set_value(spec, &val, true);
@@ -2811,6 +3069,8 @@ impl TweaksView {
                 let normalized = validate_control_value(spec, value)?;
                 if to_global {
                     draft.stage_global_env(saved_g.as_ref(), key, StagedEnvAction::Set(normalized))
+                } else if draft.preview_global(saved_g.as_ref()).env.get(key) == Some(&normalized) {
+                    draft.stage_game_env(saved_p.as_ref(), key, StagedEnvAction::Clear)
                 } else {
                     draft.stage_game_env(saved_p.as_ref(), key, StagedEnvAction::Set(normalized))
                 }
@@ -2818,6 +3078,8 @@ impl TweaksView {
             TweakTarget::Wrapper(w) => {
                 if to_global {
                     draft.stage_global_wrapper(saved_g.as_ref(), w, StagedWrapperAction::Enable);
+                } else if draft.preview_global(saved_g.as_ref()).wrappers.contains(&w) {
+                    draft.stage_game_wrapper(saved_p.as_ref(), w, StagedWrapperAction::Clear);
                 } else {
                     draft.stage_game_wrapper(saved_p.as_ref(), w, StagedWrapperAction::Enable);
                 }
@@ -2925,6 +3187,66 @@ fn category_slug(cat: TweakCategory) -> &'static str {
         TweakCategory::UpscalersNvapiLatency => "upscalers",
         TweakCategory::ControllersCompat => "controllers",
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_tweak_tooltip_markup(
+    title: &str,
+    id: &str,
+    description: &str,
+    state_text: &str,
+    external: Option<(&str, &str)>,
+    recommended: Option<&str>,
+    anti_cheat_caution: bool,
+    host_binary_missing: bool,
+) -> String {
+    let mut sections = vec![
+        format!(
+            "<b>{}</b>  <tt><span alpha=\"65%\">{}</span></tt>",
+            glib::markup_escape_text(title),
+            glib::markup_escape_text(id),
+        ),
+        glib::markup_escape_text(description).to_string(),
+    ];
+
+    let mut meta_lines = vec![format!(
+        "<span alpha=\"65%\">Current:</span>  <b>{}</b>",
+        glib::markup_escape_text(state_text),
+    )];
+    if let Some((launcher, ext)) = external {
+        meta_lines.push(format!(
+            "<span alpha=\"65%\">Detected in {}:</span>  <tt>{}</tt>",
+            glib::markup_escape_text(launcher),
+            glib::markup_escape_text(ext),
+        ));
+    }
+    if let Some(rec) = recommended {
+        meta_lines.push(format!(
+            "<span alpha=\"65%\">Recommended:</span>  <tt><b>{}</b></tt>",
+            glib::markup_escape_text(rec),
+        ));
+    }
+    sections.push(meta_lines.join("\n"));
+
+    let mut warnings = Vec::new();
+    if anti_cheat_caution {
+        warnings.push("<b>Caution:</b> Anti-cheat games may reject this flag.".to_owned());
+    }
+    if host_binary_missing {
+        warnings.push(format!(
+            "<b>Missing binary:</b> <tt>{}</tt> was not found on PATH; gsa-run will skip it.",
+            glib::markup_escape_text(id),
+        ));
+    }
+    if !warnings.is_empty() {
+        sections.push(warnings.join("\n"));
+    }
+
+    sections.push(
+        "<span size=\"small\" alpha=\"60%\">Click ? for allowed values, full details &amp; inheritance rules</span>"
+            .to_owned(),
+    );
+    sections.join("\n\n")
 }
 
 fn grammar_description(control: TweakControl) -> String {
@@ -3136,9 +3458,12 @@ impl GlobalAdviceSummary {
     }
 }
 
-fn is_global_item_satisfied(item: &ProfileItem, saved_global: Option<&GsaLaunchProfile>) -> bool {
+pub(super) fn is_global_item_satisfied(
+    item: &ProfileItem,
+    saved_global: Option<&GsaLaunchProfile>,
+) -> bool {
     let Some(global) = saved_global else {
-        return false;
+        return matches!(item.action, ProfileAction::Disable) && item.value.is_none();
     };
     let Some(spec) = tweak_catalog::find_spec(&item.name) else {
         return false;
@@ -3157,7 +3482,27 @@ fn is_global_item_satisfied(item: &ProfileItem, saved_global: Option<&GsaLaunchP
         (TweakTarget::Wrapper(w), ProfileAction::Enable | ProfileAction::Keep) => {
             global.wrappers.contains(&w)
         }
-        _ => true,
+        (TweakTarget::Env(key), ProfileAction::Disable) => {
+            if let Some(val) = item.value.as_deref() {
+                if key == "VKD3D_CONFIG" {
+                    let saved_tokens = parse_csv_tokens(global.env.get(key).map(String::as_str));
+                    let expected_tokens = parse_csv_tokens(Some(val));
+                    let has_all_expected = expected_tokens
+                        .iter()
+                        .all(|exp| saved_tokens.iter().any(|t| t == exp));
+                    let has_disallowed_dh = saved_tokens.iter().any(|t| {
+                        (t == "descriptor_heap" || t == "no_descriptor_heap")
+                            && !expected_tokens.iter().any(|exp| exp == t)
+                    });
+                    has_all_expected && !has_disallowed_dh
+                } else {
+                    global.env.get(key).is_some_and(|v| v == val)
+                }
+            } else {
+                !global.env.contains_key(key)
+            }
+        }
+        (TweakTarget::Wrapper(w), ProfileAction::Disable) => !global.wrappers.contains(&w),
     }
 }
 
@@ -3166,6 +3511,7 @@ fn is_global_item_satisfied(item: &ProfileItem, saved_global: Option<&GsaLaunchP
 pub(super) fn aggregate_global_recommendations<'a>(
     reports: impl IntoIterator<Item = &'a gsa_workspace::ReportView>,
     total_games: usize,
+    ignored: &crate::desktop::ignored_rules::IgnoredRules,
 ) -> GlobalAdviceSummary {
     let mut assessed_games = 0usize;
     let mut by_name: BTreeMap<String, AggregatedGlobalItem> = BTreeMap::new();
@@ -3182,8 +3528,13 @@ pub(super) fn aggregate_global_recommendations<'a>(
         let mut seen_in_report = std::collections::BTreeSet::new();
         for item in &launch.profile_items {
             if item.scope != ProfileScopeAdvice::GlobalDefault
-                || !matches!(item.action, ProfileAction::Enable)
+                || !matches!(item.action, ProfileAction::Enable | ProfileAction::Disable)
             {
+                continue;
+            }
+            if ignored.is_ignored_globally(
+                &crate::desktop::ignored_rules::rule_key_for_profile_item_name(&item.name),
+            ) {
                 continue;
             }
             if tweak_catalog::find_spec(&item.name).is_none() {
@@ -3775,6 +4126,446 @@ mod tests {
 
             window.close();
             settle();
+        });
+    }
+
+    #[test]
+    fn global_recommendations_aggregate_disable_respect_ignored_and_check_applied() {
+        use gsa_collect::collection::{
+            ChainStatus, Gpu, HostCapabilities, Method, Observation, Wrapper, graphics_config,
+            pacing::Selection,
+        };
+        use gsa_core::model::{FactKind, GpuVendor};
+        use gsa_launch::launch_profile::GsaLaunchProfile;
+        use gsa_workspace::ReportView;
+
+        let mut report = crate::desktop::tests::rich_steam_report();
+        report.launch.chain.status = ChainStatus::Supported;
+        report.launch.chain.wrappers = vec![Wrapper::GsaRun];
+        report.evidence.observations.push(Observation {
+            source: "gsa.global".into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some("0".repeat(64)),
+        });
+        report.system.gpus = vec![Gpu {
+            vendor: GpuVendor::Nvidia,
+            pci_device: "2684".into(),
+            name: None,
+            driver: Some("nvidia".into()),
+            driver_version: Some("570.124".into()),
+        }];
+        report.system.host_capabilities = Some(HostCapabilities {
+            ntsync_device: true,
+            ..Default::default()
+        });
+        graphics_config::record(
+            &mut report.configuration.graphics,
+            "MESA_SHADER_CACHE_MAX_SIZE",
+            "12G",
+            "gsa.global",
+            Selection::Configured,
+        );
+        report.assessment.advice = Some(gsa_advice::advice::assess(&report, false).unwrap());
+
+        let view = ReportView::project(report, gsa_workspace::AttemptToken(1)).unwrap();
+        let empty_ignored = crate::desktop::ignored_rules::IgnoredRules::default();
+        let summary = aggregate_global_recommendations([&view], 1, &empty_ignored);
+        assert!(
+            summary
+                .items
+                .iter()
+                .any(|a| a.item.name == "MESA_SHADER_CACHE_MAX_SIZE"
+                    && a.item.action == ProfileAction::Disable),
+            "expected global Disable recommendation for MESA_SHADER_CACHE_MAX_SIZE, got: {:?}",
+            summary
+                .items
+                .iter()
+                .map(|a| (&a.item.name, a.item.action))
+                .collect::<Vec<_>>()
+        );
+
+        let mut global_with_mesa = GsaLaunchProfile::default();
+        global_with_mesa
+            .env
+            .insert("MESA_SHADER_CACHE_MAX_SIZE".into(), "12G".into());
+        assert!(
+            summary
+                .unapplied_items(Some(&global_with_mesa))
+                .iter()
+                .any(|a| a.item.name == "MESA_SHADER_CACHE_MAX_SIZE"),
+            "should be unapplied while still present in global.json"
+        );
+        assert!(
+            !summary
+                .unapplied_items(Some(&GsaLaunchProfile::default()))
+                .iter()
+                .any(|a| a.item.name == "MESA_SHADER_CACHE_MAX_SIZE"),
+            "should be considered applied once removed from global.json"
+        );
+        assert!(
+            !summary
+                .unapplied_items(None)
+                .iter()
+                .any(|a| a.item.name == "MESA_SHADER_CACHE_MAX_SIZE"),
+            "should be considered applied when no global.json exists"
+        );
+
+        let mut ignored = crate::desktop::ignored_rules::IgnoredRules::default();
+        ignored.ignore_global("env:MESA_SHADER_CACHE_MAX_SIZE");
+        let filtered = aggregate_global_recommendations([&view], 1, &ignored);
+        assert!(
+            !filtered
+                .items
+                .iter()
+                .any(|a| a.item.name == "MESA_SHADER_CACHE_MAX_SIZE"),
+            "globally ignored rule must be excluded from global recommendations"
+        );
+    }
+
+    #[test]
+    fn is_global_item_satisfied_handles_disable_with_some_value_and_vkd3d_tokens() {
+        let disable_vkd3d_keep_dxr = ProfileItem {
+            name: "VKD3D_CONFIG".into(),
+            value: Some("dxr".into()),
+            action: ProfileAction::Disable,
+            scope: ProfileScopeAdvice::GlobalDefault,
+            scope_reason: "",
+        };
+        let disable_clear_only = ProfileItem {
+            name: "MESA_SHADER_CACHE_MAX_SIZE".into(),
+            value: None,
+            action: ProfileAction::Disable,
+            scope: ProfileScopeAdvice::GlobalDefault,
+            scope_reason: "",
+        };
+        let disable_zero = ProfileItem {
+            name: "PROTON_USE_NTSYNC".into(),
+            value: Some("0".into()),
+            action: ProfileAction::Disable,
+            scope: ProfileScopeAdvice::GlobalDefault,
+            scope_reason: "",
+        };
+
+        // When saved_global is None: only value == None Disable is satisfied.
+        assert!(!is_global_item_satisfied(&disable_vkd3d_keep_dxr, None));
+        assert!(!is_global_item_satisfied(&disable_zero, None));
+        assert!(is_global_item_satisfied(&disable_clear_only, None));
+
+        let mut profile = GsaLaunchProfile::new_empty();
+        profile
+            .env
+            .insert("VKD3D_CONFIG".into(), "descriptor_heap,dxr".into());
+        assert!(!is_global_item_satisfied(
+            &disable_vkd3d_keep_dxr,
+            Some(&profile)
+        ));
+
+        profile
+            .env
+            .insert("VKD3D_CONFIG".into(), "dxr,force_static_cbv".into());
+        assert!(is_global_item_satisfied(
+            &disable_vkd3d_keep_dxr,
+            Some(&profile)
+        ));
+
+        profile.env.insert("PROTON_USE_NTSYNC".into(), "1".into());
+        assert!(!is_global_item_satisfied(&disable_zero, Some(&profile)));
+        profile.env.insert("PROTON_USE_NTSYNC".into(), "0".into());
+        assert!(is_global_item_satisfied(&disable_zero, Some(&profile)));
+    }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn stage_recommended_disable_with_some_value_stages_set_and_preserves_vkd3d_extra_tokens() {
+        on_gtk_thread(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+            let mut global = GsaLaunchProfile::new_empty();
+            global.env.insert(
+                "VKD3D_CONFIG".into(),
+                "descriptor_heap,force_static_cbv".into(),
+            );
+            global
+                .env
+                .insert("MESA_SHADER_CACHE_MAX_SIZE".into(), "12G".into());
+            store.save_global(&global).unwrap();
+
+            let view = TweaksView::new(
+                Some(store),
+                TweaksContext {
+                    is_global_page: true,
+                    initial_filter: CatalogFilter::All,
+                    ..Default::default()
+                },
+                |_| {},
+                |_| {},
+            );
+
+            // Disable with Some("dxr") on VKD3D_CONFIG -> stages Set("dxr,force_static_cbv")
+            // without emitting Clear and without re-adding descriptor_heap.
+            let staged = view.stage_recommended(&[
+                ProfileItem {
+                    name: "VKD3D_CONFIG".into(),
+                    value: Some("dxr".into()),
+                    action: ProfileAction::Disable,
+                    scope: ProfileScopeAdvice::GlobalDefault,
+                    scope_reason: "",
+                },
+                ProfileItem {
+                    name: "MESA_SHADER_CACHE_MAX_SIZE".into(),
+                    value: None,
+                    action: ProfileAction::Disable,
+                    scope: ProfileScopeAdvice::GlobalDefault,
+                    scope_reason: "",
+                },
+            ]);
+            assert_eq!(staged, 2);
+
+            let draft = view.draft.borrow();
+            assert_eq!(
+                draft.global_env.get("VKD3D_CONFIG"),
+                Some(&StagedEnvAction::Set("dxr,force_static_cbv".into()))
+            );
+            assert_eq!(
+                draft.global_env.get("MESA_SHADER_CACHE_MAX_SIZE"),
+                Some(&StagedEnvAction::Clear)
+            );
+            drop(draft);
+
+            // Per-game Disable with Some("0") stages Set("0"), while value: None stages Unset.
+            let game_view = TweaksView::new_with_profiles(
+                None,
+                TweaksContext {
+                    is_global_page: false,
+                    initial_filter: CatalogFilter::All,
+                    launcher: "Steam".into(),
+                    game_key: Some("steam-native-100-0123456789ab".into()),
+                    ..Default::default()
+                },
+                Some((Some(global), None)),
+                |_| {},
+                |_| {},
+            );
+            let game_staged = game_view.stage_recommended(&[
+                ProfileItem {
+                    name: "PROTON_USE_NTSYNC".into(),
+                    value: Some("0".into()),
+                    action: ProfileAction::Disable,
+                    scope: ProfileScopeAdvice::PerGameOnly,
+                    scope_reason: "",
+                },
+                ProfileItem {
+                    name: "MESA_SHADER_CACHE_MAX_SIZE".into(),
+                    value: None,
+                    action: ProfileAction::Disable,
+                    scope: ProfileScopeAdvice::PerGameOnly,
+                    scope_reason: "",
+                },
+            ]);
+            assert_eq!(game_staged, 2);
+            let gdraft = game_view.draft.borrow();
+            assert_eq!(
+                gdraft.game_env.get("PROTON_USE_NTSYNC"),
+                Some(&StagedEnvAction::Set("0".into()))
+            );
+            assert_eq!(
+                gdraft.game_env.get("MESA_SHADER_CACHE_MAX_SIZE"),
+                Some(&StagedEnvAction::Unset)
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn undo_fires_on_saved_after_original_tweaks_view_is_dropped() {
+        use crate::desktop::tests::{descendants, on_gtk_thread, settle, until};
+        use gsa_collect::launcher_setup::LauncherTarget;
+
+        on_gtk_thread(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+            let game_yaml = tmp.path().join("lutris_game.yml");
+            std::fs::write(&game_yaml, "slug: undo-drop\ngame:\n  exe: /bin/true\n").unwrap();
+            let game_id = "lutris-native-undo-drop";
+
+            let overlay = adw::ToastOverlay::new();
+            let host_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            overlay.set_child(Some(&host_box));
+
+            let window = adw::Window::builder()
+                .default_width(800)
+                .default_height(650)
+                .content(&overlay)
+                .build();
+            window.add_css_class("gsa-workspace");
+            window.present();
+            until(|| window.is_mapped());
+            settle();
+
+            let outcomes: Rc<RefCell<Vec<apply_profile_dialog::ApplyDialogOutcome>>> =
+                Rc::new(RefCell::new(Vec::new()));
+            let view_slot: Rc<RefCell<Option<TweaksView>>> = Rc::new(RefCell::new(None));
+
+            let outcomes_cb = outcomes.clone();
+            let host_cb = host_box.clone();
+            let slot_cb = view_slot.clone();
+            let view = TweaksView::new_with_profiles(
+                Some(store.clone()),
+                TweaksContext {
+                    is_global_page: false,
+                    initial_filter: CatalogFilter::All,
+                    launcher: "Lutris".into(),
+                    game_title: Some("Undo Drop".into()),
+                    game_key: Some(game_id.into()),
+                    launcher_target: Some(LauncherTarget::Lutris {
+                        game_yaml,
+                        system_yaml: tmp.path().join("system.yml"),
+                    }),
+                    gsa_wrapper_active: false,
+                    ..Default::default()
+                },
+                Some((None, None)),
+                |_| {},
+                move |outcome| {
+                    outcomes_cb.borrow_mut().push(outcome);
+                    // Simulate reassessment dropping the old TweaksView on initial apply.
+                    if slot_cb.borrow().is_some() {
+                        crate::desktop::clear(&host_cb);
+                        *slot_cb.borrow_mut() = None;
+                    }
+                },
+            );
+            host_box.append(&view.root);
+            host_box.append(&view.pending_bar);
+            let weak_check = view.weak();
+            *view_slot.borrow_mut() = Some(view);
+            settle();
+
+            // Stage a tweak and click Apply -> Review & Apply dialog -> Confirm.
+            let staged = view_slot
+                .borrow()
+                .as_ref()
+                .expect("TweaksView alive")
+                .stage_recommended(&[ProfileItem {
+                    name: "PROTON_USE_NTSYNC".into(),
+                    value: Some("1".into()),
+                    action: ProfileAction::Enable,
+                    scope: ProfileScopeAdvice::PerGameOnly,
+                    scope_reason: "",
+                }]);
+            assert_eq!(staged, 1);
+
+            let apply_btn = descendants(&host_box)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-pending-review-apply")
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .expect("pending Apply button");
+            apply_btn.emit_clicked();
+            until(|| {
+                descendants(&window)
+                    .into_iter()
+                    .any(|w| w.widget_name() == "gsa-staged-confirm")
+            });
+
+            let confirm_btn = descendants(&window)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-staged-confirm")
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .expect("staged confirm");
+            confirm_btn.emit_clicked();
+            until(|| outcomes.borrow().len() == 1 && weak_check.upgrade().is_none());
+            settle();
+
+            assert!(outcomes.borrow()[0].launcher.is_some());
+            assert!(weak_check.upgrade().is_none());
+
+            // Click Undo after original TweaksView has been dropped -> on_saved still fires.
+            let undo_btn = descendants(&overlay)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                .find(|b| b.label().as_deref() == Some("Undo"))
+                .expect("Undo button inside ToastOverlay");
+            undo_btn.emit_clicked();
+            until(|| outcomes.borrow().len() == 2);
+            settle();
+
+            assert!(outcomes.borrow()[1].launcher_reverted);
+            assert!(store.load_game(game_id).unwrap().is_none());
+
+            window.close();
+            settle();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires GTK display (run under xvfb-run)"]
+    fn inherited_global_switch_toggles_cleanly_off_on_off_and_syncs_state() {
+        on_gtk_thread(|| {
+            let mut global = GsaLaunchProfile::default();
+            global.wrappers.push(GsaWrapper::GamePerformance);
+            global.env.insert("PROTON_USE_PIPEWIRE".into(), "1".into());
+
+            let ctx = TweaksContext {
+                is_global_page: false,
+                initial_filter: CatalogFilter::All,
+                launcher: "Steam".into(),
+                game_title: Some("Switch Test Game".into()),
+                game_key: Some("steam-native-777-abcd1234ef56".into()),
+                gsa_wrapper_active: true,
+                ..Default::default()
+            };
+            let view = TweaksView::new_with_profiles(
+                None,
+                ctx,
+                Some((Some(global), None)),
+                |_| {},
+                |_| {},
+            );
+            let spec_w = tweak_catalog::find_spec("game-performance").unwrap();
+            let sw = descendants(&view.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-ctrl-game-performance")
+                .and_then(|w| w.downcast::<gtk::Switch>().ok())
+                .expect("game-performance switch");
+
+            // Initial: Inherited ON from Global.
+            assert!(sw.is_active());
+            assert!(sw.state());
+            assert_eq!(
+                view.current_effective_for(spec_w),
+                EffectiveRowState::GlobalOnly("on".into())
+            );
+            assert!(view.draft.borrow().is_empty());
+
+            // 1. Toggle OFF -> explicitly disabled for this game.
+            sw.set_active(false);
+            assert!(!sw.is_active());
+            assert!(!sw.state());
+            assert_eq!(
+                view.current_effective_for(spec_w),
+                EffectiveRowState::PerGameUnset
+            );
+            assert!(!view.draft.borrow().is_empty());
+
+            // 2. Toggle back ON -> reverts cleanly to Inherited Global (no redundant override).
+            sw.set_active(true);
+            assert!(sw.is_active());
+            assert!(sw.state());
+            assert_eq!(
+                view.current_effective_for(spec_w),
+                EffectiveRowState::GlobalOnly("on".into())
+            );
+            assert!(view.draft.borrow().is_empty());
+
+            // 3. Toggle OFF again -> goes straight to PerGameUnset (never snaps back to Global).
+            sw.set_active(false);
+            assert!(!sw.is_active());
+            assert!(!sw.state());
+            assert_eq!(
+                view.current_effective_for(spec_w),
+                EffectiveRowState::PerGameUnset
+            );
         });
     }
 }

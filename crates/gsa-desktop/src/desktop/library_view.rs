@@ -447,15 +447,22 @@ impl RecycledCard {
         let button = gtk::Button::new();
         button.set_has_frame(false);
         button.set_hexpand(true);
-        button.set_valign(gtk::Align::Start);
+        button.set_vexpand(true);
+        button.set_valign(gtk::Align::Fill);
         // Prevent left-click focus grabs from causing GtkGridView/GtkListBase to snap
         // back to its stale focus tracker (position 0) and jump scroll to the top.
         button.set_focus_on_click(false);
         button.add_css_class("gsa-game-card");
 
         let tile = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        tile.set_vexpand(true);
+        tile.set_valign(gtk::Align::Fill);
         let cover = covers::CoverSlot::new();
         tile.append(&cover.box_);
+
+        let card_body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        card_body.add_css_class("gsa-game-card-body");
+        card_body.set_vexpand(true);
 
         let caption = gtk::Box::new(gtk::Orientation::Vertical, 5);
         caption.add_css_class("gsa-game-caption");
@@ -468,17 +475,20 @@ impl RecycledCard {
 
         let tags = launchers::CardTagsSlot::new();
         caption.append(&tags.row);
-        tile.append(&caption);
+        card_body.append(&caption);
 
         let result_group = gtk::Box::new(gtk::Orientation::Vertical, 3);
         result_group.add_css_class("gsa-library-result");
+        result_group.set_vexpand(true);
+        result_group.set_valign(gtk::Align::End);
         let result_badge = label("", "gsa-library-badge");
         result_badge.set_halign(gtk::Align::Start);
         let result_stamp = label("", "metadata");
         result_group.append(&result_badge);
         result_group.append(&result_stamp);
         result_group.set_visible(false);
-        tile.append(&result_group);
+        card_body.append(&result_group);
+        tile.append(&card_body);
 
         button.set_child(Some(&tile));
         Self {
@@ -563,6 +573,28 @@ fn area_title(area: gsa_collect::collection::Area) -> &'static str {
     }
 }
 
+pub(super) struct CoverageSnapshot {
+    pub generation: u64,
+    pub gaps: Vec<GapView>,
+    pub excluded_support_tools: usize,
+    pub withheld_installations: usize,
+    pub integrations: Vec<IntegrationView>,
+}
+
+pub(super) struct LibraryRenderSnapshot {
+    pub discovery_is_some: bool,
+    pub discovery_state: DiscoveryState,
+    pub discovery_generation: Option<AttemptToken>,
+    pub heading: String,
+    pub explanation: &'static str,
+    pub has_steam_games: bool,
+    pub results: LibraryResults,
+    pub all_keys: Vec<String>,
+    pub updated_installations: Option<Vec<InstallationView>>,
+    pub coverage: Option<CoverageSnapshot>,
+    pub retained_unavailable: Vec<InstallationView>,
+}
+
 pub struct LibraryView {
     pub(super) assess_all: gtk::Button,
     pub(super) assess_stop: gtk::Button,
@@ -602,13 +634,14 @@ pub struct LibraryView {
     onboarding_dismissed: Rc<Cell<bool>>,
     generation: Cell<Option<AttemptToken>>,
     saved_results: RefCell<LibraryResults>,
+    ignored_rules: RefCell<Rc<RefCell<super::ignored_rules::IgnoredRules>>>,
     model: gtk::gio::ListStore,
     heading: gtk::Label,
     explanation: gtk::Label,
     search: Rc<LibrarySearch>,
     handler: IntentHandler,
     buttons: RowButtons,
-    cards: Rc<RefCell<Vec<Rc<RecycledCard>>>>,
+    cards: Rc<RefCell<std::collections::HashMap<gtk::Button, Rc<RecycledCard>>>>,
 }
 
 impl Default for LibraryView {
@@ -621,7 +654,8 @@ impl LibraryView {
     pub fn new() -> Self {
         let model = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
         let buttons: RowButtons = Rc::default();
-        let cards: Rc<RefCell<Vec<Rc<RecycledCard>>>> = Rc::default();
+        let cards: Rc<RefCell<std::collections::HashMap<gtk::Button, Rc<RecycledCard>>>> =
+            Rc::default();
         let cover_cache: Rc<RefCell<covers::CoverCache>> = Rc::default();
         let search = LibrarySearch::new(&model);
 
@@ -1025,7 +1059,7 @@ impl LibraryView {
                 });
                 card.button.add_controller(focus);
                 item.set_child(Some(&card.button));
-                cards_setup.borrow_mut().push(card);
+                cards_setup.borrow_mut().insert(card.button.clone(), card);
             });
         }
         {
@@ -1044,11 +1078,7 @@ impl LibraryView {
                     .child()
                     .and_downcast::<gtk::Button>()
                     .expect("row button");
-                let card = cards_bind
-                    .borrow()
-                    .iter()
-                    .find(|c| c.button == button)
-                    .cloned();
+                let card = cards_bind.borrow().get(&button).cloned();
                 if let Some(card) = card {
                     let f = criteria.borrow();
                     let result = f.results.get(&installation.key).copied();
@@ -1071,7 +1101,7 @@ impl LibraryView {
             factory.connect_unbind(move |_, item| {
                 let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
                 if let Some(button) = item.child().and_downcast::<gtk::Button>() {
-                    if let Some(card) = cards_unbind.borrow().iter().find(|c| c.button == button) {
+                    if let Some(card) = cards_unbind.borrow().get(&button) {
                         card.cover.unbind();
                     }
                     if let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>() {
@@ -1086,6 +1116,15 @@ impl LibraryView {
                             bound.remove(&row.key);
                         }
                     }
+                }
+            });
+        }
+        {
+            let cards_teardown = cards.clone();
+            factory.connect_teardown(move |_, item| {
+                let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
+                if let Some(button) = item.child().and_downcast::<gtk::Button>() {
+                    cards_teardown.borrow_mut().remove(&button);
                 }
             });
         }
@@ -1286,6 +1325,7 @@ impl LibraryView {
             onboarding_dismissed: onboarding_dismissed.clone(),
             generation: Cell::new(None),
             saved_results: RefCell::new(LibraryResults::new()),
+            ignored_rules: RefCell::new(Rc::default()),
             model,
             heading,
             explanation,
@@ -1396,7 +1436,7 @@ impl LibraryView {
                 continue;
             }
             if let Some(btn) = buttons.get(&inst.key).and_then(glib::WeakRef::upgrade)
-                && let Some(card) = cards.iter().find(|c| c.button == btn)
+                && let Some(card) = cards.get(&btn)
             {
                 card.tags.bind(&inst, cur.has_profile, cur.has_gamescope);
             }
@@ -1547,27 +1587,49 @@ impl LibraryView {
         self.saved_results.replace(result.unwrap_or_default());
     }
 
+    pub(super) fn set_ignored_rules(&self, rules: Rc<RefCell<super::ignored_rules::IgnoredRules>>) {
+        self.ignored_rules.replace(rules);
+    }
+
     pub fn render(&self, session: &WorkspaceSession) {
-        self.root.set_focusable(session.discovery().is_none());
-        let automatic: Vec<_> = session
-            .installations()
-            .iter()
-            .filter(|row| !row.is_manual())
-            .collect();
+        let snapshot = self.snapshot_from_session(session);
+        self.render_snapshot(&snapshot);
+    }
+
+    pub(super) fn snapshot_from_session(
+        &self,
+        session: &WorkspaceSession,
+    ) -> LibraryRenderSnapshot {
+        let installations = session.installations();
         let saved = self.saved_results.borrow();
-        let results: LibraryResults = session
-            .installations()
+        let ignored_rc = self.ignored_rules.borrow().clone();
+        let ignored = ignored_rc.borrow();
+        let results: LibraryResults = installations
             .iter()
             .filter_map(|row| {
                 let latest = session
                     .installation(&row.key)
                     .and_then(|s| s.latest_attempt.as_ref());
-                LibraryResult::for_installation(latest, saved.get(&row.key).copied())
-                    .map(|r| (row.key.clone(), r))
+                LibraryResult::for_installation(latest, saved.get(&row.key).copied()).map(
+                    |mut r| {
+                        if let Some(report) = latest.and_then(AttemptRecord::report)
+                            && report.finalizable()
+                            && matches!(r.advice, LibraryAdvice::Changes(_))
+                        {
+                            r.advice = LibraryAdvice::Changes(ignored.active_change_count(report));
+                        }
+                        (row.key.clone(), r)
+                    },
+                )
             })
             .collect();
-        let old = std::mem::replace(&mut self.search.filter.borrow_mut().results, results);
-        let changed = |key: &str| old.get(key) != self.search.filter.borrow().results.get(key);
+        drop(ignored);
+        drop(saved);
+
+        let automatic: Vec<&InstallationView> = installations
+            .iter()
+            .filter(|row| !row.is_manual())
+            .collect();
         let unchanged = self.model.n_items() as usize == automatic.len()
             && automatic.iter().copied().enumerate().all(|(index, row)| {
                 self.model
@@ -1575,31 +1637,66 @@ impl LibraryView {
                     .and_downcast::<glib::BoxedAnyObject>()
                     .is_some_and(|object| *object.borrow::<InstallationView>() == *row)
             });
-        let refreshed = self.generation.replace(session.discovery_generation())
-            != session.discovery_generation();
-        let badges_changed = session.installations().iter().any(|r| changed(&r.key));
-        if !unchanged || refreshed {
+        let refreshed = self.generation.get() != session.discovery_generation();
+        let updated_installations =
+            (!unchanged || refreshed).then(|| automatic.into_iter().cloned().collect());
+        let all_keys = installations.iter().map(|r| r.key.clone()).collect();
+        let has_steam_games = installations
+            .iter()
+            .any(|row| row.launcher == "Steam" && !row.key.contains("-shortcut-"));
+        let discovery_generation = session.discovery_generation();
+        let coverage = session.discovery().map(|view| CoverageSnapshot {
+            generation: discovery_generation.expect("discovery generation").0,
+            gaps: view.gaps.clone(),
+            excluded_support_tools: view.excluded_support_tools,
+            withheld_installations: view.withheld_installations,
+            integrations: view.integrations.clone(),
+        });
+
+        LibraryRenderSnapshot {
+            discovery_is_some: session.discovery().is_some(),
+            discovery_state: session.discovery_state(),
+            discovery_generation,
+            heading: session.heading(),
+            explanation: session.explanation(),
+            has_steam_games,
+            results,
+            all_keys,
+            updated_installations,
+            coverage,
+            retained_unavailable: session.retained_unavailable(),
+        }
+    }
+
+    pub(super) fn render_snapshot(&self, snapshot: &LibraryRenderSnapshot) {
+        self.root.set_focusable(!snapshot.discovery_is_some);
+        let old = std::mem::replace(
+            &mut self.search.filter.borrow_mut().results,
+            snapshot.results.clone(),
+        );
+        let changed = |key: &str| old.get(key) != self.search.filter.borrow().results.get(key);
+        let refreshed =
+            self.generation.replace(snapshot.discovery_generation) != snapshot.discovery_generation;
+        let badges_changed = snapshot.all_keys.iter().any(|k| changed(k));
+        let structure_changed = snapshot.updated_installations.is_some() || refreshed;
+        if let Some(automatic) = &snapshot.updated_installations {
             let items: Vec<_> = automatic
-                .into_iter()
+                .iter()
                 .map(|row| glib::BoxedAnyObject::new(row.clone()))
                 .collect();
             self.model.splice(0, self.model.n_items(), &items);
         }
         if badges_changed {
-            for row in session
-                .installations()
-                .iter()
-                .filter(|row| changed(&row.key))
-            {
+            for key in snapshot.all_keys.iter().filter(|key| changed(key)) {
                 let button = self
                     .buttons
                     .borrow()
-                    .get(&row.key)
+                    .get(key)
                     .and_then(glib::WeakRef::upgrade);
                 if let Some(button) = button
-                    && let Some(card) = self.cards.borrow().iter().find(|c| c.button == button)
+                    && let Some(card) = self.cards.borrow().get(&button)
                 {
-                    let result = self.search.filter.borrow().results.get(&row.key).copied();
+                    let result = self.search.filter.borrow().results.get(key).copied();
                     card.update_result(result);
                 }
             }
@@ -1610,60 +1707,49 @@ impl LibraryView {
                 self.search.sorter.changed(gtk::SorterChange::Different);
             }
         }
-        if refreshed || !unchanged || badges_changed {
+        if structure_changed || badges_changed {
             self.search.update_launcher_counts();
         }
         if badges_changed && self.search.filter.borrow().changes_only {
             self.search.predicate.changed(gtk::FilterChange::Different);
         }
-        self.search
-            .entry
-            .set_sensitive(session.discovery().is_some());
+        self.search.entry.set_sensitive(snapshot.discovery_is_some);
         self.search.update();
         let no_games =
-            session.discovery_state() == DiscoveryState::Ready && self.model.n_items() == 0;
-        let has_steam_games = session
-            .installations()
-            .iter()
-            .any(|row| row.launcher == "Steam" && !row.key.contains("-shortcut-"));
-        self.steam_bulk_setup.set_visible(has_steam_games);
+            snapshot.discovery_state == DiscoveryState::Ready && self.model.n_items() == 0;
+        self.steam_bulk_setup.set_visible(snapshot.has_steam_games);
         self.empty_library.set_visible(no_games);
         self.onboarding_card.set_visible(
             self.onboarding_available.get() && !self.onboarding_dismissed.get() && !no_games,
         );
-        self.heading.set_label(&session.heading());
+        self.heading.set_label(&snapshot.heading);
         self.heading.set_visible(
             !no_games
-                && (session.discovery_state() != DiscoveryState::Ready
-                    || self.model.n_items() == 0),
+                && (snapshot.discovery_state != DiscoveryState::Ready || self.model.n_items() == 0),
         );
-        self.explanation.set_label(session.explanation());
+        self.explanation.set_label(snapshot.explanation);
         self.explanation.set_visible(
             !no_games
-                && (session.discovery_state() != DiscoveryState::Ready
-                    || self.model.n_items() == 0),
+                && (snapshot.discovery_state != DiscoveryState::Ready || self.model.n_items() == 0),
         );
         self.list.update_state(&[State::Busy(matches!(
-            session.discovery_state(),
+            snapshot.discovery_state,
             DiscoveryState::Pending | DiscoveryState::Refreshing
         ))]);
 
         clear(&self.coverage);
         self.coverage
             .append(&super::heading("Discovery coverage", "title-4", 2));
-        if let Some(view) = session.discovery() {
-            let generation = session
-                .discovery_generation()
-                .expect("discovery generation")
-                .0;
+        if let Some(view) = &snapshot.coverage {
             let coverage_list = gtk::ListBox::builder()
                 .selection_mode(gtk::SelectionMode::None)
                 .build();
             coverage_list.add_css_class("boxed-list");
             let gen_title = format!(
-                "Discovery result {generation}{}",
+                "Discovery result {}{}",
+                view.generation,
                 if matches!(
-                    session.discovery_state(),
+                    snapshot.discovery_state,
                     DiscoveryState::Refreshing | DiscoveryState::RefreshFailed
                 ) {
                     " · Previous discovery"
@@ -1745,7 +1831,7 @@ impl LibraryView {
             self.coverage.append(&launchers_list);
         } else {
             self.coverage.append(&label(
-                if session.discovery_state() == DiscoveryState::Pending {
+                if snapshot.discovery_state == DiscoveryState::Pending {
                     "Discovery coverage is pending."
                 } else {
                     "Discovery coverage is unavailable."
@@ -1753,21 +1839,21 @@ impl LibraryView {
                 "body",
             ));
         }
-        let retained = session.retained_unavailable();
-        if !retained.is_empty() {
+        if !snapshot.retained_unavailable.is_empty() {
             self.coverage
                 .append(&super::heading("Retained session results", "heading", 2));
             self.coverage.append(&label("These installations are unavailable. Earlier results are unchanged and can still be read. This session only.", "body"));
-            for row in retained {
+            for row in &snapshot.retained_unavailable {
                 let button = gtk::Button::new();
                 let text = row.label();
                 button.set_child(Some(&label(&text, "body")));
                 button.update_property(&[Property::Label(&text)]);
                 button.set_tooltip_text(Some(&text));
                 let handler = self.handler.clone();
+                let key = row.key.clone();
                 button.connect_clicked(move |_| {
                     if let Some(handler) = handler.borrow().as_ref() {
-                        handler(SessionIntent::Activate(row.key.clone()));
+                        handler(SessionIntent::Activate(key.clone()));
                     }
                 });
                 self.coverage.append(&button);

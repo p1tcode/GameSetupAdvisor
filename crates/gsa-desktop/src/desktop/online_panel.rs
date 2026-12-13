@@ -13,7 +13,7 @@ use adw::prelude::*;
 use gtk::{accessible::Property, glib};
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     rc::{Rc, Weak},
 };
 
@@ -35,11 +35,20 @@ struct ActiveWidgets {
     compact_badge: Option<glib::WeakRef<gtk::Box>>,
 }
 
+#[cfg(test)]
+type SavePrefHook = std::sync::Arc<dyn Fn(NetworkPreferences) -> Result<(), String> + Send + Sync>;
+
 pub(super) struct OnlineController {
     self_weak: Weak<Self>,
     opted_in: Cell<bool>,
+    user_set_opted_in: Cell<bool>,
+    suppress_switch: Cell<bool>,
+    save_in_flight: Cell<bool>,
+    save_pending: RefCell<Option<(bool, Option<glib::WeakRef<gtk::Widget>>)>>,
+    #[cfg(test)]
+    save_hook: RefCell<Option<SavePrefHook>>,
     active_game_key: RefCell<Option<String>>,
-    in_flight: RefCell<Option<(String, Option<u32>)>>,
+    in_flight: RefCell<BTreeSet<(String, Option<u32>)>>,
     cache: RefCell<BTreeMap<(String, Option<u32>), OnlineResult>>,
     last_failures: RefCell<BTreeMap<(String, Option<u32>), OnlineResult>>,
     sender: async_channel::Sender<LookupMsg>,
@@ -63,8 +72,20 @@ fn has_transient_error(result: &OnlineResult) -> bool {
 
 impl OnlineController {
     pub fn new() -> Rc<Self> {
-        let enabled = load_preferences().is_ok_and(|p| p.enabled);
-        Self::with_opted_in(enabled)
+        let ctrl = Self::with_opted_in(false);
+        let weak_ctrl = Rc::downgrade(&ctrl);
+        glib::MainContext::default().spawn_local(async move {
+            let enabled = gtk::gio::spawn_blocking(|| load_preferences().is_ok_and(|p| p.enabled))
+                .await
+                .unwrap_or(false);
+            if let Some(ctrl) = weak_ctrl.upgrade()
+                && !ctrl.user_set_opted_in.get()
+            {
+                ctrl.opted_in.set(enabled);
+                ctrl.refresh_active_widgets();
+            }
+        });
+        ctrl
     }
 
     pub fn with_opted_in(enabled: bool) -> Rc<Self> {
@@ -72,8 +93,14 @@ impl OnlineController {
         let ctrl = Rc::new_cyclic(|weak| Self {
             self_weak: weak.clone(),
             opted_in: Cell::new(enabled),
+            user_set_opted_in: Cell::new(false),
+            suppress_switch: Cell::new(false),
+            save_in_flight: Cell::new(false),
+            save_pending: RefCell::new(None),
+            #[cfg(test)]
+            save_hook: RefCell::new(None),
             active_game_key: RefCell::new(None),
-            in_flight: RefCell::new(None),
+            in_flight: RefCell::new(BTreeSet::new()),
             cache: RefCell::new(BTreeMap::new()),
             last_failures: RefCell::new(BTreeMap::new()),
             sender,
@@ -116,29 +143,61 @@ impl OnlineController {
     }
 
     pub fn set_opted_in(&self, enabled: bool, host: Option<&gtk::Widget>) {
+        self.user_set_opted_in.set(true);
         self.opted_in.set(enabled);
+        self.refresh_active_widgets();
+        let host_w = host.map(glib::object::ObjectExt::downgrade);
+        *self.save_pending.borrow_mut() = Some((enabled, host_w));
+        if !self.save_in_flight.get() {
+            self.spawn_next_save();
+        }
+    }
+
+    fn spawn_next_save(&self) {
+        let Some((enabled, host_w)) = self.save_pending.borrow_mut().take() else {
+            self.save_in_flight.set(false);
+            return;
+        };
+        self.save_in_flight.set(true);
         let prefs = NetworkPreferences {
             schema_version: 1,
             enabled,
         };
-        if let Err(err) = save_preferences(&prefs)
-            && let Some(widget) = host
-        {
-            show_toast(widget, &format!("Could not save network preference: {err}"));
-        }
-        self.refresh_active_widgets();
+        #[cfg(test)]
+        let save_hook = self.save_hook.borrow().clone();
+        let ctrl_w = self.self_weak.clone();
+        glib::MainContext::default().spawn_local(async move {
+            let res = gtk::gio::spawn_blocking(move || {
+                #[cfg(test)]
+                if let Some(hook) = save_hook {
+                    return hook(prefs);
+                }
+                save_preferences(&prefs).map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap_or_else(|_| Err("Background preference save failed.".to_owned()));
+            if let Err(err) = res
+                && let Some(widget) = host_w.and_then(|w| w.upgrade())
+            {
+                show_toast(
+                    &widget,
+                    &format!("Could not save network preference: {err}"),
+                );
+            }
+            if let Some(ctrl) = ctrl_w.upgrade() {
+                if ctrl.save_pending.borrow().is_some() {
+                    ctrl.spawn_next_save();
+                } else {
+                    ctrl.save_in_flight.set(false);
+                }
+            }
+        });
     }
 
     fn handle_msg(&self, msg: LookupMsg) -> bool {
-        if self
-            .in_flight
-            .borrow()
-            .as_ref()
-            .is_some_and(|(k, id)| k == &msg.game_key && *id == msg.app_id)
-        {
-            *self.in_flight.borrow_mut() = None;
-        }
-        let cache_key = (msg.game_key.clone(), msg.app_id);
+        let lookup_key = (msg.game_key.clone(), msg.app_id);
+        self.in_flight.borrow_mut().remove(&lookup_key);
+        let cache_key = lookup_key;
         if has_transient_error(&msg.result) {
             self.last_failures
                 .borrow_mut()
@@ -180,12 +239,8 @@ impl OnlineController {
             self.refresh_active_widgets();
             return;
         }
-        if self
-            .in_flight
-            .borrow()
-            .as_ref()
-            .is_some_and(|(k, id)| k == &game_key && *id == app_id)
-        {
+        let lookup_key = (game_key.clone(), app_id);
+        if self.in_flight.borrow().contains(&lookup_key) {
             return;
         }
 
@@ -202,10 +257,8 @@ impl OnlineController {
             return;
         }
 
-        *self.in_flight.borrow_mut() = Some((game_key.clone(), app_id));
-        self.last_failures
-            .borrow_mut()
-            .remove(&(game_key.clone(), app_id));
+        self.in_flight.borrow_mut().insert(lookup_key.clone());
+        self.last_failures.borrow_mut().remove(&lookup_key);
         self.refresh_active_widgets();
 
         let tx = self.sender.clone();
@@ -242,13 +295,15 @@ impl OnlineController {
         let is_loading = self
             .in_flight
             .borrow()
-            .as_ref()
-            .is_some_and(|(k, id)| k == &widgets.game_key && *id == widgets.app_id);
+            .contains(&(widgets.game_key.clone(), widgets.app_id));
 
         if let Some(sw) = widgets.opt_switch.upgrade()
-            && sw.is_active() != opted_in
+            && (sw.is_active() != opted_in || sw.state() != opted_in)
         {
+            self.suppress_switch.set(true);
             sw.set_active(opted_in);
+            sw.set_state(opted_in);
+            self.suppress_switch.set(false);
         }
         if let Some(btn) = widgets.check_btn.upgrade() {
             btn.set_sensitive(opted_in && !is_loading);
@@ -620,6 +675,9 @@ pub(super) fn build_panel(
         let ctrl_sw = Rc::downgrade(controller);
         opt_switch.connect_state_set(move |sw, state| {
             if let Some(ctrl) = ctrl_sw.upgrade() {
+                if ctrl.suppress_switch.get() {
+                    return glib::Propagation::Proceed;
+                }
                 ctrl.set_opted_in(state, Some(sw.upcast_ref()));
             }
             glib::Propagation::Proceed
@@ -800,6 +858,9 @@ pub(super) fn build_compact_bar(
         let ctrl_sw = Rc::downgrade(controller);
         opt_switch.connect_state_set(move |sw, state| {
             if let Some(ctrl) = ctrl_sw.upgrade() {
+                if ctrl.suppress_switch.get() {
+                    return glib::Propagation::Proceed;
+                }
                 ctrl.set_opted_in(state, Some(sw.upcast_ref()));
             }
             glib::Propagation::Proceed
@@ -958,6 +1019,155 @@ mod tests {
             );
             assert!(ctrl.cache_entry(key, Some(2183900)).is_some());
             assert!(find_retry_btn(card.upcast_ref()).is_none());
+        });
+    }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn concurrent_in_flight_lookups_preserve_loading_state_across_game_switches() {
+        crate::desktop::tests::on_gtk_thread(|| {
+            let ctrl = OnlineController::with_opted_in(true);
+            let key_a = "steam-native-111-aaaaaaaaaaaa";
+            let key_b = "steam-native-222-bbbbbbbbbbbb";
+            let links_a = build_links(Some(111), "Game A");
+            let links_b = build_links(Some(222), "Game B");
+
+            fn find_check_btn(w: &gtk::Widget) -> gtk::Button {
+                find_check_btn_opt(w).expect("gsa-check-online-btn not found")
+            }
+            fn find_check_btn_opt(w: &gtk::Widget) -> Option<gtk::Button> {
+                if let Ok(btn) = w.clone().downcast::<gtk::Button>()
+                    && btn.widget_name() == "gsa-check-online-btn"
+                {
+                    return Some(btn);
+                }
+                let mut c = w.first_child();
+                while let Some(child) = c {
+                    if let Some(found) = find_check_btn_opt(&child) {
+                        return Some(found);
+                    }
+                    c = child.next_sibling();
+                }
+                None
+            }
+
+            // Render Game A and simulate an active in-flight lookup for Game A.
+            let card_a = build_panel(&ctrl, key_a, Some(111), &links_a, &[], true);
+            ctrl.in_flight
+                .borrow_mut()
+                .insert((key_a.to_owned(), Some(111)));
+            ctrl.refresh_active_widgets();
+            assert!(!find_check_btn(card_a.upcast_ref()).is_sensitive());
+
+            // Switch to Game B and start an in-flight lookup for Game B too.
+            let card_b = build_panel(&ctrl, key_b, Some(222), &links_b, &[], true);
+            ctrl.in_flight
+                .borrow_mut()
+                .insert((key_b.to_owned(), Some(222)));
+            ctrl.refresh_active_widgets();
+            assert!(!find_check_btn(card_b.upcast_ref()).is_sensitive());
+
+            // Switching back to Game A must still show loading state while A is in flight,
+            // and start_lookup for A must deduplicate without re-triggering.
+            let card_a2 = build_panel(&ctrl, key_a, Some(111), &links_a, &[], true);
+            assert!(
+                ctrl.in_flight
+                    .borrow()
+                    .contains(&(key_a.to_owned(), Some(111)))
+            );
+            assert!(
+                ctrl.in_flight
+                    .borrow()
+                    .contains(&(key_b.to_owned(), Some(222)))
+            );
+            assert!(!find_check_btn(card_a2.upcast_ref()).is_sensitive());
+            ctrl.start_lookup(key_a.to_owned(), Some(111));
+            assert_eq!(ctrl.in_flight.borrow().len(), 2);
+
+            // Completing Game B leaves Game A still in flight and keeps Game A loading.
+            ctrl.deliver_test_message(
+                key_b,
+                Some(222),
+                Ok(OnlineLookupResult {
+                    app_id: Some(222),
+                    note: None,
+                    protondb: Some(ProtonDbResult::NotFound),
+                    upstream_protonfix: Some(UpstreamProtonfixResult::NotFound),
+                }),
+            );
+            assert!(
+                ctrl.in_flight
+                    .borrow()
+                    .contains(&(key_a.to_owned(), Some(111)))
+            );
+            assert!(
+                !ctrl
+                    .in_flight
+                    .borrow()
+                    .contains(&(key_b.to_owned(), Some(222)))
+            );
+            assert!(!find_check_btn(card_a2.upcast_ref()).is_sensitive());
+
+            // Completing Game A clears A's loading state and re-enables the button.
+            ctrl.deliver_test_message(
+                key_a,
+                Some(111),
+                Ok(OnlineLookupResult {
+                    app_id: Some(111),
+                    note: None,
+                    protondb: Some(ProtonDbResult::NotFound),
+                    upstream_protonfix: Some(UpstreamProtonfixResult::NotFound),
+                }),
+            );
+            assert!(ctrl.in_flight.borrow().is_empty());
+            assert!(find_check_btn(card_a2.upcast_ref()).is_sensitive());
+        });
+    }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn rapid_set_opted_in_flips_serialize_and_coalesce_to_latest_value() {
+        use std::sync::{Arc, Mutex, mpsc};
+
+        use crate::desktop::tests::{on_gtk_thread, until};
+
+        on_gtk_thread(|| {
+            let ctrl = OnlineController::with_opted_in(false);
+            let persisted = Arc::new(Mutex::new(Vec::<bool>::new()));
+            let (first_started_tx, first_started_rx) = mpsc::channel::<()>();
+            let (release_first_tx, release_first_rx) = mpsc::channel::<()>();
+            let release_first_rx = Arc::new(Mutex::new(release_first_rx));
+            let first_started_tx = Arc::new(Mutex::new(Some(first_started_tx)));
+
+            let persisted_bg = persisted.clone();
+            *ctrl.save_hook.borrow_mut() = Some(Arc::new(move |prefs| {
+                if let Some(tx) = first_started_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                    let _ = release_first_rx.lock().unwrap().recv();
+                }
+                persisted_bg.lock().unwrap().push(prefs.enabled);
+                Ok(())
+            }));
+
+            // First toggle (ON) starts immediately and blocks inside the first save.
+            ctrl.set_opted_in(true, None);
+            until(|| first_started_rx.try_recv().is_ok());
+            assert!(ctrl.save_in_flight.get());
+
+            // Rapidly flip OFF -> ON -> OFF while the first save is still in flight.
+            // Intermediate flips coalesce cleanly so the final write is guaranteed to be OFF.
+            ctrl.set_opted_in(false, None);
+            ctrl.set_opted_in(true, None);
+            ctrl.set_opted_in(false, None);
+            assert!(ctrl.save_in_flight.get());
+            assert!(!ctrl.is_opted_in());
+
+            // Allow the first save to finish; the coalesced write runs serially afterward.
+            release_first_tx.send(()).unwrap();
+            until(|| !ctrl.save_in_flight.get());
+
+            assert_eq!(*persisted.lock().unwrap(), vec![true, false]);
+            assert!(!ctrl.is_opted_in());
         });
     }
 }

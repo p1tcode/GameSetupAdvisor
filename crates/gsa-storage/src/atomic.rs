@@ -10,6 +10,7 @@ use rustix::{
 use std::{
     fs::File,
     io::{Read, Write},
+    path::Path,
 };
 
 pub fn random_name() -> Result<String, &'static str> {
@@ -30,19 +31,14 @@ pub fn sync_directory(directory: &OwnedFd) -> Result<(), &'static str> {
     .map_err(|_| "cannot sync local directory")
 }
 
-/// Complete write + fsync + atomic publication. Create-only publication uses
-/// no-replace rename, so races never truncate an existing snapshot or instance ID.
-///
-/// When `replace` is `true` and `name` already exists as a regular file, its
-/// existing file mode (`0o777` bits) is preserved via `fchmod`; newly created
-/// files default to private `0o600`.
-pub fn publish(
+fn publish_inner(
     directory: &OwnedFd,
     name: &str,
     bytes: &[u8],
     replace: bool,
+    preserve_mode: bool,
 ) -> Result<bool, &'static str> {
-    let preserved_mode = if replace {
+    let preserved_mode = if replace && preserve_mode {
         statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)
             .ok()
             .filter(|st| FileType::from_raw_mode(st.st_mode) == FileType::RegularFile)
@@ -61,6 +57,9 @@ pub fn publish(
     let result = (|| {
         if let Some(mode) = preserved_mode {
             fchmod(&fd, mode).map_err(|_| "cannot preserve local file permissions")?;
+        } else if !preserve_mode {
+            fchmod(&fd, Mode::RUSR | Mode::WUSR)
+                .map_err(|_| "cannot enforce private file permissions")?;
         }
         let mut file = File::from(fd);
         file.write_all(bytes)
@@ -88,6 +87,68 @@ pub fn publish(
         sync_directory(directory)?;
     }
     result
+}
+
+/// Complete write + fsync + atomic publication. Create-only publication uses
+/// no-replace rename, so races never truncate an existing snapshot or instance ID.
+///
+/// When `replace` is `true` and `name` already exists as a regular file, its
+/// existing file mode (`0o777` bits) is preserved via `fchmod`; newly created
+/// files default to private `0o600`.
+pub fn publish(
+    directory: &OwnedFd,
+    name: &str,
+    bytes: &[u8],
+    replace: bool,
+) -> Result<bool, &'static str> {
+    publish_inner(directory, name, bytes, replace, replace)
+}
+
+/// Atomically publish a private (`0o600`) file at `path`.
+///
+/// Opens the parent directory via [`crate::open_user_dir_pinned`] so ancestor
+/// user/distro symlinks are permitted while the immediate parent directory is
+/// created (`0o700`) and opened with `O_NOFOLLOW`. Refuses to overwrite symlinks
+/// or non-regular files and always enforces `0o600` without widening modes.
+pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("Private file path must be absolute.".to_owned());
+    }
+    let Some(parent) = path.parent() else {
+        return Err("Invalid private file path.".to_owned());
+    };
+    if parent == Path::new("/") {
+        return Err("Refusing to write private file directly in `/`.".to_owned());
+    }
+    let Some(grandparent) = parent.parent() else {
+        return Err("Invalid private file parent directory.".to_owned());
+    };
+    let Some(dir_name) = parent.file_name().and_then(|n| n.to_str()) else {
+        return Err("Invalid private file directory name.".to_owned());
+    };
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return Err("Invalid private file name.".to_owned());
+    };
+    if name.is_empty() || matches!(name, "." | "..") || name.contains('/') || name.contains('\0') {
+        return Err("Invalid private file name.".to_owned());
+    }
+    let dir_fd = crate::open_user_dir_pinned(grandparent, &[dir_name], true).map_err(|err| {
+        if matches!(err, Errno::LOOP | Errno::NOTDIR) {
+            "Refusing to write into symlinked config directory.".to_owned()
+        } else {
+            format!("Could not open config directory: {err}")
+        }
+    })?;
+    match statat(&dir_fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile => {
+            return Err("Refusing to overwrite symlink or non-regular file.".to_owned());
+        }
+        Ok(_) | Err(Errno::NOENT) => {}
+        Err(err) => return Err(format!("Could not inspect target file: {err}")),
+    }
+    publish_inner(&dir_fd, name, bytes, true, false)
+        .map_err(|err| format!("Could not write {}: {err}", path.display()))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -135,6 +196,62 @@ mod tests {
         );
 
         let leftovers: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".pending-"))
+            .collect();
+        assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn write_private_file_enforces_0600_and_rejects_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_dir = tmp.path().join("gamesetupadvisor");
+        let target = cfg_dir.join("prefs.json");
+
+        write_private_file(&target, b"{\"a\":1}").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"{\"a\":1}");
+        assert_eq!(
+            fs::metadata(&cfg_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // Overwriting a wider-mode file must enforce 0o600 (never preserve 0o644).
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        write_private_file(&target, b"{\"a\":2}").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"{\"a\":2}");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // Symlinked target file must be rejected without mutating outside target.
+        let outside = tmp.path().join("outside.json");
+        fs::write(&outside, b"keep").unwrap();
+        let sym_target = cfg_dir.join("link.json");
+        symlink(&outside, &sym_target).unwrap();
+        assert!(write_private_file(&sym_target, b"pwn").is_err());
+        assert_eq!(fs::read(&outside).unwrap(), b"keep");
+
+        // Symlinked parent directory must be rejected.
+        let decoy_dir = tmp.path().join("decoy");
+        fs::create_dir_all(&decoy_dir).unwrap();
+        let sym_parent = tmp.path().join("sym_parent");
+        symlink(&decoy_dir, &sym_parent).unwrap();
+        assert!(write_private_file(&sym_parent.join("file.json"), b"pwn").is_err());
+        assert!(!decoy_dir.join("file.json").exists());
+
+        // Relative or root-level paths must be rejected.
+        assert!(write_private_file(Path::new("rel/file.json"), b"x").is_err());
+        assert!(write_private_file(Path::new("/file.json"), b"x").is_err());
+
+        let leftovers: Vec<_> = fs::read_dir(&cfg_dir)
             .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().starts_with(".pending-"))

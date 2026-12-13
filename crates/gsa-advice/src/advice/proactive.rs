@@ -4,8 +4,7 @@
 use super::{Action, Context, Finding, Operation, Value, action};
 use gsa_collect::{
     collection::{
-        AntiCheatHint, Area, AutomaticReport, DistroFamily, InstallationKind, LaunchPlatform,
-        Launcher, Wrapper,
+        Area, AutomaticReport, DistroFamily, InstallationKind, LaunchPlatform, Launcher, Wrapper,
         graphics::Component,
         graphics_config::{self, Key as GKey},
         launcher_config,
@@ -27,7 +26,7 @@ use graphics::{
 use proton::{
     eval_dxvk_d3d8, eval_hdr, eval_local_shader_cache, eval_ntsync, eval_nvapi_policy,
     eval_optiscaler_anticheat, eval_pipewire, eval_sdl_alias, eval_unsupported_flag, eval_wayland,
-    eval_wow64_and_laa, eval_wow64_and_laa_many,
+    eval_wow64_and_laa_many,
 };
 use upscalers::{eval_dlss_upgrade, eval_fsr4_upgrade, eval_xess_upgrade};
 
@@ -421,22 +420,24 @@ fn runner_supports(report: &AutomaticReport, var: &str) -> Option<bool> {
     Some(caps.supported_vars.iter().any(|v| v == var))
 }
 
-fn proton_setting(report: &AutomaticReport, key: PKey) -> Option<proton_config::Setting> {
-    proton_config::settings(report)
-        .into_iter()
-        .find(|s| s.key == key && !s.disabled)
+fn proton_setting<'a>(
+    facts: &'a super::facts::FactView<'_>,
+    key: PKey,
+) -> Option<&'a proton_config::Setting> {
+    facts.proton_setting(key).filter(|s| !s.disabled)
 }
 
-fn proton_enabled(report: &AutomaticReport, key: PKey) -> bool {
-    proton_setting(report, key)
-        .and_then(|s| s.value)
+fn proton_enabled(facts: &super::facts::FactView<'_>, key: PKey) -> bool {
+    proton_setting(facts, key)
+        .and_then(|s| s.value.as_deref())
         .is_some_and(|v| !v.is_empty() && v != "0")
 }
 
-fn graphics_setting(report: &AutomaticReport, key: GKey) -> Option<graphics_config::Setting> {
-    graphics_config::settings(report)
-        .into_iter()
-        .find(|s| s.key == key && !s.disabled)
+fn graphics_setting<'a>(
+    facts: &'a super::facts::FactView<'_>,
+    key: GKey,
+) -> Option<&'a graphics_config::Setting> {
+    facts.graphics_setting(key).filter(|s| !s.disabled)
 }
 
 fn is_flatpak(report: &AutomaticReport) -> bool {
@@ -465,26 +466,21 @@ fn in_gamescope(report: &AutomaticReport) -> bool {
 }
 
 fn declaration_origin(
-    report: &AutomaticReport,
+    facts: &super::facts::FactView<'_>,
     var: &str,
 ) -> Option<gsa_collect::collection::pacing::Origin> {
     if let Some(key) = PKey::from_name(var)
-        && let Some(origin) = proton_config::settings(report)
-            .into_iter()
-            .find(|s| s.key == key && !s.disabled)
-            .and_then(|s| s.origin)
+        && let Some(origin) = proton_setting(facts, key).and_then(|s| s.origin)
     {
         return Some(origin);
     }
     if let Some(key) = GKey::from_name(var)
-        && let Some(origin) = graphics_config::settings(report)
-            .into_iter()
-            .find(|s| s.key == key && !s.disabled)
-            .and_then(|s| s.origin)
+        && let Some(origin) = graphics_setting(facts, key).and_then(|s| s.origin)
     {
         return Some(origin);
     }
-    report
+    facts
+        .report
         .assessment
         .advice_context
         .as_ref()
@@ -771,14 +767,6 @@ fn game_binary_scan_complete(report: &AutomaticReport) -> bool {
         })
 }
 
-fn anti_cheat_label(hints: &[AntiCheatHint]) -> String {
-    hints
-        .iter()
-        .map(AntiCheatHint::label)
-        .collect::<Vec<_>>()
-        .join(" and ")
-}
-
 fn dxvk_major(report: &AutomaticReport) -> Option<u16> {
     report
         .runner
@@ -789,11 +777,12 @@ fn dxvk_major(report: &AutomaticReport) -> Option<u16> {
         .map(|t| t.major)
 }
 
-fn finalize_action(
-    report: &AutomaticReport,
+pub(super) fn finalize_action(
+    facts: &super::facts::FactView<'_>,
     finding: &mut Finding,
     mut act: Action,
 ) -> Option<Action> {
+    let report = facts.report;
     // In Faugus, global `envar.json` overrides per-game `launch_arguments`
     // (`FaugusGlobalLast`). Suppress per-game `Set` edits that would be clobbered.
     if act.operation == Operation::Set && faugus_envar_defines(report, &act.target) {
@@ -816,14 +805,14 @@ fn finalize_action(
         };
         let mut shared_locs: Vec<&'static str> = vars
             .iter()
-            .filter_map(|v| declaration_origin(report, v))
+            .filter_map(|v| declaration_origin(facts, v))
             .filter_map(|origin| shared_origin_location(report, origin))
             .collect();
         shared_locs.sort_unstable();
         shared_locs.dedup();
         if shared_locs.len() == 1
             && vars.iter().all(|v| {
-                declaration_origin(report, v).and_then(|o| shared_origin_location(report, o))
+                declaration_origin(facts, v).and_then(|o| shared_origin_location(report, o))
                     == Some(shared_locs[0])
             })
         {
@@ -857,7 +846,7 @@ pub(super) fn evaluate_many(
         "graphics.nvidia_shader_cache" => {
             eval_nvidia_shader_cache_many(report, context, facts, rule, catalog)
         }
-        "graphics.obsolete_dxvk" => eval_obsolete_dxvk_many(report, context, rule, catalog),
+        "graphics.obsolete_dxvk" => eval_obsolete_dxvk_many(report, context, facts, rule, catalog),
         "graphics.shader_cache_size" => {
             let mut finding = super::finding_base(rule, report, context, catalog);
             let act = eval_shader_cache_size(report, facts, &mut finding);
@@ -888,7 +877,7 @@ pub(super) fn evaluate_many(
         }
         _ => {
             let mut finding = super::finding_base(rule, report, context, catalog);
-            let act = evaluate(rule_id, report, context, &mut finding);
+            let act = evaluate_single(rule_id, report, context, facts, &mut finding);
             if act.is_none() && finding.missing.is_empty() {
                 Vec::new()
             } else {
@@ -898,56 +887,36 @@ pub(super) fn evaluate_many(
     };
     raw.into_iter()
         .map(|(mut f, act)| {
-            let finalized = act.and_then(|a| finalize_action(report, &mut f, a));
+            let finalized = act.and_then(|a| finalize_action(facts, &mut f, a));
             (f, finalized)
         })
         .collect()
 }
 
-pub(super) fn evaluate(
+fn evaluate_single(
     rule_id: &str,
     report: &AutomaticReport,
     context: &Context,
+    facts: &super::facts::FactView<'_>,
     finding: &mut Finding,
 ) -> Option<Action> {
-    let act = match rule_id {
-        "proton.ntsync" => eval_ntsync(report, context, finding),
-        "proton.wayland" => eval_wayland(report, finding),
-        "proton.hdr_prerequisites" => eval_hdr(report, finding),
-        "proton.dlss_upgrade" => eval_dlss_upgrade(report, finding),
-        "proton.fsr4_upgrade" => eval_fsr4_upgrade(report, finding),
-        "proton.xess_upgrade" => eval_xess_upgrade(report, finding),
-        "proton.local_shader_cache" => eval_local_shader_cache(report, finding),
-        "proton.wow64_and_laa" => eval_wow64_and_laa(
-            report,
-            &super::facts::FactView::build(report, context),
-            finding,
-        ),
-        "proton.pipewire" => eval_pipewire(
-            report,
-            &super::facts::FactView::build(report, context),
-            finding,
-        ),
-        "proton.dxvk_d3d8" => eval_dxvk_d3d8(report, finding),
-        "proton.nvapi_policy" => eval_nvapi_policy(report, finding),
-        "proton.optiscaler_anticheat" => eval_optiscaler_anticheat(report, finding),
-        "proton.sdl_alias" => eval_sdl_alias(report, finding),
-        "proton.unsupported_flag" => eval_unsupported_flag(report, finding),
-        "graphics.shader_cache_size" => eval_shader_cache_size(
-            report,
-            &super::facts::FactView::build(report, context),
-            finding,
-        ),
-        "graphics.leftover_debug_flags" => eval_leftover_debug_flags(report, finding),
-        "graphics.amd_vulkan_icd" => eval_amd_vulkan_icd(
-            report,
-            &super::facts::FactView::build(report, context),
-            finding,
-        ),
+    match rule_id {
+        "proton.ntsync" => eval_ntsync(report, context, facts, finding),
+        "proton.wayland" => eval_wayland(report, facts, finding),
+        "proton.hdr_prerequisites" => eval_hdr(report, facts, finding),
+        "proton.dlss_upgrade" => eval_dlss_upgrade(report, facts, finding),
+        "proton.fsr4_upgrade" => eval_fsr4_upgrade(report, facts, finding),
+        "proton.xess_upgrade" => eval_xess_upgrade(report, facts, finding),
+        "proton.local_shader_cache" => eval_local_shader_cache(report, facts, finding),
+        "proton.dxvk_d3d8" => eval_dxvk_d3d8(report, facts, finding),
+        "proton.nvapi_policy" => eval_nvapi_policy(report, facts, finding),
+        "proton.optiscaler_anticheat" => eval_optiscaler_anticheat(report, facts, finding),
+        "proton.sdl_alias" => eval_sdl_alias(report, facts, finding),
+        "proton.unsupported_flag" => eval_unsupported_flag(report, facts, finding),
+        "graphics.leftover_debug_flags" => eval_leftover_debug_flags(report, facts, finding),
         "cpu.power_wrapper" => eval_power_wrapper(report, finding),
         _ => None,
-    }?;
-    finalize_action(report, finding, act)
+    }
 }
 
 #[cfg(test)]
@@ -1081,5 +1050,155 @@ mod tests {
                 .instruction
                 .contains("before %command%")
         );
+    }
+
+    fn pe_binary(role: &str) -> gsa_collect::collection::Binary {
+        use gsa_collect::collection::Binary;
+        use gsa_collect::inspection::{EvidenceKind, FileReport, PeEvidence, Unknown};
+        use std::collections::BTreeSet;
+        Binary {
+            area: Area::Game,
+            role: role.into(),
+            result: FileReport {
+                slot: 1,
+                identity: None,
+                sha256: None,
+                evidence: Some(PeEvidence {
+                    format: PeFormat::Pe32Plus,
+                    architecture: gsa_collect::inspection::Architecture::X86_64,
+                    kind: EvidenceKind::Included,
+                    import_count: 0,
+                    export_count: 0,
+                    imported_libraries: BTreeSet::new(),
+                    imported_symbols: BTreeSet::new(),
+                    exported_symbols: BTreeSet::new(),
+                    fixed_version: None,
+                    configured_use: Unknown::Unknown,
+                    runtime_use: Unknown::Unknown,
+                    component_identity: Unknown::Unknown,
+                }),
+                issue: None,
+            },
+        }
+    }
+
+    #[test]
+    fn upscalers_and_optiscaler_gate_on_mod_hygiene_anticheat_engines() {
+        use crate::test_fixtures::ReportBuilder;
+        use gsa_collect::collection::{AntiCheatHint, ModHygieneReport};
+
+        // Build a report with RTX 4080, AMD RDNA 4, DLSS/FSR3.1/XeSS binaries, and supported runner.
+        let mut base = ReportBuilder::windows_steam(808)
+            .with_gpu(GpuVendor::Nvidia, "2704", "nvidia")
+            .with_gpu(GpuVendor::Amd, "7550", "amdgpu")
+            .with_graphics_env("MESA_VK_DEVICE_SELECT", "1002:7550", "steam.launch_options")
+            .build();
+        base.runner.capabilities = Some(RunnerCapabilities {
+            script_scanned: true,
+            supported_vars: vec![
+                "PROTON_DLSS_UPGRADE".into(),
+                "PROTON_FSR4_UPGRADE".into(),
+                "PROTON_XESS_UPGRADE".into(),
+            ],
+        });
+        base.inspection.binaries = vec![
+            pe_binary("executable"),
+            pe_binary("dlss_component"),
+            pe_binary("fsr31_component"),
+            pe_binary("xess_component"),
+        ];
+
+        // 1. With anti_cheat_hints empty and mod_hygiene.anti_cheat_engines = [BattlEye]:
+        //    When disabled, all 3 upscalers must be suppressed (no Set recommendation).
+        let mut suppressed = base.clone();
+        suppressed.inspection.mod_hygiene = Some(ModHygieneReport {
+            conflict_detected: false,
+            anti_cheat_engines: vec![AntiCheatHint::BattlEye],
+            artifacts: Vec::new(),
+        });
+        let assessed_suppressed = crate::advice::assess(&suppressed, false).unwrap();
+        for rule_id in [
+            "proton.dlss_upgrade",
+            "proton.fsr4_upgrade",
+            "proton.xess_upgrade",
+            "proton.optiscaler_anticheat",
+        ] {
+            assert!(
+                !assessed_suppressed
+                    .findings
+                    .iter()
+                    .any(|f| f.rule_id == rule_id),
+                "expected {rule_id} to be suppressed/inactive when mod_hygiene detects BattlEye"
+            );
+        }
+
+        // 2. When enabled, all 4 evaluators emit RemoveDeclaration mentioning "BattlEye".
+        let mut enabled_hygiene = suppressed;
+        for var in [
+            "PROTON_DLSS_UPGRADE",
+            "PROTON_FSR4_UPGRADE",
+            "PROTON_XESS_UPGRADE",
+            "PROTON_USE_OPTISCALER",
+        ] {
+            gsa_collect::collection::proton_config::record(
+                &mut enabled_hygiene.configuration.proton,
+                var,
+                "1",
+                "steam.launch_options",
+                Selection::Configured,
+            );
+        }
+        let assessed_hygiene = crate::advice::assess(&enabled_hygiene, false).unwrap();
+        for rule_id in [
+            "proton.dlss_upgrade",
+            "proton.fsr4_upgrade",
+            "proton.xess_upgrade",
+            "proton.optiscaler_anticheat",
+        ] {
+            let f = assessed_hygiene
+                .findings
+                .iter()
+                .find(|f| f.rule_id == rule_id)
+                .unwrap_or_else(|| panic!("expected finding for {rule_id}"));
+            let act = f.action.as_ref().unwrap();
+            assert_eq!(act.operation, Operation::RemoveDeclaration);
+            assert!(
+                f.basis.iter().any(|b| b.contains("BattlEye")),
+                "expected BattlEye in basis for {rule_id}: {:?}",
+                f.basis
+            );
+        }
+
+        // 3. When both anti_cheat_hints ([EasyAntiCheat]) and mod_hygiene ([EasyAntiCheat, BattlEye])
+        //    are populated, all 4 evaluators use the deduplicated "Easy Anti-Cheat and BattlEye" label.
+        let mut both = enabled_hygiene;
+        both.inspection.anti_cheat_hints = vec![AntiCheatHint::EasyAntiCheat];
+        both.inspection.mod_hygiene = Some(ModHygieneReport {
+            conflict_detected: false,
+            anti_cheat_engines: vec![AntiCheatHint::EasyAntiCheat, AntiCheatHint::BattlEye],
+            artifacts: Vec::new(),
+        });
+        let assessed_both = crate::advice::assess(&both, false).unwrap();
+        for rule_id in [
+            "proton.dlss_upgrade",
+            "proton.fsr4_upgrade",
+            "proton.xess_upgrade",
+            "proton.optiscaler_anticheat",
+        ] {
+            let f = assessed_both
+                .findings
+                .iter()
+                .find(|f| f.rule_id == rule_id)
+                .unwrap_or_else(|| panic!("expected finding for {rule_id}"));
+            let act = f.action.as_ref().unwrap();
+            assert_eq!(act.operation, Operation::RemoveDeclaration);
+            assert!(
+                f.basis
+                    .iter()
+                    .any(|b| b.contains("Easy Anti-Cheat and BattlEye")),
+                "expected deduplicated anti-cheat label in basis for {rule_id}: {:?}",
+                f.basis
+            );
+        }
     }
 }

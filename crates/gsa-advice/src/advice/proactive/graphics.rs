@@ -3,13 +3,16 @@ use super::*;
 
 const NVIDIA_BOUNDED_CACHE_SIZE: &str = "12884901888"; // 12 GiB
 
-fn nvidia_only_unused_amd_vars(report: &AutomaticReport) -> Vec<&'static str> {
+fn nvidia_only_unused_amd_vars(
+    report: &AutomaticReport,
+    facts: &FactView<'_>,
+) -> Vec<&'static str> {
     if !only_vendor(report, GpuVendor::Nvidia) {
         return Vec::new();
     }
     [GKey::AmdVulkanIcd, GKey::RadvPerftest, GKey::RadvDebug]
         .into_iter()
-        .filter(|key| graphics_setting(report, *key).is_some())
+        .filter(|key| graphics_setting(facts, *key).is_some())
         .map(GKey::name)
         .collect()
 }
@@ -34,7 +37,7 @@ pub(super) fn eval_nvidia_shader_cache_many(
     // 1. Flag NVIDIA cache flag on non-NVIDIA host.
     if !has_nvidia
         && !report.system.gpus.is_empty()
-        && graphics_setting(report, GKey::NvidiaCacheSkipCleanup).is_some()
+        && graphics_setting(facts, GKey::NvidiaCacheSkipCleanup).is_some()
     {
         let mut finding = super::super::finding_base(rule, report, context, catalog);
         finding.basis.push(
@@ -51,7 +54,7 @@ pub(super) fn eval_nvidia_shader_cache_many(
     }
 
     // 2. Flag AMD/RADV-only variables on an NVIDIA-only host.
-    let unused_amd = nvidia_only_unused_amd_vars(report);
+    let unused_amd = nvidia_only_unused_amd_vars(report, facts);
     if !unused_amd.is_empty() {
         let mut finding = super::super::finding_base(rule, report, context, catalog);
         let list = unused_amd.join(", ");
@@ -87,19 +90,19 @@ pub(super) fn eval_nvidia_shader_cache_many(
     // 3. Recommend bounded 12 GiB NVIDIA cache (__GL_SHADER_DISK_CACHE_SIZE=12884901888)
     //    unless __GL_SHADER_DISK_CACHE_SIZE or PROTON_LOCAL_SHADER_CACHE=1 is already configured.
     if has_nvidia {
-        let size_configured = graphics_setting(report, GKey::NvidiaCacheSize).is_some_and(|s| {
+        let size_configured = graphics_setting(facts, GKey::NvidiaCacheSize).is_some_and(|s| {
             s.value
                 .as_deref()
                 .is_some_and(|v| !v.is_empty() && v != "0")
         });
-        let local_cache_enabled = proton_enabled(report, PKey::LocalShaderCache);
+        let local_cache_enabled = proton_enabled(facts, PKey::LocalShaderCache);
         if !size_configured && !local_cache_enabled {
             let mut finding = super::super::finding_base(rule, report, context, catalog);
             finding.basis.push(
                 "An NVIDIA GPU was detected and neither __GL_SHADER_DISK_CACHE_SIZE nor PROTON_LOCAL_SHADER_CACHE=1 is configured."
                     .into(),
             );
-            if graphics_setting(report, GKey::NvidiaCacheSkipCleanup)
+            if graphics_setting(facts, GKey::NvidiaCacheSkipCleanup)
                 .is_some_and(|s| s.value.as_deref() == Some("1"))
             {
                 finding.basis.push(
@@ -133,6 +136,7 @@ pub(super) fn eval_nvidia_shader_cache_many(
 pub(super) fn eval_obsolete_dxvk_many(
     report: &AutomaticReport,
     context: &Context,
+    facts: &FactView<'_>,
     rule: &super::super::catalog::Rule,
     catalog: &Catalog,
 ) -> Vec<(Finding, Option<Action>)> {
@@ -167,10 +171,7 @@ pub(super) fn eval_obsolete_dxvk_many(
 
     // 2. DXVK_ASYNC=1 is ignored by upstream DXVK 2.x/3.x (GPL).
     if major.is_some_and(|m| m >= 2)
-        && graphics_setting(report, GKey::DxvkAsync)
-            .and_then(|s| s.value)
-            .as_deref()
-            == Some("1")
+        && graphics_setting(facts, GKey::DxvkAsync).and_then(|s| s.value.as_deref()) == Some("1")
     {
         let mut finding = super::super::finding_base(rule, report, context, catalog);
         finding.basis.push(
@@ -189,11 +190,7 @@ pub(super) fn eval_obsolete_dxvk_many(
     }
 
     // 3. DXVK_STATE_CACHE=0 disables DXVK's shader state cache.
-    if graphics_setting(report, GKey::DxvkStateCache)
-        .and_then(|s| s.value)
-        .as_deref()
-        == Some("0")
-    {
+    if graphics_setting(facts, GKey::DxvkStateCache).and_then(|s| s.value.as_deref()) == Some("0") {
         let mut finding = super::super::finding_base(rule, report, context, catalog);
         finding
             .basis
@@ -210,7 +207,7 @@ pub(super) fn eval_obsolete_dxvk_many(
     }
 
     // 4. PROTON_DLSS_INDICATOR=1 leftover debug overlay.
-    if proton_enabled(report, PKey::DlssIndicator) {
+    if proton_enabled(facts, PKey::DlssIndicator) {
         let mut finding = super::super::finding_base(rule, report, context, catalog);
         finding.basis.push(
             "PROTON_DLSS_INDICATOR=1 enables NVIDIA's on-screen DLSS debug watermark.".into(),
@@ -241,7 +238,7 @@ pub(super) fn eval_shader_cache_size(
 
     if !has_nvidia
         && !report.system.gpus.is_empty()
-        && graphics_setting(report, GKey::NvidiaCacheSize).is_some()
+        && graphics_setting(facts, GKey::NvidiaCacheSize).is_some()
     {
         finding.basis.push(
             "__GL_SHADER_DISK_CACHE_SIZE is set, but no NVIDIA GPU was detected on this host."
@@ -255,7 +252,7 @@ pub(super) fn eval_shader_cache_size(
         ));
     }
 
-    if let Some(setting) = graphics_setting(report, GKey::MesaCacheMaxSize) {
+    if let Some(setting) = graphics_setting(facts, GKey::MesaCacheMaxSize) {
         if only_vendor(report, GpuVendor::Nvidia) {
             finding.basis.push(
                 "MESA_SHADER_CACHE_MAX_SIZE is configured, but every detected GPU on this host is NVIDIA."
@@ -345,12 +342,13 @@ pub(super) fn eval_shader_cache_size(
 
 pub(super) fn eval_leftover_debug_flags(
     report: &AutomaticReport,
+    facts: &FactView<'_>,
     finding: &mut Finding,
 ) -> Option<Action> {
     let location = edit_location(report)?;
     let mut found: Vec<(&'static str, String)> = Vec::new();
     if !only_vendor(report, GpuVendor::Nvidia)
-        && let Some(setting) = graphics_setting(report, GKey::RadvDebug)
+        && let Some(setting) = graphics_setting(facts, GKey::RadvDebug)
         && setting.resolved
         && let Some(val) = setting.value.as_deref().filter(|v| !v.is_empty())
     {
@@ -360,50 +358,14 @@ pub(super) fn eval_leftover_debug_flags(
         found.push(("RADV_DEBUG", val.to_owned()));
     }
     if is_windows(report)
-        && let Some(setting) = graphics_setting(report, GKey::DxvkHud)
+        && let Some(setting) = graphics_setting(facts, GKey::DxvkHud)
         && setting.resolved
         && let Some(val) = setting
             .value
             .as_deref()
             .filter(|v| !v.is_empty() && *v != "0")
     {
-        let mangohud_active = report.launch.chain.wrappers.contains(&Wrapper::Mangohud)
-            || report
-                .launch
-                .chain
-                .gamescope
-                .iter()
-                .any(|g| g.mangoapp_requested)
-            || report.configuration.tools.get("goverlay.GOVERLAY_MANGOHUD")
-                == Some(&gsa_core::model::SettingValue::Boolean(true))
-            || report
-                .configuration
-                .tools
-                .get("mangohud.launcher_requested")
-                == Some(&gsa_core::model::SettingValue::Boolean(true))
-            || report
-                .assessment
-                .advice_context
-                .as_ref()
-                .is_some_and(|ctx| {
-                    let mut env_map = std::collections::BTreeMap::new();
-                    for (k, d) in &ctx.environment {
-                        match &d.value {
-                            Value::Boolean(true) => {
-                                env_map.insert(k.clone(), "1".into());
-                            }
-                            Value::Integer(n) if *n != 0 => {
-                                env_map.insert(k.clone(), "1".into());
-                            }
-                            Value::Tokens(tokens) if !tokens.is_empty() => {
-                                env_map.insert(k.clone(), tokens.join(","));
-                            }
-                            _ => {}
-                        }
-                    }
-                    gsa_launch::tweak_catalog::mangohud_active_in_env(&env_map)
-                });
-        if mangohud_active {
+        if facts.has_mangohud {
             finding.basis.push(format!(
                 "DXVK_HUD={val} is active alongside MangoHud or Gamescope mangoapp, producing overlapping overlays."
             ));
@@ -454,7 +416,7 @@ pub(super) fn eval_amd_vulkan_icd(
     finding: &mut Finding,
 ) -> Option<Action> {
     let location = edit_location(report)?;
-    let setting = graphics_setting(report, GKey::AmdVulkanIcd)?;
+    let setting = graphics_setting(facts, GKey::AmdVulkanIcd)?;
     let raw_val = setting.value.as_deref()?;
     if !setting.resolved || raw_val.eq_ignore_ascii_case("RADV") {
         return None;

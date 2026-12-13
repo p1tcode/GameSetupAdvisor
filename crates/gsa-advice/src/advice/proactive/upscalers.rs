@@ -1,3 +1,4 @@
+use super::super::facts::FactView;
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,11 +136,10 @@ fn classify_nvidia_gpu(gpu: &gsa_collect::collection::Gpu) -> NvidiaGeneration {
     NvidiaGeneration::Unknown
 }
 
-fn selected_pci_selector(report: &AutomaticReport) -> Option<(GpuVendor, String)> {
-    let settings = graphics_config::settings(report);
+fn selected_pci_selector(facts: &FactView<'_>) -> Option<(GpuVendor, String)> {
     let mut targets = Vec::new();
     for key in [GKey::MesaDevice, GKey::DriPrime] {
-        let Some(setting) = settings.iter().find(|s| s.key == key) else {
+        let Some(setting) = facts.graphics_setting(key) else {
             continue;
         };
         if !setting.resolved || setting.disabled || setting.repeated {
@@ -162,7 +162,10 @@ fn selected_pci_selector(report: &AutomaticReport) -> Option<(GpuVendor, String)
     }
 }
 
-fn selected_amd_gpu(report: &AutomaticReport) -> Option<&gsa_collect::collection::Gpu> {
+fn selected_amd_gpu<'a>(
+    report: &'a AutomaticReport,
+    facts: &FactView<'_>,
+) -> Option<&'a gsa_collect::collection::Gpu> {
     if only_vendor(report, GpuVendor::Amd) {
         return report
             .system
@@ -170,7 +173,7 @@ fn selected_amd_gpu(report: &AutomaticReport) -> Option<&gsa_collect::collection
             .iter()
             .find(|g| g.vendor == GpuVendor::Amd);
     }
-    if let Some((GpuVendor::Amd, pci)) = selected_pci_selector(report) {
+    if let Some((GpuVendor::Amd, pci)) = selected_pci_selector(facts) {
         let matches: Vec<_> = report
             .system
             .gpus
@@ -184,7 +187,11 @@ fn selected_amd_gpu(report: &AutomaticReport) -> Option<&gsa_collect::collection
     None
 }
 
-pub(super) fn eval_dlss_upgrade(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
+pub(super) fn eval_dlss_upgrade(
+    report: &AutomaticReport,
+    facts: &FactView<'_>,
+    finding: &mut Finding,
+) -> Option<Action> {
     if !is_windows(report) {
         return None;
     }
@@ -206,7 +213,7 @@ pub(super) fn eval_dlss_upgrade(report: &AutomaticReport, finding: &mut Finding)
         && nvidia_gpus
             .iter()
             .all(|g| classify_nvidia_gpu(g) == NvidiaGeneration::PreRtx);
-    let enabled = proton_enabled(report, PKey::DlssUpgrade);
+    let enabled = proton_enabled(facts, PKey::DlssUpgrade);
     let supported = runner_supports(report, "PROTON_DLSS_UPGRADE");
     let location = edit_location(report)?;
 
@@ -252,9 +259,9 @@ pub(super) fn eval_dlss_upgrade(report: &AutomaticReport, finding: &mut Finding)
         ));
     }
 
-    if !report.inspection.anti_cheat_hints.is_empty() {
+    if facts.has_anti_cheat {
         if enabled {
-            let ac = anti_cheat_label(&report.inspection.anti_cheat_hints);
+            let ac = facts.anti_cheat_label();
             finding.basis.push(format!(
                 "PROTON_DLSS_UPGRADE is enabled, and {ac} files were detected in the game installation."
             ));
@@ -315,7 +322,11 @@ pub(super) fn eval_dlss_upgrade(report: &AutomaticReport, finding: &mut Finding)
     None
 }
 
-pub(super) fn eval_fsr4_upgrade(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
+pub(super) fn eval_fsr4_upgrade(
+    report: &AutomaticReport,
+    facts: &FactView<'_>,
+    finding: &mut Finding,
+) -> Option<Action> {
     if !is_windows(report) {
         return None;
     }
@@ -328,8 +339,8 @@ pub(super) fn eval_fsr4_upgrade(report: &AutomaticReport, finding: &mut Finding)
         .filter(|g| g.vendor == GpuVendor::Amd)
         .collect();
     let has_amd = !amd_gpus.is_empty();
-    let use_fsr4 = proton_enabled(report, PKey::Fsr4Upgrade);
-    let use_rdna3 = proton_enabled(report, PKey::Fsr4Rdna3Upgrade);
+    let use_fsr4 = proton_enabled(facts, PKey::Fsr4Upgrade);
+    let use_rdna3 = proton_enabled(facts, PKey::Fsr4Rdna3Upgrade);
     let enabled = use_fsr4 || use_rdna3;
     let mut active_vars = Vec::new();
     if use_fsr4 {
@@ -391,9 +402,9 @@ pub(super) fn eval_fsr4_upgrade(report: &AutomaticReport, finding: &mut Finding)
         ));
     }
 
-    if !report.inspection.anti_cheat_hints.is_empty() {
+    if facts.has_anti_cheat {
         if enabled {
-            let ac = anti_cheat_label(&report.inspection.anti_cheat_hints);
+            let ac = facts.anti_cheat_label();
             finding.basis.push(format!(
                 "{active_list} is enabled, and {ac} files were detected in the game installation."
             ));
@@ -405,7 +416,7 @@ pub(super) fn eval_fsr4_upgrade(report: &AutomaticReport, finding: &mut Finding)
         return None;
     }
 
-    let selected_amd = selected_amd_gpu(report);
+    let selected_amd = selected_amd_gpu(report, facts);
     let target_amd_gens: Vec<_> = if let Some(gpu) = selected_amd {
         vec![classify_amd_gpu(gpu)]
     } else {
@@ -563,12 +574,16 @@ pub(super) fn eval_fsr4_upgrade(report: &AutomaticReport, finding: &mut Finding)
     None
 }
 
-pub(super) fn eval_xess_upgrade(report: &AutomaticReport, finding: &mut Finding) -> Option<Action> {
+pub(super) fn eval_xess_upgrade(
+    report: &AutomaticReport,
+    facts: &FactView<'_>,
+    finding: &mut Finding,
+) -> Option<Action> {
     if !is_windows(report) {
         return None;
     }
     let xess_present = has_game_role(report, "xess_component");
-    let enabled = proton_enabled(report, PKey::XessUpgrade);
+    let enabled = proton_enabled(facts, PKey::XessUpgrade);
     let supported = runner_supports(report, "PROTON_XESS_UPGRADE");
     let location = edit_location(report)?;
 
@@ -587,9 +602,9 @@ pub(super) fn eval_xess_upgrade(report: &AutomaticReport, finding: &mut Finding)
         ));
     }
 
-    if !report.inspection.anti_cheat_hints.is_empty() {
+    if facts.has_anti_cheat {
         if enabled {
-            let ac = anti_cheat_label(&report.inspection.anti_cheat_hints);
+            let ac = facts.anti_cheat_label();
             finding.basis.push(format!(
                 "PROTON_XESS_UPGRADE is enabled, and {ac} files were detected in the game installation."
             ));

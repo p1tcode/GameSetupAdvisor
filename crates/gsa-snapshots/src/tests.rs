@@ -814,6 +814,186 @@ fn rule_resolution_reassesses_legacy_evidence_without_rewriting_or_changing_setu
 }
 
 #[test]
+fn decode_rejects_non_canonical_tampered_mismatched_and_invalid_timestamp_inputs() {
+    let valid = snapshot(report());
+    let valid_bytes = canonical(&valid).unwrap();
+    let decoded = store::decode(&valid_bytes, &valid.id).unwrap();
+    assert_eq!(decoded.id, valid.id);
+
+    // 1. Non-canonical key order (valid snapshot & matching id, struct-field order != sorted order).
+    let non_canonical = serde_json::to_vec(&valid).unwrap();
+    assert_ne!(non_canonical, valid_bytes);
+    let parsed_non_canonical: Snapshot = serde_json::from_slice(&non_canonical).unwrap();
+    parsed_non_canonical.validate().unwrap();
+    assert_eq!(
+        store::decode(&non_canonical, &valid.id).unwrap_err(),
+        "snapshot filename, content or canonical encoding mismatch"
+    );
+
+    // 2. Non-canonical whitespace.
+    let pretty = serde_json::to_vec_pretty(&valid).unwrap();
+    assert_eq!(
+        store::decode(&pretty, &valid.id).unwrap_err(),
+        "snapshot filename, content or canonical encoding mismatch"
+    );
+
+    // 3. Tampered capture (even with non-canonical key order) matches Snapshot::validate() error.
+    let mut tampered_snap = valid.clone();
+    tampered_snap.capture.report.game.build = Some("tampered".into());
+    let tampered_bytes = serde_json::to_vec(&tampered_snap).unwrap();
+    assert_eq!(
+        store::decode(&tampered_bytes, &valid.id).unwrap_err(),
+        tampered_snap.validate().unwrap_err()
+    );
+
+    // 4. Mismatched expected id (valid snapshot presented under a different id).
+    let other_id = Id::try_from("f".repeat(64)).unwrap();
+    assert_ne!(other_id, valid.id);
+    assert_eq!(
+        store::decode(&valid_bytes, &other_id).unwrap_err(),
+        "snapshot filename, content or canonical encoding mismatch"
+    );
+
+    // 5. Mismatched snapshot.id inside JSON (matches expected, does not match capture hash).
+    let mut mismatched_id_snap = valid.clone();
+    mismatched_id_snap.id = other_id.clone();
+    let mismatched_id_bytes = canonical(&mismatched_id_snap).unwrap();
+    assert_eq!(
+        store::decode(&mismatched_id_bytes, &other_id).unwrap_err(),
+        mismatched_id_snap.validate().unwrap_err()
+    );
+
+    // 6. Invalid timestamps (finished_unix_ms < started_unix_ms), even with matching capture hash.
+    let mut bad_time_capture = valid.capture.clone();
+    bad_time_capture.started_unix_ms = 5000;
+    bad_time_capture.finished_unix_ms = 4000;
+    let bad_time_snap = Snapshot {
+        schema_version: SchemaVersion::V1,
+        envelope: SnapshotEnvelope::Snapshot,
+        id: hash(&bad_time_capture).unwrap(),
+        capture: bad_time_capture,
+    };
+    let bad_time_bytes = canonical(&bad_time_snap).unwrap();
+    assert_eq!(
+        store::decode(&bad_time_bytes, &bad_time_snap.id).unwrap_err(),
+        bad_time_snap.validate().unwrap_err()
+    );
+
+    // 7. Invalid game/profile metadata, even with matching capture hash.
+    let mut bad_profile_capture = valid.capture.clone();
+    bad_profile_capture.key.profile = GameId::try_from("manual".to_owned()).unwrap();
+    let bad_profile_snap = Snapshot {
+        schema_version: SchemaVersion::V1,
+        envelope: SnapshotEnvelope::Snapshot,
+        id: hash(&bad_profile_capture).unwrap(),
+        capture: bad_profile_capture,
+    };
+    let bad_profile_bytes = canonical(&bad_profile_snap).unwrap();
+    assert_eq!(
+        store::decode(&bad_profile_bytes, &bad_profile_snap.id).unwrap_err(),
+        bad_profile_snap.validate().unwrap_err()
+    );
+}
+
+#[test]
+fn cached_store_scans_skip_redundant_decode_while_rejecting_tampered_disk_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let state = temp.path().join("state");
+    let store = Store::testing(data.clone(), state);
+    let mut second_report = report();
+    second_report.game.build = Some("200".into());
+    let first = store.save_captured(report(), 1000, 2000).unwrap();
+    let second = store.save_captured(second_report, 3000, 4000).unwrap();
+
+    let mut verified: BTreeMap<Id, ([u8; 32], ComparisonKey, u64, AnalysisStatus)> =
+        BTreeMap::new();
+    let mut uncached_calls = 0usize;
+    store
+        .scan_cached(None, |event| match event {
+            store::SnapshotLookup::Probe(id, sha) => verified.get(id).is_some_and(|e| e.0 == sha),
+            store::SnapshotLookup::Decoded(snap, sha) => {
+                uncached_calls += 1;
+                verified.insert(
+                    snap.id.clone(),
+                    (
+                        sha,
+                        snap.capture.key.clone(),
+                        snap.capture.finished_unix_ms,
+                        snap.capture.report.status,
+                    ),
+                );
+                false
+            }
+        })
+        .unwrap();
+    assert_eq!(uncached_calls, 2);
+    assert_eq!(verified.len(), 2);
+
+    // Second scan hits cache for both snapshots with zero uncached decodes.
+    let mut second_uncached = 0usize;
+    store
+        .scan_cached(None, |event| match event {
+            store::SnapshotLookup::Probe(id, sha) => verified.get(id).is_some_and(|e| e.0 == sha),
+            store::SnapshotLookup::Decoded(_, _) => {
+                second_uncached += 1;
+                false
+            }
+        })
+        .unwrap();
+    assert_eq!(second_uncached, 0);
+
+    // Marks still reflect fresh disk state via list_visiting_cached.
+    store.mark(&first.id, UserMark::WorkedWell).unwrap();
+    let mut listed_uncached = 0usize;
+    let listed = store
+        .list_visiting_cached(None, |event| match event {
+            store::SnapshotLookup::Probe(id, sha) => verified
+                .get(id)
+                .filter(|e| e.0 == sha)
+                .map(|e| (e.1.clone(), e.2, e.3)),
+            store::SnapshotLookup::Decoded(_, _) => {
+                listed_uncached += 1;
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(listed_uncached, 0);
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].id, first.id);
+    assert_eq!(listed[0].mark.as_ref().unwrap().value, UserMark::WorkedWell);
+    assert_eq!(listed[1].id, second.id);
+    assert!(listed[1].mark.is_none());
+
+    // Tamper first snapshot on disk with the exact same byte length ("\"100\"" -> "\"999\"").
+    let path = data.join(format!("gamesetupadvisor/snapshots/{}.json", first.id));
+    let original = fs::read(&path).unwrap();
+    let text = std::str::from_utf8(&original).unwrap();
+    let tampered = text.replacen("\"build\":\"100\"", "\"build\":\"999\"", 1);
+    assert_eq!(tampered.len(), original.len());
+    fs::write(&path, tampered.as_bytes()).unwrap();
+
+    // Cached scan and cached listing both detect the sha256 mismatch and reject via decode().
+    let err = store
+        .scan_cached(None, |event| match event {
+            store::SnapshotLookup::Probe(id, sha) => verified.get(id).is_some_and(|e| e.0 == sha),
+            store::SnapshotLookup::Decoded(_, _) => false,
+        })
+        .unwrap_err();
+    assert!(err.contains("hash mismatch"));
+    let list_err = store
+        .list_visiting_cached(None, |event| match event {
+            store::SnapshotLookup::Probe(id, sha) => verified
+                .get(id)
+                .filter(|e| e.0 == sha)
+                .map(|e| (e.1.clone(), e.2, e.3)),
+            store::SnapshotLookup::Decoded(_, _) => None,
+        })
+        .unwrap_err();
+    assert!(list_err.contains("hash mismatch"));
+}
+
+#[test]
 fn withdrawn_advice_is_removed_by_reassessment_without_rewriting_historical_results() {
     let catalog = Catalog::builtin().unwrap();
     let reference = &catalog.runner_artifacts[0];

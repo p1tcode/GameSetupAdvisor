@@ -336,6 +336,19 @@ fn library_assess_all_updates_badges_filters_and_supports_stop() {
         changes_filter.set_active(false);
         settle();
 
+        // All visible game cards in the grid must share the exact same pixel height regardless of badges/title lines.
+        let card_heights: Vec<i32> = descendants(&controller.library.root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .filter(|b| b.has_css_class("gsa-game-card") && b.is_visible() && b.height() > 0)
+            .map(|b| b.height())
+            .collect();
+        assert!(card_heights.len() >= 4, "expected >= 4 visible cards");
+        assert!(
+            card_heights.windows(2).all(|w| w[0] == w[1]),
+            "game cards must have uniform heights across mixed badges/titles, got {card_heights:?}"
+        );
+
         // Clicking an assessed game opens its cached report immediately without re-assessing.
         controller
             .session
@@ -354,6 +367,80 @@ fn library_assess_all_updates_badges_filters_and_supports_stop() {
                 == Some("workspace")
         });
         assert!(controller.rendered.borrow().is_some());
+        let initial_actionable = controller.settings.actionable_count();
+        assert!(
+            initial_actionable >= 1,
+            "expected Space Marine 2 to have actionable recommendations"
+        );
+
+        // Ignoring a non-High recommendation ignores immediately, moves it into Ignored (1),
+        // and decrements actionable_count.
+        let ignore_btn = descendants(&controller.settings.root)
+            .into_iter()
+            .filter(|w| w.has_css_class("gsa-advice-card") && !w.has_css_class("gsa-high"))
+            .find_map(|card| {
+                descendants(&card)
+                    .into_iter()
+                    .find(|w| w.widget_name() == "gsa-advice-card-ignore")
+                    .and_then(|w| w.downcast::<gtk::Button>().ok())
+            })
+            .expect("non-high advice card Ignore button");
+        ignore_btn.emit_clicked();
+        settle();
+        assert_eq!(
+            controller.settings.actionable_count(),
+            initial_actionable - 1
+        );
+        let ignored_exp = descendants(&controller.settings.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "ignored-advice-expander")
+            .and_then(|w| w.downcast::<gtk::Expander>().ok())
+            .expect("Ignored (1) expander");
+        assert_eq!(ignored_exp.label().as_deref(), Some("Ignored (1)"));
+        assert!(!ignored_exp.is_expanded());
+
+        // Restoring brings the recommendation back and removes the Ignored expander.
+        ignored_exp.set_expanded(true);
+        settle();
+        let restore_btn = descendants(&ignored_exp)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-ignored-restore")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .expect("Restore button inside Ignored expander");
+        restore_btn.emit_clicked();
+        settle();
+        assert_eq!(controller.settings.actionable_count(), initial_actionable);
+        assert!(
+            descendants(&controller.settings.root)
+                .into_iter()
+                .all(|w| w.widget_name() != "ignored-advice-expander"),
+            "Ignored expander should disappear once empty"
+        );
+
+        // Ignoring all active suggestions on this game drops Library "Needs Changes" count from 1 to 0.
+        {
+            let session = controller.session.borrow();
+            let report = session
+                .report("steam-native-2183900-0123456789ab")
+                .expect("Space Marine 2 report");
+            let mut rules = controller.ignored_rules.borrow_mut();
+            for setting in report.suggested_changes() {
+                let key = crate::desktop::ignored_rules::rule_key_for_setting(setting);
+                rules.ignore_game("steam-native-2183900-0123456789ab", &key);
+            }
+        }
+        controller.on_ignored_rules_changed();
+        settle();
+        assert_eq!(controller.settings.actionable_count(), 0);
+        assert_eq!(changes_count.text(), "0");
+
+        // Clearing ignored rules restores Library count back to 1.
+        controller.ignored_rules.borrow_mut().per_game.clear();
+        controller.on_ignored_rules_changed();
+        settle();
+        assert_eq!(controller.settings.actionable_count(), initial_actionable);
+        assert_eq!(changes_count.text(), "1");
+
         controller.back.emit_clicked();
         until(|| {
             controller

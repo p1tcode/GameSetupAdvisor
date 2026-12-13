@@ -231,8 +231,31 @@ pub(crate) fn collect_with_index_and_store<H: Host>(
     config: &mut Configuration,
     guard: &Guard,
     game_tree: &super::game_tree::GameTreeIndex,
+    runner_cache_get: Option<RunnerCacheGet<'_>>,
+    runner_cache_put: &mut Option<RunnerCachePut<'_>>,
+) -> Vec<Binary> {
+    collect_with_index_and_deadline(
+        c,
+        game,
+        config,
+        guard,
+        game_tree,
+        runner_cache_get,
+        runner_cache_put,
+        Duration::from_secs(60),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_with_index_and_deadline<H: Host>(
+    c: &mut Collector<'_, H>,
+    game: &Game,
+    config: &mut Configuration,
+    guard: &Guard,
+    game_tree: &super::game_tree::GameTreeIndex,
     mut runner_cache_get: Option<RunnerCacheGet<'_>>,
     runner_cache_put: &mut Option<RunnerCachePut<'_>>,
+    deadline: Duration,
 ) -> Vec<Binary> {
     if config.native_scope() {
         // Select by configured platform, not by stray Windows DLLs in a Linux
@@ -402,6 +425,7 @@ pub(crate) fn collect_with_index_and_store<H: Host>(
         .and_then(|s| s.revision.as_ref().map(|r| r.as_str().to_owned()));
     let mut cached_runner_hit: Option<CachedRunnerBinaries> = None;
     let mut runner_cache_key: Option<(PathBuf, Option<String>)> = None;
+    let mut runner_gaps_for_cache = Vec::new();
     match config.runner.as_ref() {
         None => gap(
             &mut c.gaps,
@@ -428,9 +452,10 @@ pub(crate) fn collect_with_index_and_store<H: Host>(
                         &mut candidates,
                         &mut local_gaps,
                     );
-                    for (area, source, issue) in local_gaps {
-                        gap(&mut c.gaps, area, &source, issue);
+                    for (area, source, issue) in &local_gaps {
+                        gap(&mut c.gaps, *area, source, *issue);
                     }
+                    runner_gaps_for_cache = local_gaps;
                     if let Some(script) = &config.profile.runner_script
                         && let Ok(catalog) = crate::catalog::Catalog::builtin()
                     {
@@ -465,11 +490,13 @@ pub(crate) fn collect_with_index_and_store<H: Host>(
 
     let mut result = Vec::new();
     let mut runner_results_for_cache = Vec::new();
+    let mut hit_deadline = false;
     for (area, root, path, role) in candidates {
         if guard.reason().is_some() {
             break;
         }
-        if started.elapsed() > Duration::from_secs(60) {
+        if started.elapsed() > deadline {
+            hit_deadline = true;
             gap(
                 &mut c.gaps,
                 area,
@@ -508,19 +535,14 @@ pub(crate) fn collect_with_index_and_store<H: Host>(
     } else if let Some((resolved_runner, rev)) = runner_cache_key
         && let Some(putter) = runner_cache_put.as_mut()
         && guard.reason().is_none()
+        && !hit_deadline
     {
-        let runner_gaps: Vec<_> = c
-            .gaps
-            .iter()
-            .filter(|g| g.area == Area::Runner)
-            .map(|g| (g.area, g.source.clone(), g.issue))
-            .collect();
         putter(
             &resolved_runner,
             rev.as_deref(),
             CachedRunnerBinaries {
                 binaries: runner_results_for_cache,
-                gaps: runner_gaps,
+                gaps: runner_gaps_for_cache,
             },
         );
     }
@@ -683,5 +705,201 @@ mod tests {
         // Plain DRM/Steam DLLs must never trigger false positives.
         assert_eq!(anti_cheat_hint("steam_api64.dll"), None);
         assert_eq!(anti_cheat_hint("denuvo.dll"), None);
+    }
+
+    #[test]
+    fn deadline_interruption_does_not_poison_runner_cache() {
+        use crate::collection::test_fixtures::{Memory, paths};
+
+        let mut host = Memory::default();
+        let runner_root = PathBuf::from("/fixture/runner");
+        host.put(
+            runner_root.join("files/lib/wine/dxvk/x86_64-windows/d3d11.dll"),
+            b"MZ",
+        );
+        let game_root = PathBuf::from("/fixture/game");
+        host.put(game_root.join("Game.exe"), b"MZ");
+
+        let game = Game {
+            key: "steam-native-730-0123456789ab".into(),
+            title: "Demo".into(),
+            instance: Instance {
+                id: "steam-native".into(),
+                launcher: Launcher::Steam,
+                installation: InstallationKind::Native,
+                policy: IntegrationPolicy::Enabled,
+                detected: true,
+                format: "keyvalues".into(),
+            },
+            installation: game_root.clone(),
+            launcher_root: "/fixture/steam".into(),
+            config_root: "/fixture/steam".into(),
+            index: "/fixture/steam/appmanifest_730.acf".into(),
+            local_id: "730".into(),
+            executable: Some(game_root.join("Game.exe")),
+            build: None,
+            support_tool: false,
+            library_index: None,
+        };
+        let mut config = Configuration::default();
+        config.execution.platform = LaunchPlatform::Windows;
+        config.runner = Some(runner_root.clone());
+
+        let guard = Guard::start(&game_root);
+        let game_tree =
+            super::super::game_tree::GameTreeIndex::build(&host, &game_root, Some(&guard), None);
+
+        let cached_entries = std::cell::RefCell::new(BTreeMap::new());
+        let mut putter = |root: &Path, rev: Option<&str>, entry: CachedRunnerBinaries| {
+            cached_entries
+                .borrow_mut()
+                .insert((root.to_path_buf(), rev.map(str::to_owned)), entry);
+        };
+        let mut put_opt: Option<RunnerCachePut<'_>> = Some(&mut putter);
+
+        // With Duration::ZERO deadline, inspection hits the deadline and must NOT cache partial runner data.
+        let mut c = Collector::with_paths(&host, &paths(), &game.key);
+        let _ = collect_with_index_and_deadline(
+            &mut c,
+            &game,
+            &mut config,
+            &guard,
+            &game_tree,
+            None,
+            &mut put_opt,
+            Duration::ZERO,
+        );
+        assert!(
+            c.gaps
+                .iter()
+                .any(|g| g.source == "binary_collection_deadline"
+                    && g.issue == CollectionIssue::Limit),
+            "expected deadline gap, got {:?}",
+            c.gaps
+        );
+        assert!(
+            cached_entries.borrow().is_empty(),
+            "deadline interruption must not store partial runner cache"
+        );
+
+        // Normal deadline completes and stores the runner cache entry.
+        let mut c_ok = Collector::with_paths(&host, &paths(), &game.key);
+        let _ = collect_with_index_and_deadline(
+            &mut c_ok,
+            &game,
+            &mut config,
+            &guard,
+            &game_tree,
+            None,
+            &mut put_opt,
+            Duration::from_secs(60),
+        );
+        assert_eq!(cached_entries.borrow().len(), 1);
+    }
+
+    #[test]
+    fn runner_cache_excludes_prior_per_game_runner_gaps() {
+        use crate::collection::test_fixtures::{Memory, paths};
+
+        let mut host = Memory::default();
+        let runner_root = PathBuf::from("/fixture/runner");
+        host.put(
+            runner_root.join("files/lib/wine/dxvk/x86_64-windows/d3d11.dll"),
+            b"MZ",
+        );
+        let game_root = PathBuf::from("/fixture/game");
+        host.put(game_root.join("Game.exe"), b"MZ");
+
+        let game = Game {
+            key: "steam-native-730-0123456789ab".into(),
+            title: "Demo".into(),
+            instance: Instance {
+                id: "steam-native".into(),
+                launcher: Launcher::Steam,
+                installation: InstallationKind::Native,
+                policy: IntegrationPolicy::Enabled,
+                detected: true,
+                format: "keyvalues".into(),
+            },
+            installation: game_root.clone(),
+            launcher_root: "/fixture/steam".into(),
+            config_root: "/fixture/steam".into(),
+            index: "/fixture/steam/appmanifest_730.acf".into(),
+            local_id: "730".into(),
+            executable: Some(game_root.join("Game.exe")),
+            build: None,
+            support_tool: false,
+            library_index: None,
+        };
+        let mut config = Configuration::default();
+        config.execution.platform = LaunchPlatform::Windows;
+        config.runner = Some(runner_root.clone());
+
+        let guard = Guard::start(&game_root);
+        let game_tree =
+            super::super::game_tree::GameTreeIndex::build(&host, &game_root, Some(&guard), None);
+
+        let cached_entries = std::cell::RefCell::new(BTreeMap::new());
+        let mut getter = |root: &Path, rev: Option<&str>| {
+            cached_entries
+                .borrow()
+                .get(&(root.to_path_buf(), rev.map(str::to_owned)))
+                .cloned()
+        };
+        let mut putter = |root: &Path, rev: Option<&str>, entry: CachedRunnerBinaries| {
+            cached_entries
+                .borrow_mut()
+                .insert((root.to_path_buf(), rev.map(str::to_owned)), entry);
+        };
+        let mut put_opt: Option<RunnerCachePut<'_>> = Some(&mut putter);
+
+        // Pre-populate a per-game Area::Runner gap before selection runs on game 1.
+        let mut c1 = Collector::with_paths(&host, &paths(), &game.key);
+        gap(
+            &mut c1.gaps,
+            Area::Runner,
+            "runner.protonfixes",
+            CollectionIssue::Unreadable,
+        );
+        let _ = collect_with_index_and_store(
+            &mut c1,
+            &game,
+            &mut config,
+            &guard,
+            &game_tree,
+            Some(&mut getter),
+            &mut put_opt,
+        );
+
+        let entry = cached_entries
+            .borrow()
+            .get(&(runner_root, None))
+            .cloned()
+            .expect("runner entry should be cached");
+        assert!(
+            !entry
+                .gaps
+                .iter()
+                .any(|(_, src, _)| src == "runner.protonfixes"),
+            "per-game gap must not be stored in runner cache: {:?}",
+            entry.gaps
+        );
+
+        // Game 2 hits the runner cache and must not receive game 1's per-game gap.
+        let mut c2 = Collector::with_paths(&host, &paths(), &game.key);
+        let _ = collect_with_index_and_store(
+            &mut c2,
+            &game,
+            &mut config,
+            &guard,
+            &game_tree,
+            Some(&mut getter),
+            &mut put_opt,
+        );
+        assert!(
+            !c2.gaps.iter().any(|g| g.source == "runner.protonfixes"),
+            "game 2 must not inherit game 1's per-game runner gap: {:?}",
+            c2.gaps
+        );
     }
 }

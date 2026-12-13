@@ -18,7 +18,8 @@ conflicts=('gamesetupadvisor')
 source=(
   "GameSetupAdvisor-$pkgver-linux-x86_64.tar.gz::$url/releases/download/v$pkgver/GameSetupAdvisor-$pkgver-linux-x86_64.tar.gz"
 )
-sha256sums=('SKIP')
+# Replace with the published GameSetupAdvisor-$pkgver-linux-x86_64.tar.gz.sha256 digest before publishing to AUR; never use 'SKIP'.
+sha256sums=('REPLACE_WITH_RELEASE_TARBALL_SHA256')
 
 package() {
   local root="$srcdir/GameSetupAdvisor-$pkgver-linux-x86_64"

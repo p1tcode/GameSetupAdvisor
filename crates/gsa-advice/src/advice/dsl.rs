@@ -138,8 +138,9 @@ impl Predicate {
                 zero_icds || facts.has_llvmpipe_only
             }
             Self::Missing32BitVulkanIcd => {
-                let wow64 =
-                    FactView::env_value(facts.report, "PROTON_USE_WOW64").is_some_and(|v| v == "1");
+                let wow64 = facts
+                    .env_value("PROTON_USE_WOW64")
+                    .is_some_and(|v| v == "1");
                 let single_icd = facts
                     .report
                     .system
@@ -178,8 +179,9 @@ impl Predicate {
                     && (facts.radv_present || facts.has_amd)
             }
             Self::CanEditEnv => facts.can_add_or_edit_env(),
-            Self::EnvIsSet { key } => FactView::env_value(facts.report, key).is_some(),
-            Self::EnvEquals { key, value } => FactView::env_value(facts.report, key)
+            Self::EnvIsSet { key } => facts.env_value(key).is_some(),
+            Self::EnvEquals { key, value } => facts
+                .env_value(key)
                 .is_some_and(|v| v.eq_ignore_ascii_case(value)),
         }
     }
@@ -383,5 +385,9 @@ pub(crate) fn evaluate_dsl_rule(
         rollback,
     };
     let _ = Status::Recommended;
-    Some((finding, Some(act)))
+    let finalized = super::proactive::finalize_action(facts, &mut finding, act);
+    if finalized.is_none() && finding.missing.is_empty() {
+        return None;
+    }
+    Some((finding, finalized))
 }

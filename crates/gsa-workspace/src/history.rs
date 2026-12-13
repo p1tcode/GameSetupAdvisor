@@ -2,8 +2,8 @@
 mod comparison;
 use super::{AttemptRecord, AttemptToken, ReportView};
 use crate::{
-    model::GameId,
-    snapshots::{self, Entry, Id, Snapshot, Store},
+    model::{AnalysisStatus, GameId},
+    snapshots::{self, ComparisonKey, Entry, Id, Snapshot, SnapshotLookup, Store},
 };
 pub use comparison::{ComparisonView, Difference, DifferenceArea};
 use std::{
@@ -18,26 +18,71 @@ const MAX_META_CACHE: usize = 2048;
 
 #[derive(Clone)]
 struct CompactSnapshotMeta {
-    game_key: String,
-    advice: LibraryAdvice,
+    file_sha256: [u8; 32],
+    comparison_key: ComparisonKey,
+    finished_unix_ms: u64,
+    status: AnalysisStatus,
+    title: Option<(String, String)>,
+    advice: Option<LibraryAdvice>,
 }
 
-static META_CACHE: OnceLock<Mutex<BTreeMap<String, CompactSnapshotMeta>>> = OnceLock::new();
+static META_CACHE: OnceLock<Mutex<BTreeMap<Id, CompactSnapshotMeta>>> = OnceLock::new();
 
-fn meta_cache() -> &'static Mutex<BTreeMap<String, CompactSnapshotMeta>> {
+fn meta_cache() -> &'static Mutex<BTreeMap<Id, CompactSnapshotMeta>> {
     META_CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-fn cached_meta(id: &str) -> Option<CompactSnapshotMeta> {
-    meta_cache().lock().ok()?.get(id).cloned()
+fn cached_meta(id: &Id, file_sha256: [u8; 32]) -> Option<CompactSnapshotMeta> {
+    meta_cache()
+        .lock()
+        .ok()?
+        .get(id)
+        .filter(|meta| meta.file_sha256 == file_sha256)
+        .cloned()
 }
 
-fn record_meta(id: &str, meta: CompactSnapshotMeta) {
+fn record_meta(id: Id, meta: CompactSnapshotMeta) {
     if let Ok(mut cache) = meta_cache().lock() {
-        if cache.len() >= MAX_META_CACHE && !cache.contains_key(id) {
+        if cache.len() >= MAX_META_CACHE && !cache.contains_key(&id) {
             cache.pop_first();
         }
-        cache.insert(id.to_owned(), meta);
+        cache.insert(id, meta);
+    }
+}
+
+fn record_advice(
+    id: Id,
+    file_sha256: [u8; 32],
+    comparison_key: ComparisonKey,
+    finished_unix_ms: u64,
+    status: AnalysisStatus,
+    title: Option<(String, String)>,
+    advice: LibraryAdvice,
+) {
+    if let Ok(mut cache) = meta_cache().lock() {
+        if let Some(existing) = cache.get_mut(&id)
+            && existing.file_sha256 == file_sha256
+        {
+            if existing.title.is_none() {
+                existing.title = title;
+            }
+            existing.advice = Some(advice);
+            return;
+        }
+        if cache.len() >= MAX_META_CACHE && !cache.contains_key(&id) {
+            cache.pop_first();
+        }
+        cache.insert(
+            id,
+            CompactSnapshotMeta {
+                file_sha256,
+                comparison_key,
+                finished_unix_ms,
+                status,
+                title,
+                advice: Some(advice),
+            },
+        );
     }
 }
 
@@ -91,55 +136,119 @@ impl LibraryResult {
 }
 
 /// Project only the newest capture per full installation key in a single store pass,
-/// caching immutable snapshot advice metadata by SHA-256 ID to avoid double reads,
-/// double deserialization, and repeated `ReportView` projections.
+/// caching immutable snapshot metadata keyed by `(Id, file_sha256)` to skip redundant
+/// JSON decoding, canonical re-hashing, mark reads, and `ReportView` projections while
+/// still detecting any file modification on disk.
 pub fn library_results(store: &Store) -> Result<LibraryResults, &'static str> {
     enum Latest {
-        Cached(CompactSnapshotMeta),
-        Uncached(Id, Box<gsa_collect::collection::AutomaticReport>),
+        Cached(LibraryAdvice),
+        Uncached(Id, [u8; 32], Box<Snapshot>),
+        NeedsAdvice(Id, [u8; 32]),
     }
-    let mut latest: BTreeMap<String, (u64, String, Latest)> = BTreeMap::new();
-    store.list_visiting(None, |snapshot| {
-        let key = snapshot.capture.key.game.to_string();
-        let finished_ms = snapshot.capture.finished_unix_ms;
-        let id_str = snapshot.id.to_string();
-        let is_newer = latest.get(&key).is_none_or(|(prev_ms, prev_id, _)| {
-            finished_ms > *prev_ms || (finished_ms == *prev_ms && id_str > *prev_id)
-        });
-        if is_newer {
-            let entry = if let Some(meta) = cached_meta(&id_str) {
-                Latest::Cached(meta)
-            } else {
-                Latest::Uncached(
-                    snapshot.id.clone(),
-                    Box::new(snapshot.capture.report.clone()),
-                )
+    let mut latest: BTreeMap<String, (u64, Id, Latest)> = BTreeMap::new();
+    store.scan_cached(None, |event| match event {
+        SnapshotLookup::Probe(id, file_sha256) => {
+            let Some(meta) = cached_meta(id, file_sha256) else {
+                return false;
             };
-            latest.insert(key, (finished_ms, id_str, entry));
+            let key = meta.comparison_key.game.to_string();
+            let finished_ms = meta.finished_unix_ms;
+            let is_newer = latest.get(&key).is_none_or(|(prev_ms, prev_id, _)| {
+                finished_ms > *prev_ms || (finished_ms == *prev_ms && id > prev_id)
+            });
+            if is_newer {
+                let entry = match meta.advice {
+                    Some(advice) => Latest::Cached(advice),
+                    None => Latest::NeedsAdvice(id.clone(), file_sha256),
+                };
+                latest.insert(key, (finished_ms, id.clone(), entry));
+            }
+            true
+        }
+        SnapshotLookup::Decoded(snapshot, file_sha256) => {
+            let key = snapshot.capture.key.game.to_string();
+            let finished_ms = snapshot.capture.finished_unix_ms;
+            let report = &snapshot.capture.report;
+            let title = super::InstallationView::from_summary(&report.game, &report.integration)
+                .map(|game| (game.key, game.title));
+            record_meta(
+                snapshot.id.clone(),
+                CompactSnapshotMeta {
+                    file_sha256,
+                    comparison_key: snapshot.capture.key.clone(),
+                    finished_unix_ms: finished_ms,
+                    status: report.status,
+                    title,
+                    advice: None,
+                },
+            );
+            let is_newer = latest.get(&key).is_none_or(|(prev_ms, prev_id, _)| {
+                finished_ms > *prev_ms || (finished_ms == *prev_ms && &snapshot.id > prev_id)
+            });
+            if is_newer {
+                latest.insert(
+                    key,
+                    (
+                        finished_ms,
+                        snapshot.id.clone(),
+                        Latest::Uncached(
+                            snapshot.id.clone(),
+                            file_sha256,
+                            Box::new(snapshot.clone()),
+                        ),
+                    ),
+                );
+            }
+            false
         }
     })?;
     let mut results = LibraryResults::new();
     for (key, (captured_ms, _, entry)) in latest {
         let advice = match entry {
-            Latest::Cached(meta) => {
-                if meta.game_key != key {
-                    return Err("Saved installation identity changed.");
-                }
-                meta.advice
-            }
-            Latest::Uncached(id, report) => {
-                let view = ReportView::project(*report, AttemptToken(0))
+            Latest::Cached(advice) => advice,
+            Latest::Uncached(id, file_sha256, snapshot) => {
+                let comparison_key = snapshot.capture.key;
+                let finished_unix_ms = snapshot.capture.finished_unix_ms;
+                let status = snapshot.capture.report.status;
+                let view = ReportView::project(snapshot.capture.report, AttemptToken(0))
                     .map_err(|_| "A saved result cannot be displayed.")?;
                 if view.installation.key != key {
                     return Err("Saved installation identity changed.");
                 }
                 let advice = library_advice(&view);
-                record_meta(
-                    &id.to_string(),
-                    CompactSnapshotMeta {
-                        game_key: view.installation.key,
-                        advice,
-                    },
+                record_advice(
+                    id,
+                    file_sha256,
+                    comparison_key,
+                    finished_unix_ms,
+                    status,
+                    Some((view.installation.key, view.installation.title)),
+                    advice,
+                );
+                advice
+            }
+            Latest::NeedsAdvice(id, file_sha256) => {
+                let snapshot = store.load(&id)?;
+                if snapshot.capture.key.game.to_string() != key {
+                    return Err("Saved installation identity changed.");
+                }
+                let comparison_key = snapshot.capture.key;
+                let finished_unix_ms = snapshot.capture.finished_unix_ms;
+                let status = snapshot.capture.report.status;
+                let view = ReportView::project(snapshot.capture.report, AttemptToken(0))
+                    .map_err(|_| "A saved result cannot be displayed.")?;
+                if view.installation.key != key {
+                    return Err("Saved installation identity changed.");
+                }
+                let advice = library_advice(&view);
+                record_advice(
+                    id,
+                    file_sha256,
+                    comparison_key,
+                    finished_unix_ms,
+                    status,
+                    Some((view.installation.key, view.installation.title)),
+                    advice,
                 );
                 advice
             }
@@ -262,12 +371,37 @@ fn perform(store: &Store, request: &Request) -> Result<Reply, &'static str> {
             .then(|| GameId::try_from(request.key.clone()))
             .transpose()?;
         let mut titles = std::collections::BTreeMap::new();
-        let mut entries = store.list_visiting(key.as_ref(), |snapshot| {
-            let report = &snapshot.capture.report;
-            if let Some(game) =
-                super::InstallationView::from_summary(&report.game, &report.integration)
-            {
-                titles.insert(game.key, game.title);
+        let mut entries = store.list_visiting_cached(key.as_ref(), |event| match event {
+            SnapshotLookup::Probe(id, file_sha256) => {
+                let meta = cached_meta(id, file_sha256)?;
+                if key.as_ref().is_none_or(|g| g == &meta.comparison_key.game)
+                    && let Some((game_key, title)) = &meta.title
+                {
+                    titles.insert(game_key.clone(), title.clone());
+                }
+                Some((meta.comparison_key, meta.finished_unix_ms, meta.status))
+            }
+            SnapshotLookup::Decoded(snapshot, file_sha256) => {
+                let report = &snapshot.capture.report;
+                let title =
+                    super::InstallationView::from_summary(&report.game, &report.integration).map(
+                        |game| {
+                            titles.insert(game.key.clone(), game.title.clone());
+                            (game.key, game.title)
+                        },
+                    );
+                record_meta(
+                    snapshot.id.clone(),
+                    CompactSnapshotMeta {
+                        file_sha256,
+                        comparison_key: snapshot.capture.key.clone(),
+                        finished_unix_ms: snapshot.capture.finished_unix_ms,
+                        status: report.status,
+                        title,
+                        advice: None,
+                    },
+                );
+                None
             }
         })?;
         entries.reverse();
@@ -295,10 +429,16 @@ fn perform(store: &Store, request: &Request) -> Result<Reply, &'static str> {
             load(store, id, &key)?,
             request.token,
         )?)),
-        Operation::Remove(id) => Ok(Reply::Removed {
-            id: id.clone(),
-            warning: store.remove(id, &key)?,
-        }),
+        Operation::Remove(id) => {
+            let warning = store.remove(id, &key)?;
+            if let Ok(mut cache) = meta_cache().lock() {
+                cache.remove(id);
+            }
+            Ok(Reply::Removed {
+                id: id.clone(),
+                warning,
+            })
+        }
         Operation::Compare(a, b) => {
             if a == b {
                 return Err("Choose two different saved assessments.");
@@ -417,3 +557,74 @@ impl Service {
 )]
 #[doc(hidden)]
 pub mod tests;
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn meta_cache_skips_decode_on_verified_hits_and_detects_disk_tampering() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::testing(dir.path().join("data"), dir.path().join("state"));
+        let report = gsa_advice::test_fixtures::steam_wrapper_report("mangohud %command%");
+        let saved = store.save_captured(report, 1000, 2000).unwrap();
+        let key = saved.capture.key.game.to_string();
+
+        // Populate META_CACHE via Operation::ListAll (advice: None), then verify library_results
+        // hydrates advice via NeedsAdvice and subsequent calls hit cache cleanly.
+        let listed = perform(
+            &store,
+            &Request {
+                token: 1,
+                key: key.clone(),
+                operation: Operation::ListAll,
+            },
+        )
+        .unwrap();
+        assert!(matches!(listed, Reply::Listed { entries, .. } if entries.len() == 1));
+        assert!(
+            meta_cache()
+                .lock()
+                .unwrap()
+                .get(&saved.id)
+                .is_some_and(|m| m.advice.is_none())
+        );
+
+        let first = library_results(&store).unwrap();
+        assert_eq!(first[&key].captured_ms, 2000);
+        assert!(
+            meta_cache()
+                .lock()
+                .unwrap()
+                .get(&saved.id)
+                .is_some_and(|m| m.advice.is_some())
+        );
+        let second = library_results(&store).unwrap();
+        assert_eq!(first, second);
+
+        // Tamper the cached snapshot file on disk with an equal-length modification.
+        let path = dir
+            .path()
+            .join("data/gamesetupadvisor/snapshots")
+            .join(format!("{}.json", saved.id));
+        let original = std::fs::read(&path).unwrap();
+        let text = std::str::from_utf8(&original).unwrap();
+        let tampered = text.replacen("mangohud", "mangohux", 1);
+        assert_eq!(tampered.len(), original.len());
+        std::fs::write(&path, tampered.as_bytes()).unwrap();
+
+        // Both library_results and Operation::ListAll must detect the tampered bytes.
+        assert!(library_results(&store).is_err());
+        assert!(
+            perform(
+                &store,
+                &Request {
+                    token: 2,
+                    key,
+                    operation: Operation::ListAll,
+                },
+            )
+            .is_err()
+        );
+    }
+}

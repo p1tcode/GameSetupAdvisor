@@ -163,16 +163,16 @@ impl GamescopeSection {
         title_lbl.set_width_chars(0);
         head.append(&title_lbl);
 
-        let help_tip = if args.is_global_page {
-            "Configure your monitor's baseline Gamescope defaults here (e.g. 4K output, Fullscreen, VRR). Leave the master switch OFF globally if you prefer to enable Gamescope per game while inheriting these defaults."
+        let help_markup = if args.is_global_page {
+            "<b>Global Gamescope Defaults</b>\n\nConfigure your monitor's baseline Gamescope settings here (e.g. 4K output, Fullscreen, VRR).\n\nLeave the master switch OFF globally if you prefer enabling Gamescope per game while inheriting these defaults."
         } else {
-            "Run this game inside Gamescope via gsa-run (allowing Steam Launch Options to stay just `gsa-run %command%`). Turning Gamescope ON here inherits your Global defaults, and any individual option can be overridden or cleared for this game only."
+            "<b>Per-Game Gamescope</b>\n\nRun this game inside Gamescope via <tt>gsa-run</tt> (keeping Steam Launch Options clean as <tt>gsa-run %command%</tt>).\n\nTurning Gamescope ON inherits your Global defaults; any individual option can be overridden or cleared for this game only."
         };
         let help = gtk::Image::from_icon_name("dialog-question-symbolic");
         help.set_pixel_size(15);
         help.set_opacity(0.65);
         help.set_valign(gtk::Align::Center);
-        help.set_tooltip_text(Some(help_tip));
+        help.set_tooltip_markup(Some(help_markup));
         head.append(&help);
 
         let status_pill = gtk::Label::builder()
@@ -1090,6 +1090,7 @@ impl GamescopeSection {
             sw.set_tooltip_text(Some(master_subtitle));
             self.ctx.suppress.set(true);
             sw.set_active(is_enabled);
+            sw.set_state(is_enabled);
             self.ctx.suppress.set(false);
         }
 
@@ -1275,10 +1276,17 @@ fn field_shell(title: &str, flag_hint: &str, tooltip: &str) -> ShellRefs {
     row.set_valign(gtk::Align::Center);
     row.add_css_class("gsa-tweak-row");
 
+    let tooltip_markup = format!(
+        "<b>{}</b>  <tt><span alpha=\"65%\">{}</span></tt>\n\n{}",
+        glib::markup_escape_text(title),
+        glib::markup_escape_text(flag_hint),
+        glib::markup_escape_text(tooltip),
+    );
+
     let info = gtk::Box::new(gtk::Orientation::Vertical, 1);
     info.set_hexpand(true);
     info.set_valign(gtk::Align::Center);
-    info.set_tooltip_text(Some(tooltip));
+    info.set_tooltip_markup(Some(&tooltip_markup));
 
     let title_lbl = gtk::Label::builder()
         .label(title)
@@ -1320,7 +1328,7 @@ fn field_shell(title: &str, flag_hint: &str, tooltip: &str) -> ShellRefs {
     q.set_pixel_size(14);
     q.set_opacity(0.60);
     q.set_valign(gtk::Align::Center);
-    q.set_tooltip_text(Some(tooltip));
+    q.set_tooltip_markup(Some(&tooltip_markup));
     ctrl_box.append(&q);
 
     ShellRefs {
@@ -1455,6 +1463,7 @@ fn build_bool_row(
         if let Some(sw) = &sw_opt {
             sup.set(true);
             sw.set_active(eff);
+            sw.set_state(eff);
             sup.set(false);
         }
         if let Some(undo) = &undo_opt {

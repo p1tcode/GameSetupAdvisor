@@ -39,7 +39,7 @@ Packaging definitions are maintained in `packaging/`:
 | **Fedora (41+)** | `sudo dnf install gcc pkgconf-pkg-config gtk4-devel libadwaita-devel desktop-file-utils appstream` |
 | **Arch Linux / CachyOS** | `sudo pacman -S --needed base-devel pkgconf gtk4 libadwaita desktop-file-utils appstream` |
 
-For headless CLI-only builds (`--no-default-features`), GTK4 and libadwaita development libraries are not required — only a C toolchain, `pkg-config`, and Rust **1.88+** (`rust-toolchain.toml` pins `1.99.1`).
+For headless CLI-only builds (`--no-default-features`), GTK4 and libadwaita development libraries are not required — only a C toolchain, `pkg-config`, and Rust **1.92+** (`rust-toolchain.toml` pins `1.99.1`).
 
 ### Build & Local User Install
 

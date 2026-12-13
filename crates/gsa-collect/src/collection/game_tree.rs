@@ -41,7 +41,9 @@ pub(crate) fn is_gsa_internal_dir(lower_name: &str) -> bool {
 }
 
 pub(crate) fn is_disabled_name(lower_name: &str) -> bool {
-    lower_name.ends_with(".gsa-disabled") || lower_name.starts_with("disabled.")
+    super::selection::is_disabled_name(lower_name)
+        || lower_name.ends_with(".gsa-disabled")
+        || lower_name.starts_with("disabled.")
 }
 
 pub(crate) fn join_rel(parent: &str, name: &str) -> Option<String> {
@@ -265,5 +267,14 @@ mod tests {
         );
         assert!(!index.truncated_by_depth);
         assert!(index.first_issue.is_none());
+    }
+
+    #[test]
+    fn is_disabled_name_skips_remediation_disabled_files() {
+        assert!(is_disabled_name("optiscaler.ini.disabled"));
+        assert!(is_disabled_name("libxess.dll.disabled.2"));
+        assert!(is_disabled_name("foo.gsa-disabled"));
+        assert!(!is_disabled_name("optiscaler.ini"));
+        assert!(!is_disabled_name("libxess.dll"));
     }
 }

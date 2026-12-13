@@ -28,7 +28,7 @@ use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 const GAMESCOPE_SET_ARGS: [&str; 25] = [
@@ -546,6 +546,7 @@ struct ResolvedGamescopeJson {
 struct EffectiveProfileJson {
     show_launch_splash: bool,
     env: BTreeMap<String, ResolvedEnvEntry>,
+    custom_env: BTreeMap<String, ResolvedEnvEntry>,
     unset: BTreeSet<String>,
     wrappers: Vec<ResolvedWrapper>,
     disable_wrappers: BTreeSet<GsaWrapper>,
@@ -557,6 +558,7 @@ impl EffectiveProfileJson {
         Self {
             show_launch_splash: eff.show_launch_splash,
             env: eff.env.clone(),
+            custom_env: eff.custom_env.clone(),
             unset: eff.unset.clone(),
             wrappers: eff.wrappers.clone(),
             disable_wrappers: eff.disable_wrappers.clone(),
@@ -819,6 +821,24 @@ fn exec_show(store: &GsaProfileStore, args: &ArgMatches) -> Result<i32, (i32, St
         return Ok(0);
     }
 
+    let out = render_show_text(
+        target,
+        &path,
+        profile.as_ref(),
+        resolved.as_ref(),
+        &gsa_run_command,
+    );
+    emit_owned(&out)?;
+    Ok(0)
+}
+
+fn render_show_text(
+    target: Option<&str>,
+    path: &Path,
+    profile: Option<&GsaLaunchProfile>,
+    resolved: Option<&EffectiveGsaProfile>,
+    gsa_run_command: &str,
+) -> String {
     let mut out = String::new();
     match target {
         None => {
@@ -829,7 +849,7 @@ fn exec_show(store: &GsaProfileStore, args: &ArgMatches) -> Result<i32, (i32, St
         }
     }
     let _ = writeln!(out, "gsa-run command: {gsa_run_command}");
-    match &profile {
+    match profile {
         None => {
             out.push_str("Status: not configured (no file on disk)\n");
         }
@@ -849,6 +869,12 @@ fn exec_show(store: &GsaProfileStore, args: &ArgMatches) -> Result<i32, (i32, St
             if !p.env.is_empty() {
                 out.push_str("Environment:\n");
                 for (k, v) in &p.env {
+                    let _ = writeln!(out, "  {k}={v}");
+                }
+            }
+            if !p.custom_env.is_empty() {
+                out.push_str("Custom environment:\n");
+                for (k, v) in &p.custom_env {
                     let _ = writeln!(out, "  {k}={v}");
                 }
             }
@@ -879,9 +905,10 @@ fn exec_show(store: &GsaProfileStore, args: &ArgMatches) -> Result<i32, (i32, St
         }
     }
 
-    if let Some(eff) = &resolved {
+    if let Some(eff) = resolved {
         out.push_str("\nResolved cascade:\n");
         if eff.env.is_empty()
+            && eff.custom_env.is_empty()
             && eff.unset.is_empty()
             && eff.wrappers.is_empty()
             && eff.disable_wrappers.is_empty()
@@ -891,6 +918,14 @@ fn exec_show(store: &GsaProfileStore, args: &ArgMatches) -> Result<i32, (i32, St
         } else {
             for (k, entry) in &eff.env {
                 let _ = writeln!(out, "  {k}={} [{}]", entry.value, entry.scope.short_label());
+            }
+            for (k, entry) in &eff.custom_env {
+                let _ = writeln!(
+                    out,
+                    "  {k}={} [{} custom]",
+                    entry.value,
+                    entry.scope.short_label()
+                );
             }
             for k in &eff.unset {
                 let _ = writeln!(out, "  unset {k}");
@@ -917,8 +952,7 @@ fn exec_show(store: &GsaProfileStore, args: &ArgMatches) -> Result<i32, (i32, St
         }
     }
 
-    emit_owned(&out)?;
-    Ok(0)
+    out
 }
 
 fn validate_allowed_env_key(
@@ -1173,29 +1207,31 @@ fn apply_launch_splash_to_plan(
 
     let id = game_id.ok_or_else(|| (2, "Missing target game ID.".to_owned()))?;
     let path = store.game_path(id).map_err(|e| (2, e))?;
-    if plan.game_profile.is_none() {
-        let existing = store.load_game(id).map_err(|e| (2, e))?;
-        let had_file = existing.is_some();
-        let mut profile = existing.unwrap_or_default();
-        profile.show_launch_splash = splash;
-        profile.validate().map_err(|e| (2, e))?;
-        plan.game_id = Some(id.to_owned());
-        plan.game_path = Some(path);
-        if profile.is_empty() && profile.enabled && !profile.show_launch_splash {
-            if had_file {
-                plan.game_delete = true;
-                plan.game_profile = None;
-            } else {
-                plan.game_id = None;
-                plan.game_path = None;
-            }
+    let existing = store.load_game(id).map_err(|e| (2, e))?;
+    let had_file = existing.is_some();
+    let mut profile = if let Some(p) = plan.game_profile.take() {
+        p
+    } else if plan.game_delete {
+        gsa_launch::launch_profile::GsaLaunchProfile::default()
+    } else {
+        existing.unwrap_or_default()
+    };
+    profile.show_launch_splash = splash;
+    profile.validate().map_err(|e| (2, e))?;
+    plan.game_id = Some(id.to_owned());
+    plan.game_path = Some(path);
+    if profile.is_empty() && profile.enabled && !profile.show_launch_splash {
+        if had_file {
+            plan.game_delete = true;
+            plan.game_profile = None;
         } else {
-            plan.game_delete = false;
-            plan.game_profile = Some(profile);
+            plan.game_id = None;
+            plan.game_path = None;
+            plan.game_profile = None;
         }
-    } else if let Some(ref mut profile) = plan.game_profile {
-        profile.show_launch_splash = splash;
-        profile.validate().map_err(|e| (2, e))?;
+    } else {
+        plan.game_delete = false;
+        plan.game_profile = Some(profile);
     }
     plan.game_changes.push(change_line);
     Ok(())
@@ -1922,5 +1958,76 @@ mod tests {
         apply_plan_with_lookup(&store, &clear_plan, None).unwrap();
         assert!(store.load_game("demo-game").unwrap().is_none());
         assert!(!store.game_path("demo-game").unwrap().exists());
+
+        // Clearing an env var together with --launch-splash must delete the emptied game file.
+        let mut splash_plan = build_apply_plan(
+            &store,
+            "splash-game",
+            &[],
+            &[ApplyOperation::SetEnv {
+                key: "PROTON_USE_NTSYNC".into(),
+                value: "1".into(),
+            }],
+        )
+        .unwrap();
+        apply_launch_splash_to_plan(&store, false, Some("splash-game"), &mut splash_plan, true)
+            .unwrap();
+        apply_plan_with_lookup(&store, &splash_plan, None).unwrap();
+        assert!(store.game_path("splash-game").unwrap().exists());
+
+        let mut combined_clear = build_apply_plan(
+            &store,
+            "splash-game",
+            &[],
+            &[ApplyOperation::ClearEnv {
+                key: "PROTON_USE_NTSYNC".into(),
+            }],
+        )
+        .unwrap();
+        apply_launch_splash_to_plan(
+            &store,
+            false,
+            Some("splash-game"),
+            &mut combined_clear,
+            false,
+        )
+        .unwrap();
+        assert!(
+            combined_clear.game_delete,
+            "clearing last env var alongside --launch-splash must mark game_delete=true"
+        );
+        assert!(combined_clear.game_profile.is_none());
+        apply_plan_with_lookup(&store, &combined_clear, None).unwrap();
+        assert!(!store.game_path("splash-game").unwrap().exists());
+    }
+
+    #[test]
+    fn profile_show_includes_custom_env_in_json_and_human_output() {
+        let mut global = GsaLaunchProfile::new_empty();
+        global.set_custom_env("MY_CUSTOM_FLAG", "alpha").unwrap();
+        let mut game = GsaLaunchProfile::new_empty();
+        game.set_custom_env("GAME_CUSTOM_FLAG", "beta").unwrap();
+
+        let eff = resolve(Some(&global), Some(&game));
+        let json_out = serde_json::to_value(EffectiveProfileJson::from_effective(&eff)).unwrap();
+        assert_eq!(json_out["custom_env"]["MY_CUSTOM_FLAG"]["value"], "alpha");
+        assert_eq!(json_out["custom_env"]["MY_CUSTOM_FLAG"]["scope"], "global");
+        assert_eq!(json_out["custom_env"]["GAME_CUSTOM_FLAG"]["value"], "beta");
+        assert_eq!(
+            json_out["custom_env"]["GAME_CUSTOM_FLAG"]["scope"],
+            "per-game"
+        );
+
+        let text = render_show_text(
+            Some("demo-game"),
+            Path::new("/tmp/demo-game.json"),
+            Some(&game),
+            Some(&eff),
+            "gsa-run",
+        );
+        assert!(text.contains("Custom environment:\n  GAME_CUSTOM_FLAG=beta\n"));
+        assert!(!text.contains("(no effective overrides)"));
+        assert!(text.contains("  MY_CUSTOM_FLAG=alpha [Global custom]\n"));
+        assert!(text.contains("  GAME_CUSTOM_FLAG=beta [This game custom]\n"));
     }
 }

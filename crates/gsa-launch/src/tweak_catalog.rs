@@ -9,7 +9,6 @@ use crate::{
     gamescope_profile::GsaGamescopeConfig,
     launch_profile::{
         ApplyOperation, GsaLaunchProfile, GsaWrapper, MAX_ENV_ENTRIES, is_allowed_env_key,
-        validate_env_value,
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -1523,7 +1522,7 @@ pub fn validate_control_value(spec: &TweakSpec, raw: &str) -> Result<String, Str
         if !is_allowed_env_key(key) {
             return Err(format!("Disallowed environment key: {key}"));
         }
-        validate_env_value(key, trimmed)?;
+        crate::launch_profile::validate_env_value_basics(key, trimmed)?;
     }
     match spec.id {
         "DXVK_CONFIG" => return env_registry::validate_dxvk_config(trimmed),
@@ -1732,10 +1731,12 @@ impl StagedProfileDraft {
             match act {
                 StagedEnvAction::Set(v) => {
                     p.unset.remove(k);
+                    p.custom_env.remove(k);
                     p.env.insert(k.clone(), v.clone());
                 }
                 StagedEnvAction::Unset | StagedEnvAction::Clear => {
                     p.env.remove(k);
+                    p.custom_env.remove(k);
                     p.unset.remove(k);
                 }
             }
@@ -1777,14 +1778,17 @@ impl StagedProfileDraft {
             match act {
                 StagedEnvAction::Set(v) => {
                     p.unset.remove(k);
+                    p.custom_env.remove(k);
                     p.env.insert(k.clone(), v.clone());
                 }
                 StagedEnvAction::Unset => {
                     p.env.remove(k);
+                    p.custom_env.remove(k);
                     p.unset.insert(k.clone());
                 }
                 StagedEnvAction::Clear => {
                     p.env.remove(k);
+                    p.custom_env.remove(k);
                     p.unset.remove(k);
                 }
             }
@@ -1828,9 +1832,10 @@ impl StagedProfileDraft {
         action: StagedEnvAction,
     ) -> Result<(), String> {
         let saved_val = saved.and_then(|p| p.env.get(key));
+        let saved_custom = saved.is_some_and(|p| p.custom_env.contains_key(key));
         let matches_saved = match &action {
-            StagedEnvAction::Set(v) => saved_val.is_some_and(|sv| sv == v),
-            StagedEnvAction::Unset | StagedEnvAction::Clear => saved_val.is_none(),
+            StagedEnvAction::Set(v) => !saved_custom && saved_val.is_some_and(|sv| sv == v),
+            StagedEnvAction::Unset | StagedEnvAction::Clear => !saved_custom && saved_val.is_none(),
         };
         if matches_saved {
             self.global_env.remove(key);
@@ -1838,8 +1843,9 @@ impl StagedProfileDraft {
         }
         if matches!(action, StagedEnvAction::Set(_)) {
             let mut next = self.preview_global(saved);
+            next.custom_env.remove(key);
             next.env.insert(key.to_owned(), String::new());
-            if next.env.len() > MAX_ENV_ENTRIES {
+            if next.env.len().saturating_add(next.custom_env.len()) > MAX_ENV_ENTRIES {
                 return Err(format!(
                     "Global profile already has {MAX_ENV_ENTRIES} environment entries (the maximum supported by gsa-run)."
                 ));
@@ -1884,11 +1890,14 @@ impl StagedProfileDraft {
         action: StagedEnvAction,
     ) -> Result<(), String> {
         let saved_val = saved.and_then(|p| p.env.get(key));
+        let saved_custom = saved.is_some_and(|p| p.custom_env.contains_key(key));
         let saved_unset = saved.is_some_and(|p| p.unset.contains(key));
         let matches_saved = match &action {
-            StagedEnvAction::Set(v) => !saved_unset && saved_val.is_some_and(|sv| sv == v),
-            StagedEnvAction::Unset => saved_unset && saved_val.is_none(),
-            StagedEnvAction::Clear => !saved_unset && saved_val.is_none(),
+            StagedEnvAction::Set(v) => {
+                !saved_unset && !saved_custom && saved_val.is_some_and(|sv| sv == v)
+            }
+            StagedEnvAction::Unset => saved_unset && !saved_custom && saved_val.is_none(),
+            StagedEnvAction::Clear => !saved_unset && !saved_custom && saved_val.is_none(),
         };
         if matches_saved {
             self.game_env.remove(key);
@@ -1896,8 +1905,9 @@ impl StagedProfileDraft {
         }
         if matches!(action, StagedEnvAction::Set(_)) {
             let mut next = self.preview_game(saved);
+            next.custom_env.remove(key);
             next.env.insert(key.to_owned(), String::new());
-            if next.env.len() > MAX_ENV_ENTRIES {
+            if next.env.len().saturating_add(next.custom_env.len()) > MAX_ENV_ENTRIES {
                 return Err(format!(
                     "Per-game profile already has {MAX_ENV_ENTRIES} environment entries (the maximum supported by gsa-run)."
                 ));
@@ -2136,7 +2146,7 @@ mod tests {
                 } else {
                     let normalized = validate_control_value(spec, spec.default_on)
                         .unwrap_or_else(|e| panic!("default_on failed for {key}: {e}"));
-                    validate_env_value(key, &normalized)
+                    crate::launch_profile::validate_env_value(key, &normalized)
                         .unwrap_or_else(|e| panic!("validate_env_value failed for {key}: {e}"));
                 }
             }
@@ -2288,5 +2298,104 @@ mod tests {
         }
         assert!(RADV_PERFTEST_TOKENS.contains(&"hic"));
         assert!(validate_control_value(radv, "transfer_queue,hic").is_ok());
+    }
+
+    #[test]
+    fn staged_draft_counts_custom_env_toward_capacity_and_clears_custom_env_in_previews() {
+        let mut saved = GsaLaunchProfile::new_empty();
+        for i in 0..MAX_ENV_ENTRIES {
+            saved
+                .set_custom_env(format!("CUSTOM_KEY_{i:02}"), "1")
+                .unwrap();
+        }
+        // Adding a new Tier 1 key beyond MAX_ENV_ENTRIES (counting env + custom_env) must fail.
+        let mut global_draft = StagedProfileDraft::default();
+        assert!(
+            global_draft
+                .stage_global_env(
+                    Some(&saved),
+                    "PROTON_USE_NTSYNC",
+                    StagedEnvAction::Set("1".into()),
+                )
+                .is_err()
+        );
+        let mut game_draft = StagedProfileDraft::default();
+        assert!(
+            game_draft
+                .stage_game_env(
+                    Some(&saved),
+                    "PROTON_USE_NTSYNC",
+                    StagedEnvAction::Set("1".into()),
+                )
+                .is_err()
+        );
+
+        // Replacing an existing custom_env key with a Tier 1 env key keeps total at MAX_ENV_ENTRIES.
+        let mut replace_saved = GsaLaunchProfile::new_empty();
+        for i in 0..(MAX_ENV_ENTRIES - 1) {
+            replace_saved
+                .set_custom_env(format!("CUSTOM_KEY_{i:02}"), "1")
+                .unwrap();
+        }
+        replace_saved
+            .set_custom_env("PROTON_USE_NTSYNC", "0")
+            .unwrap();
+        let mut promote_draft = StagedProfileDraft::default();
+        promote_draft
+            .stage_global_env(
+                Some(&replace_saved),
+                "PROTON_USE_NTSYNC",
+                StagedEnvAction::Set("1".into()),
+            )
+            .unwrap();
+        let preview = promote_draft.preview_global(Some(&replace_saved));
+        assert!(!preview.custom_env.contains_key("PROTON_USE_NTSYNC"));
+        assert_eq!(
+            preview.env.get("PROTON_USE_NTSYNC").map(String::as_str),
+            Some("1")
+        );
+        assert!(preview.validate().is_ok());
+
+        // Clear and Unset on a key present in saved.custom_env must actually stage and clear custom_env.
+        let mut clear_global = StagedProfileDraft::default();
+        clear_global
+            .stage_global_env(
+                Some(&replace_saved),
+                "PROTON_USE_NTSYNC",
+                StagedEnvAction::Clear,
+            )
+            .unwrap();
+        assert_eq!(clear_global.change_count(), 1);
+        let cleared_g = clear_global.preview_global(Some(&replace_saved));
+        assert!(!cleared_g.custom_env.contains_key("PROTON_USE_NTSYNC"));
+        assert!(cleared_g.validate().is_ok());
+
+        let mut unset_game = StagedProfileDraft::default();
+        unset_game
+            .stage_game_env(
+                Some(&replace_saved),
+                "PROTON_USE_NTSYNC",
+                StagedEnvAction::Unset,
+            )
+            .unwrap();
+        assert_eq!(unset_game.change_count(), 1);
+        let unset_p = unset_game.preview_game(Some(&replace_saved));
+        assert!(!unset_p.custom_env.contains_key("PROTON_USE_NTSYNC"));
+        assert!(unset_p.unset.contains("PROTON_USE_NTSYNC"));
+        assert!(unset_p.validate().is_ok());
+
+        let mut clear_game = StagedProfileDraft::default();
+        clear_game
+            .stage_game_env(
+                Some(&replace_saved),
+                "PROTON_USE_NTSYNC",
+                StagedEnvAction::Clear,
+            )
+            .unwrap();
+        assert_eq!(clear_game.change_count(), 1);
+        let cleared_p = clear_game.preview_game(Some(&replace_saved));
+        assert!(!cleared_p.custom_env.contains_key("PROTON_USE_NTSYNC"));
+        assert!(!cleared_p.unset.contains("PROTON_USE_NTSYNC"));
+        assert!(cleared_p.validate().is_ok());
     }
 }

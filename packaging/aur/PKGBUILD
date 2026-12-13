@@ -7,7 +7,7 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/p1tcode/GameSetupAdvisor"
 license=('MIT')
 depends=('gtk4' 'libadwaita' 'glibc' 'gcc-libs' 'hicolor-icon-theme')
-makedepends=('cargo' 'pkgconf')
+makedepends=('cargo>=1.92' 'pkgconf')
 checkdepends=('appstream' 'desktop-file-utils')
 optdepends=(
   'gamescope: micro-compositor profile execution'
@@ -16,7 +16,8 @@ optdepends=(
   'vulkan-tools: vulkaninfo GPU capability detection'
 )
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+# Replace with the published v$pkgver tarball SHA-256 (or run `updpkgsums`) before publishing to AUR; never use 'SKIP'.
+sha256sums=('REPLACE_WITH_RELEASE_TARBALL_SHA256')
 
 prepare() {
   cd "GameSetupAdvisor-$pkgver"

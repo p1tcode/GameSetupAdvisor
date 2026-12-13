@@ -170,6 +170,28 @@ class AppImagePackage(unittest.TestCase):
                     lib_dirs=(),
                 )
 
+    def test_common_licenses_alone_fail_without_per_package_notices(self):
+        sys_root = self.root / "common-only-sys"
+        common_root = sys_root / "common-licenses"
+        common_root.mkdir(parents=True)
+        (common_root / "LGPL-2.1").write_text("GNU LESSER GENERAL PUBLIC LICENSE Version 2.1\n", encoding="utf-8")
+        spdx_root = sys_root / "licenses/spdx"
+        spdx_root.mkdir(parents=True)
+        (spdx_root / "LGPL-2.1-only.txt").write_text("LGPL-2.1-only\n", encoding="utf-8")
+        with mock.patch.object(packager, "resolve_host_library_paths", return_value={}), mock.patch.object(
+            packager, "_dpkg_packages_for_paths", return_value={}
+        ), mock.patch.object(packager, "_pacman_packages_for_paths", return_value={}), mock.patch.object(
+            packager, "_rpm_packages_for_paths", return_value={}
+        ):
+            with self.assertRaisesRegex(ValueError, "per-package.*LGPL license notices"):
+                packager.collect_system_library_notices(
+                    ["libgtk-4.so.1"],
+                    doc_root=sys_root / "doc",
+                    common_licenses_root=common_root,
+                    licenses_root=sys_root / "licenses",
+                    lib_dirs=(),
+                )
+
     def test_rejects_invalid_version_and_mismatched_architectures(self):
         fake_sharun = self.root / "quick-sharun"
         fake_sharun.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")

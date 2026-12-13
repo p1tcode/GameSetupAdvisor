@@ -26,6 +26,7 @@ use std::{
 pub(super) struct ApplyDialogOutcome {
     pub profile: Option<GsaApplyOutcome>,
     pub launcher: Option<LauncherSetupOutcome>,
+    pub launcher_reverted: bool,
 }
 
 /// Snapshot captured before any transactional profile/launcher write so `"Undo"` in the
@@ -289,7 +290,10 @@ fn execute_transactional_apply(
         None
     };
 
-    let launcher_undo = if launcher_outcome.is_some() {
+    let launcher_undo = if launcher_outcome
+        .as_ref()
+        .is_some_and(|o| !o.already_enabled && o.backup_file.is_some())
+    {
         launcher_action
     } else {
         None
@@ -299,6 +303,7 @@ fn execute_transactional_apply(
         outcome: ApplyDialogOutcome {
             profile: profile_outcome,
             launcher: launcher_outcome,
+            launcher_reverted: false,
         },
         undo: Box::new(UndoSnapshot {
             store,
@@ -313,16 +318,19 @@ fn execute_transactional_apply(
 }
 
 fn emit_apply_undo_toast(
-    anchor: &gtk::Widget,
+    target: &gtk::Widget,
     message: String,
     undo: UndoSnapshot,
     on_restored: impl Fn(ApplyDialogOutcome) + 'static,
 ) {
-    let anchor_w = anchor.downgrade();
+    let overlay_w = super::toast_overlay_for(target).map(|o| o.downgrade());
+    let target_w = target.downgrade();
     let on_restored_rc = Rc::new(on_restored);
-    show_undo_toast(anchor, &message, move || {
+    let launcher_reverted = undo.launcher_undo.is_some();
+    show_undo_toast(target, &message, move || {
         let snap = undo.clone();
-        let anchor_c = anchor_w.clone();
+        let overlay_c = overlay_w.clone();
+        let target_c = target_w.clone();
         let on_restored_c = on_restored_rc.clone();
         glib::MainContext::default().spawn_local(async move {
             let res = gtk::gio::spawn_blocking(move || snap.restore())
@@ -330,13 +338,24 @@ fn emit_apply_undo_toast(
                 .unwrap_or_else(|_| {
                     Err("Could not restore previous settings: background task failed.".to_owned())
                 });
-            if let Some(w) = anchor_c.upgrade() {
-                match res {
-                    Ok(()) => {
-                        on_restored_c(ApplyDialogOutcome::default());
+            let feedback_target = overlay_c
+                .as_ref()
+                .and_then(glib::WeakRef::upgrade)
+                .map(Cast::upcast::<gtk::Widget>)
+                .or_else(|| target_c.upgrade());
+            match res {
+                Ok(()) => {
+                    on_restored_c(ApplyDialogOutcome {
+                        profile: None,
+                        launcher: None,
+                        launcher_reverted,
+                    });
+                    if let Some(w) = feedback_target {
                         show_toast(&w, "Restored previous settings");
                     }
-                    Err(err) => {
+                }
+                Err(err) => {
+                    if let Some(w) = feedback_target {
                         show_toast(&w, &format!("Could not restore settings: {err}"));
                     }
                 }
@@ -384,19 +403,7 @@ pub(super) fn apply_change_set_direct_with_store(
             p_ops.push(it.op.clone());
         }
     }
-    let plan_res = if let Some(ref key) = change_set.game_key {
-        build_apply_plan(&store, key, &g_ops, &p_ops)
-    } else {
-        build_global_apply_plan(&store, &g_ops)
-    };
-    let plan = match plan_res {
-        Ok(p) => p,
-        Err(err) => {
-            on_done(Err(err));
-            return;
-        }
-    };
-
+    let overlay_w = super::toast_overlay_for(anchor).map(|o| o.downgrade());
     let anchor_w = anchor.clone().upcast::<gtk::Widget>().downgrade();
     let game_key = change_set.game_key;
     let lookup = change_set.lookup;
@@ -404,6 +411,15 @@ pub(super) fn apply_change_set_direct_with_store(
 
     glib::MainContext::default().spawn_local(async move {
         let res = gtk::gio::spawn_blocking(move || {
+            let plan_res = if let Some(ref key) = game_key {
+                build_apply_plan(&store, key, &g_ops, &p_ops)
+            } else {
+                build_global_apply_plan(&store, &g_ops)
+            };
+            let plan = match plan_res {
+                Ok(p) => p,
+                Err(err) => return ApplyStepResult::ProfileFailed(err),
+            };
             execute_transactional_apply(store, game_key, Some(plan), lookup, None)
         })
         .await
@@ -413,10 +429,15 @@ pub(super) fn apply_change_set_direct_with_store(
 
         match res {
             ApplyStepResult::Done { outcome, undo } => {
+                let target = overlay_w
+                    .as_ref()
+                    .and_then(glib::WeakRef::upgrade)
+                    .map(Cast::upcast::<gtk::Widget>)
+                    .or_else(|| anchor_w.upgrade());
                 on_done_rc(Ok(outcome.clone()));
-                if let Some(a) = anchor_w.upgrade() {
+                if let Some(t) = target {
                     let on_undo = on_done_rc.clone();
-                    emit_apply_undo_toast(&a, summary_label, *undo, move |restored| {
+                    emit_apply_undo_toast(&t, summary_label, *undo, move |restored| {
                         on_undo(Ok(restored));
                     });
                 }
@@ -730,77 +751,86 @@ pub(super) fn open_change_set_with_store(
     let mut bulk_game_row_opt: Option<adw::SwitchRow> = None;
 
     if is_rec {
-        let settings_group = preferences_group(
-            "Settings to apply",
-            Some(&format!(
-                "Choose which recommendations to save for {game_title_display}."
-            )),
-        );
-        let bulk_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let select_all_btn = gtk::Button::with_label("All");
-        select_all_btn.add_css_class("flat");
-        select_all_btn.set_widget_name("gsa-apply-select-all");
-        let select_none_btn = gtk::Button::with_label("None");
-        select_none_btn.add_css_class("flat");
-        select_none_btn.set_widget_name("gsa-apply-select-none");
-        bulk_box.append(&select_all_btn);
-        bulk_box.append(&select_none_btn);
-        settings_group.set_header_suffix(Some(&bulk_box));
-        select_all_btn_opt = Some(select_all_btn);
-        select_none_btn_opt = Some(select_none_btn);
+        if !change_set.items.is_empty() {
+            let settings_group = preferences_group(
+                "Settings to apply",
+                Some(&format!(
+                    "Choose which recommendations to save for {game_title_display}."
+                )),
+            );
+            let bulk_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let select_all_btn = gtk::Button::with_label("All");
+            select_all_btn.add_css_class("flat");
+            select_all_btn.set_widget_name("gsa-apply-select-all");
+            let select_none_btn = gtk::Button::with_label("None");
+            select_none_btn.add_css_class("flat");
+            select_none_btn.set_widget_name("gsa-apply-select-none");
+            bulk_box.append(&select_all_btn);
+            bulk_box.append(&select_none_btn);
+            settings_group.set_header_suffix(Some(&bulk_box));
+            select_all_btn_opt = Some(select_all_btn);
+            select_none_btn_opt = Some(select_none_btn);
 
-        for item in &change_set.items {
-            let row = adw::SwitchRow::builder()
-                .title(&item.title)
-                .subtitle(&item.subtitle)
-                .use_markup(false)
-                .active(item.initial_included)
-                .build();
-            if !item.key_name.is_empty() {
-                row.set_widget_name(&format!("gsa-apply-item-{}", item.key_name));
+            for item in &change_set.items {
+                let row = adw::SwitchRow::builder()
+                    .title(&item.title)
+                    .subtitle(&item.subtitle)
+                    .use_markup(false)
+                    .active(item.initial_included)
+                    .build();
+                if !item.key_name.is_empty() {
+                    row.set_widget_name(&format!("gsa-apply-item-{}", item.key_name));
+                }
+                settings_group.add(&row);
+                row_bindings.push(RowBinding {
+                    op: item.op.clone(),
+                    initial_global: item.initial_global,
+                    include_switch: Some(row.downgrade()),
+                    global_toggle: None,
+                });
+                include_switches.push(row);
             }
-            settings_group.add(&row);
-            row_bindings.push(RowBinding {
-                op: item.op.clone(),
-                initial_global: item.initial_global,
-                include_switch: Some(row.downgrade()),
-                global_toggle: None,
-            });
-            include_switches.push(row);
+            content.append(&settings_group);
+
+            let has_global_items = change_set.items.iter().any(|it| it.initial_global);
+            let has_game_items = change_set.items.iter().any(|it| !it.initial_global);
+
+            let targets_group = preferences_group(
+                "Target profiles",
+                Some(
+                    "Per-game profiles inherit your Global profile automatically — no copying required.",
+                ),
+            );
+            let global_row = adw::SwitchRow::builder()
+                .title("Global profile (all games)")
+                .subtitle(
+                    "Save \"All games (global)\" items to your Global profile. Turn off to keep all changes on this game only.",
+                )
+                .use_markup(false)
+                .active(has_global_items)
+                .build();
+            global_row.set_widget_name("gsa-target-global");
+            targets_group.add(&global_row);
+
+            let game_row = adw::SwitchRow::builder()
+                .title(format!("Per-game profile ({game_title_display})"))
+                .subtitle("Save game-specific overrides or unsets to this game's profile.")
+                .use_markup(false)
+                .active(has_game_items || !has_global_items)
+                .build();
+            game_row.set_widget_name("gsa-target-game");
+            targets_group.add(&game_row);
+            content.append(&targets_group);
+            bulk_global_row_opt = Some(global_row);
+            bulk_game_row_opt = Some(game_row);
+        } else {
+            let info_group = preferences_group("Profile status", None);
+            info_group.add(&super::action_row(
+                "All recommended settings are already in your Global Profile",
+                Some("Enable gsa-run above so this game inherits your saved Global Profile automatically."),
+            ));
+            content.append(&info_group);
         }
-        content.append(&settings_group);
-
-        let has_global_items = change_set.items.iter().any(|it| it.initial_global);
-        let has_game_items = change_set.items.iter().any(|it| !it.initial_global);
-
-        let targets_group = preferences_group(
-            "Target profiles",
-            Some(
-                "Per-game profiles inherit your Global profile automatically — no copying required.",
-            ),
-        );
-        let global_row = adw::SwitchRow::builder()
-            .title("Global profile (all games)")
-            .subtitle(
-                "Save \"All games (global)\" items to your Global profile. Turn off to keep all changes on this game only.",
-            )
-            .use_markup(false)
-            .active(has_global_items)
-            .build();
-        global_row.set_widget_name("gsa-target-global");
-        targets_group.add(&global_row);
-
-        let game_row = adw::SwitchRow::builder()
-            .title(format!("Per-game profile ({game_title_display})"))
-            .subtitle("Save game-specific overrides or unsets to this game's profile.")
-            .use_markup(false)
-            .active(has_game_items || !has_global_items)
-            .build();
-        game_row.set_widget_name("gsa-target-game");
-        targets_group.add(&game_row);
-        content.append(&targets_group);
-        bulk_global_row_opt = Some(global_row);
-        bulk_game_row_opt = Some(game_row);
     } else {
         let changes_group = preferences_group(
             "Staged profile changes",
@@ -934,6 +964,9 @@ pub(super) fn open_change_set_with_store(
     let bulk_global_w = bulk_global_row_opt.as_ref().map(adw::SwitchRow::downgrade);
     let bulk_game_w = bulk_game_row_opt.as_ref().map(adw::SwitchRow::downgrade);
 
+    let recompute_seq = Rc::new(Cell::new(0u64));
+    let applying = Rc::new(Cell::new(false));
+
     let recompute: Rc<dyn Fn()> = {
         let store_rc = store_rc.clone();
         let game_key_rc = game_key_rc.clone();
@@ -947,7 +980,12 @@ pub(super) fn open_change_set_with_store(
         let l_target_rc = launcher_target_rc.clone();
         let l_enable_w = enable_launcher_w.clone();
         let l_global_w = launcher_global_w.clone();
+        let seq_rc = recompute_seq.clone();
+        let applying_rc = applying.clone();
         Rc::new(move || {
+            if applying_rc.get() {
+                return;
+            }
             let (Some(preview_lbl), Some(err_lbl), Some(apply_b)) =
                 (preview_w.upgrade(), error_w.upgrade(), apply_w.upgrade())
             else {
@@ -1010,20 +1048,18 @@ pub(super) fn open_change_set_with_store(
                 }
             }
 
-            let launcher_preview = if enable_launcher && let Some(target) = l_target_rc.as_ref() {
-                Some(preview_enable_gsa_run(target, launcher_scope))
-            } else {
-                None
-            };
-
+            let launcher_wanted = enable_launcher && l_target_rc.is_some();
             let profile_wanted = (if is_rec {
                 write_global || write_game
             } else {
                 true
             }) && (!global_ops.is_empty() || !game_ops.is_empty());
 
-            if !profile_wanted && launcher_preview.is_none() {
-                *plan_slot.borrow_mut() = None;
+            let seq = seq_rc.get().wrapping_add(1);
+            seq_rc.set(seq);
+            *plan_slot.borrow_mut() = None;
+
+            if !profile_wanted && !launcher_wanted {
                 preview_lbl.set_label(if is_rec && !write_global && !write_game {
                     "Select at least one target profile above."
                 } else if is_rec {
@@ -1036,20 +1072,72 @@ pub(super) fn open_change_set_with_store(
                 return;
             }
 
-            let mut preview_parts = Vec::new();
-            if profile_wanted {
-                let plan_res = if let Some(key) = game_key_rc.as_ref() {
-                    build_apply_plan(&store_rc, key, &global_ops, &game_ops)
-                } else {
-                    build_global_apply_plan(&store_rc, &global_ops)
+            err_lbl.set_visible(false);
+            apply_b.set_sensitive(false);
+
+            let store_bg = (*store_rc).clone();
+            let key_bg = (*game_key_rc).clone();
+            let target_bg = (*l_target_rc).clone();
+            let seq_done = seq_rc.clone();
+            let applying_done = applying_rc.clone();
+            let preview_done = preview_w.clone();
+            let err_done = error_w.clone();
+            let apply_done = apply_w.clone();
+            let plan_done = plan_slot.clone();
+
+            glib::MainContext::default().spawn_local(async move {
+                let res = gtk::gio::spawn_blocking(move || {
+                    let launcher_preview =
+                        if enable_launcher && let Some(target) = target_bg.as_ref() {
+                            Some(preview_enable_gsa_run(target, launcher_scope))
+                        } else {
+                            None
+                        };
+                    let plan_res = if profile_wanted {
+                        let r = if let Some(key) = key_bg.as_deref() {
+                            build_apply_plan(&store_bg, key, &global_ops, &game_ops)
+                        } else {
+                            build_global_apply_plan(&store_bg, &global_ops)
+                        };
+                        r.map(Some)
+                    } else {
+                        Ok(None)
+                    };
+                    (launcher_preview, plan_res)
+                })
+                .await
+                .unwrap_or_else(|_| (None, Err("Background preview failed.".to_owned())));
+
+                if seq_done.get() != seq || applying_done.get() {
+                    return;
+                }
+                let (Some(preview_lbl), Some(err_lbl), Some(apply_b)) = (
+                    preview_done.upgrade(),
+                    err_done.upgrade(),
+                    apply_done.upgrade(),
+                ) else {
+                    return;
                 };
+                let (launcher_preview, plan_res) = res;
+                let mut preview_parts = Vec::new();
+                let mut has_profile_write = false;
                 match plan_res {
-                    Ok(plan) => {
-                        preview_parts.push(preview_apply_plan(&plan));
-                        *plan_slot.borrow_mut() = Some(plan);
+                    Ok(Some(plan)) => {
+                        has_profile_write = plan.global_path.is_some()
+                            || plan.game_path.is_some()
+                            || plan.game_delete;
+                        if has_profile_write {
+                            preview_parts.push(preview_apply_plan(&plan));
+                            *plan_done.borrow_mut() = Some(plan);
+                        } else {
+                            *plan_done.borrow_mut() = None;
+                        }
+                    }
+                    Ok(None) => {
+                        *plan_done.borrow_mut() = None;
                     }
                     Err(err) => {
-                        *plan_slot.borrow_mut() = None;
+                        *plan_done.borrow_mut() = None;
                         preview_lbl.set_label("");
                         err_lbl.set_label(&err);
                         err_lbl.set_visible(true);
@@ -1057,15 +1145,21 @@ pub(super) fn open_change_set_with_store(
                         return;
                     }
                 }
-            } else {
-                *plan_slot.borrow_mut() = None;
-            }
-            if let Some(lp) = launcher_preview {
-                preview_parts.push(lp);
-            }
-            preview_lbl.set_label(&preview_parts.join("\n\n"));
-            err_lbl.set_visible(false);
-            apply_b.set_sensitive(true);
+                if let Some(lp) = launcher_preview {
+                    preview_parts.push(lp);
+                }
+                if preview_parts.is_empty() {
+                    preview_lbl.set_label(
+                        "No profile file changes needed — selected settings are already saved.",
+                    );
+                    err_lbl.set_visible(false);
+                    apply_b.set_sensitive(false);
+                    return;
+                }
+                preview_lbl.set_label(&preview_parts.join("\n\n"));
+                err_lbl.set_visible(false);
+                apply_b.set_sensitive(has_profile_write || !preview_parts.is_empty());
+            });
         })
     };
 
@@ -1134,12 +1228,22 @@ pub(super) fn open_change_set_with_store(
         let l_global_w = launcher_global_w;
         let err_w = error_label.downgrade();
         let cancel_w = cancel_btn.downgrade();
+        let content_w = content.downgrade();
         let dlg_w = dialog.downgrade();
+        let seq_rc = recompute_seq;
+        let applying_rc = applying;
+        let toast_overlay_w = toast_anchor
+            .as_ref()
+            .and_then(super::toast_overlay_for)
+            .map(|o| o.downgrade());
         let toast_anchor_w = toast_anchor.as_ref().map(gtk::Widget::downgrade);
         let on_applied = Rc::new(on_applied);
         let title_for_toast = game_title_display;
 
         apply_btn.connect_clicked(move |btn| {
+            if applying_rc.get() {
+                return;
+            }
             let plan_opt = plan_slot.borrow().clone();
             let do_launcher = l_enable_w
                 .as_ref()
@@ -1159,9 +1263,14 @@ pub(super) fn open_change_set_with_store(
                 return;
             }
 
+            applying_rc.set(true);
+            seq_rc.set(seq_rc.get().wrapping_add(1));
             btn.set_sensitive(false);
             if let Some(c) = cancel_w.upgrade() {
                 c.set_sensitive(false);
+            }
+            if let Some(body) = content_w.upgrade() {
+                body.set_sensitive(false);
             }
 
             let store_bg = (*store_rc).clone();
@@ -1175,7 +1284,10 @@ pub(super) fn open_change_set_with_store(
             let err_c = err_w.clone();
             let apply_c = btn.downgrade();
             let cancel_c = cancel_w.clone();
+            let content_c = content_w.clone();
+            let applying_c = applying_rc.clone();
             let dlg_c = dlg_w.clone();
+            let overlay_c = toast_overlay_w.clone();
             let anchor_c = toast_anchor_w.clone();
             let on_applied_c = on_applied.clone();
             let toast_title = title_for_toast.clone();
@@ -1195,6 +1307,10 @@ pub(super) fn open_change_set_with_store(
                     ApplyStepResult::ProfileFailed("Apply failed in background task.".to_owned())
                 });
 
+                applying_c.set(false);
+                if let Some(body) = content_c.upgrade() {
+                    body.set_sensitive(true);
+                }
                 if let Some(a) = apply_c.upgrade() {
                     a.set_sensitive(true);
                 }
@@ -1216,6 +1332,7 @@ pub(super) fn open_change_set_with_store(
                             on_applied_c(ApplyDialogOutcome {
                                 profile,
                                 launcher: None,
+                                launcher_reverted: false,
                             });
                         }
                         if let Some(err_lbl) = err_c.upgrade() {
@@ -1240,11 +1357,16 @@ pub(super) fn open_change_set_with_store(
                         if let Some(dlg) = dlg_c.upgrade() {
                             dlg.close();
                         }
+                        let target = overlay_c
+                            .as_ref()
+                            .and_then(glib::WeakRef::upgrade)
+                            .map(Cast::upcast::<gtk::Widget>)
+                            .or_else(|| anchor_c.as_ref().and_then(glib::WeakRef::upgrade));
                         on_applied_c(outcome);
-                        if let Some(anchor) = anchor_c.as_ref().and_then(glib::WeakRef::upgrade) {
+                        if let Some(target) = target {
                             let on_undo = on_applied_c.clone();
                             emit_apply_undo_toast(
-                                &anchor,
+                                &target,
                                 format!("Applied profile changes for {toast_title}"),
                                 *undo,
                                 move |restored| on_undo(restored),
@@ -1310,6 +1432,28 @@ struct ManagerCtx {
     discovered_titles: Rc<BTreeMap<String, String>>,
     on_changed: Rc<dyn Fn()>,
     generation: Rc<Cell<u64>>,
+    mutating: Rc<Cell<bool>>,
+    body_w: glib::WeakRef<gtk::Box>,
+}
+
+impl ManagerCtx {
+    fn begin_mutation(&self) -> bool {
+        if self.mutating.get() {
+            return false;
+        }
+        self.mutating.set(true);
+        if let Some(b) = self.body_w.upgrade() {
+            b.set_sensitive(false);
+        }
+        true
+    }
+
+    fn finish_mutation(&self) {
+        self.mutating.set(false);
+        if let Some(b) = self.body_w.upgrade() {
+            b.set_sensitive(true);
+        }
+    }
 }
 
 type GameProfileEntries = Vec<(String, Result<Option<GsaLaunchProfile>, String>)>;
@@ -1391,6 +1535,8 @@ pub(super) fn open_manager_with_store_and_titles(
         discovered_titles: Rc::new(discovered_titles),
         on_changed: Rc::new(on_changed),
         generation: Rc::new(Cell::new(0)),
+        mutating: Rc::new(Cell::new(false)),
+        body_w: body.downgrade(),
     };
 
     spawn_rebuild_manager_body(&body, &ctx);
@@ -1417,36 +1563,40 @@ fn spawn_rebuild_manager_body(body: &gtk::Box, ctx: &ManagerCtx) {
         if let Some(b) = body_w.upgrade() {
             render_manager_body(&b, &ctx_c, snapshot);
         }
+        ctx_c.finish_mutation();
     });
 }
 
 fn spawn_mutate_and_rebuild(
-    btn: &gtk::Button,
+    _btn: &gtk::Button,
     ctx: &ManagerCtx,
     body: &gtk::Box,
     game_id: Option<String>,
     mutate: impl FnOnce(&mut GsaLaunchProfile) + Send + 'static,
 ) {
-    let btn_w = btn.downgrade();
+    if !ctx.begin_mutation() {
+        return;
+    }
     let body_w = body.downgrade();
     let ctx_c = ctx.clone();
     let store = (*ctx.store).clone();
-    btn.set_sensitive(false);
     glib::MainContext::default().spawn_local(async move {
         let ok =
             gtk::gio::spawn_blocking(move || mutate_profile(&store, game_id.as_deref(), mutate))
                 .await
                 .unwrap_or(false);
-        if let Some(b) = btn_w.upgrade() {
-            b.set_sensitive(true);
-        }
         if ok {
             (ctx_c.on_changed)();
             if let Some(b) = body_w.upgrade() {
                 spawn_rebuild_manager_body(&b, &ctx_c);
+            } else {
+                ctx_c.finish_mutation();
             }
-        } else if let Some(b) = body_w.upgrade() {
-            show_toast(&b, "Could not update profile.");
+        } else {
+            ctx_c.finish_mutation();
+            if let Some(b) = body_w.upgrade() {
+                show_toast(&b, "Could not update profile.");
+            }
         }
     });
 }
@@ -1475,26 +1625,28 @@ fn render_manager_body(body: &gtk::Box, ctx: &ManagerCtx, snapshot: ManagerSnaps
             let ctx_c = ctx.clone();
             let body_w = body.downgrade();
             del.connect_clicked(move |btn| {
+                if !ctx_c.begin_mutation() {
+                    return;
+                }
                 let btn_w = btn.downgrade();
                 let ctx_done = ctx_c.clone();
                 let body_done = body_w.clone();
                 let store = (*ctx_c.store).clone();
-                btn.set_sensitive(false);
                 glib::MainContext::default().spawn_local(async move {
                     let res = gtk::gio::spawn_blocking(move || store.delete_global())
                         .await
                         .unwrap_or_else(|_| Err("Background delete failed.".to_owned()));
-                    if let Some(b) = btn_w.upgrade() {
-                        b.set_sensitive(true);
-                    }
                     match res {
                         Ok(_) => {
                             (ctx_done.on_changed)();
                             if let Some(b) = body_done.upgrade() {
                                 spawn_rebuild_manager_body(&b, &ctx_done);
+                            } else {
+                                ctx_done.finish_mutation();
                             }
                         }
                         Err(err) => {
+                            ctx_done.finish_mutation();
                             if let Some(b) = btn_w.upgrade() {
                                 show_toast(&b, &format!("Could not delete global profile: {err}"));
                             }
@@ -1543,12 +1695,14 @@ fn render_manager_body(body: &gtk::Box, ctx: &ManagerCtx, snapshot: ManagerSnaps
                         let body_w = body.downgrade();
                         let id_c = id.clone();
                         del.connect_clicked(move |btn| {
+                            if !ctx_c.begin_mutation() {
+                                return;
+                            }
                             let btn_w = btn.downgrade();
                             let ctx_done = ctx_c.clone();
                             let body_done = body_w.clone();
                             let id_bg = id_c.clone();
                             let store = (*ctx_c.store).clone();
-                            btn.set_sensitive(false);
                             glib::MainContext::default().spawn_local(async move {
                                 let res =
                                     gtk::gio::spawn_blocking(move || store.delete_game(&id_bg))
@@ -1556,17 +1710,17 @@ fn render_manager_body(body: &gtk::Box, ctx: &ManagerCtx, snapshot: ManagerSnaps
                                         .unwrap_or_else(|_| {
                                             Err("Background delete failed.".to_owned())
                                         });
-                                if let Some(b) = btn_w.upgrade() {
-                                    b.set_sensitive(true);
-                                }
                                 match res {
                                     Ok(_) => {
                                         (ctx_done.on_changed)();
                                         if let Some(b) = body_done.upgrade() {
                                             spawn_rebuild_manager_body(&b, &ctx_done);
+                                        } else {
+                                            ctx_done.finish_mutation();
                                         }
                                     }
                                     Err(err) => {
+                                        ctx_done.finish_mutation();
                                         if let Some(b) = btn_w.upgrade() {
                                             show_toast(
                                                 &b,
@@ -1679,21 +1833,43 @@ fn populate_profile_group(
     {
         let ctx_c = ctx.clone();
         let id_c = game_id.map(str::to_owned);
+        let suppress = Rc::new(Cell::new(false));
         enabled_row.connect_active_notify(move |row| {
+            if suppress.get() {
+                return;
+            }
             let active = row.is_active();
+            if !ctx_c.begin_mutation() {
+                let row_w = row.downgrade();
+                let sup_done = suppress.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(r) = row_w.upgrade() {
+                        sup_done.set(true);
+                        r.set_active(!active);
+                        sup_done.set(false);
+                    }
+                });
+                return;
+            }
             let row_w = row.downgrade();
+            let sup_done = suppress.clone();
             let ctx_done = ctx_c.clone();
             let store = (*ctx_c.store).clone();
             let id_bg = id_c.clone();
-            row.set_sensitive(false);
             glib::MainContext::default().spawn_local(async move {
                 let ok = gtk::gio::spawn_blocking(move || {
                     mutate_profile(&store, id_bg.as_deref(), |p| p.enabled = active)
                 })
                 .await
                 .unwrap_or(false);
-                if let Some(r) = row_w.upgrade() {
-                    r.set_sensitive(true);
+                ctx_done.finish_mutation();
+                if let Some(r) = row_w.upgrade()
+                    && !ok
+                {
+                    sup_done.set(true);
+                    r.set_active(!active);
+                    sup_done.set(false);
+                    show_toast(&r, "Could not update profile enabled state");
                 }
                 if ok {
                     (ctx_done.on_changed)();
@@ -1796,11 +1972,13 @@ fn populate_profile_group(
     let ctx_c = ctx.clone();
     let body_w = body.downgrade();
     del_btn.connect_clicked(move |btn| {
+        if !ctx_c.begin_mutation() {
+            return;
+        }
         let btn_w = btn.downgrade();
         let ctx_done = ctx_c.clone();
         let body_done = body_w.clone();
         let store = (*ctx_c.store).clone();
-        btn.set_sensitive(false);
         glib::MainContext::default().spawn_local(async move {
             let res = gtk::gio::spawn_blocking(move || {
                 let backup = store.load_global().ok().flatten();
@@ -1808,9 +1986,6 @@ fn populate_profile_group(
             })
             .await
             .unwrap_or_else(|_| Err("Background delete failed.".to_owned()));
-            if let Some(b) = btn_w.upgrade() {
-                b.set_sensitive(true);
-            }
             match res {
                 Ok(backup) => {
                     (ctx_done.on_changed)();
@@ -1820,6 +1995,9 @@ fn populate_profile_group(
                             let ctx_u = ctx_done.clone();
                             let b_u = b.downgrade();
                             show_undo_toast(&b, "Deleted Global profile", move || {
+                                if !ctx_u.begin_mutation() {
+                                    return;
+                                }
                                 let store_u = (*ctx_u.store).clone();
                                 let saved_u = saved.clone();
                                 let ctx_after = ctx_u.clone();
@@ -1832,19 +2010,35 @@ fn populate_profile_group(
                                     .unwrap_or_else(|_| {
                                         Err("Restore failed in background task.".to_owned())
                                     });
-                                    if res.is_ok() {
-                                        (ctx_after.on_changed)();
-                                        if let Some(body) = b_after.upgrade() {
-                                            spawn_rebuild_manager_body(&body, &ctx_after);
-                                            show_toast(&body, "Restored Global profile");
+                                    match res {
+                                        Ok(_) => {
+                                            (ctx_after.on_changed)();
+                                            if let Some(body) = b_after.upgrade() {
+                                                spawn_rebuild_manager_body(&body, &ctx_after);
+                                                show_toast(&body, "Restored Global profile");
+                                            } else {
+                                                ctx_after.finish_mutation();
+                                            }
+                                        }
+                                        Err(err) => {
+                                            ctx_after.finish_mutation();
+                                            if let Some(body) = b_after.upgrade() {
+                                                show_toast(
+                                                    &body,
+                                                    &format!("Could not restore profile: {err}"),
+                                                );
+                                            }
                                         }
                                     }
                                 });
                             });
                         }
+                    } else {
+                        ctx_done.finish_mutation();
                     }
                 }
                 Err(err) => {
+                    ctx_done.finish_mutation();
                     if let Some(b) = btn_w.upgrade() {
                         show_toast(&b, &format!("Could not delete global profile: {err}"));
                     }
@@ -1874,16 +2068,32 @@ fn populate_profile_expander(
         let id_c = game_id.to_owned();
         let exp_w = exp.downgrade();
         let body_w = body.downgrade();
+        let suppress = Rc::new(Cell::new(false));
         enabled_row.connect_active_notify(move |row| {
+            if suppress.get() {
+                return;
+            }
             let active = row.is_active();
+            if !ctx_c.begin_mutation() {
+                let row_w = row.downgrade();
+                let sup_done = suppress.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(r) = row_w.upgrade() {
+                        sup_done.set(true);
+                        r.set_active(!active);
+                        sup_done.set(false);
+                    }
+                });
+                return;
+            }
             let row_w = row.downgrade();
+            let sup_done = suppress.clone();
             let ctx_done = ctx_c.clone();
             let id_bg = id_c.clone();
             let store = (*ctx_c.store).clone();
             let exp_done = exp_w.clone();
             let body_done = body_w.clone();
             let hint_c = key_hint.clone();
-            row.set_sensitive(false);
             glib::MainContext::default().spawn_local(async move {
                 let (ok, reloaded) = gtk::gio::spawn_blocking(move || {
                     let ok = mutate_profile(&store, Some(&id_bg), |p| p.enabled = active);
@@ -1896,13 +2106,11 @@ fn populate_profile_expander(
                 })
                 .await
                 .unwrap_or((false, None));
-                if let Some(r) = row_w.upgrade() {
-                    r.set_sensitive(true);
-                }
                 if ok {
                     (ctx_done.on_changed)();
                     match reloaded {
                         Some(Ok(Some(updated))) => {
+                            ctx_done.finish_mutation();
                             if let Some(exp_u) = exp_done.upgrade() {
                                 let summary = match &hint_c {
                                     Some(k) => {
@@ -1916,9 +2124,21 @@ fn populate_profile_expander(
                         Some(Ok(None)) => {
                             if let Some(b) = body_done.upgrade() {
                                 spawn_rebuild_manager_body(&b, &ctx_done);
+                            } else {
+                                ctx_done.finish_mutation();
                             }
                         }
-                        _ => {}
+                        _ => {
+                            ctx_done.finish_mutation();
+                        }
+                    }
+                } else {
+                    ctx_done.finish_mutation();
+                    if let Some(r) = row_w.upgrade() {
+                        sup_done.set(true);
+                        r.set_active(!active);
+                        sup_done.set(false);
+                        show_toast(&r, "Could not update profile enabled state");
                     }
                 }
             });
@@ -2040,13 +2260,15 @@ fn populate_profile_expander(
     let id_c = game_id.to_owned();
     let body_w = body.downgrade();
     del_btn.connect_clicked(move |btn| {
+        if !ctx_c.begin_mutation() {
+            return;
+        }
         let btn_w = btn.downgrade();
         let ctx_done = ctx_c.clone();
         let id_bg = id_c.clone();
         let id_after = id_c.clone();
         let body_done = body_w.clone();
         let store = (*ctx_c.store).clone();
-        btn.set_sensitive(false);
         glib::MainContext::default().spawn_local(async move {
             let res = gtk::gio::spawn_blocking(move || {
                 let backup = store.load_game(&id_bg).ok().flatten();
@@ -2054,9 +2276,6 @@ fn populate_profile_expander(
             })
             .await
             .unwrap_or_else(|_| Err("Background delete failed.".to_owned()));
-            if let Some(b) = btn_w.upgrade() {
-                b.set_sensitive(true);
-            }
             match res {
                 Ok(backup) => {
                     (ctx_done.on_changed)();
@@ -2067,6 +2286,9 @@ fn populate_profile_expander(
                             let id_u = id_after.clone();
                             let b_u = b.downgrade();
                             show_undo_toast(&b, "Deleted per-game profile", move || {
+                                if !ctx_u.begin_mutation() {
+                                    return;
+                                }
                                 let store_u = (*ctx_u.store).clone();
                                 let id_r = id_u.clone();
                                 let saved_u = saved.clone();
@@ -2080,19 +2302,35 @@ fn populate_profile_expander(
                                     .unwrap_or_else(|_| {
                                         Err("Restore failed in background task.".to_owned())
                                     });
-                                    if res.is_ok() {
-                                        (ctx_after.on_changed)();
-                                        if let Some(body) = b_after.upgrade() {
-                                            spawn_rebuild_manager_body(&body, &ctx_after);
-                                            show_toast(&body, "Restored per-game profile");
+                                    match res {
+                                        Ok(_) => {
+                                            (ctx_after.on_changed)();
+                                            if let Some(body) = b_after.upgrade() {
+                                                spawn_rebuild_manager_body(&body, &ctx_after);
+                                                show_toast(&body, "Restored per-game profile");
+                                            } else {
+                                                ctx_after.finish_mutation();
+                                            }
+                                        }
+                                        Err(err) => {
+                                            ctx_after.finish_mutation();
+                                            if let Some(body) = b_after.upgrade() {
+                                                show_toast(
+                                                    &body,
+                                                    &format!("Could not restore profile: {err}"),
+                                                );
+                                            }
                                         }
                                     }
                                 });
                             });
                         }
+                    } else {
+                        ctx_done.finish_mutation();
                     }
                 }
                 Err(err) => {
+                    ctx_done.finish_mutation();
                     if let Some(b) = btn_w.upgrade() {
                         show_toast(&b, &format!("Could not delete profile: {err}"));
                     }
@@ -2192,6 +2430,70 @@ pub(super) fn open_staged_with_store(
 mod tests {
     use super::*;
     use gsa_launch::gamescope_profile::GsaGamescopeConfig;
+
+    #[test]
+    fn execute_transactional_apply_sets_launcher_undo_only_when_newly_enabled_with_backup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+        let game_yaml = tmp.path().join("lutris/games/sample.yml");
+        let system_yaml = tmp.path().join("lutris/system.yml");
+        std::fs::create_dir_all(game_yaml.parent().unwrap()).unwrap();
+        std::fs::write(&game_yaml, "game:\n  exe: /games/S/s.exe\n").unwrap();
+
+        let target = LauncherTarget::Lutris {
+            game_yaml: game_yaml.clone(),
+            system_yaml,
+        };
+
+        // 1. Newly enabled -> already_enabled == false && backup_file.is_some() => launcher_undo is Some
+        let res_new = execute_transactional_apply(
+            store.clone(),
+            None,
+            None,
+            None,
+            Some((target.clone(), LauncherWriteScope::PerGame)),
+        );
+        match res_new {
+            ApplyStepResult::Done { outcome, undo } => {
+                let l_out = outcome.launcher.expect("launcher outcome");
+                assert!(!l_out.already_enabled);
+                assert!(l_out.backup_file.is_some());
+                assert!(
+                    undo.launcher_undo.is_some(),
+                    "newly enabled launcher must populate launcher_undo"
+                );
+            }
+            _ => panic!("expected Done"),
+        }
+
+        // 2. Already enabled -> already_enabled == true => launcher_undo must be None,
+        //    and calling undo.restore() must leave the launcher config untouched.
+        let res_existing = execute_transactional_apply(
+            store,
+            None,
+            None,
+            None,
+            Some((target, LauncherWriteScope::PerGame)),
+        );
+        match res_existing {
+            ApplyStepResult::Done { outcome, undo } => {
+                let l_out = outcome.launcher.expect("launcher outcome");
+                assert!(l_out.already_enabled);
+                assert!(
+                    undo.launcher_undo.is_none(),
+                    "already-enabled launcher must NOT populate launcher_undo"
+                );
+                undo.restore().unwrap();
+                assert!(
+                    std::fs::read_to_string(&game_yaml)
+                        .unwrap()
+                        .contains("gsa-run"),
+                    "undo when launcher was already enabled must not strip gsa-run"
+                );
+            }
+            _ => panic!("expected Done"),
+        }
+    }
 
     #[test]
     fn format_profile_summary_includes_gamescope_and_mutate_deletes_empty_enabled_game() {
@@ -2574,12 +2876,17 @@ mod tests {
                 .find(|b| b.tooltip_text().as_deref() == Some("Remove entry"))
                 .expect("Remove entry button");
             rm_env.emit_clicked();
+            // Wait for write + body rebuild to complete before clicking sibling delete button.
             until(|| {
                 changes.get() >= 1
                     && store
                         .load_global()
                         .unwrap()
                         .is_some_and(|g| g.env.is_empty())
+                    && descendants(&mgr)
+                        .into_iter()
+                        .find(|w| w.widget_name() == format!("gsa-delete-game-{game_id}"))
+                        .is_some_and(|w| w.is_sensitive())
             });
 
             // Delete per-game profile via offloaded spawn_blocking deletion.
@@ -2591,8 +2898,239 @@ mod tests {
             del_game.emit_clicked();
             until(|| changes.get() >= 2 && store.load_game(game_id).unwrap().is_none());
 
+            // Also verify ManagerCtx::begin_mutation serializes concurrent mutations and disables body.
+            let mut extra = GsaLaunchProfile::new_empty();
+            extra.env.insert("PROTON_LOG".into(), "1".into());
+            store.save_game(game_id, &extra).unwrap();
             mgr.close();
             until(|| !mgr.is_mapped());
+
+            let mgr2 = open_manager_with_store(store.clone(), Some(game_id), Some("SM2"), || {});
+            mgr2.present(Some(&window));
+            until(|| {
+                mgr2.is_mapped()
+                    && descendants(&mgr2)
+                        .into_iter()
+                        .any(|w| w.widget_name() == format!("gsa-delete-game-{game_id}"))
+            });
+            let del2 = descendants(&mgr2)
+                .into_iter()
+                .find(|w| w.widget_name() == format!("gsa-delete-game-{game_id}"))
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .expect("del2");
+            let sw2 = descendants(&mgr2)
+                .into_iter()
+                .filter_map(|w| w.downcast::<adw::SwitchRow>().ok())
+                .find(|r| r.title() == "Profile enabled")
+                .expect("sw2");
+            del2.emit_clicked();
+            // Immediately after clicking Delete, sibling Profile enabled switch must be insensitive
+            // and a programmatic toggle must be ignored rather than racing disk state.
+            assert!(!sw2.is_sensitive());
+            sw2.set_active(false);
+            until(|| store.load_game(game_id).unwrap().is_none() && sw2.is_active());
+            assert!(store.load_global().unwrap().is_some_and(|g| g.enabled));
+
+            mgr2.close();
+            until(|| !mgr2.is_mapped());
+            window.close();
+            settle();
+        });
+    }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn undo_toast_fires_callback_and_propagates_launcher_reverted_after_trigger_dropped() {
+        use crate::desktop::tests::{descendants, on_gtk_thread, settle, until};
+        use gsa_collect::launcher_setup::LauncherTarget;
+
+        on_gtk_thread(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+            let game_yaml = tmp.path().join("lutris_game.yml");
+            std::fs::write(&game_yaml, "slug: undo-test\ngame:\n  exe: /bin/true\n").unwrap();
+            let game_id = "lutris-native-undo";
+
+            let overlay = adw::ToastOverlay::new();
+            let container = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            let trigger = gtk::Button::with_label("Apply");
+            container.append(&trigger);
+            overlay.set_child(Some(&container));
+
+            let window = adw::Window::builder()
+                .default_width(720)
+                .default_height(520)
+                .content(&overlay)
+                .build();
+            window.add_css_class("gsa-workspace");
+            window.present();
+            until(|| window.is_mapped());
+            settle();
+
+            let outcomes: Rc<RefCell<Vec<ApplyDialogOutcome>>> = Rc::new(RefCell::new(Vec::new()));
+            let outcomes_cb = outcomes.clone();
+
+            let review_ctx = StagedReviewContext {
+                launcher: "Lutris".into(),
+                game_title: Some("Undo Test".into()),
+                game_key: Some(game_id.into()),
+                lookup: None,
+                launcher_target: Some(LauncherTarget::Lutris {
+                    game_yaml: game_yaml.clone(),
+                    system_yaml: tmp.path().join("system.yml"),
+                }),
+                gsa_wrapper_active: false,
+                setup_label: None,
+                setup_command: None,
+                setup_note: None,
+            };
+            let mut draft = StagedProfileDraft::default();
+            draft.game_env.insert(
+                "PROTON_USE_NTSYNC".into(),
+                gsa_launch::tweak_catalog::StagedEnvAction::Set("1".into()),
+            );
+            let cs = ProfileChangeSet::from_staged_draft(&review_ctx, &draft);
+
+            let dlg = open_change_set_with_store(
+                store.clone(),
+                cs,
+                Some(trigger.clone().upcast::<gtk::Widget>()),
+                move |out| {
+                    outcomes_cb.borrow_mut().push(out);
+                },
+            );
+            dlg.present(Some(&window));
+            until(|| dlg.is_mapped());
+            settle();
+
+            let confirm = descendants(&dlg)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-staged-confirm")
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .expect("staged confirm");
+            confirm.emit_clicked();
+            until(|| !dlg.is_mapped() && outcomes.borrow().len() == 1);
+            settle();
+
+            assert!(outcomes.borrow()[0].launcher.is_some());
+            assert!(!outcomes.borrow()[0].launcher_reverted);
+
+            // Simulate reassessment rebuilding SettingsView and dropping the original trigger button.
+            container.remove(&trigger);
+            drop(trigger);
+            settle();
+
+            let undo_btn = descendants(&overlay)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                .find(|b| b.label().as_deref() == Some("Undo"))
+                .expect("Undo button inside persistent ToastOverlay");
+            undo_btn.emit_clicked();
+            until(|| outcomes.borrow().len() == 2);
+            settle();
+
+            let restored = &outcomes.borrow()[1];
+            assert!(restored.launcher_reverted);
+            assert!(store.load_game(game_id).unwrap().is_none());
+            let has_restored_toast = descendants(&overlay)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Label>().ok())
+                .any(|l| l.text().contains("Restored previous settings"));
+            assert!(has_restored_toast);
+
+            window.close();
+            settle();
+        });
+    }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn recompute_does_not_reenable_apply_or_overwrite_plan_while_applying() {
+        use crate::desktop::tests::{descendants, on_gtk_thread, settle, until};
+
+        on_gtk_thread(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+            let game_id = "steam-native-777-recompute-guard";
+
+            let window = adw::Window::builder()
+                .default_width(720)
+                .default_height(520)
+                .build();
+            window.add_css_class("gsa-workspace");
+            window.present();
+            until(|| window.is_mapped());
+            settle();
+
+            let outcomes: Rc<RefCell<Vec<ApplyDialogOutcome>>> = Rc::new(RefCell::new(Vec::new()));
+            let outcomes_cb = outcomes.clone();
+            let review_ctx = StagedReviewContext {
+                launcher: "Steam".into(),
+                game_title: Some("Guard Test".into()),
+                game_key: Some(game_id.into()),
+                lookup: None,
+                launcher_target: None,
+                gsa_wrapper_active: true,
+                setup_label: None,
+                setup_command: None,
+                setup_note: None,
+            };
+            let mut draft = StagedProfileDraft::default();
+            draft.game_env.insert(
+                "PROTON_USE_NTSYNC".into(),
+                gsa_launch::tweak_catalog::StagedEnvAction::Set("1".into()),
+            );
+            let cs = ProfileChangeSet::from_staged_draft(&review_ctx, &draft);
+
+            let dlg = open_change_set_with_store(store.clone(), cs, None, move |out| {
+                outcomes_cb.borrow_mut().push(out);
+            });
+            dlg.present(Some(&window));
+            until(|| {
+                dlg.is_mapped()
+                    && descendants(&dlg)
+                        .into_iter()
+                        .find(|w| w.widget_name() == "gsa-staged-confirm")
+                        .is_some_and(|w| w.is_sensitive())
+            });
+
+            let confirm = descendants(&dlg)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-staged-confirm")
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .expect("staged confirm");
+            let cancel = descendants(&dlg)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-apply-cancel")
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .expect("apply cancel");
+            let scope_toggle = descendants(&dlg)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::ToggleButton>().ok())
+                .find(|t| t.label().as_deref() == Some("Global"))
+                .expect("Global scope toggle inside content");
+
+            confirm.emit_clicked();
+            // Immediately while applying is in flight: confirm, cancel, and content controls
+            // must be disabled, and triggering recompute via a toggle inside content must not
+            // re-enable confirm or clear current_plan.
+            assert!(!confirm.is_sensitive());
+            assert!(!cancel.is_sensitive());
+            assert!(!scope_toggle.is_sensitive());
+            scope_toggle.set_active(true);
+            assert!(!confirm.is_sensitive());
+
+            until(|| !dlg.is_mapped() && outcomes.borrow().len() == 1);
+            let saved = store
+                .load_game(game_id)
+                .unwrap()
+                .expect("game profile saved");
+            assert_eq!(
+                saved.env.get("PROTON_USE_NTSYNC").map(String::as_str),
+                Some("1")
+            );
+            assert!(store.load_global().unwrap().is_none());
+
             window.close();
             settle();
         });

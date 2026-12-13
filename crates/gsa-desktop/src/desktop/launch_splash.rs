@@ -179,7 +179,7 @@ fn build_splash_window(
                 w.scope,
             ));
         }
-        for (key, entry) in &receipt.env {
+        for (key, entry) in receipt.env.iter().chain(receipt.custom_env.iter()) {
             let assignment = format!("{key}={}", entry.value);
             let scope_cls = match entry.scope {
                 ProfileScope::Global => "gsa-accent",
@@ -319,4 +319,60 @@ fn splash_item_row(text: &str, badge: &str, badge_cls: &str, scope: ProfileScope
     chip.set_tooltip_text(Some(scope.label()));
     row.append(&chip);
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::tests::{all_labels, on_gtk_thread, settle};
+    use gsa_launch::launch_profile::{GsaLaunchProfile, RECEIPT_SCHEMA_VERSION};
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn build_splash_window_renders_custom_env_when_only_custom_env_is_set() {
+        on_gtk_thread(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+            let game_key = "steam-native-777-custom-env";
+
+            let mut profile = GsaLaunchProfile::new_empty();
+            profile
+                .set_custom_env("WINEDLLOVERRIDES", "dxgi=n,b")
+                .unwrap();
+            store.save_game(game_key, &profile).unwrap();
+            let eff = store.load_effective(Some(game_key)).unwrap();
+
+            let rcpt = GsaLaunchReceipt {
+                schema_version: RECEIPT_SCHEMA_VERSION,
+                timestamp_ms: 0,
+                mode: "preview".into(),
+                profile_id: Some(game_key.into()),
+                env: eff.env,
+                custom_env: eff.custom_env,
+                unset: eff.unset,
+                wrappers: eff.wrappers,
+                skipped_wrappers: Vec::new(),
+                gamescope_args: Vec::new(),
+                gamescope_scope: None,
+            };
+            assert_eq!(rcpt.total_overrides(), 1);
+
+            let win = build_splash_window(None, "Custom Env", &rcpt, false);
+            let labels = all_labels(&win);
+            assert!(labels.iter().any(|l| l == "1 active"), "{labels:?}");
+            assert!(
+                labels.iter().any(|l| l == "WINEDLLOVERRIDES=dxgi=n,b"),
+                "{labels:?}"
+            );
+            assert!(
+                !labels
+                    .iter()
+                    .any(|l| l.contains("No active overrides configured yet")),
+                "{labels:?}"
+            );
+
+            win.close();
+            settle();
+        });
+    }
 }

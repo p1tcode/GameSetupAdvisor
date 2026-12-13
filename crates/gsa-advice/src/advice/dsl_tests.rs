@@ -449,3 +449,115 @@ fn wow64_gated_on_anticheat_no_masking_and_generalized_native_cleanup() {
             .contains("Lutris")
     );
 }
+
+#[test]
+fn dsl_rules_apply_finalize_action_for_shared_origin_and_faugus_envar() {
+    use gsa_collect::collection::{
+        launcher_config::{EnvironmentOrder, LauncherConfiguration},
+        pacing::Origin,
+    };
+
+    // 1. Shared/global RemoveDeclaration on DSL rule rewrites instruction & rollback to global profile.
+    let mut shared = ReportBuilder::windows_steam(601)
+        .with_gpu(GpuVendor::Amd, "744c", "amdgpu")
+        .with_vulkan(GpuVendor::Amd, "744c", VulkanDriverId::MesaRadv)
+        .with_graphics_env("RADV_PERFTEST", "aco,gpl", "gsa.global")
+        .build();
+    shared.configuration.graphics[0].origin = Some(Origin::GsaGlobal);
+    let shared_assessed = assess(&shared, false).unwrap();
+    let radv_shared = find_rule(&shared_assessed, "graphics.obsolete_radv_perftest").unwrap();
+    let act_shared = radv_shared.action.as_ref().unwrap();
+    assert_eq!(act_shared.operation, Operation::RemoveDeclaration);
+    assert!(
+        act_shared.instruction.contains("GSA global profile"),
+        "expected global profile location in instruction: {}",
+        act_shared.instruction
+    );
+    assert!(
+        act_shared
+            .rollback
+            .as_deref()
+            .is_some_and(|rb| rb.contains("GSA global profile")),
+        "expected global profile location in rollback: {:?}",
+        act_shared.rollback
+    );
+    assert!(
+        act_shared
+            .conditions
+            .iter()
+            .any(|c| c.contains("shared/global profile")),
+        "expected shared-profile condition: {:?}",
+        act_shared.conditions
+    );
+
+    // 2. Faugus global envar.json suppresses DSL Operation::Set that would be clobbered.
+    let mut faugus = ReportBuilder::windows_steam(602)
+        .with_gpu(GpuVendor::Amd, "744c", "amdgpu")
+        .with_vulkan(GpuVendor::Amd, "744c", VulkanDriverId::MesaRadv)
+        .with_graphics_env("RADV_PERFTEST", "aco,rt", "faugus.environment")
+        .build();
+    faugus.integration.launcher = Launcher::Faugus;
+    faugus.launch.launcher_configuration = Some(LauncherConfiguration {
+        wine: None,
+        complete: true,
+        launch_unresolved: false,
+        controls: Vec::new(),
+        environment_order: EnvironmentOrder::FaugusGlobalLast,
+    });
+    faugus.configuration.graphics[0].origin = Some(Origin::FaugusEnvironment);
+    let faugus_assessed = assess(&faugus, false).unwrap();
+    let radv_faugus = find_rule(&faugus_assessed, "graphics.obsolete_radv_perftest").unwrap();
+    assert_eq!(radv_faugus.status, Status::NeedsEvidence);
+    assert!(radv_faugus.action.is_none());
+    assert!(
+        radv_faugus.missing.iter().any(|m| m.contains("envar.json")),
+        "expected Faugus envar.json blocker in missing: {:?}",
+        radv_faugus.missing
+    );
+}
+
+#[test]
+fn leftover_debug_flags_uses_consolidated_facts_has_mangohud() {
+    use gsa_collect::collection::pacing::Choice;
+
+    let mut r = ReportBuilder::windows_steam(603)
+        .with_graphics_env("DXVK_HUD", "fps", "steam.launch_options")
+        .build();
+    // Disabled pacing layer does not report overlapping MangoHud.
+    r.configuration.pacing.push(PacingLayer {
+        source: PacingSource::MangoExplicit,
+        origin: None,
+        preset: None,
+        selection: Selection::Disabled,
+        declarations: vec![PacingDecl {
+            option: OptionKey::MangoMethod,
+            value: PacingVal::Choice(Choice::Late),
+            section: 1,
+            scope: gsa_collect::collection::pacing::Scope::MatchingExecutable,
+        }],
+        issue: None,
+    });
+    let disabled_out = assess(&r, false).unwrap();
+    let hud_disabled = find_rule(&disabled_out, "graphics.leftover_debug_flags").unwrap();
+    assert!(
+        hud_disabled
+            .basis
+            .iter()
+            .all(|b| !b.contains("overlapping overlays")),
+        "disabled MangoHud pacing layer must not claim overlapping overlays: {:?}",
+        hud_disabled.basis
+    );
+
+    // Configured MangoMethod pacing layer triggers overlapping overlays basis via facts.has_mangohud.
+    r.configuration.pacing[0].selection = Selection::Configured;
+    let configured_out = assess(&r, false).unwrap();
+    let hud_configured = find_rule(&configured_out, "graphics.leftover_debug_flags").unwrap();
+    assert!(
+        hud_configured
+            .basis
+            .iter()
+            .any(|b| b.contains("overlapping overlays")),
+        "configured MangoHud pacing layer should trigger overlapping overlays basis: {:?}",
+        hud_configured.basis
+    );
+}

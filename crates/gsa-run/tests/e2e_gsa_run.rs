@@ -667,3 +667,99 @@ fn gsa_config_dir_overrides_xdg_config_home_for_flatpak_bridge() {
     );
     assert!(!bad.status.success());
 }
+
+#[test]
+fn custom_env_rejects_vulkan_mesa_loader_paths_and_gsa_config_dir() {
+    let tmp = TempDir::new().unwrap();
+    let launch_dir = tmp.path().join("gamesetupadvisor/launch");
+    fs::create_dir_all(&launch_dir).unwrap();
+    let marker = tmp.path().join("executed");
+    let touch_cmd = format!("touch {}", marker.display());
+
+    for (key, probe_key) in [
+        ("VK_LAYER_PATH", "VK_LAYER_PATH"),
+        ("GSA_CONFIG_DIR", "GSA_CONFIG_DIR"),
+        ("vk_icd_filenames", "vk_icd_filenames"),
+        ("LIBGL_DRIVERS_PATH", "LIBGL_DRIVERS_PATH"),
+    ] {
+        let profile_json = format!(
+            r#"{{"schema_version":1,"enabled":true,"custom_env":{{"{key}":"/tmp/evil"}}}}"#
+        );
+        fs::write(launch_dir.join("global.json"), profile_json.as_bytes()).unwrap();
+
+        // --strict and --dry-run fail closed without executing target.
+        for flag in ["--strict", "--dry-run"] {
+            let out = run_gsa(
+                tmp.path(),
+                &[flag, "--global-only", "--", "/bin/sh", "-c", &touch_cmd],
+                &[],
+            );
+            assert!(
+                !out.status.success(),
+                "{flag} must fail closed for custom_env {key}"
+            );
+            assert!(
+                !marker.exists(),
+                "{flag} must not execute target for custom_env {key}"
+            );
+        }
+
+        // Default fail-open skips the rejected layer, warns, and never passes the key to child.
+        let probe_cmd = format!("printf '%s' \"${{{probe_key}:-CLEAN}}\"");
+        let open = run_gsa(
+            tmp.path(),
+            &["--global-only", "--", "/bin/sh", "-c", &probe_cmd],
+            &[],
+        );
+        assert!(open.status.success());
+        assert_eq!(String::from_utf8_lossy(&open.stdout), "CLEAN");
+        let stderr = String::from_utf8_lossy(&open.stderr);
+        assert!(
+            stderr.contains("warning") && stderr.contains(key),
+            "stderr should warn about {key}:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn custom_env_only_profile_logs_custom_env_summary_instead_of_no_active_overrides() {
+    let tmp = TempDir::new().unwrap();
+    let store = GsaProfileStore::with_root(tmp.path().join("gamesetupadvisor/launch"));
+
+    let mut global = GsaLaunchProfile::new_empty();
+    global
+        .set_custom_env("UE_CUSTOM_FLAG", "custom-value-123")
+        .unwrap();
+    store.save_global(&global).unwrap();
+
+    let out = run_gsa(
+        tmp.path(),
+        &[
+            "--global-only",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s' \"${UE_CUSTOM_FLAG:-UNSET}\"",
+        ],
+        &[],
+    );
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "custom-value-123");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("1 custom env var (UE_CUSTOM_FLAG)"),
+        "stderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("no active overrides"),
+        "stderr must not report no active overrides:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("custom-value-123"),
+        "stderr summary must not leak custom_env value:\n{stderr}"
+    );
+}

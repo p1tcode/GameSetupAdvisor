@@ -173,7 +173,7 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 
 #### `cs2.native_proton_declarations` — Clean up Windows and Proton options on native Linux games
 
-- **Metadata:** Version: `v2` · Evaluator: `native_proton_declarations` · Priority: `85` · Launchers: `steam`, `lutris`, `heroic`, `faugus` · Reviewed: `2026-11-05` by Project owner (conversation approval)
+- **Metadata:** Version: `v2` · Evaluator: `native_proton_declarations` · Priority: `85` · Reviewed: `2026-11-05` by Project owner (conversation approval)
 - **Rationale:** This game runs natively on Linux rather than through Proton, so Windows-only Proton, DXVK, VKD3D, and NVAPI variables have no effect here.
 - **Sources:** [`K003`](https://github.com/CachyOS/proton-cachyos/blob/26827b131c93a1ef9e29f27e0260f1051fccbff5/proton)
 - **Limitations & conditions:**
@@ -296,7 +296,7 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 
 #### `proton.ntsync` — Enable kernel NTSYNC synchronization when supported
 
-- **Metadata:** Version: `v1` · Target: `PROTON_USE_NTSYNC` · Evaluator: `proactive` · Priority: `60` · Launchers: `steam`, `lutris`, `heroic`, `faugus` · Reviewed: `2026-12-02` by Project owner (conversation approval)
+- **Metadata:** Version: `v1` · Target: `PROTON_USE_NTSYNC` · Evaluator: `proactive` · Priority: `60` · Reviewed: `2026-12-02` by Project owner (conversation approval)
 - **Rationale:** Your kernel exposes the NTSYNC device and this Proton build supports it, reducing Windows thread-synchronization CPU overhead.
 - **Sources:** [`K003`](https://github.com/CachyOS/proton-cachyos/blob/26827b131c93a1ef9e29f27e0260f1051fccbff5/proton), [`K033`](https://wiki.cachyos.org/configuration/gaming/)
 - **Limitations & conditions:**
@@ -352,7 +352,7 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 
 #### `proton.wow64_and_laa` — Match 32-bit WoW64 and Large Address Aware options to the game binary
 
-- **Metadata:** Version: `v1` · Target: `PROTON_USE_WOW64` · Evaluator: `proactive` · Priority: `25` · Launchers: `steam`, `lutris`, `heroic`, `faugus` · Reviewed: `2026-12-02` by Project owner (conversation approval)
+- **Metadata:** Version: `v1` · Target: `PROTON_USE_WOW64` · Evaluator: `proactive` · Priority: `25` · Reviewed: `2026-12-02` by Project owner (conversation approval)
 - **Rationale:** 32-bit Windows games without anti-cheat can optionally use Wine's modern WoW64 mode, whereas PROTON_FORCE_LARGE_ADDRESS_AWARE has no effect on 64-bit games.
 - **Sources:** [`K003`](https://github.com/CachyOS/proton-cachyos/blob/26827b131c93a1ef9e29f27e0260f1051fccbff5/proton), [`K033`](https://wiki.cachyos.org/configuration/gaming/)
 - **Limitations & conditions:**
@@ -360,7 +360,7 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 
 #### `proton.pipewire` — Optional native PipeWire audio driver for Proton
 
-- **Metadata:** Version: `v1` · Target: `PROTON_USE_PIPEWIRE` · Evaluator: `proactive` · Priority: `20` · Launchers: `steam`, `lutris`, `heroic`, `faugus` · Reviewed: `2026-12-02` by Project owner (conversation approval)
+- **Metadata:** Version: `v1` · Target: `PROTON_USE_PIPEWIRE` · Evaluator: `proactive` · Priority: `20` · Reviewed: `2026-12-02` by Project owner (conversation approval)
 - **Rationale:** PROTON_USE_PIPEWIRE=1 enables Proton's direct PipeWire audio driver instead of PulseAudio bridging when supported by your runner.
 - **Sources:** [`K003`](https://github.com/CachyOS/proton-cachyos/blob/26827b131c93a1ef9e29f27e0260f1051fccbff5/proton), [`K033`](https://wiki.cachyos.org/configuration/gaming/)
 - **Limitations & conditions:**
@@ -376,7 +376,7 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 
 #### `graphics.nvidia_shader_cache` — Keep NVIDIA shader cache roomy and clean up mismatched GPU variables
 
-- **Metadata:** Version: `v1` · Target: `__GL_SHADER_DISK_CACHE_SIZE` · Evaluator: `proactive` · Priority: `55` · Launchers: `steam`, `lutris`, `heroic`, `faugus` · Reviewed: `2026-12-02` by Project owner (conversation approval)
+- **Metadata:** Version: `v1` · Target: `__GL_SHADER_DISK_CACHE_SIZE` · Evaluator: `proactive` · Priority: `55` · Reviewed: `2026-12-02` by Project owner (conversation approval)
 - **Rationale:** Setting a 12 GiB __GL_SHADER_DISK_CACHE_SIZE limit prevents NVIDIA's small default cache from evicting shaders without growing without bound, and GPU flags targeting missing hardware have no effect.
 - **Sources:** [`K007`](https://docs.mesa3d.org/envvars.html), [`K035`](https://download.nvidia.com/XFree86/Linux-x86_64/580.82.09/README/openglenvvariables.html)
 - **Limitations & conditions:**
@@ -392,7 +392,7 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 
 #### `cpu.power_wrapper` — Use the right CPU performance wrapper for your system
 
-- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `50` · Launchers: `steam`, `lutris`, `heroic`, `faugus` · Reviewed: `2026-12-02` by Project owner (conversation approval)
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `50` · Reviewed: `2026-12-02` by Project owner (conversation approval)
 - **Rationale:** Using game-performance (with power-profiles-daemon or tuned-ppd) or GameMode (where supported without conflicting schedulers) keeps CPU boost policies tuned for gaming.
 - **Sources:** [`K008`](https://github.com/FeralInteractive/gamemode/blob/c54d6d4243b0dd0afcb49f2c9836d432da171a2b/README.md), [`K011`](https://github.com/CachyOS/CachyOS-Settings/blob/f79b237defab24c45c1d49ad570abd9d3dc03609/usr/bin/game-performance), [`K033`](https://wiki.cachyos.org/configuration/gaming/), [`K036`](https://docs.bazzite.gg/Gaming/Game_Launchers/)
 - **Limitations & conditions:**
@@ -448,7 +448,7 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 
 #### `graphics.amd_vulkan_icd` — Prefer Mesa RADV over AMDVLK for AMD Vulkan gaming
 
-- **Metadata:** Version: `v1` · Target: `AMD_VULKAN_ICD` · Evaluator: `proactive` · Priority: `70` · Launchers: `steam`, `lutris`, `heroic`, `faugus` · Reviewed: `2026-12-02` by Teamwork M1 worker (source review delegated by project owner)
+- **Metadata:** Version: `v1` · Target: `AMD_VULKAN_ICD` · Evaluator: `proactive` · Priority: `70` · Reviewed: `2026-12-02` by Teamwork M1 worker (source review delegated by project owner)
 - **Rationale:** AMD_VULKAN_ICD overrides Mesa RADV (the default open-source AMD Vulkan driver); removing unnecessary overrides or selecting RADV improves DXVK and VKD3D-Proton compatibility.
 - **Sources:** [`K007`](https://docs.mesa3d.org/envvars.html), [`K033`](https://wiki.cachyos.org/configuration/gaming/)
 - **Limitations & conditions:**
@@ -571,10 +571,10 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 #### `cpu.rlimit_nofile` — Raise open file descriptor limit for Proton ESync
 
 - **Metadata:** Version: `v1` · Target: `RLIMIT_NOFILE` · Priority: `70` · Reviewed: `2026-12-11` by Teamwork S3-M2 maintainer
-- **Rationale:** Your current open-file soft limit ({actual}) is below 524288, so Proton may disable ESync or fail under high handle counts.
+- **Rationale:** Your current open-file hard limit ({actual}) is below 524288, so Proton cannot raise its file descriptor limit for ESync and may fail under high handle counts.
 - **Sources:** [`K039`](https://github.com/ValveSoftware/Proton/wiki/Using-a-NTFS-disk-with-Linux-and-Windows)
 - **Limitations & conditions:**
-  - Requires updating PAM or systemd file-descriptor limits for your user session.
+  - Requires updating systemd DefaultLimitNOFILE (needs a reboot) or PAM limits.d (needs re-login).
 
 ## Component Capabilities & Runner Artifacts
 

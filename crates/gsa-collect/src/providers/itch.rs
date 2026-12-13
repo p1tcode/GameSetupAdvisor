@@ -7,14 +7,13 @@ use crate::{
         host_snapshot::HostSnapshot,
         io::{Host, Kind, MAX_CONFIG},
         model::*,
+        sqlite,
     },
     launcher_setup::LauncherTarget,
 };
-#[cfg(feature = "lutris-sqlite")]
-use rusqlite::{Connection, MAIN_DB, config::DbConfig, limits::Limit};
 use serde_json::Value;
 #[cfg(feature = "lutris-sqlite")]
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -151,17 +150,36 @@ fn discover_root(
     }
 
     for item in found {
+        let install_dir = host
+            .resolve_root(&item.install_dir)
+            .unwrap_or_else(|_| item.install_dir.clone());
+        let executable = item.executable.and_then(|exe| {
+            if let Ok(rel) = exe.strip_prefix(&item.install_dir) {
+                Some(install_dir.join(rel))
+            } else if exe.starts_with(&install_dir) {
+                Some(exe)
+            } else {
+                host.resolve_root(&exe)
+                    .ok()
+                    .filter(|resolved| resolved.starts_with(&install_dir))
+            }
+        });
+        let index = item
+            .index
+            .strip_prefix(&item.install_dir)
+            .map(|rel| install_dir.join(rel))
+            .unwrap_or(item.index);
         if let Err(issue) = discovery::add(
             games,
             instance,
             root,
             root,
-            &item.index,
+            &index,
             Candidate {
                 id: &item.id,
                 name: &item.title,
-                installation: item.install_dir,
-                executable: item.executable,
+                installation: install_dir,
+                executable,
                 build: None,
             },
         ) {
@@ -176,6 +194,9 @@ fn discover_from_butler_db(
     host: &dyn Host,
     db_path: &Path,
 ) -> Result<Vec<DiscoveredItchCave>, CollectionIssue> {
+    if sqlite::wal_sidecar_active(host, db_path)? {
+        return Err(CollectionIssue::Ambiguous);
+    }
     match host.file_info(db_path) {
         Ok(_) => Err(CollectionIssue::UnsupportedFormat),
         Err(CollectionIssue::NotCollected) => host
@@ -191,80 +212,32 @@ fn discover_from_butler_db(
     host: &dyn Host,
     db_path: &Path,
 ) -> Result<Vec<DiscoveredItchCave>, CollectionIssue> {
-    let data = host.read(db_path, MAX_BUTLER_DB)?;
-    if data.bytes.get(..16) != Some(b"SQLite format 3\0") {
-        return Err(CollectionIssue::UnsupportedFormat);
+    let data = sqlite::read_database_bytes(host, db_path, MAX_BUTLER_DB)?;
+    let is_wal_header = data.bytes.get(18..20) == Some(&[2, 2]);
+    let out = decode_butler_db(&data.bytes, db_path)?;
+    if is_wal_header && out.is_empty() {
+        return Err(CollectionIssue::Ambiguous);
     }
-    let size_bytes: [u8; 2] = data
-        .bytes
-        .get(16..18)
-        .ok_or(CollectionIssue::UnsupportedFormat)?
-        .try_into()
-        .map_err(|_| CollectionIssue::UnsupportedFormat)?;
-    let size = usize::from(u16::from_be_bytes(size_bytes));
-    let page = if size == 1 { 65536 } else { size };
-    if !(512..=65536).contains(&page)
-        || !page.is_power_of_two()
-        || !data.bytes.len().is_multiple_of(page)
-    {
-        return Err(CollectionIssue::UnsupportedFormat);
-    }
-    let mut patched;
-    let db_bytes: &[u8] = match data.bytes.get(18..20) {
-        Some(&[1, 1]) => &data.bytes,
-        Some(&[2, 2]) => {
-            patched = data.bytes.clone();
-            patched[18] = 1;
-            patched[19] = 1;
-            &patched
-        }
-        _ => return Err(CollectionIssue::UnsupportedFormat),
-    };
-    let sql_error = |error: rusqlite::Error| match error.sqlite_error_code() {
-        Some(rusqlite::ErrorCode::OperationInterrupted | rusqlite::ErrorCode::TooBig) => {
-            CollectionIssue::Limit
-        }
-        _ => CollectionIssue::UnsupportedFormat,
-    };
-    let mut db = Connection::open_in_memory().map_err(sql_error)?;
-    for (limit, value) in [
-        (Limit::SQLITE_LIMIT_LENGTH, 1024 * 1024),
-        (Limit::SQLITE_LIMIT_SQL_LENGTH, 65536),
-        (Limit::SQLITE_LIMIT_COLUMN, 128),
-        (Limit::SQLITE_LIMIT_EXPR_DEPTH, 32),
-        (Limit::SQLITE_LIMIT_ATTACHED, 0),
-        (Limit::SQLITE_LIMIT_VDBE_OP, 65536),
-    ] {
-        db.set_limit(limit, value).map_err(sql_error)?;
-    }
-    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
-        .map_err(sql_error)?;
-    db.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
-        .map_err(sql_error)?;
-    db.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)
-        .map_err(sql_error)?;
-    let mut ticks = 0u32;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    db.progress_handler(
-        256,
-        Some(move || {
-            ticks = ticks.saturating_add(1);
-            ticks > 1000 || Instant::now() > deadline
-        }),
-    )
-    .map_err(sql_error)?;
-    db.deserialize_read_exact(MAIN_DB, db_bytes, db_bytes.len(), true)
-        .map_err(sql_error)?;
+    Ok(out)
+}
+
+#[cfg(feature = "lutris-sqlite")]
+fn decode_butler_db(
+    bytes: &[u8],
+    db_path: &Path,
+) -> Result<Vec<DiscoveredItchCave>, CollectionIssue> {
+    let db = sqlite::open_readonly_memory(bytes, MAX_BUTLER_DB, Duration::from_secs(2))?;
+    let _ = sqlite::validate_tables(&db, &["caves", "install_locations", "games"])?;
 
     let mut stmt = db
         .prepare(
             "SELECT c.id, g.title, l.path, c.install_folder_name, c.verdict \
-             FROM caves c \
-             JOIN install_locations l ON c.install_location_id = l.id \
-             LEFT JOIN games g ON c.game_id = g.id \
+             FROM main.caves c \
+             JOIN main.install_locations l ON c.install_location_id = l.id \
+             LEFT JOIN main.games g ON c.game_id = g.id \
              ORDER BY c.id LIMIT 4097",
         )
-        .map_err(sql_error)?;
+        .map_err(sqlite::sql_error)?;
     let rows = stmt
         .query_map([], |row| {
             Ok((
@@ -275,10 +248,10 @@ fn discover_from_butler_db(
                 row.get::<_, Option<String>>(4)?,
             ))
         })
-        .map_err(sql_error)?;
+        .map_err(sqlite::sql_error)?;
     let mut out = Vec::new();
     for row in rows {
-        let (id, title, loc_path, folder, verdict_raw) = row.map_err(sql_error)?;
+        let (id, title, loc_path, folder, verdict_raw) = row.map_err(sqlite::sql_error)?;
         if out.len() >= 4096 {
             return Err(CollectionIssue::Limit);
         }
@@ -420,7 +393,10 @@ fn discover_from_manifests(
             let Some(loc_path) = formats::string(loc, &["path"]).filter(|s| !s.is_empty()) else {
                 continue;
             };
-            let Ok(entries) = host.list(Path::new(loc_path)) else {
+            let Ok(resolved_loc) = host.resolve_root(Path::new(loc_path)) else {
+                continue;
+            };
+            let Ok(entries) = host.list(&resolved_loc) else {
                 continue;
             };
             for entry in entries.into_iter().take(256) {
@@ -433,7 +409,7 @@ fn discover_from_manifests(
                 if matches!(folder, "." | "..") {
                     continue;
                 }
-                let game_dir = PathBuf::from(loc_path).join(folder);
+                let game_dir = resolved_loc.join(folder);
                 let itch_toml = game_dir.join(".itch.toml");
                 if let Ok(data) = host.read(&itch_toml, MAX_CONFIG)
                     && let Ok(text) = std::str::from_utf8(&data.bytes)
@@ -480,11 +456,20 @@ fn collect_itch<H: Host + ?Sized>(
     }
     if game.index.ends_with(".itch.toml") {
         let _ = c.bytes(&game.index, Area::Launcher, "itch.manifest")?;
-    } else if game.index.ends_with("installs.json") {
+    } else if game.index.ends_with("installs.json")
+        || game.index.extension().is_some_and(|e| e == "json")
+    {
         let _ = c.doc(&game.index, Area::Launcher, "itch.manifest", "json")?;
     } else if game.index.ends_with("butler.db") {
-        // Verify database remains present and readable.
-        let _ = c.host.file_info(&game.index);
+        // Verify database remains present and readable without symlink traversal.
+        match c.host.file_info(&game.index) {
+            Ok(_) => {}
+            Err(CollectionIssue::NotCollected) => match c.host.read(&game.index, 64) {
+                Ok(_) | Err(CollectionIssue::TooLarge) => {}
+                Err(issue) => return Err(issue),
+            },
+            Err(issue) => return Err(issue),
+        }
     }
     config.identity_changed = false;
 
@@ -511,4 +496,316 @@ fn collect_itch<H: Host + ?Sized>(
     };
 
     Ok(())
+}
+
+#[cfg(all(test, feature = "lutris-sqlite"))]
+mod tests {
+    use super::*;
+    use crate::collection::io::ReadOnly;
+
+    fn butler_database(rows: &[(&str, &str, &str, &str, &str)]) -> Vec<u8> {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE caves(id TEXT PRIMARY KEY, game_id INTEGER, install_location_id TEXT, install_folder_name TEXT, verdict TEXT); \
+             CREATE TABLE install_locations(id TEXT PRIMARY KEY, path TEXT); \
+             CREATE TABLE games(id INTEGER PRIMARY KEY, title TEXT);",
+        )
+        .unwrap();
+        for (idx, (cave_id, title, loc_path, folder, verdict)) in rows.iter().enumerate() {
+            let gid = (idx + 1) as i64;
+            let lid = format!("loc-{idx}");
+            db.execute(
+                "INSERT INTO install_locations(id, path) VALUES (?1, ?2)",
+                rusqlite::params![lid, loc_path],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO games(id, title) VALUES (?1, ?2)",
+                rusqlite::params![gid, title],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO caves(id, game_id, install_location_id, install_folder_name, verdict) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![cave_id, gid, lid, folder, verdict],
+            )
+            .unwrap();
+        }
+        db.serialize(rusqlite::MAIN_DB).unwrap().to_vec()
+    }
+
+    #[test]
+    fn butler_db_rejects_dirty_sidecars_and_empty_wal_databases() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("butler.db");
+        let loc_path = tmp.path().join("apps");
+        std::fs::create_dir_all(loc_path.join("cave-dir")).unwrap();
+
+        let bytes = butler_database(&[(
+            "cave-1",
+            "Test Cave",
+            loc_path.to_str().unwrap(),
+            "cave-dir",
+            r#"{"candidates":[{"path":"game.x86_64"}]}"#,
+        )]);
+        std::fs::write(&db_path, &bytes).unwrap();
+
+        let host = ReadOnly::new(None);
+        // Clean read succeeds via streaming
+        let caves = discover_from_butler_db(&host, &db_path).unwrap();
+        assert_eq!(caves.len(), 1);
+        assert_eq!(caves[0].title, "Test Cave");
+
+        // Empty -wal / -journal sidecars are permitted; non-empty fail with Ambiguous
+        for suffix in ["-wal", "-journal"] {
+            let sidecar = PathBuf::from(format!("{}{suffix}", db_path.display()));
+            std::fs::write(&sidecar, b"").unwrap();
+            assert_eq!(discover_from_butler_db(&host, &db_path).unwrap().len(), 1);
+
+            std::fs::write(&sidecar, b"dirty").unwrap();
+            assert_eq!(
+                discover_from_butler_db(&host, &db_path).err(),
+                Some(CollectionIssue::Ambiguous)
+            );
+            std::fs::remove_file(&sidecar).unwrap();
+        }
+
+        // Empty WAL-mode [2, 2] database returns Ambiguous
+        let mut empty_wal = butler_database(&[]);
+        empty_wal[18..20].copy_from_slice(&[2, 2]);
+        std::fs::write(&db_path, &empty_wal).unwrap();
+        assert_eq!(
+            discover_from_butler_db(&host, &db_path).err(),
+            Some(CollectionIssue::Ambiguous)
+        );
+    }
+
+    #[test]
+    fn butler_db_rejects_view_and_generated_column_schema_tampering() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("butler.db");
+        let host = ReadOnly::new(None);
+
+        for ddl in [
+            "CREATE VIEW caves AS SELECT '1' AS id, 1 AS game_id, 'l' AS install_location_id, 'f' AS install_folder_name, NULL AS verdict; \
+             CREATE TABLE install_locations(id TEXT PRIMARY KEY, path TEXT); \
+             CREATE TABLE games(id INTEGER PRIMARY KEY, title TEXT);",
+            "CREATE TABLE caves(id TEXT PRIMARY KEY, game_id INTEGER, install_location_id TEXT, install_folder_name TEXT, verdict TEXT, gen TEXT GENERATED ALWAYS AS (id || 'x')); \
+             CREATE TABLE install_locations(id TEXT PRIMARY KEY, path TEXT); \
+             CREATE TABLE games(id INTEGER PRIMARY KEY, title TEXT);",
+        ] {
+            let mut db = rusqlite::Connection::open_in_memory().unwrap();
+            db.execute_batch(ddl).unwrap();
+            std::fs::write(&db_path, db.serialize(rusqlite::MAIN_DB).unwrap().to_vec()).unwrap();
+            assert_eq!(
+                discover_from_butler_db(&host, &db_path).err(),
+                Some(CollectionIssue::UnsupportedFormat)
+            );
+        }
+    }
+
+    #[test]
+    fn butler_db_uses_dedicated_stream_budget_independently_of_read_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("butler.db");
+        let loc_path = tmp.path().join("apps");
+        std::fs::create_dir_all(loc_path.join("cave-dir")).unwrap();
+        std::fs::write(
+            &db_path,
+            butler_database(&[(
+                "cave-1",
+                "Streamed Cave",
+                loc_path.to_str().unwrap(),
+                "cave-dir",
+                "",
+            )]),
+        )
+        .unwrap();
+
+        let dummy = tmp.path().join("dummy.bin");
+        std::fs::write(&dummy, vec![b'z'; 2 * 1024 * 1024]).unwrap();
+
+        let host = ReadOnly::new(None);
+        for _ in 0..32 {
+            assert!(host.read(&dummy, 2 * 1024 * 1024).is_ok());
+        }
+        assert_eq!(
+            host.read(&dummy, 2 * 1024 * 1024).err(),
+            Some(CollectionIssue::Limit)
+        );
+
+        // Even with ReadOnly's 64 MiB read() cap exhausted, butler.db streams cleanly.
+        let caves = discover_from_butler_db(&host, &db_path).unwrap();
+        assert_eq!(caves.len(), 1);
+        assert_eq!(caves[0].title, "Streamed Cave");
+    }
+
+    #[test]
+    fn butler_db_symlinked_install_root_collects_and_detects_db_removal_or_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let real_home = tmp.path().join("var_home/user");
+        let real_game = real_home.join("itch-games/cave-dir");
+        std::fs::create_dir_all(&real_game).unwrap();
+        std::fs::write(real_game.join("game.exe"), b"MZ").unwrap();
+
+        let sym_home = tmp.path().join("home");
+        symlink(tmp.path().join("var_home"), &sym_home).unwrap();
+        let sym_apps_loc = sym_home.join("user/itch-games");
+
+        let config_itch = real_home.join(".config/itch");
+        let db_path = config_itch.join("db/butler.db");
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &db_path,
+            butler_database(&[(
+                "cave-1",
+                "Symlinked Cave",
+                sym_apps_loc.to_str().unwrap(),
+                "cave-dir",
+                r#"{"candidates":[{"path":"game.exe"}]}"#,
+            )]),
+        )
+        .unwrap();
+
+        let paths = Paths {
+            home: sym_home.join("user"),
+            config: sym_home.join("user/.config"),
+            data: sym_home.join("user/.local/share"),
+            sys: "/sys".into(),
+            proc: "/proc".into(),
+            share: "/usr/share".into(),
+            etc: "/etc".into(),
+        };
+        let policies: Policies = [("itch-native".into(), IntegrationPolicy::Enabled)]
+            .into_iter()
+            .collect();
+        let host = ReadOnly::new(None);
+        let (games, _) = discovery::discover(&host, &paths, &policies);
+        let game = games
+            .into_iter()
+            .find(|g| g.instance.id == "itch-native" && g.title == "Symlinked Cave")
+            .expect("cave discovered");
+        assert_eq!(game.installation, real_game);
+        assert_eq!(
+            game.executable.as_deref(),
+            Some(real_game.join("game.exe").as_path())
+        );
+
+        let mut cfg = Configuration::default();
+        collect_itch(&mut Collector::new(&host), &game, &mut cfg).unwrap();
+        assert!(!cfg.identity_changed);
+        assert_eq!(cfg.execution.platform, LaunchPlatform::Windows);
+
+        // Replacing butler.db with a symlink must fail closed.
+        let decoy = tmp.path().join("decoy.db");
+        std::fs::write(&decoy, b"decoy").unwrap();
+        std::fs::remove_file(&db_path).unwrap();
+        symlink(&decoy, &db_path).unwrap();
+        let mut cfg_sym = Configuration::default();
+        assert_eq!(
+            collect_itch(&mut Collector::new(&host), &game, &mut cfg_sym).err(),
+            Some(CollectionIssue::UnsafePath)
+        );
+        assert!(cfg_sym.identity_changed);
+
+        // Removing butler.db must fail with Missing.
+        std::fs::remove_file(&db_path).unwrap();
+        let mut cfg_missing = Configuration::default();
+        assert_eq!(
+            collect_itch(&mut Collector::new(&host), &game, &mut cfg_missing).err(),
+            Some(CollectionIssue::Missing)
+        );
+        assert!(cfg_missing.identity_changed);
+    }
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+    use crate::collection::io::ReadOnly;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn itch_manifests_canonicalize_symlinked_install_roots_and_reverify_apps_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real_home = tmp.path().join("var_home/user");
+        let real_game_a = real_home.join("games/alpha");
+        let real_game_b = real_home.join("games/beta");
+        std::fs::create_dir_all(&real_game_a).unwrap();
+        std::fs::create_dir_all(&real_game_b).unwrap();
+        std::fs::write(real_game_a.join("alpha.x86_64"), b"\x7fELF").unwrap();
+        std::fs::write(real_game_b.join("beta.exe"), b"MZ").unwrap();
+        std::fs::write(
+            real_game_b.join(".itch.toml"),
+            "[[actions]]\nname = \"Beta\"\npath = \"beta.exe\"\n",
+        )
+        .unwrap();
+
+        let sym_home = tmp.path().join("home");
+        symlink(tmp.path().join("var_home"), &sym_home).unwrap();
+
+        let config_itch = real_home.join(".config/itch");
+        let app_manifest = config_itch.join("apps/alpha.json");
+        std::fs::create_dir_all(app_manifest.parent().unwrap()).unwrap();
+        std::fs::write(
+            &app_manifest,
+            format!(
+                r#"{{"id":"alpha","title":"Alpha","install_path":"{}","executable":"alpha.x86_64"}}"#,
+                sym_home.join("user/games/alpha").display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            config_itch.join("config.json"),
+            format!(
+                r#"{{"installLocations":{{"loc0":{{"path":"{}"}}}}}}"#,
+                sym_home.join("user/games").display()
+            ),
+        )
+        .unwrap();
+
+        let paths = Paths {
+            home: sym_home.join("user"),
+            config: sym_home.join("user/.config"),
+            data: sym_home.join("user/.local/share"),
+            sys: "/sys".into(),
+            proc: "/proc".into(),
+            share: "/usr/share".into(),
+            etc: "/etc".into(),
+        };
+        let policies: Policies = [("itch-native".into(), IntegrationPolicy::Enabled)]
+            .into_iter()
+            .collect();
+        let host = ReadOnly::new(None);
+        let (games, _) = discovery::discover(&host, &paths, &policies);
+
+        let alpha = games
+            .iter()
+            .find(|g| g.title == "Alpha")
+            .expect("apps/alpha.json discovered");
+        assert_eq!(alpha.installation, real_game_a);
+        let mut cfg_a = Configuration::default();
+        collect_itch(&mut Collector::new(&host), alpha, &mut cfg_a).unwrap();
+        assert!(!cfg_a.identity_changed);
+
+        let beta = games
+            .iter()
+            .find(|g| g.title == "Beta")
+            .expect(".itch.toml discovered");
+        assert_eq!(beta.installation, real_game_b);
+        assert_eq!(beta.index, real_game_b.join(".itch.toml"));
+        let mut cfg_b = Configuration::default();
+        collect_itch(&mut Collector::new(&host), beta, &mut cfg_b).unwrap();
+        assert!(!cfg_b.identity_changed);
+
+        // Removing apps/alpha.json must fail re-verification in collect_itch.
+        std::fs::remove_file(&app_manifest).unwrap();
+        let mut cfg_a_missing = Configuration::default();
+        assert_eq!(
+            collect_itch(&mut Collector::new(&host), alpha, &mut cfg_a_missing).err(),
+            Some(CollectionIssue::Missing)
+        );
+        assert!(cfg_a_missing.identity_changed);
+    }
 }

@@ -5,7 +5,7 @@ Priority: optional
 Architecture: @ARCH@
 Maintainer: GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues>
 Homepage: https://github.com/p1tcode/GameSetupAdvisor
-Depends: libc6 (>= 2.38), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), hicolor-icon-theme
+Depends: @DEPENDS@
 Recommends: gamescope, vulkan-tools
 Installed-Size: @INSTALLED_SIZE@
 Description: Inspect Linux game settings and apply opt-in launch profiles

@@ -1,6 +1,6 @@
 use super::*;
 use gsa_collect::collection::AutomaticReport;
-use gsa_core::model::GameId;
+use gsa_core::model::{AnalysisStatus, GameId};
 use gsa_storage::atomic::{publish, random_name, sync_directory};
 use rustix::{
     fd::OwnedFd,
@@ -16,6 +16,16 @@ use std::{
 
 const MAX_SNAPSHOT: u64 = 4 * 1024 * 1024;
 const MAX_LIST_BYTES: usize = 64 * 1024 * 1024;
+/// Input to a cached snapshot scan callback in [`Store::list_visiting_cached`]
+/// and [`Store::scan_cached`].
+#[doc(hidden)]
+pub enum SnapshotLookup<'a> {
+    /// Check whether `(id, file_sha256)` is already verified in caller cache.
+    Probe(&'a Id, [u8; 32]),
+    /// Newly decoded and fully validated snapshot following a cache miss.
+    Decoded(&'a Snapshot, [u8; 32]),
+}
+
 pub struct Store {
     data: PathBuf,
     state: PathBuf,
@@ -166,6 +176,45 @@ impl Store {
         game: Option<&GameId>,
         mut visit: impl FnMut(&Snapshot),
     ) -> Result<Vec<Entry>, &'static str> {
+        self.scan_inner(game, true, false, |event| {
+            if let SnapshotLookup::Decoded(snapshot, _) = event {
+                visit(snapshot);
+            }
+            None
+        })
+    }
+    /// List entries while letting the caller satisfy already-verified `(id, file_sha256)`
+    /// snapshots from a cache, skipping redundant `decode()` work without weakening
+    /// tamper detection.
+    #[doc(hidden)]
+    pub fn list_visiting_cached(
+        &self,
+        game: Option<&GameId>,
+        mut visit: impl FnMut(SnapshotLookup<'_>) -> Option<(ComparisonKey, u64, AnalysisStatus)>,
+    ) -> Result<Vec<Entry>, &'static str> {
+        self.scan_inner(game, true, true, |event| visit(event).map(Some))
+    }
+    /// Scan snapshots without reading marks or building `Entry` values, skipping
+    /// `decode()` whenever `Probe(id, file_sha256)` returns `true`.
+    #[doc(hidden)]
+    pub fn scan_cached(
+        &self,
+        game: Option<&GameId>,
+        mut visit: impl FnMut(SnapshotLookup<'_>) -> bool,
+    ) -> Result<(), &'static str> {
+        let _ = self.scan_inner(game, false, true, |event| visit(event).then_some(None))?;
+        Ok(())
+    }
+    #[allow(clippy::type_complexity)]
+    fn scan_inner(
+        &self,
+        game: Option<&GameId>,
+        collect_entries: bool,
+        use_cache: bool,
+        mut visit: impl FnMut(
+            SnapshotLookup<'_>,
+        ) -> Option<Option<(ComparisonKey, u64, AnalysisStatus)>>,
+    ) -> Result<Vec<Entry>, &'static str> {
         let directory = match self.directory(false, false) {
             Ok(v) => v,
             Err(Errno::NOENT) => return Ok(Vec::new()),
@@ -199,6 +248,15 @@ impl Store {
             }
         }
         ids.sort();
+        let marks_dir = if collect_entries {
+            match self.directory(true, false) {
+                Ok(v) => Some(v),
+                Err(Errno::NOENT) => None,
+                Err(_) => return Err("snapshot mark storage unavailable or unsafe"),
+            }
+        } else {
+            None
+        };
         let mut bytes_read = 0;
         let mut entries = Vec::new();
         for id in ids {
@@ -208,20 +266,53 @@ impl Store {
             if bytes_read > MAX_LIST_BYTES {
                 return Err("snapshot listing byte limit reached");
             }
-            let snapshot = decode(&bytes, &id)?;
-            if game.is_some_and(|g| g != &snapshot.capture.key.game) {
+            if let Some(target_game) = game
+                && let Ok(header) = serde_json::from_slice::<SnapshotGameHeader>(&bytes)
+                && &header.capture.key.game != target_game
+            {
                 continue;
             }
-            visit(&snapshot);
-            entries.push(Entry {
-                mark: self.mark_for(&id)?,
-                id,
-                key: snapshot.capture.key,
-                finished_unix_ms: snapshot.capture.finished_unix_ms,
-                status: snapshot.capture.report.status,
-            });
+            let file_sha256: [u8; 32] = if use_cache {
+                Sha256::digest(&bytes).into()
+            } else {
+                [0; 32]
+            };
+            let entry_meta = if use_cache
+                && let Some(cached_meta) = visit(SnapshotLookup::Probe(&id, file_sha256))
+            {
+                cached_meta
+            } else {
+                let snapshot = decode(&bytes, &id)?;
+                if game.is_some_and(|g| g != &snapshot.capture.key.game) {
+                    continue;
+                }
+                let _ = visit(SnapshotLookup::Decoded(&snapshot, file_sha256));
+                collect_entries.then_some((
+                    snapshot.capture.key,
+                    snapshot.capture.finished_unix_ms,
+                    snapshot.capture.report.status,
+                ))
+            };
+            if collect_entries && let Some((key, finished_unix_ms, status)) = entry_meta {
+                if game.is_some_and(|g| g != &key.game) {
+                    continue;
+                }
+                let mark = match &marks_dir {
+                    Some(dir) => read_mark_in_dir(dir, &id)?,
+                    None => None,
+                };
+                entries.push(Entry {
+                    mark,
+                    id,
+                    key,
+                    finished_unix_ms,
+                    status,
+                });
+            }
         }
-        entries.sort_by(|a, b| (a.finished_unix_ms, &a.id).cmp(&(b.finished_unix_ms, &b.id)));
+        if collect_entries {
+            entries.sort_by(|a, b| (a.finished_unix_ms, &a.id).cmp(&(b.finished_unix_ms, &b.id)));
+        }
         Ok(entries)
     }
     pub fn mark_for(&self, id: &Id) -> Result<Option<Mark>, &'static str> {
@@ -230,15 +321,7 @@ impl Store {
             Err(Errno::NOENT) => return Ok(None),
             Err(_) => return Err("snapshot mark storage unavailable or unsafe"),
         };
-        let Some(bytes) = read(&directory, &format!("{id}.json"), 1024)? else {
-            return Ok(None);
-        };
-        let mark: Mark = serde_json::from_slice(&bytes)
-            .map_err(|_| "invalid snapshot mark or unsupported schema")?;
-        if &mark.snapshot != id || canonical(&mark)? != bytes {
-            return Err("snapshot mark identity or encoding mismatch");
-        }
-        Ok(Some(mark))
+        read_mark_in_dir(&directory, id)
     }
     pub fn mark(&self, id: &Id, value: UserMark) -> Result<Mark, &'static str> {
         self.load(id)?;
@@ -257,15 +340,49 @@ impl Store {
         Ok(mark)
     }
 }
+#[derive(serde::Deserialize)]
+struct SnapshotGameHeader {
+    capture: CaptureKeyHeader,
+}
+
+#[derive(serde::Deserialize)]
+struct CaptureKeyHeader {
+    key: CaptureGameKeyHeader,
+}
+
+#[derive(serde::Deserialize)]
+struct CaptureGameKeyHeader {
+    game: GameId,
+}
+
+fn read_mark_in_dir(directory: &OwnedFd, id: &Id) -> Result<Option<Mark>, &'static str> {
+    let Some(bytes) = read(directory, &format!("{id}.json"), 1024)? else {
+        return Ok(None);
+    };
+    let mark: Mark = serde_json::from_slice(&bytes)
+        .map_err(|_| "invalid snapshot mark or unsupported schema")?;
+    if &mark.snapshot != id || canonical(&mark)? != bytes {
+        return Err("snapshot mark identity or encoding mismatch");
+    }
+    Ok(Some(mark))
+}
+
 fn decode_instance(bytes: &[u8]) -> Result<Id, &'static str> {
     serde_json::from_slice(bytes).map_err(|_| "invalid local instance ID")
 }
-fn decode(bytes: &[u8], expected: &Id) -> Result<Snapshot, &'static str> {
+pub(super) fn decode(bytes: &[u8], expected: &Id) -> Result<Snapshot, &'static str> {
     let snapshot: Snapshot = serde_json::from_slice(bytes).map_err(
         |_| "invalid snapshot or unsupported schema (snapshot v1 with automatic v2 required)",
     )?;
-    snapshot.validate()?;
-    if &snapshot.id != expected || canonical(&snapshot)? != bytes {
+    snapshot.validate_metadata()?;
+    let value = canonical_sorted_value(&snapshot)?;
+    let capture_value = value
+        .get("capture")
+        .ok_or("snapshot identity, capture interval or content hash mismatch")?;
+    if snapshot.id != hash_sorted_value(capture_value)? {
+        return Err("snapshot identity, capture interval or content hash mismatch");
+    }
+    if &snapshot.id != expected || encode_sorted_value(&value)? != bytes {
         return Err("snapshot filename, content or canonical encoding mismatch");
     }
     Ok(snapshot)

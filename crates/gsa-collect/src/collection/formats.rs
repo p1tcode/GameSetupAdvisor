@@ -760,7 +760,8 @@ fn parse_block_scalar(
     let mut collected: Vec<String> = Vec::new();
     while let Some(line) = lines.get(*at) {
         if line.raw.trim().is_empty() {
-            if line.raw.len() > base_indent {
+            let ascii_spaces = line.raw.bytes().take_while(|&b| b == b' ').count();
+            if ascii_spaces >= base_indent && line.raw.is_char_boundary(base_indent) {
                 collected.push(line.raw[base_indent..].to_owned());
             } else {
                 collected.push(String::new());
@@ -770,6 +771,9 @@ fn parse_block_scalar(
         }
         if line.indent < base_indent {
             break;
+        }
+        if !line.raw.is_char_boundary(base_indent) {
+            return Err(Issue::UnsupportedFormat);
         }
         collected.push(line.raw[base_indent..].to_owned());
         *at += 1;
@@ -1520,5 +1524,24 @@ mod yaml_flow_tests {
         ] {
             assert!(yaml(bad.as_bytes()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn yaml_block_scalar_handles_unicode_whitespace_lines_without_panicking() {
+        let doc = concat!(
+            "script: |\n",
+            "    line1\n",
+            "  \u{3000}\n",
+            "  \u{00A0}\u{00A0}\n",
+            "    \u{3000}\n",
+            "    line2\n",
+        );
+        let parsed = yaml(doc.as_bytes()).unwrap();
+        assert_eq!(
+            parsed,
+            json!({
+                "script": "line1\n\n\n\u{3000}\nline2\n"
+            })
+        );
     }
 }

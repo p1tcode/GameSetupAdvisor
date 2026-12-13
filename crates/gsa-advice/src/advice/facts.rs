@@ -13,12 +13,16 @@ use gsa_core::{
     model::{ComponentFamily, GpuVendor, SettingValue},
 };
 use gsa_launch::gamescope_types::GamescopeLimitKind;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[allow(dead_code)]
 pub(crate) struct FactView<'a> {
     pub report: &'a AutomaticReport,
     pub context: &'a Context,
+    pub graphics_settings: Vec<graphics_config::Setting>,
+    pub proton_settings: Vec<proton_config::Setting>,
+    graphics_index: BTreeMap<GKey, usize>,
+    proton_index: BTreeMap<PKey, usize>,
     pub is_native_scope: bool,
     pub is_native_install: bool,
     pub is_flatpak: bool,
@@ -54,18 +58,104 @@ pub(crate) struct FactView<'a> {
 
 const OBSOLETE_RADV_PERFTEST_TOKENS: &[&str] = &["aco", "gpl", "nggc", "sam"];
 
+fn index_graphics_settings(settings: &[graphics_config::Setting]) -> BTreeMap<GKey, usize> {
+    settings
+        .iter()
+        .enumerate()
+        .map(|(idx, s)| (s.key, idx))
+        .collect()
+}
+
+fn index_proton_settings(settings: &[proton_config::Setting]) -> BTreeMap<PKey, usize> {
+    settings
+        .iter()
+        .enumerate()
+        .map(|(idx, s)| (s.key, idx))
+        .collect()
+}
+
+fn lookup_graphics<'a>(
+    settings: &'a [graphics_config::Setting],
+    index: &BTreeMap<GKey, usize>,
+    key: GKey,
+) -> Option<&'a graphics_config::Setting> {
+    index.get(&key).and_then(|&idx| settings.get(idx))
+}
+
+fn lookup_proton<'a>(
+    settings: &'a [proton_config::Setting],
+    index: &BTreeMap<PKey, usize>,
+    key: PKey,
+) -> Option<&'a proton_config::Setting> {
+    index.get(&key).and_then(|&idx| settings.get(idx))
+}
+
+fn env_value_in<'a>(
+    graphics_settings: &'a [graphics_config::Setting],
+    graphics_index: &BTreeMap<GKey, usize>,
+    proton_settings: &'a [proton_config::Setting],
+    proton_index: &BTreeMap<PKey, usize>,
+    key: &str,
+) -> Option<&'a str> {
+    if let Some(gk) = GKey::from_name(key)
+        && let Some(val) = lookup_graphics(graphics_settings, graphics_index, gk)
+            .filter(|s| s.resolved && !s.disabled && !s.repeated)
+            .and_then(|s| s.value.as_deref())
+    {
+        return Some(val);
+    }
+    if let Some(pk) = PKey::from_name(key)
+        && let Some(val) = lookup_proton(proton_settings, proton_index, pk)
+            .filter(|s| s.resolved && !s.disabled && !s.repeated)
+            .and_then(|s| s.value.as_deref())
+    {
+        return Some(val);
+    }
+    None
+}
+
+fn env_truthy_in(
+    graphics_settings: &[graphics_config::Setting],
+    graphics_index: &BTreeMap<GKey, usize>,
+    key: GKey,
+) -> bool {
+    lookup_graphics(graphics_settings, graphics_index, key)
+        .filter(|s| s.resolved && !s.disabled)
+        .and_then(|s| s.value.as_deref())
+        .is_some_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"))
+}
+
 impl<'a> FactView<'a> {
     pub(crate) fn build(report: &'a AutomaticReport, context: &'a Context) -> Self {
+        let graphics_settings = graphics_config::settings(report);
+        let graphics_index = index_graphics_settings(&graphics_settings);
+        let proton_settings = proton_config::settings(report);
+        let proton_index = index_proton_settings(&proton_settings);
+
         let gpus = &report.system.gpus;
         let has_nvidia = gpus.iter().any(|g| g.vendor == GpuVendor::Nvidia);
         let has_amd = gpus.iter().any(|g| g.vendor == GpuVendor::Amd);
         let has_intel = gpus.iter().any(|g| g.vendor == GpuVendor::Intel);
         let is_hybrid_gpu = has_nvidia && (has_amd || has_intel);
 
-        let prime_offload_on = Self::env_truthy(report, GKey::NvidiaOffload);
-        let filter_nvidia = Self::env_value(report, "DXVK_FILTER_DEVICE_NAME")
-            .is_some_and(|v| v.to_ascii_lowercase().contains("nvidia"))
-            || Self::env_value(report, "MESA_VK_DEVICE_SELECT").is_some_and(|v| {
+        let prime_offload_on =
+            env_truthy_in(&graphics_settings, &graphics_index, GKey::NvidiaOffload);
+        let filter_nvidia = env_value_in(
+            &graphics_settings,
+            &graphics_index,
+            &proton_settings,
+            &proton_index,
+            "DXVK_FILTER_DEVICE_NAME",
+        )
+        .is_some_and(|v| v.to_ascii_lowercase().contains("nvidia"))
+            || env_value_in(
+                &graphics_settings,
+                &graphics_index,
+                &proton_settings,
+                &proton_index,
+                "MESA_VK_DEVICE_SELECT",
+            )
+            .is_some_and(|v| {
                 let low = v.to_ascii_lowercase();
                 low.contains("10de:") || low.contains("nvidia")
             });
@@ -151,28 +241,19 @@ impl<'a> FactView<'a> {
             .wrappers
             .contains(&Wrapper::GamePerformance)
             || gsa_collect::collection::environment::goverlay_game_performance_enabled(report);
-        let mut env_map = std::collections::BTreeMap::new();
-        for l in &report.configuration.pacing {
-            for d in &l.declarations {
-                if d.option == pacing::OptionKey::MangoMethod {
-                    env_map.insert("MANGOHUD".into(), "1".into());
-                }
-            }
-        }
-        for (k, d) in &context.environment {
-            match &d.value {
-                gsa_core::advice_model::Value::Boolean(true) => {
-                    env_map.insert(k.clone(), "1".into());
-                }
-                gsa_core::advice_model::Value::Integer(n) if *n != 0 => {
-                    env_map.insert(k.clone(), "1".into());
-                }
-                gsa_core::advice_model::Value::Tokens(tokens) if !tokens.is_empty() => {
-                    env_map.insert(k.clone(), tokens.join(","));
-                }
-                _ => {}
-            }
-        }
+        let pacing_mangohud = report.configuration.pacing.iter().any(|l| {
+            l.selection == pacing::Selection::Configured
+                && l.declarations
+                    .iter()
+                    .any(|d| d.option == pacing::OptionKey::MangoMethod)
+        });
+        let tool_mangohud = report.configuration.tools.get("goverlay.GOVERLAY_MANGOHUD")
+            == Some(&SettingValue::Boolean(true))
+            || report
+                .configuration
+                .tools
+                .get("mangohud.launcher_requested")
+                == Some(&SettingValue::Boolean(true));
         let has_mangohud = report.launch.chain.wrappers.contains(&Wrapper::Mangohud)
             || report
                 .launch
@@ -186,7 +267,8 @@ impl<'a> FactView<'a> {
                 .iter()
                 .any(|g| g.mangoapp_requested)
             || launcher_mangohud
-            || gsa_launch::tweak_catalog::mangohud_active_in_env(&env_map);
+            || tool_mangohud
+            || pacing_mangohud;
         let has_gamescope = report.launch.chain.wrappers.contains(&Wrapper::Gamescope)
             || report
                 .launch
@@ -236,13 +318,24 @@ impl<'a> FactView<'a> {
         };
 
         let fps_caps_summary = Self::detect_conflicting_fps_caps(report);
-        let local_protonfix_overlaps = Self::detect_protonfix_overlaps(report, context);
+        let local_protonfix_overlaps = Self::detect_protonfix_overlaps(
+            report,
+            context,
+            &graphics_settings,
+            &graphics_index,
+            &proton_settings,
+            &proton_index,
+        );
         let (obsolete_radv_perftest_tokens, remaining_radv_perftest_tokens) =
-            Self::detect_obsolete_radv_perftest(report);
+            Self::detect_obsolete_radv_perftest(&graphics_settings, &graphics_index);
 
         Self {
             report,
             context,
+            graphics_settings,
+            proton_settings,
+            graphics_index,
+            proton_index,
             is_native_scope: report.native_scope(),
             is_native_install: report.integration.installation == InstallationKind::Native,
             is_flatpak,
@@ -287,32 +380,62 @@ impl<'a> FactView<'a> {
                 .is_some_and(|e| e.platform == LaunchPlatform::Windows)
     }
 
-    pub(crate) fn env_value(report: &AutomaticReport, key: &str) -> Option<String> {
-        if let Some(gk) = GKey::from_name(key)
-            && let Some(val) = graphics_config::settings(report)
-                .into_iter()
-                .find(|s| s.key == gk && s.resolved && !s.disabled && !s.repeated)
-                .and_then(|s| s.value)
-        {
-            return Some(val);
-        }
-        if let Some(pk) = PKey::from_name(key)
-            && let Some(val) = proton_config::settings(report)
-                .into_iter()
-                .find(|s| s.key == pk && s.resolved && !s.disabled && !s.repeated)
-                .and_then(|s| s.value)
-        {
-            return Some(val);
-        }
-        None
+    pub(crate) fn graphics_settings(&self) -> &[graphics_config::Setting] {
+        &self.graphics_settings
     }
 
-    pub(crate) fn env_truthy(report: &AutomaticReport, key: GKey) -> bool {
-        graphics_config::settings(report)
-            .into_iter()
-            .find(|s| s.key == key && s.resolved && !s.disabled)
-            .and_then(|s| s.value)
-            .is_some_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"))
+    pub(crate) fn proton_settings(&self) -> &[proton_config::Setting] {
+        &self.proton_settings
+    }
+
+    pub(crate) fn graphics_setting(&self, key: GKey) -> Option<&graphics_config::Setting> {
+        lookup_graphics(&self.graphics_settings, &self.graphics_index, key)
+    }
+
+    pub(crate) fn proton_setting(&self, key: PKey) -> Option<&proton_config::Setting> {
+        lookup_proton(&self.proton_settings, &self.proton_index, key)
+    }
+
+    pub(crate) fn env_value(&self, key: &str) -> Option<&str> {
+        env_value_in(
+            &self.graphics_settings,
+            &self.graphics_index,
+            &self.proton_settings,
+            &self.proton_index,
+            key,
+        )
+    }
+
+    pub(crate) fn env_truthy(&self, key: GKey) -> bool {
+        env_truthy_in(&self.graphics_settings, &self.graphics_index, key)
+    }
+
+    pub(crate) fn anti_cheat_label(&self) -> String {
+        let mut labels = Vec::new();
+        let hygiene = self
+            .report
+            .inspection
+            .mod_hygiene
+            .as_ref()
+            .map(|m| m.anti_cheat_engines.as_slice())
+            .unwrap_or(&[]);
+        for hint in self
+            .report
+            .inspection
+            .anti_cheat_hints
+            .iter()
+            .chain(hygiene.iter())
+        {
+            let label = hint.label();
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+        if labels.is_empty() {
+            "anti-cheat".to_owned()
+        } else {
+            labels.join(" and ")
+        }
     }
 
     pub(crate) fn edit_location(&self) -> Option<&'static str> {
@@ -341,17 +464,25 @@ impl<'a> FactView<'a> {
 
     fn parse_runner_name_major(name: &str) -> Option<u32> {
         let low = name.to_ascii_lowercase();
-        if let Some(rest) = low.strip_prefix("ge-proton") {
-            return Self::parse_leading_major(rest);
+        if let Some(rest) = low.strip_prefix("ge-proton")
+            && let Some(m) = Self::parse_leading_major(rest)
+        {
+            return Some(m);
         }
-        if let Some(rest) = low.strip_prefix("proton ") {
-            return Self::parse_leading_major(rest.trim());
+        if let Some(rest) = low.strip_prefix("proton ")
+            && let Some(m) = Self::parse_leading_major(rest.trim())
+        {
+            return Some(m);
         }
-        if let Some(rest) = low.strip_prefix("proton-") {
-            return Self::parse_leading_major(rest);
+        if let Some(rest) = low.strip_prefix("proton-")
+            && let Some(m) = Self::parse_leading_major(rest)
+        {
+            return Some(m);
         }
-        if let Some(rest) = low.strip_prefix("experimental-") {
-            return Self::parse_leading_major(rest);
+        if let Some(rest) = low.strip_prefix("experimental-")
+            && let Some(m) = Self::parse_leading_major(rest)
+        {
+            return Some(m);
         }
         if low.contains("cachyos") {
             for part in low.split(['-', ' ']) {
@@ -455,7 +586,14 @@ impl<'a> FactView<'a> {
         }
     }
 
-    fn detect_protonfix_overlaps(report: &AutomaticReport, context: &Context) -> Vec<String> {
+    fn detect_protonfix_overlaps(
+        report: &AutomaticReport,
+        context: &Context,
+        graphics_settings: &[graphics_config::Setting],
+        graphics_index: &BTreeMap<GKey, usize>,
+        proton_settings: &[proton_config::Setting],
+        proton_index: &BTreeMap<PKey, usize>,
+    ) -> Vec<String> {
         let mut overlaps = BTreeSet::new();
         let user_vkd3d_tokens: BTreeSet<String> = match context.environment.get("VKD3D_CONFIG") {
             Some(d) => match &d.value {
@@ -471,14 +609,12 @@ impl<'a> FactView<'a> {
             for env in &fix.workarounds.env_vars {
                 let user_set = context.environment.contains_key(&env.key)
                     || GKey::from_name(&env.key).is_some_and(|gk| {
-                        graphics_config::settings(report)
-                            .into_iter()
-                            .any(|s| s.key == gk && s.resolved && !s.disabled)
+                        lookup_graphics(graphics_settings, graphics_index, gk)
+                            .is_some_and(|s| s.resolved && !s.disabled)
                     })
                     || PKey::from_name(&env.key).is_some_and(|pk| {
-                        proton_config::settings(report)
-                            .into_iter()
-                            .any(|s| s.key == pk && s.resolved && !s.disabled)
+                        lookup_proton(proton_settings, proton_index, pk)
+                            .is_some_and(|s| s.resolved && !s.disabled)
                     });
                 if user_set {
                     overlaps.insert(env.key.clone());
@@ -493,14 +629,16 @@ impl<'a> FactView<'a> {
         overlaps.into_iter().collect()
     }
 
-    fn detect_obsolete_radv_perftest(report: &AutomaticReport) -> (Vec<String>, Vec<String>) {
-        let Some(setting) = graphics_config::settings(report)
-            .into_iter()
-            .find(|s| s.key == GKey::RadvPerftest && s.resolved && !s.disabled && !s.repeated)
+    fn detect_obsolete_radv_perftest(
+        graphics_settings: &[graphics_config::Setting],
+        graphics_index: &BTreeMap<GKey, usize>,
+    ) -> (Vec<String>, Vec<String>) {
+        let Some(setting) = lookup_graphics(graphics_settings, graphics_index, GKey::RadvPerftest)
+            .filter(|s| s.resolved && !s.disabled && !s.repeated)
         else {
             return (Vec::new(), Vec::new());
         };
-        let Some(val) = setting.value else {
+        let Some(val) = setting.value.as_deref() else {
             return (Vec::new(), Vec::new());
         };
         let mut obsolete = Vec::new();
@@ -535,10 +673,7 @@ impl<'a> FactView<'a> {
     }
 
     pub(crate) fn hybrid_prime_issue(&self) -> Option<(&'static str, String)> {
-        if self.has_nvidia
-            && !self.is_hybrid_gpu
-            && Self::env_truthy(self.report, GKey::NvidiaOffload)
-        {
+        if self.has_nvidia && !self.is_hybrid_gpu && self.env_truthy(GKey::NvidiaOffload) {
             return Some((
                 "__NV_PRIME_RENDER_OFFLOAD",
                 "__NV_PRIME_RENDER_OFFLOAD=1 is set on a host with only an NVIDIA GPU.".into(),
@@ -546,7 +681,7 @@ impl<'a> FactView<'a> {
         }
         if !self.has_nvidia
             && !self.report.system.gpus.is_empty()
-            && Self::env_truthy(self.report, GKey::NvidiaOffload)
+            && self.env_truthy(GKey::NvidiaOffload)
         {
             return Some((
                 "__NV_PRIME_RENDER_OFFLOAD",
@@ -554,11 +689,11 @@ impl<'a> FactView<'a> {
             ));
         }
         if self.is_hybrid_gpu {
-            let nv_offload = Self::env_truthy(self.report, GKey::NvidiaOffload);
-            let dri_prime = graphics_config::settings(self.report)
-                .into_iter()
-                .find(|s| s.key == GKey::DriPrime && s.resolved && !s.disabled)
-                .and_then(|s| s.value)
+            let nv_offload = self.env_truthy(GKey::NvidiaOffload);
+            let dri_prime = self
+                .graphics_setting(GKey::DriPrime)
+                .filter(|s| s.resolved && !s.disabled)
+                .and_then(|s| s.value.as_deref())
                 .is_some_and(|v| !v.is_empty() && v != "0");
             if nv_offload && dri_prime {
                 return Some((
@@ -592,7 +727,10 @@ impl<'a> FactView<'a> {
                 .configuration
                 .nvapi
                 .declarations
-                .contains_key("PROTON_FORCE_NVAPI")
+                .get("PROTON_FORCE_NVAPI")
+                .is_some_and(|d| {
+                    !matches!(d.value, gsa_collect::collection::NvapiValue::Integer(0))
+                })
         {
             return Some((
                 "PROTON_FORCE_NVAPI",
@@ -620,7 +758,10 @@ impl<'a> FactView<'a> {
                 .configuration
                 .nvapi
                 .declarations
-                .contains_key("DISABLE_DXVK_NVAPI_VKREFLEX")
+                .get("DISABLE_DXVK_NVAPI_VKREFLEX")
+                .is_some_and(|d| {
+                    !matches!(d.value, gsa_collect::collection::NvapiValue::Integer(0))
+                })
             {
                 return Some((
                     "DISABLE_DXVK_NVAPI_VKREFLEX",
@@ -634,5 +775,303 @@ impl<'a> FactView<'a> {
 
     pub(crate) fn can_add_or_edit_env(&self) -> bool {
         self.edit_location().is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_fixtures::ReportBuilder;
+    use gsa_collect::collection::{AntiCheatHint, ModHygieneReport, pacing::Selection};
+
+    #[test]
+    fn fact_view_precomputed_settings_match_config_semantics() {
+        let mut r = ReportBuilder::windows_steam(700)
+            .with_graphics_env("__NV_PRIME_RENDER_OFFLOAD", "1", "steam.launch_options")
+            .with_graphics_env("RADV_PERFTEST", "aco,rt", "steam.launch_options")
+            .with_graphics_env("RADV_PERFTEST", "rt", "gsa.game")
+            .with_proton_env("PROTON_USE_WOW64", "1", "steam.launch_options")
+            .with_proton_env("PROTON_LOG", "1", "steam.launch_options")
+            .with_proton_env("PROTON_USE_PIPEWIRE", "1", "steam.launch_options")
+            .build();
+        graphics_config::record(
+            &mut r.configuration.graphics,
+            "DRI_PRIME",
+            "1",
+            "goverlay.selected_config",
+            Selection::Disabled,
+        );
+        proton_config::record(
+            &mut r.configuration.proton,
+            "PROTON_ENABLE_HDR",
+            "1",
+            "goverlay.selected_config",
+            Selection::Disabled,
+        );
+        // Unresolved proton entry (missing origin / non-configured selection).
+        r.configuration
+            .proton
+            .iter_mut()
+            .find(|d| d.key == PKey::Log)
+            .unwrap()
+            .origin = None;
+
+        let ctx = r.assessment.advice_context.clone().unwrap();
+        let facts = FactView::build(&r, &ctx);
+
+        let expected_graphics = graphics_config::settings(&r);
+        let expected_proton = proton_config::settings(&r);
+
+        assert_eq!(facts.graphics_settings().len(), expected_graphics.len());
+        for (got, exp) in facts.graphics_settings().iter().zip(&expected_graphics) {
+            assert_eq!(got.key, exp.key);
+            assert_eq!(got.value, exp.value);
+            assert_eq!(got.resolved, exp.resolved);
+            assert_eq!(got.disabled, exp.disabled);
+            assert_eq!(got.repeated, exp.repeated);
+            assert_eq!(got.origin, exp.origin);
+            let looked_up = facts.graphics_setting(exp.key).unwrap();
+            assert_eq!(looked_up.value, exp.value);
+            assert_eq!(looked_up.disabled, exp.disabled);
+            assert_eq!(looked_up.repeated, exp.repeated);
+        }
+
+        assert_eq!(facts.proton_settings().len(), expected_proton.len());
+        for (got, exp) in facts.proton_settings().iter().zip(&expected_proton) {
+            assert_eq!(got.key, exp.key);
+            assert_eq!(got.value, exp.value);
+            assert_eq!(got.resolved, exp.resolved);
+            assert_eq!(got.disabled, exp.disabled);
+            assert_eq!(got.repeated, exp.repeated);
+            assert_eq!(got.origin, exp.origin);
+            let looked_up = facts.proton_setting(exp.key).unwrap();
+            assert_eq!(looked_up.value, exp.value);
+            assert_eq!(looked_up.disabled, exp.disabled);
+            assert_eq!(looked_up.repeated, exp.repeated);
+        }
+
+        // Single resolved non-disabled entries return values.
+        assert_eq!(facts.env_value("__NV_PRIME_RENDER_OFFLOAD"), Some("1"));
+        assert_eq!(facts.env_value("PROTON_USE_WOW64"), Some("1"));
+        assert_eq!(facts.env_value("PROTON_USE_PIPEWIRE"), Some("1"));
+        assert!(facts.env_truthy(GKey::NvidiaOffload));
+
+        // Repeated, disabled, and unresolved entries return None from env_value.
+        assert_eq!(facts.env_value("RADV_PERFTEST"), None);
+        assert_eq!(facts.env_value("DRI_PRIME"), None);
+        assert!(!facts.env_truthy(GKey::DriPrime));
+        assert_eq!(facts.env_value("PROTON_ENABLE_HDR"), None);
+        assert_eq!(facts.env_value("PROTON_LOG"), None);
+    }
+
+    #[test]
+    fn anti_cheat_label_combines_and_deduplicates_both_sources() {
+        let mut r = ReportBuilder::windows_steam(701).build();
+        let ctx = r.assessment.advice_context.clone().unwrap();
+
+        let empty = FactView::build(&r, &ctx);
+        assert!(!empty.has_anti_cheat);
+        assert_eq!(empty.anti_cheat_label(), "anti-cheat");
+
+        r.inspection.mod_hygiene = Some(ModHygieneReport {
+            conflict_detected: false,
+            anti_cheat_engines: vec![AntiCheatHint::BattlEye],
+            artifacts: Vec::new(),
+        });
+        let hygiene_only = FactView::build(&r, &ctx);
+        assert!(hygiene_only.has_anti_cheat);
+        assert_eq!(hygiene_only.anti_cheat_label(), "BattlEye");
+
+        r.inspection.anti_cheat_hints = vec![AntiCheatHint::EasyAntiCheat];
+        r.inspection.mod_hygiene = Some(ModHygieneReport {
+            conflict_detected: false,
+            anti_cheat_engines: vec![AntiCheatHint::EasyAntiCheat, AntiCheatHint::BattlEye],
+            artifacts: Vec::new(),
+        });
+        let both = FactView::build(&r, &ctx);
+        assert!(both.has_anti_cheat);
+        assert_eq!(both.anti_cheat_label(), "Easy Anti-Cheat and BattlEye");
+    }
+
+    #[test]
+    fn parse_runner_name_major_handles_proton_cachyos_prefixes() {
+        assert_eq!(
+            FactView::parse_runner_name_major("proton-cachyos-8.0-20240519"),
+            Some(8)
+        );
+        assert_eq!(
+            FactView::parse_runner_name_major("proton-cachyos-9.0-20250101-slr"),
+            Some(9)
+        );
+        assert_eq!(
+            FactView::parse_runner_name_major("Proton CachyOS 10.0"),
+            Some(10)
+        );
+        assert_eq!(FactView::parse_runner_name_major("GE-Proton9-20"), Some(9));
+        assert_eq!(FactView::parse_runner_name_major("Proton 8.0-5"), Some(8));
+        assert_eq!(FactView::parse_runner_name_major("proton-9.0-4"), Some(9));
+        assert_eq!(
+            FactView::parse_runner_name_major("experimental-9.0-20241101"),
+            Some(9)
+        );
+    }
+
+    #[test]
+    fn nvapi_issue_ignores_zero_overrides_for_force_and_disable_vkreflex() {
+        use gsa_collect::collection::{Binary, NvapiDeclaration, NvapiValue};
+        use gsa_collect::inspection::{
+            Architecture, EvidenceKind, FileReport, PeEvidence, PeFormat, Unknown,
+        };
+        use gsa_core::model::FactKind;
+
+        // 1. Non-NVIDIA host: PROTON_FORCE_NVAPI=0 must NOT flag; =1 MUST flag.
+        let mut non_nv = ReportBuilder::windows_steam(702)
+            .with_gpu(GpuVendor::Amd, "744c", "amdgpu")
+            .build();
+        non_nv.configuration.nvapi.declarations.insert(
+            "PROTON_FORCE_NVAPI".into(),
+            NvapiDeclaration {
+                value: NvapiValue::Integer(0),
+                source: "steam.launch_options".into(),
+                kind: FactKind::Configured,
+                sources: vec!["G003".into()],
+            },
+        );
+        let ctx = non_nv.assessment.advice_context.clone().unwrap();
+        assert!(FactView::build(&non_nv, &ctx).nvapi_issue().is_none());
+
+        non_nv
+            .configuration
+            .nvapi
+            .declarations
+            .get_mut("PROTON_FORCE_NVAPI")
+            .unwrap()
+            .value = NvapiValue::Integer(1);
+        assert_eq!(
+            FactView::build(&non_nv, &ctx)
+                .nvapi_issue()
+                .map(|(k, _, _)| k),
+            Some("PROTON_FORCE_NVAPI")
+        );
+
+        // 2. NVIDIA host with NVAPI component: DISABLE_DXVK_NVAPI_VKREFLEX=0 must NOT flag; =1 MUST flag.
+        let mut nv = ReportBuilder::windows_steam(703)
+            .with_gpu(GpuVendor::Nvidia, "2704", "nvidia")
+            .build();
+        nv.inspection.binaries.push(Binary {
+            area: Area::Game,
+            role: "nvapi_component".into(),
+            result: FileReport {
+                slot: 1,
+                identity: None,
+                sha256: None,
+                evidence: Some(PeEvidence {
+                    format: PeFormat::Pe32Plus,
+                    architecture: Architecture::X86_64,
+                    kind: EvidenceKind::Included,
+                    import_count: 0,
+                    export_count: 0,
+                    imported_libraries: BTreeSet::new(),
+                    imported_symbols: BTreeSet::new(),
+                    exported_symbols: BTreeSet::new(),
+                    fixed_version: None,
+                    configured_use: Unknown::Unknown,
+                    runtime_use: Unknown::Unknown,
+                    component_identity: Unknown::Unknown,
+                }),
+                issue: None,
+            },
+        });
+        nv.configuration.nvapi.declarations.insert(
+            "DISABLE_DXVK_NVAPI_VKREFLEX".into(),
+            NvapiDeclaration {
+                value: NvapiValue::Integer(0),
+                source: "steam.launch_options".into(),
+                kind: FactKind::Configured,
+                sources: vec!["G003".into()],
+            },
+        );
+        let ctx_nv = nv.assessment.advice_context.clone().unwrap();
+        assert!(FactView::build(&nv, &ctx_nv).nvapi_issue().is_none());
+
+        nv.configuration
+            .nvapi
+            .declarations
+            .get_mut("DISABLE_DXVK_NVAPI_VKREFLEX")
+            .unwrap()
+            .value = NvapiValue::Integer(1);
+        assert_eq!(
+            FactView::build(&nv, &ctx_nv)
+                .nvapi_issue()
+                .map(|(k, _, _)| k),
+            Some("DISABLE_DXVK_NVAPI_VKREFLEX")
+        );
+    }
+
+    #[test]
+    fn has_mangohud_consolidates_configured_pacing_tools_and_launcher_controls() {
+        use gsa_collect::collection::{
+            launcher_config::{
+                ControlSource, EnvironmentOrder, LauncherConfiguration, LauncherControl,
+                SavedControl,
+            },
+            pacing::{
+                Choice, Declaration as PacingDecl, Layer as PacingLayer, OptionKey, Scope,
+                Selection, Source as PacingSource, Value as PacingVal,
+            },
+        };
+
+        // Disabled pacing layer must NOT set has_mangohud.
+        let mut r = ReportBuilder::windows_steam(704).build();
+        r.configuration.pacing.push(PacingLayer {
+            source: PacingSource::MangoExplicit,
+            origin: None,
+            preset: None,
+            selection: Selection::Disabled,
+            declarations: vec![PacingDecl {
+                option: OptionKey::MangoMethod,
+                value: PacingVal::Choice(Choice::Late),
+                section: 1,
+                scope: Scope::MatchingExecutable,
+            }],
+            issue: None,
+        });
+        let ctx = r.assessment.advice_context.clone().unwrap();
+        assert!(!FactView::build(&r, &ctx).has_mangohud);
+
+        // Configured pacing layer with MangoMethod sets has_mangohud.
+        r.configuration.pacing[0].selection = Selection::Configured;
+        assert!(FactView::build(&r, &ctx).has_mangohud);
+        r.configuration.pacing.clear();
+
+        // tools["mangohud.launcher_requested"] sets has_mangohud.
+        r.configuration.tools.insert(
+            "mangohud.launcher_requested".into(),
+            SettingValue::Boolean(true),
+        );
+        assert!(FactView::build(&r, &ctx).has_mangohud);
+        r.configuration.tools.clear();
+
+        // tools["goverlay.GOVERLAY_MANGOHUD"] sets has_mangohud.
+        r.configuration.tools.insert(
+            "goverlay.GOVERLAY_MANGOHUD".into(),
+            SettingValue::Boolean(true),
+        );
+        assert!(FactView::build(&r, &ctx).has_mangohud);
+        r.configuration.tools.clear();
+
+        // launcher_configuration MangoHud control sets has_mangohud.
+        r.launch.launcher_configuration = Some(LauncherConfiguration {
+            wine: None,
+            complete: true,
+            launch_unresolved: false,
+            environment_order: EnvironmentOrder::LutrisCascade,
+            controls: vec![SavedControl {
+                key: LauncherControl::MangoHud,
+                value: Some(true),
+                source: ControlSource::LutrisGame,
+            }],
+        });
+        assert!(FactView::build(&r, &ctx).has_mangohud);
     }
 }

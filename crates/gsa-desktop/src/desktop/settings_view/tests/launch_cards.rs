@@ -893,6 +893,11 @@ fn disable_gsa_run_and_restore_backup_run_via_spawn_blocking_and_reassess() {
                 .contains("gsa-run")
         );
 
+        until(|| {
+            descendants(&settings.root)
+                .into_iter()
+                .any(|w| w.widget_name() == "gsa-status-restore-backup")
+        });
         let restore_btn = descendants(&settings.root)
             .into_iter()
             .find(|w| w.widget_name() == "gsa-status-restore-backup")

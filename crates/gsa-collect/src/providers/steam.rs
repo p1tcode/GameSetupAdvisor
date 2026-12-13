@@ -387,8 +387,23 @@ fn discover_shortcuts(
         let Some(entries) = doc.get("shortcuts").and_then(Value::as_object) else {
             continue;
         };
+        if entries.is_empty() {
+            continue;
+        }
+        let localconfig_path = root
+            .join("userdata")
+            .join(&uid)
+            .join("config/localconfig.vdf");
+        let hidden_ids = hidden_shortcut_app_ids(host, &localconfig_path);
         for (slot, entry) in entries {
             if entry.get("ishidden").and_then(Value::as_i64) == Some(1) {
+                continue;
+            }
+            let raw_app_id = entry
+                .get("appid")
+                .and_then(Value::as_i64)
+                .map(|raw| (raw as i32) as u32);
+            if raw_app_id.is_some_and(|id| hidden_ids.contains(&id)) {
                 continue;
             }
             let Some(app_name) = formats::string(entry, &["appname"])
@@ -404,6 +419,9 @@ fn discover_shortcuts(
                 .map(strip_vdf_quotes)
                 .unwrap_or("");
             let exe_path = (!exe_raw.is_empty()).then(|| PathBuf::from(exe_raw));
+            if is_non_game_installer_shortcut(app_name, exe_path.as_deref()) {
+                continue;
+            }
             let dir_path = if !start_dir_raw.is_empty() {
                 PathBuf::from(start_dir_raw)
             } else if let Some(parent) = exe_path.as_deref().and_then(Path::parent)
@@ -413,12 +431,23 @@ fn discover_shortcuts(
             } else {
                 continue;
             };
-            let executable = exe_path.and_then(|p| {
-                let candidate = if p.is_absolute() { p } else { dir_path.join(p) };
-                candidate.starts_with(&dir_path).then_some(candidate)
+            let resolved_exe = exe_path.as_ref().map(|p| {
+                if p.is_absolute() {
+                    p.clone()
+                } else {
+                    dir_path.join(p)
+                }
             });
-            let local_id = if let Some(raw_id) = entry.get("appid").and_then(Value::as_i64) {
-                format!("shortcut:{}", (raw_id as i32) as u32)
+            if let Some(ref target_exe) = resolved_exe {
+                if matches!(host.file_info(target_exe), Err(CollectionIssue::Missing)) {
+                    continue;
+                }
+            } else if matches!(host.list(&dir_path), Err(CollectionIssue::Missing)) {
+                continue;
+            }
+            let executable = resolved_exe.filter(|candidate| candidate.starts_with(&dir_path));
+            let local_id = if let Some(app_id) = raw_app_id {
+                format!("shortcut:{app_id}")
             } else {
                 format!("shortcut:idx-{slot}")
             };
@@ -826,4 +855,171 @@ fn steam_with_snapshot<H: Host + ?Sized>(
         steam_snap.and_then(|s| s.appinfo.as_ref()),
     );
     Ok(())
+}
+
+/// Reads Steam's modern `WebStorage.user-collections` hidden list from
+/// `userdata/<uid>/config/localconfig.vdf` (where Steam records hidden non-Steam
+/// shortcuts instead of setting `IsHidden = 1` in `shortcuts.vdf`).
+fn hidden_shortcut_app_ids(host: &dyn Host, localconfig_path: &Path) -> BTreeSet<u32> {
+    let Ok(data) = host.read(localconfig_path, MAX_LOCALCONFIG) else {
+        return BTreeSet::new();
+    };
+    parse_hidden_shortcut_app_ids(&data.bytes)
+}
+
+fn parse_hidden_shortcut_app_ids(localconfig_bytes: &[u8]) -> BTreeSet<u32> {
+    let Ok(doc) = formats::vdf(localconfig_bytes) else {
+        return BTreeSet::new();
+    };
+    let Some(raw_json) = formats::string(
+        &doc,
+        &["userlocalconfigstore", "webstorage", "user-collections"],
+    ) else {
+        return BTreeSet::new();
+    };
+    let Ok(collections) = serde_json::from_str::<Value>(raw_json) else {
+        return BTreeSet::new();
+    };
+    let Some(hidden) = collections.get("hidden").and_then(Value::as_object) else {
+        return BTreeSet::new();
+    };
+    let mut ids: BTreeSet<u32> = hidden
+        .get("added")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| {
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .or_else(|| v.as_i64().map(|n| (n as i32) as u32))
+        })
+        .collect();
+    if let Some(removed) = hidden.get("removed").and_then(Value::as_array) {
+        for v in removed {
+            if let Some(id) = v
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .or_else(|| v.as_i64().map(|n| (n as i32) as u32))
+            {
+                ids.remove(&id);
+            }
+        }
+    }
+    ids
+}
+
+/// Returns `true` for Steam non-Steam shortcuts that point to Windows/Linux
+/// installers, uninstallers, or redistributable setup binaries rather than
+/// installed games (e.g. `Battle.net-Setup.exe`, `setup.exe`, `unins000.exe`).
+fn is_non_game_installer_shortcut(app_name: &str, exe_path: Option<&Path>) -> bool {
+    let exe_name = exe_path
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase);
+    if let Some(name) = exe_name.as_deref()
+        && is_installer_filename(name)
+    {
+        return true;
+    }
+    let trimmed = app_name.trim().to_ascii_lowercase();
+    is_installer_filename(&trimmed)
+}
+
+fn is_installer_filename(lower: &str) -> bool {
+    if lower.ends_with(".msi") {
+        return true;
+    }
+    let stem = lower
+        .strip_suffix(".exe")
+        .or_else(|| lower.strip_suffix(".bat"))
+        .or_else(|| lower.strip_suffix(".cmd"))
+        .or_else(|| lower.strip_suffix(".sh"))
+        .unwrap_or(lower)
+        .trim();
+    if stem.is_empty() {
+        return false;
+    }
+    matches!(
+        stem,
+        "setup"
+            | "install"
+            | "installer"
+            | "uninstall"
+            | "uninstaller"
+            | "updater"
+            | "dxsetup"
+            | "dotnetfx"
+            | "vcredist"
+            | "vc_redist"
+    ) || stem.ends_with("-setup")
+        || stem.ends_with("_setup")
+        || stem.ends_with(" setup")
+        || stem.ends_with("-installer")
+        || stem.ends_with("_installer")
+        || stem.ends_with(" installer")
+        || stem.ends_with("-uninstall")
+        || stem.ends_with("_uninstall")
+        || stem.ends_with(" uninstall")
+        || stem.starts_with("unins")
+        || stem.starts_with("vcredist")
+        || stem.starts_with("vc_redist")
+        || stem.starts_with("setup_")
+        || stem.starts_with("setup-")
+        || stem.starts_with("install_")
+        || stem.starts_with("install-")
+}
+
+#[cfg(test)]
+mod shortcut_filter_tests {
+    use super::{is_non_game_installer_shortcut, parse_hidden_shortcut_app_ids};
+    use std::path::Path;
+
+    #[test]
+    fn parses_steam_webstorage_hidden_shortcut_collections() {
+        let vdf = br#"
+"UserLocalConfigStore"
+{
+    "WebStorage"
+    {
+        "user-collections" "{\"hidden\":{\"id\":\"hidden\",\"added\":[2522525708,2508029475,12345],\"removed\":[12345]}}"
+    }
+}
+"#;
+        let hidden = parse_hidden_shortcut_app_ids(vdf);
+        assert!(hidden.contains(&2_522_525_708));
+        assert!(hidden.contains(&2_508_029_475));
+        assert!(!hidden.contains(&12_345));
+    }
+
+    #[test]
+    fn filters_setup_installers_and_preserves_real_games() {
+        assert!(is_non_game_installer_shortcut(
+            "Battle.net-Setup.exe",
+            Some(Path::new("/tmp/Battle.net-Setup.exe"))
+        ));
+        assert!(is_non_game_installer_shortcut(
+            "My Game",
+            Some(Path::new("/tmp/setup.exe"))
+        ));
+        assert!(is_non_game_installer_shortcut(
+            "Installer",
+            Some(Path::new("/tmp/foo_installer.exe"))
+        ));
+        assert!(is_non_game_installer_shortcut(
+            "Uninstall",
+            Some(Path::new("/tmp/unins000.exe"))
+        ));
+        assert!(is_non_game_installer_shortcut(
+            "Redist",
+            Some(Path::new("/tmp/package.msi"))
+        ));
+        assert!(!is_non_game_installer_shortcut(
+            "Cyberpunk 2077",
+            Some(Path::new("/games/Cyberpunk/bin/x64/Cyberpunk2077.exe"))
+        ));
+        assert!(!is_non_game_installer_shortcut(
+            "Non-Steam Shortcut",
+            Some(Path::new("/games/shortcut/game.exe"))
+        ));
+    }
 }

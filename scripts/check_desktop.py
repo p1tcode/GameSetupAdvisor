@@ -11,6 +11,7 @@ import argparse
 import ctypes
 from contextlib import contextmanager, nullcontext
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -29,13 +30,19 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = Path(__file__).resolve()
+_FIXTURES_PATH = ROOT / 'tests/e2e_py_fixtures.py'
+_FIXTURES_SPEC = importlib.util.spec_from_file_location('e2e_py_fixtures', _FIXTURES_PATH)
+assert _FIXTURES_SPEC is not None and _FIXTURES_SPEC.loader is not None
+fx = importlib.util.module_from_spec(_FIXTURES_SPEC)
+_FIXTURES_SPEC.loader.exec_module(fx)
+
 PYTHON = Path('/usr/bin/python3')  # Distro GI, not the build environment's venv.
 STATE_SECONDS = 15
 SCENARIO_SECONDS = 120
 MAX_OUTPUT = 1024 * 1024
 MAX_NODES = 10_000
 TITLE = 'Synthetic Observatory Ω'
-PRIVATE = ('SYNTHETIC_SECRET_DO_NOT_EXPORT', 'PRIVATE-INSTALL', '76561199999999999')
+PRIVATE = fx.PRIVATE_MARKERS
 FAILURE_KINDS = ('AssertionError', 'AttributeError', 'ImportError', 'OSError',
                  'RuntimeError', 'TimeoutError', 'TypeError', 'ValueError', 'Exception', 'GLibError',
                  'RequiredUnavailable')
@@ -44,20 +51,9 @@ LIFECYCLE_CASES = ('idle-close', 'assessment-keep',
                    'assessment-quit', 'assessment-terminate')
 GUARD_CASES = ('positive', 'target-running', 'startup-abort', 'hostile-desktop',
                'hostile-worker', 'invalid-target', 'visibility-incomplete')
-LEGACY_WORKER_FLAG = b'--__inspection-worker-v1'
-GUARD_RECOVERY = {
-    'target-running': 'The selected game is running. Close the game, then choose Retry.',
-    'startup-abort': 'A game process was detected during collection. Close the game, then choose Retry. Advice from this attempt is withheld.',
-    'visibility-incomplete': 'A process could not be read consistently, so collection stopped. Choose Retry; if it repeats, copy Assessment details.',
-    'host-visibility': 'Collection is unavailable in this launch environment. Open the installed application directly as your normal user, outside a container, then choose Retry.',
-    'monitor-stale': 'Game monitoring stopped updating, so collection stopped. Choose Retry to start a new guarded attempt. Advice from this attempt is withheld.',
-    'invalid-guard-target': 'The selected installation could not be validated. Choose Refresh library and select it again.',
-    'invalid-target': 'Choose Refresh library and select the installation again. Your earlier result, if shown, is unchanged.',
-}
-
-
-class RequiredUnavailable(Exception):
-    """A required prerequisite/positive was not exercised; never a passing skip."""
+LEGACY_WORKER_FLAG = fx.WORKER_FLAG
+GUARD_RECOVERY = fx.GUARD_RECOVERY
+RequiredUnavailable = fx.RequiredUnavailable
 
 
 def require(condition, message):
@@ -207,102 +203,15 @@ def preflight(backend, display):
     return host_wayland_socket()
 
 
-def fingerprint(root):
-    entries = {}
-    for path in [root, *sorted(root.rglob('*'))]:
-        info = path.lstat()
-        digest = None
-        if path.is_file():
-            with path.open('rb') as file:
-                digest = hashlib.file_digest(file, 'sha256').hexdigest()
-        entries[str(path.relative_to(root))] = (info.st_mode, info.st_size, info.st_mtime_ns,
-                                               info.st_ctime_ns, digest)
-    return entries
+fingerprint = fx.fingerprint
+ReadWatch = fx.ReadWatch
+private_environment = fx.private_environment
+_resolve_atspi_bus_launcher = fx._resolve_atspi_bus_launcher
+private_bus_config = fx.private_bus_config
 
 
 def fixture(sandbox):
-    steam = sandbox / 'data/Steam'
-    apps = steam / 'steamapps'
-    game = apps / 'common/PRIVATE-INSTALL'
-    game.mkdir(parents=True)
-    (apps / 'libraryfolders.vdf').write_text('"libraryfolders" {}')
-    (apps / 'appmanifest_900000001.acf').write_text(
-        f'"AppState" {{ "appid" "900000001" "name" "{TITLE}" '
-        '"installdir" "PRIVATE-INSTALL" "buildid" "100" }')
-    account = steam / 'userdata/76561199999999999/config'
-    account.mkdir(parents=True)
-    (account / 'localconfig.vdf').write_text(
-        '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { '
-        '"900000001" { "LaunchOptions" "TOKEN=SYNTHETIC_SECRET_DO_NOT_EXPORT %command%" } } } } } }')
-    (game / 'dxvk.conf').write_text('dxgi.maxFrameLatency = 2\nTOKEN=SYNTHETIC_SECRET_DO_NOT_EXPORT\n')
-    pe = (ROOT / 'tests/fixtures/pe/pe64.bin').read_bytes()
-    (game / 'synthetic.exe').write_bytes(pe)
-    key = 'steam-native-900000001-' + hashlib.sha256(b'900000001' + os.fsencode(game)).hexdigest()[:12]
-    return game, key, hashlib.sha256(pe).hexdigest()
-
-
-class ReadWatch:
-    """Observe only fixture file opens; selection must not start content collection."""
-    def __init__(self, game=None, *, paths=None):
-        libc = ctypes.CDLL(None, use_errno=True)
-        self.fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
-        require_available(self.fd >= 0, 'Cannot observe fixture read boundary')
-        self.watches = {}
-        for path in (game.iterdir() if paths is None else paths):
-            wd = libc.inotify_add_watch(self.fd, os.fsencode(path), 0x20)
-            if wd < 0:
-                self.close()
-                raise RequiredUnavailable('Cannot watch synthetic content')
-            self.watches[wd] = path
-
-    def opened(self):
-        try:
-            events = os.read(self.fd, 65536)
-        except BlockingIOError:
-            return False
-        offset, opened = 0, False
-        while offset < len(events):
-            require(len(events) - offset >= 16, 'Incomplete inotify evidence')
-            wd, mask, _, size = struct.unpack_from('iIII', events, offset)
-            require(not mask & 0x4000, 'Inotify observation overflow')
-            require(wd in self.watches, 'Unowned inotify event')
-            opened |= bool(mask & 0x20)
-            offset += 16 + size
-        require(offset == len(events), 'Invalid inotify evidence')
-        return opened
-
-    def close(self):
-        os.close(self.fd)
-
-
-def private_environment(sandbox, endpoint):
-    env = {'PATH': '', 'LANG': 'C.UTF-8', 'GSETTINGS_BACKEND': 'memory', 'GSK_RENDERER': 'cairo',
-           # Documented AT-SPI selection: a private bus has no systemd user manager.
-           'ATSPI_DBUS_IMPLEMENTATION': 'dbus-daemon'}
-    for name, directory in [('HOME', 'home'), ('XDG_CONFIG_HOME', 'config'),
-                            ('XDG_DATA_HOME', 'data'), ('XDG_STATE_HOME', 'state'),
-                            ('XDG_CACHE_HOME', 'cache'), ('XDG_RUNTIME_DIR', 'runtime')]:
-        path = sandbox / directory
-        path.mkdir(mode=0o700)
-        env[name] = str(path)
-    if endpoint:
-        env['WAYLAND_DISPLAY'] = endpoint
-    return env
-
-
-def private_bus_config(sandbox):
-    """Only activate accessibility, not desktop portals or user autostart services."""
-    services = sandbox / 'runtime/services'
-    services.mkdir(mode=0o700)
-    (services / 'org.a11y.Bus.service').write_text(
-        '[D-BUS Service]\nName=org.a11y.Bus\nExec=/usr/lib/at-spi-bus-launcher\n')
-    config = sandbox / 'runtime/session.conf'
-    config.write_text('<busconfig><type>session</type><auth>EXTERNAL</auth>'
-                      f'<listen>unix:path={sandbox}/runtime/session-bus</listen>'
-                      f'<servicedir>{services}</servicedir>'
-                      '<policy context="default"><allow send_destination="*"/>'
-                      '<allow receive_sender="*"/><allow own="*"/></policy></busconfig>')
-    return config
+    return fx.build_steam_minimal(sandbox, title=TITLE)
 
 
 @contextmanager
@@ -885,7 +794,9 @@ def keep_working(observer, confirmation):
 
 def open_collection_details(observer, rows, ready, label):
     """Open the workspace status strip's Details dialog and wait for `ready`."""
-    observer.activate(rows, 'Details', (observer.api.Role.PUSH_BUTTON,))
+    details_desc = 'Show collection details: guard status, attempt timing and the full assessment summary'
+    matching = [row for row in rows if row[1] == 'Details' and row[2] == details_desc]
+    observer.activate(matching or rows, 'Details', (observer.api.Role.PUSH_BUTTON,))
     return observer.wait(lambda rs: any(name == 'Collection details' and role == observer.api.Role.DIALOG
                                         for _, name, _, role in rs) and ready(rs), label)
 
@@ -1114,8 +1025,8 @@ def observe_boundary(args, *, diagnostics=None):
                                               executable='/usr/bin/sleep', env={'PATH': ''},
                                               cwd=game, close_fds=True)
                     rows = observer.wait(
-                        lambda rs: any(name in ('Assessment aborted', 'Partial result') for _, name, _, _ in rs),
-                        'startup-abort or completed assessment',
+                        lambda rs: any(name in ('Assessment aborted', 'Assessment blocked', 'Partial result') for _, name, _, _ in rs),
+                        'startup-abort, blocked, or completed assessment',
                     )
                     terminate_owned(helper)
                     helper = None
@@ -1125,6 +1036,12 @@ def observe_boundary(args, *, diagnostics=None):
                                     for _, name, _, _ in rows), 'Interrupted withholding absent')
                         require(not any('Recommendation:' in name and 'withheld' not in name
                                         for _, name, _, _ in rows), 'Interrupted actions exposed')
+                        watch.opened()
+                        no_later_opens(watch)
+                        retry_completed(observer, watch, key)
+                        retried = 1
+                    elif any(name == 'Assessment blocked' for _, name, _, _ in rows):
+                        guard_outcome_rows(observer, 'Assessment blocked', 'target-running')
                         watch.opened()
                         no_later_opens(watch)
                         retry_completed(observer, watch, key)
@@ -1269,12 +1186,21 @@ def observe(args, *, diagnostics=None):
                 require(len(elapsed) == 1, 'One terminal elapsed readout required')
                 frozen_elapsed = elapsed[0]
                 terminal_observed_at = time.monotonic()
-                observer.activate(
-                    rows,
-                    'Diagnostics & Evidence',
-                    (observer.api.Role.TOGGLE_BUTTON, observer.api.Role.RADIO_BUTTON, observer.api.Role.PAGE_TAB, observer.api.Role.PUSH_BUTTON),
-                    ('click', 'activate', 'switch', 'toggle'),
-                )
+                diag_nav = [
+                    row for row in rows
+                    if row[1] == 'Diagnostics'
+                    and row[3] == observer.api.Role.PUSH_BUTTON
+                    and row[0].get_state_set().contains(observer.api.StateType.SHOWING)
+                ]
+                if diag_nav:
+                    observer.activate(diag_nav, 'Diagnostics', (observer.api.Role.PUSH_BUTTON,))
+                else:
+                    observer.activate(
+                        rows,
+                        'Diagnostics & Evidence',
+                        (observer.api.Role.TOGGLE_BUTTON, observer.api.Role.RADIO_BUTTON, observer.api.Role.PAGE_TAB),
+                        ('click', 'activate', 'switch', 'toggle'),
+                    )
                 rows = observer.wait(lambda rs: any(name == 'Evidence & coverage' for _, name, _, _ in rs), 'Diagnostics & Evidence view')
                 names = [name for _, name, _, _ in rows]
                 for area in ('Game settings', 'Launcher', 'Runner / compatibility',

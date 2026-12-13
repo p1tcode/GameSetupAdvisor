@@ -28,9 +28,11 @@ pub const RECEIPT_SCHEMA_VERSION: u32 = 1;
 pub const FLATPAK_APP_ID: &str = "io.github.p1tcode.GameSetupAdvisor";
 pub const MAX_PROFILE_BYTES: u64 = 64 * 1024;
 pub const MAX_INDEX_BYTES: u64 = 256 * 1024;
-pub const MAX_RECEIPT_BYTES: u64 = 32 * 1024;
+pub const MAX_RECEIPT_BYTES: u64 = 128 * 1024;
 pub const MAX_ENV_ENTRIES: usize = 64;
+const MAX_RECEIPT_ENV_ENTRIES: usize = MAX_ENV_ENTRIES * 2;
 const MAX_UNSET_ENTRIES: usize = 64;
+const MAX_RECEIPT_UNSET_ENTRIES: usize = MAX_UNSET_ENTRIES * 2;
 const MAX_VALUE_BYTES: usize = 512;
 const MAX_INDEX_ENTRIES: usize = 2048;
 
@@ -162,6 +164,7 @@ impl GsaLaunchProfile {
         let key = key.into();
         let value = value.into();
         validate_custom_env_entry(&key, &value)?;
+        self.env.remove(&key);
         self.unset.remove(&key);
         self.custom_env.insert(key, value);
         Ok(())
@@ -204,11 +207,28 @@ impl GsaLaunchProfile {
             validate_custom_env_entry(key, value)?;
         }
         for key in &self.unset {
-            if !is_allowed_env_key(key)
-                && (is_hard_denied_env_key(key) || !self.custom_env.contains_key(key))
-            {
+            if !is_allowed_env_key(key) && !is_allowed_custom_env_key(key) {
                 return Err(format!(
                     "Disallowed unset variable in GSA launch profile: {key}"
+                ));
+            }
+        }
+        for key in self.env.keys() {
+            if self.custom_env.contains_key(key) {
+                return Err(format!(
+                    "Environment variable '{key}' cannot appear in both env and custom_env."
+                ));
+            }
+            if self.unset.contains(key) {
+                return Err(format!(
+                    "Environment variable '{key}' cannot appear in both env and unset."
+                ));
+            }
+        }
+        for key in self.custom_env.keys() {
+            if self.unset.contains(key) {
+                return Err(format!(
+                    "Environment variable '{key}' cannot appear in both custom_env and unset."
                 ));
             }
         }
@@ -266,6 +286,8 @@ pub struct GsaLaunchReceipt {
     pub profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, ResolvedEnvEntry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_env: BTreeMap<String, ResolvedEnvEntry>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub unset: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -295,7 +317,9 @@ impl GsaLaunchReceipt {
         if let Some(id) = &self.profile_id {
             validate_profile_id(id)?;
         }
-        if self.env.len() > MAX_ENV_ENTRIES || self.unset.len() > MAX_UNSET_ENTRIES {
+        if self.env.len().saturating_add(self.custom_env.len()) > MAX_RECEIPT_ENV_ENTRIES
+            || self.unset.len() > MAX_RECEIPT_UNSET_ENTRIES
+        {
             return Err("GSA launch receipt exceeds entry bounds.".into());
         }
         if self.wrappers.len() > 8 || self.skipped_wrappers.len() > 8 {
@@ -315,8 +339,11 @@ impl GsaLaunchReceipt {
             }
             validate_env_value(k, &entry.value)?;
         }
+        for (k, entry) in &self.custom_env {
+            validate_custom_env_entry(k, &entry.value)?;
+        }
         for k in &self.unset {
-            if !is_allowed_env_key(k) {
+            if !is_allowed_env_key(k) && !is_allowed_custom_env_key(k) {
                 return Err(format!("Disallowed unset key in receipt: {k}"));
             }
         }
@@ -325,6 +352,7 @@ impl GsaLaunchReceipt {
 
     pub fn total_overrides(&self) -> usize {
         self.env.len()
+            + self.custom_env.len()
             + self.unset.len()
             + self.wrappers.len()
             + usize::from(self.gamescope_scope.is_some())
@@ -460,6 +488,16 @@ pub fn is_hard_denied_env_key(key: &str) -> bool {
             | "PROTONPATH"
             | "STEAM_COMPAT_DATA_PATH"
             | "STEAM_COMPAT_CLIENT_INSTALL_PATH"
+            | "VK_LAYER_PATH"
+            | "VK_ADD_LAYER_PATH"
+            | "VK_IMPLICIT_LAYER_PATH"
+            | "VK_DRIVER_FILES"
+            | "VK_ICD_FILENAMES"
+            | "VK_ADD_DRIVER_FILES"
+            | "LIBGL_DRIVERS_PATH"
+            | "EGL_DRIVERS_PATH"
+            | "GBM_BACKENDS_PATH"
+            | "GSA_CONFIG_DIR"
             | "GSA_DISABLE"
     )
 }
@@ -533,13 +571,30 @@ pub fn validate_custom_env_entry(key: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn validate_env_value(key: &str, value: &str) -> Result<(), String> {
+pub(crate) fn validate_env_value_basics(key: &str, value: &str) -> Result<(), String> {
     if value.len() > MAX_VALUE_BYTES || value.chars().any(|ch| ch.is_control() || ch == '\0') {
         return Err(format!(
             "Invalid value for environment variable {key} in GSA launch profile."
         ));
     }
     Ok(())
+}
+
+pub fn validate_env_value(key: &str, value: &str) -> Result<(), String> {
+    validate_env_value_basics(key, value)?;
+    match key {
+        "MANGOHUD_CONFIG" => crate::env_registry::validate_mangohud_config(value).map(|_| ()),
+        "DXVK_CONFIG" => crate::env_registry::validate_dxvk_config(value).map(|_| ()),
+        "WINE_CPU_TOPOLOGY" => crate::env_registry::validate_wine_cpu_topology(value).map(|_| ()),
+        _ => {
+            if let Some(spec) = crate::tweak_catalog::find_spec(key)
+                && matches!(spec.target, crate::tweak_catalog::TweakTarget::Env(_))
+            {
+                crate::tweak_catalog::validate_control_value(spec, value).map(|_| ())?;
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Validate a safe single-component game profile ID (matching GSA's `game.key` format).
@@ -737,6 +792,7 @@ pub fn resolve(
         }
         for (key, value) in &g.env {
             eff.unset.remove(key);
+            eff.custom_env.remove(key);
             eff.env.insert(
                 key.clone(),
                 ResolvedEnvEntry {
@@ -747,6 +803,7 @@ pub fn resolve(
         }
         for (key, value) in &g.custom_env {
             eff.unset.remove(key);
+            eff.env.remove(key);
             eff.custom_env.insert(
                 key.clone(),
                 ResolvedEnvEntry {
@@ -781,6 +838,7 @@ pub fn resolve(
         }
         for (key, value) in &pg.env {
             eff.unset.remove(key);
+            eff.custom_env.remove(key);
             eff.env.insert(
                 key.clone(),
                 ResolvedEnvEntry {
@@ -791,6 +849,7 @@ pub fn resolve(
         }
         for (key, value) in &pg.custom_env {
             eff.unset.remove(key);
+            eff.env.remove(key);
             eff.custom_env.insert(
                 key.clone(),
                 ResolvedEnvEntry {
@@ -1474,7 +1533,9 @@ pub fn build_global_apply_plan(
         return Err("Select at least one setting to apply.".into());
     }
     let mut global_changes = Vec::new();
-    let mut profile = store.load_global()?.unwrap_or_default();
+    let existed_global = store.load_global()?;
+    let had_global = existed_global.is_some();
+    let mut profile = existed_global.unwrap_or_default();
     apply_ops_to_profile(
         &mut profile,
         global_ops,
@@ -1482,9 +1543,14 @@ pub fn build_global_apply_plan(
         &mut global_changes,
     )?;
     profile.validate()?;
+    let (global_path, global_profile) = if had_global && global_changes.is_empty() {
+        (None, None)
+    } else {
+        (Some(store.global_path()), Some(profile))
+    };
     Ok(GsaApplyPlan {
-        global_path: Some(store.global_path()),
-        global_profile: Some(profile),
+        global_path,
+        global_profile,
         global_changes,
         game_id: None,
         game_path: None,
@@ -1509,7 +1575,9 @@ pub fn build_apply_plan(
 
     let mut global_changes = Vec::new();
     let (global_path, global_profile) = if !global_ops.is_empty() {
-        let mut profile = store.load_global()?.unwrap_or_default();
+        let existed = store.load_global()?;
+        let had_file = existed.is_some();
+        let mut profile = existed.unwrap_or_default();
         apply_ops_to_profile(
             &mut profile,
             global_ops,
@@ -1517,7 +1585,11 @@ pub fn build_apply_plan(
             &mut global_changes,
         )?;
         profile.validate()?;
-        (Some(store.global_path()), Some(profile))
+        if had_file && global_changes.is_empty() {
+            (None, None)
+        } else {
+            (Some(store.global_path()), Some(profile))
+        }
     } else {
         (None, None)
     };
@@ -1536,7 +1608,7 @@ pub fn build_apply_plan(
         )?;
         profile.validate()?;
         let path = store.game_path(game_id)?;
-        if profile.is_empty() && profile.enabled {
+        if profile.is_empty() && profile.enabled && !profile.show_launch_splash {
             if had_file {
                 game_delete = true;
                 game_changes.push("  (remove empty per-game override file & index entry)".into());
@@ -1544,6 +1616,8 @@ pub fn build_apply_plan(
             } else {
                 (None, None)
             }
+        } else if had_file && game_changes.is_empty() {
+            (None, None)
         } else {
             (Some(path), Some(profile))
         }
@@ -1576,7 +1650,14 @@ fn apply_ops_to_profile(
                     return Err(format!("Refusing disallowed variable: {key}"));
                 }
                 validate_env_value(key, value)?;
+                if profile.env.get(key) == Some(value)
+                    && !profile.unset.contains(key)
+                    && !profile.custom_env.contains_key(key)
+                {
+                    continue;
+                }
                 profile.unset.remove(key);
+                profile.custom_env.remove(key);
                 profile.env.insert(key.clone(), value.clone());
                 summary.push(format!("  + {key}={value}"));
             }
@@ -1584,7 +1665,14 @@ fn apply_ops_to_profile(
                 if !is_allowed_env_key(key) {
                     return Err(format!("Refusing disallowed variable: {key}"));
                 }
+                if profile.unset.contains(key)
+                    && !profile.env.contains_key(key)
+                    && !profile.custom_env.contains_key(key)
+                {
+                    continue;
+                }
                 profile.env.remove(key);
+                profile.custom_env.remove(key);
                 profile.unset.insert(key.clone());
                 if scope == ProfileScope::PerGame {
                     summary.push(format!(
@@ -1598,7 +1686,14 @@ fn apply_ops_to_profile(
                 if !is_allowed_env_key(key) {
                     return Err(format!("Refusing disallowed variable: {key}"));
                 }
+                if !profile.env.contains_key(key)
+                    && !profile.custom_env.contains_key(key)
+                    && !profile.unset.contains(key)
+                {
+                    continue;
+                }
                 profile.env.remove(key);
+                profile.custom_env.remove(key);
                 profile.unset.remove(key);
                 if scope == ProfileScope::PerGame {
                     summary.push(format!(
@@ -1609,6 +1704,10 @@ fn apply_ops_to_profile(
                 }
             }
             ApplyOperation::EnableWrapper { wrapper } => {
+                if profile.wrappers.contains(wrapper) && !profile.disable_wrappers.contains(wrapper)
+                {
+                    continue;
+                }
                 profile.disable_wrappers.remove(wrapper);
                 if !profile.wrappers.contains(wrapper) {
                     profile.wrappers.push(*wrapper);
@@ -1616,6 +1715,10 @@ fn apply_ops_to_profile(
                 summary.push(format!("  + wrapper {}", wrapper.binary_name()));
             }
             ApplyOperation::DisableWrapper { wrapper } => {
+                if profile.disable_wrappers.contains(wrapper) && !profile.wrappers.contains(wrapper)
+                {
+                    continue;
+                }
                 profile.wrappers.retain(|w| w != wrapper);
                 profile.disable_wrappers.insert(*wrapper);
                 if scope == ProfileScope::PerGame {
@@ -1631,6 +1734,11 @@ fn apply_ops_to_profile(
                 }
             }
             ApplyOperation::ClearWrapper { wrapper } => {
+                if !profile.wrappers.contains(wrapper)
+                    && !profile.disable_wrappers.contains(wrapper)
+                {
+                    continue;
+                }
                 profile.wrappers.retain(|w| w != wrapper);
                 profile.disable_wrappers.remove(wrapper);
                 if scope == ProfileScope::PerGame {
@@ -1643,6 +1751,9 @@ fn apply_ops_to_profile(
                 }
             }
             ApplyOperation::SetProfileEnabled { enabled } => {
+                if profile.enabled == *enabled {
+                    continue;
+                }
                 profile.enabled = *enabled;
                 summary.push(if *enabled {
                     "  * profile active (applied by gsa-run)".into()
@@ -1652,20 +1763,27 @@ fn apply_ops_to_profile(
             }
             ApplyOperation::SetGamescope(cfg) => {
                 cfg.validate()?;
-                if cfg.is_empty() {
+                let next = (!cfg.is_empty()).then(|| (**cfg).clone());
+                if profile.gamescope == next {
+                    continue;
+                }
+                if let Some(val) = next {
+                    let status = match val.enabled {
+                        Some(true) => format!("enabled ({})", val.display_command()),
+                        Some(false) => "disabled".into(),
+                        None => format!("defaults ({})", val.display_command()),
+                    };
+                    profile.gamescope = Some(val);
+                    summary.push(format!("  + gamescope: {status}"));
+                } else {
                     profile.gamescope = None;
                     summary.push("  - clear Gamescope configuration".into());
-                } else {
-                    let status = match cfg.enabled {
-                        Some(true) => format!("enabled ({})", cfg.display_command()),
-                        Some(false) => "disabled".into(),
-                        None => format!("defaults ({})", cfg.display_command()),
-                    };
-                    profile.gamescope = Some((**cfg).clone());
-                    summary.push(format!("  + gamescope: {status}"));
                 }
             }
             ApplyOperation::ClearGamescope => {
+                if profile.gamescope.is_none() {
+                    continue;
+                }
                 profile.gamescope = None;
                 summary.push(if scope == ProfileScope::PerGame {
                     "  ~ clear per-game Gamescope overrides (inherit Global)".into()
@@ -1689,6 +1807,9 @@ pub fn preview_apply_plan(plan: &GsaApplyPlan) -> String {
         let mut lines = vec![format!("Per-game profile: {}", display_compact_path(path))];
         lines.extend(plan.game_changes.iter().cloned());
         blocks.push(lines.join("\n"));
+    }
+    if blocks.is_empty() {
+        return "No profile file changes needed — selected settings are already saved.".into();
     }
     blocks.join("\n\n")
 }
@@ -2612,6 +2733,34 @@ mod tests {
         assert!(eff.unset.contains("PROTON_DLSS_UPGRADE"));
         assert_eq!(eff.wrappers.len(), 1);
 
+        // Re-building a plan whose global ops are already saved in global.json must skip
+        // rewriting global.json and only preview/write the new per-game override.
+        let delta_plan = build_apply_plan(
+            &store,
+            "steam-native-999-cccc2222dddd",
+            &[
+                ApplyOperation::SetEnv {
+                    key: "PROTON_USE_PIPEWIRE".into(),
+                    value: "1".into(),
+                },
+                ApplyOperation::EnableWrapper {
+                    wrapper: GsaWrapper::GamePerformance,
+                },
+            ],
+            &[ApplyOperation::SetEnv {
+                key: "VKD3D_CONFIG".into(),
+                value: "descriptor_heap".into(),
+            }],
+        )
+        .unwrap();
+        assert!(delta_plan.global_path.is_none());
+        assert!(delta_plan.global_profile.is_none());
+        assert!(delta_plan.global_changes.is_empty());
+        assert!(delta_plan.game_path.is_some());
+        let delta_preview = preview_apply_plan(&delta_plan);
+        assert!(!delta_preview.contains("Global profile:"));
+        assert!(delta_preview.contains("VKD3D_CONFIG=descriptor_heap"));
+
         // Corrupt JSON fails closed.
         std::fs::write(store.global_path(), "{not valid json").unwrap();
         assert!(store.load_global().is_err());
@@ -2774,6 +2923,7 @@ mod tests {
             mode: "auto (matched steam-native-2272360-abcd)".into(),
             profile_id: Some("steam-native-2272360-abcd".into()),
             env: eff.env.clone(),
+            custom_env: eff.custom_env.clone(),
             unset: BTreeSet::new(),
             wrappers: Vec::new(),
             skipped_wrappers: Vec::new(),
@@ -3108,12 +3258,36 @@ mod tests {
             "PYTHONPATH",
             "PYTHONHOME",
             "WINEPREFIX",
+            "VK_LAYER_PATH",
+            "VK_ADD_LAYER_PATH",
+            "VK_IMPLICIT_LAYER_PATH",
+            "VK_DRIVER_FILES",
+            "VK_ICD_FILENAMES",
+            "VK_ADD_DRIVER_FILES",
+            "LIBGL_DRIVERS_PATH",
+            "EGL_DRIVERS_PATH",
+            "GBM_BACKENDS_PATH",
+            "GSA_CONFIG_DIR",
+            "vk_layer_path",
+            "gsa_config_dir",
+            "Vk_Icd_Filenames",
         ] {
             let mut bad = GsaLaunchProfile::new_empty();
             bad.custom_env.insert(denied.into(), "1".into());
             assert!(
                 bad.validate().is_err(),
-                "{denied} must be hard-denied in custom_env"
+                "{denied} must be hard-denied in custom_env validate()"
+            );
+            let mut set_bad = GsaLaunchProfile::new_empty();
+            assert!(
+                set_bad.set_custom_env(denied, "1").is_err(),
+                "{denied} must be rejected by set_custom_env()"
+            );
+            let raw =
+                format!(r#"{{"schema_version":1,"enabled":true,"custom_env":{{"{denied}":"1"}}}}"#);
+            assert!(
+                parse_profile_bytes(raw.as_bytes()).is_err(),
+                "{denied} must be rejected by parse_profile_bytes()"
             );
         }
 
@@ -3176,5 +3350,291 @@ mod tests {
             };
             assert!(entry.validate().is_ok(), "{launcher} should validate");
         }
+    }
+
+    #[test]
+    fn validate_env_value_enforces_mangohud_denylist_and_custom_env_cascading_unset_and_receipts() {
+        // 1. MANGOHUD_CONFIG exec= / output_folder= are rejected at storage/profile boundary.
+        let evil_json =
+            br#"{"schema_version":1,"enabled":true,"env":{"MANGOHUD_CONFIG":"exec=id"}}"#;
+        assert!(parse_profile_bytes(evil_json).is_err());
+        let evil_custom = br#"{"schema_version":1,"enabled":true,"custom_env":{"MANGOHUD_CONFIG":"output_folder=/tmp"}}"#;
+        assert!(parse_profile_bytes(evil_custom).is_err());
+        let good_json =
+            br#"{"schema_version":1,"enabled":true,"env":{"MANGOHUD_CONFIG":"fps_only,preset=2"}}"#;
+        assert!(parse_profile_bytes(good_json).is_ok());
+        // Tier-1 catalog grammar enforced at parse_profile_bytes too.
+        let bad_bool =
+            br#"{"schema_version":1,"enabled":true,"env":{"PROTON_USE_NTSYNC":"maybe"}}"#;
+        assert!(parse_profile_bytes(bad_bool).is_err());
+
+        // 2. Per-game unset of a global custom_env key validates and clears it cleanly.
+        let mut global = GsaLaunchProfile::new_empty();
+        global.set_custom_env("UE_CUSTOM_FLAG", "1").unwrap();
+        global.env.insert("PROTON_USE_NTSYNC".into(), "1".into());
+
+        let mut game = GsaLaunchProfile::new_empty();
+        game.unset.insert("UE_CUSTOM_FLAG".into());
+        assert!(game.validate().is_ok());
+
+        let eff = resolve(Some(&global), Some(&game));
+        assert!(!eff.custom_env.contains_key("UE_CUSTOM_FLAG"));
+        assert!(eff.unset.contains("UE_CUSTOM_FLAG"));
+
+        // 3. Cross-map shadowing: per-game custom_env removes global env (and vice versa).
+        let mut game_shadow = GsaLaunchProfile::new_empty();
+        game_shadow
+            .set_custom_env("PROTON_USE_NTSYNC", "0")
+            .unwrap();
+        let eff_shadow = resolve(Some(&global), Some(&game_shadow));
+        assert!(!eff_shadow.env.contains_key("PROTON_USE_NTSYNC"));
+        assert_eq!(eff_shadow.custom_env["PROTON_USE_NTSYNC"].value, "0");
+
+        // 4. GsaLaunchReceipt validates and counts custom_env and custom unset keys.
+        let receipt = GsaLaunchReceipt {
+            schema_version: RECEIPT_SCHEMA_VERSION,
+            timestamp_ms: 1_700_000_000_000,
+            mode: "auto (matched steam-native-1-abcd)".into(),
+            profile_id: Some("steam-native-1-abcd".into()),
+            env: BTreeMap::new(),
+            custom_env: eff_shadow.custom_env.clone(),
+            unset: eff.unset.clone(),
+            wrappers: Vec::new(),
+            skipped_wrappers: Vec::new(),
+            gamescope_args: Vec::new(),
+            gamescope_scope: None,
+        };
+        assert!(receipt.validate().is_ok());
+        assert_eq!(receipt.custom_env.len(), 2);
+        assert_eq!(receipt.unset.len(), 1);
+        assert_eq!(receipt.total_overrides(), 3);
+    }
+
+    #[test]
+    fn env_custom_env_and_unset_remain_disjoint_within_a_profile() {
+        // 1. set_custom_env clears any existing Tier 1 `env` entry for the same key.
+        let mut profile = GsaLaunchProfile::new_empty();
+        profile.env.insert("PROTON_USE_NTSYNC".into(), "1".into());
+        profile.set_custom_env("PROTON_USE_NTSYNC", "0").unwrap();
+        assert!(!profile.env.contains_key("PROTON_USE_NTSYNC"));
+        assert_eq!(
+            profile
+                .custom_env
+                .get("PROTON_USE_NTSYNC")
+                .map(String::as_str),
+            Some("0")
+        );
+        assert!(profile.validate().is_ok());
+
+        // 2. apply_ops_to_profile clears `custom_env` on SetEnv, RemoveEnv, and ClearEnv.
+        let mut p_set = GsaLaunchProfile::new_empty();
+        p_set.set_custom_env("PROTON_USE_NTSYNC", "0").unwrap();
+        let mut summary = Vec::new();
+        apply_ops_to_profile(
+            &mut p_set,
+            &[ApplyOperation::SetEnv {
+                key: "PROTON_USE_NTSYNC".into(),
+                value: "1".into(),
+            }],
+            ProfileScope::Global,
+            &mut summary,
+        )
+        .unwrap();
+        assert!(!p_set.custom_env.contains_key("PROTON_USE_NTSYNC"));
+        assert_eq!(
+            p_set.env.get("PROTON_USE_NTSYNC").map(String::as_str),
+            Some("1")
+        );
+        assert!(p_set.validate().is_ok());
+
+        let mut p_remove = GsaLaunchProfile::new_empty();
+        p_remove.set_custom_env("PROTON_USE_NTSYNC", "1").unwrap();
+        apply_ops_to_profile(
+            &mut p_remove,
+            &[ApplyOperation::RemoveEnv {
+                key: "PROTON_USE_NTSYNC".into(),
+            }],
+            ProfileScope::PerGame,
+            &mut summary,
+        )
+        .unwrap();
+        assert!(!p_remove.custom_env.contains_key("PROTON_USE_NTSYNC"));
+        assert!(p_remove.unset.contains("PROTON_USE_NTSYNC"));
+        assert!(p_remove.validate().is_ok());
+
+        let mut p_clear = GsaLaunchProfile::new_empty();
+        p_clear.set_custom_env("PROTON_USE_NTSYNC", "1").unwrap();
+        apply_ops_to_profile(
+            &mut p_clear,
+            &[ApplyOperation::ClearEnv {
+                key: "PROTON_USE_NTSYNC".into(),
+            }],
+            ProfileScope::PerGame,
+            &mut summary,
+        )
+        .unwrap();
+        assert!(!p_clear.custom_env.contains_key("PROTON_USE_NTSYNC"));
+        assert!(!p_clear.env.contains_key("PROTON_USE_NTSYNC"));
+        assert!(!p_clear.unset.contains("PROTON_USE_NTSYNC"));
+        assert!(p_clear.validate().is_ok());
+
+        // 3. validate() and parse_profile_bytes() reject all three pairwise overlaps.
+        let mut overlap_env_custom = GsaLaunchProfile::new_empty();
+        overlap_env_custom
+            .env
+            .insert("PROTON_USE_NTSYNC".into(), "1".into());
+        overlap_env_custom
+            .custom_env
+            .insert("PROTON_USE_NTSYNC".into(), "0".into());
+        assert!(overlap_env_custom.validate().is_err());
+
+        let mut overlap_env_unset = GsaLaunchProfile::new_empty();
+        overlap_env_unset
+            .env
+            .insert("PROTON_USE_NTSYNC".into(), "1".into());
+        overlap_env_unset.unset.insert("PROTON_USE_NTSYNC".into());
+        assert!(overlap_env_unset.validate().is_err());
+
+        let mut overlap_custom_unset = GsaLaunchProfile::new_empty();
+        overlap_custom_unset
+            .custom_env
+            .insert("UE_CUSTOM_FLAG".into(), "1".into());
+        overlap_custom_unset.unset.insert("UE_CUSTOM_FLAG".into());
+        assert!(overlap_custom_unset.validate().is_err());
+
+        for raw in [
+            br#"{"schema_version":1,"enabled":true,"env":{"PROTON_USE_NTSYNC":"1"},"custom_env":{"PROTON_USE_NTSYNC":"0"}}"#.as_slice(),
+            br#"{"schema_version":1,"enabled":true,"env":{"PROTON_USE_NTSYNC":"1"},"unset":["PROTON_USE_NTSYNC"]}"#.as_slice(),
+            br#"{"schema_version":1,"enabled":true,"custom_env":{"UE_CUSTOM_FLAG":"1"},"unset":["UE_CUSTOM_FLAG"]}"#.as_slice(),
+        ] {
+            assert!(parse_profile_bytes(raw).is_err());
+        }
+    }
+
+    #[test]
+    fn merged_receipt_with_100_entries_validates_and_roundtrips() {
+        let mut global = GsaLaunchProfile::new_empty();
+        for key in env_registry::tier1_keys().take(20) {
+            if key == "MESA_VK_DEVICE_SELECT" {
+                continue;
+            }
+            let val = match key {
+                "VKD3D_CONFIG" => "descriptor_heap",
+                "DRI_PRIME" => "1",
+                "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE" | "__NV_PRIME_RENDER_OFFLOAD" => "1",
+                "__VK_LAYER_NV_optimus" => "NVIDIA_only",
+                "__GLX_VENDOR_LIBRARY_NAME" => "nvidia",
+                "MESA_SHADER_CACHE_DISABLE" | "LIBGL_ALWAYS_SOFTWARE" => "true",
+                "VKD3D_VULKAN_DEVICE" => "0",
+                "VK_LOADER_DRIVERS_DISABLE" => "*lvp*",
+                "VK_LOADER_DRIVERS_SELECT" => "*nvidia*",
+                "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP" => "1",
+                "__GL_SHADER_DISK_CACHE_SIZE" => "12884901888",
+                "MESA_SHADER_CACHE_MAX_SIZE" => "12G",
+                "AMD_VULKAN_ICD" => "RADV",
+                "RADV_PERFTEST" => "transfer_queue",
+                "RADV_DEBUG" => "nodcc",
+                _ => "1",
+            };
+            global.env.insert(key.to_owned(), val.to_owned());
+        }
+        let needed_global_custom = 50 - global.env.len();
+        for i in 0..needed_global_custom {
+            global
+                .set_custom_env(format!("GLOBAL_CUSTOM_{i:02}"), "1")
+                .unwrap();
+        }
+        assert_eq!(global.env.len() + global.custom_env.len(), 50);
+        assert!(global.validate().is_ok());
+
+        let mut per_game = GsaLaunchProfile::new_empty();
+        for i in 0..50 {
+            per_game
+                .set_custom_env(format!("GAME_CUSTOM_{i:02}"), format!("val_{i:02}"))
+                .unwrap();
+        }
+        assert!(per_game.validate().is_ok());
+
+        let eff = resolve(Some(&global), Some(&per_game));
+        assert_eq!(eff.env.len() + eff.custom_env.len(), 100);
+
+        let receipt = GsaLaunchReceipt {
+            schema_version: RECEIPT_SCHEMA_VERSION,
+            timestamp_ms: 1_700_000_000_000,
+            mode: "auto (matched steam-native-1-abcd)".into(),
+            profile_id: Some("steam-native-1-abcd".into()),
+            env: eff.env,
+            custom_env: eff.custom_env,
+            unset: eff.unset,
+            wrappers: Vec::new(),
+            skipped_wrappers: Vec::new(),
+            gamescope_args: Vec::new(),
+            gamescope_scope: None,
+        };
+        assert!(receipt.validate().is_ok());
+        assert_eq!(receipt.total_overrides(), 100);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+        store.save_receipt("steam-native-1-abcd", &receipt).unwrap();
+        let loaded = store
+            .load_receipt("steam-native-1-abcd")
+            .unwrap()
+            .expect("saved 100-entry receipt");
+        assert_eq!(loaded, receipt);
+
+        // Over 128 entries still fails validation cleanly.
+        let mut oversized = receipt;
+        for i in 0..29 {
+            oversized.custom_env.insert(
+                format!("EXTRA_CUSTOM_{i:02}"),
+                ResolvedEnvEntry {
+                    value: "1".into(),
+                    scope: ProfileScope::PerGame,
+                },
+            );
+        }
+        assert_eq!(oversized.env.len() + oversized.custom_env.len(), 129);
+        assert!(oversized.validate().is_err());
+    }
+
+    #[test]
+    fn merged_receipt_with_66_unset_entries_validates_and_129_fails() {
+        let mut global = GsaLaunchProfile::new_empty();
+        for i in 0..33 {
+            global.unset.insert(format!("GLOBAL_UNSET_{i:02}"));
+        }
+        assert!(global.validate().is_ok());
+
+        let mut per_game = GsaLaunchProfile::new_empty();
+        for i in 0..33 {
+            per_game.unset.insert(format!("GAME_UNSET_{i:02}"));
+        }
+        assert!(per_game.validate().is_ok());
+
+        let eff = resolve(Some(&global), Some(&per_game));
+        assert_eq!(eff.unset.len(), 66);
+
+        let mut receipt = GsaLaunchReceipt {
+            schema_version: RECEIPT_SCHEMA_VERSION,
+            timestamp_ms: 1_700_000_000_000,
+            mode: "auto (matched steam-native-1-abcd)".into(),
+            profile_id: Some("steam-native-1-abcd".into()),
+            env: eff.env,
+            custom_env: eff.custom_env,
+            unset: eff.unset,
+            wrappers: Vec::new(),
+            skipped_wrappers: Vec::new(),
+            gamescope_args: Vec::new(),
+            gamescope_scope: None,
+        };
+        assert!(receipt.validate().is_ok());
+        assert_eq!(receipt.total_overrides(), 66);
+
+        for i in 0..63 {
+            receipt.unset.insert(format!("EXTRA_UNSET_{i:02}"));
+        }
+        assert_eq!(receipt.unset.len(), 129);
+        assert!(receipt.validate().is_err());
     }
 }

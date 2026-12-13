@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-`rust-toolchain.toml` pins Rust **1.99.1** (`rust-version = "1.88"` minimum in `Cargo.toml` for `let_chains`) with `rustfmt`, `clippy`, `rust-analyzer`, and `rust-src`. Dependency validation also uses `cargo-deny`:
+`rust-toolchain.toml` pins Rust **1.99.1** (`rust-version = "1.92"` minimum in `Cargo.toml`) with `rustfmt`, `clippy`, `rust-analyzer`, and `rust-src`. Dependency validation also uses `cargo-deny`:
 
 ```sh
 rustup component add --toolchain 1.99.1 rust-analyzer rust-src clippy rustfmt
