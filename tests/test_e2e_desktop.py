@@ -2760,40 +2760,36 @@ class TestDesktopTier2V010Coverage(unittest.TestCase):
                 self.bridge.wait_name(pid, "DXVK on-screen diagnostic HUD")
                 self.bridge.wait_absent(pid, "Enable kernel NTSync synchronization")
 
-                # Clear search and verify NTSync returns, then filter back to DXVK_HUD.
+                # Clear search and verify NTSync returns, then filter to PROTON_USE_NTSYNC.
                 self.bridge.set_text(pid, "Search tweaks and environment variables", "")
                 self.bridge.wait_name(pid, "Enable kernel NTSync synchronization")
-                self.bridge.set_text(pid, "Search tweaks and environment variables", "DXVK_HUD")
-                self.bridge.wait_name(pid, "DXVK on-screen diagnostic HUD")
+                self.bridge.set_text(pid, "Search tweaks and environment variables", "PROTON_USE_NTSYNC")
+                self.bridge.wait_name(pid, "Enable kernel NTSync synchronization")
+                self.bridge.wait_absent(pid, "DXVK on-screen diagnostic HUD")
 
-                # Stage DXVK_HUD=1 via popover, then discard via Pending Changes bar.
+                # Stage PROTON_USE_NTSYNC=1 via switch, then discard via Pending Changes bar.
+                switch_roles = ["ATSPI_ROLE_SWITCH", "ATSPI_ROLE_CHECK_BOX", "ATSPI_ROLE_TOGGLE_BUTTON"]
                 self.bridge.activate(
                     pid,
-                    "HUD…",
-                    roles=["ATSPI_ROLE_TOGGLE_BUTTON"],
+                    "Enable kernel NTSync synchronization",
+                    roles=switch_roles,
                 )
-                self.bridge.wait_name(pid, "Default (1)")
-                self.bridge.click(pid, "Default (1)")
                 self.bridge.wait_name(pid, "1 staged change (unsaved)")
                 self.bridge.click(pid, "Discard")
                 self.bridge.wait_absent(pid, "1 staged change (unsaved)")
 
-                # Re-stage DXVK_HUD=1 and clear via the popover Clear button.
+                # Re-stage PROTON_USE_NTSYNC=1 and clear by toggling it back off.
                 self.bridge.activate(
                     pid,
-                    "HUD…",
-                    roles=["ATSPI_ROLE_TOGGLE_BUTTON"],
+                    "Enable kernel NTSync synchronization",
+                    roles=switch_roles,
                 )
-                self.bridge.wait_name(pid, "Default (1)")
-                self.bridge.click(pid, "Default (1)")
                 self.bridge.wait_name(pid, "1 staged change (unsaved)")
                 self.bridge.activate(
                     pid,
-                    "1",
-                    roles=["ATSPI_ROLE_TOGGLE_BUTTON"],
+                    "Enable kernel NTSync synchronization",
+                    roles=switch_roles,
                 )
-                self.bridge.wait_name(pid, "Clear")
-                self.bridge.click(pid, "Clear")
                 self.bridge.wait_absent(pid, "1 staged change (unsaved)")
 
                 self.bridge.click(pid, "Close")
