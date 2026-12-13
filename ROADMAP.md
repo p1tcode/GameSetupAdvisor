@@ -24,7 +24,7 @@ Help Linux gamers understand and improve per-game configurations using determini
 - **Pluggable `LauncherProvider` registry:** Steam (Native, Flatpak, Snap, non-Steam `shortcuts.vdf`, guarded offline `localconfig.vdf` automation), Lutris (SQLite + WAL YAML fallback), Heroic (Epic, GOG, Amazon, Sideload), Faugus, Bottles (Native & Flatpak), and itch.io.
 
 ### Distribution & Documentation
-- **Packaging:** Flathub-ready Flatpak manifest (`io.github.p1tcode.GameSetupAdvisor`), portable `x86_64` AppImage with bundled LGPL/Cargo notices, AUR `PKGBUILD`s, Fedora COPR `.spec`, and `.deb` packaging, plus SLSA build provenance in GitHub Releases.
+- **Distribution:** Portable `x86_64` AppImage with bundled LGPL/Cargo notices, source builds (`scripts/install_desktop.py`), and SLSA build provenance in GitHub Releases.
 - **Public documentation & CI:** `mdBook` site with auto-generated rule/tweak/source references (`scripts/generate_docs.py`) and bounded multi-distro CI matrix (Ubuntu, Fedora, Arch Linux, `aarch64` cross-check, weekly `cargo-deny` / `llvm-cov` / `cargo-fuzz` smoke).
 
 ## Upcoming Focus Areas
@@ -32,4 +32,5 @@ Help Linux gamers understand and improve per-game configurations using determini
 - **Launcher & emulator expansion:** Additional standalone `umu-launcher`, Minigalaxy, and common emulator discovery providers behind `LauncherProvider`.
 - **Additional declarative game & engine probes:** Expanding `data/games/*.toml` and `data/engines/*.toml` for common DX12/Vulkan config files across stores.
 - **Localization (`gettext`):** Community translation workflows for desktop strings and advice summaries.
-- **Extended Flatpak & Wayland testing:** Real-session screen-reader (Orca) and multi-compositor verification passes.
+- **Additional packaging & distribution:** Published Flatpak (Flathub) and native distro packages (AUR, Fedora COPR/RPM, `.deb`).
+- **Extended Wayland & accessibility testing:** Real-session screen-reader (Orca) and multi-compositor verification passes.

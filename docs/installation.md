@@ -1,13 +1,6 @@
 # Installation
 
-GameSetupAdvisor is distributed as a Flatpak, portable x86_64 AppImage, native distro packages (AUR, Fedora COPR, `.deb`), and source builds.
-
-## Flatpak (Recommended for Immutable / SteamOS / Bazzite)
-
-Packaging manifests live under `packaging/flatpak/` (`io.github.p1tcode.GameSetupAdvisor`).
-
-- Uses the `org.gnome.Platform` runtime (GTK 4.14+ / libadwaita 1.5+) with scoped read-only launcher permissions and XDG portals for custom game directories.
-- Because `gsa-run` executes outside the app's UI window when launched by Steam/Lutris/Heroic, the Flatpak bridge supports running `gsa-run` via `GSA_CONFIG_DIR` or a persistent `~/.local/bin/gsa-run` host wrapper when enabled.
+GameSetupAdvisor is currently distributed as a portable `x86_64` AppImage and source builds.
 
 ## Portable AppImage (`x86_64`)
 
@@ -20,14 +13,6 @@ chmod +x GameSetupAdvisor-*-linux-x86_64.AppImage
 ```
 
 When you save a profile or enable `gsa-run` inside the AppImage, GameSetupAdvisor syncs a persistent `gsa-run` binary to `~/.local/bin/gsa-run` so your launchers keep working after you close the AppImage. Bundled LGPL and Cargo dependency license notices are included under `usr/share/doc/gamesetupadvisor/` inside the AppImage.
-
-## Distro Packages
-
-Packaging definitions are maintained in `packaging/`:
-
-- **Arch Linux / CachyOS (AUR):** `packaging/aur/PKGBUILD` (source build) and `packaging/aur/gamesetupadvisor-bin.PKGBUILD` (prebuilt release).
-- **Fedora / Nobara (COPR / RPM):** `packaging/rpm/gamesetupadvisor.spec`.
-- **Debian / Ubuntu (`.deb`):** `packaging/deb/build-deb.sh` and `packaging/deb/control.in`.
 
 ## Building from Source
 

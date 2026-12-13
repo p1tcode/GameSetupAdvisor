@@ -38,7 +38,3 @@ gsadvisor integrations lutris-native auto
 - `auto` (default): reads the instance if present; quietly skips absent installations.
 - `enabled`: requires the instance and reports an error if missing.
 - `disabled`: never opens or scans the instance.
-
-## Flatpak Sandbox Bridge
-
-When running inside Flatpak (`/.flatpak-info` present), GameSetupAdvisor honors `GSA_CONFIG_DIR` and accounts for host vs sandbox wrapper paths (such as `game-performance` or `gamemoderun`) so host-side `gsa-run` launches resolve the exact same launch profiles created in the desktop UI.

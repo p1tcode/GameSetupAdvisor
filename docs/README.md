@@ -32,9 +32,10 @@ GameSetupAdvisor strictly separates **assessment** from **configuration changes*
 
 ## Quick Links
 
-- [Installation](installation.md) — Flatpak, AppImage, AUR, Fedora COPR, `.deb`, and source builds
+- [Installation](installation.md) — Portable AppImage and building from source
 - [Supported Launchers](launchers.md) — Native, Flatpak, Snap, and offline Steam `localconfig.vdf` automation
 - [gsa-run, Profiles & Gamescope](gsa-run-and-profiles.md) — Cascading profiles, allowlists, and `custom_env`
 - [CLI Reference](cli-reference.md) — Complete `gsadvisor` and `gsa-run` command guide
+- [Privacy, Safety & Security](privacy-and-security.md) — Read-only defaults, path redaction, and launcher guards
 - [Rule & Check Reference](reference/rules.md) — Auto-generated list of all active rules and probes
 - [Tweak & Environment Variable Reference](reference/tweaks.md) — Auto-generated list of all tracked variables
