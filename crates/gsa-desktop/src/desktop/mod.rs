@@ -242,6 +242,37 @@ pub(super) fn show_toast(widget: &impl IsA<gtk::Widget>, message: &str) {
     show_toast_for(widget, message, 2);
 }
 
+/// Run blocking I/O on GTK's `gio::spawn_blocking` pool and deliver the output
+/// back to the GTK main context.
+pub(in crate::desktop) fn run_bg<T, F, C>(work: F, on_done: C)
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+    C: FnOnce(T) + 'static,
+{
+    glib::MainContext::default().spawn_local(async move {
+        if let Ok(result) = gtk::gio::spawn_blocking(work).await {
+            on_done(result);
+        }
+    });
+}
+
+/// Run a fallible blocking operation on `gio::spawn_blocking` and deliver
+/// `Result<T, String>` back to the GTK main context.
+pub(in crate::desktop) fn run_bg_result<T, F, C>(work: F, on_done: C)
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    C: FnOnce(Result<T, String>) + 'static,
+{
+    glib::MainContext::default().spawn_local(async move {
+        let res = gtk::gio::spawn_blocking(work)
+            .await
+            .unwrap_or_else(|_| Err("Background task failed unexpectedly.".to_owned()));
+        on_done(res);
+    });
+}
+
 pub(super) fn code_preview_block(caption: &str, text: &str) -> gtk::Box {
     let section = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let cap = label(caption, "caption");
@@ -683,6 +714,12 @@ pub struct DesktopController {
     force_close: Cell<bool>,
     popping_workspace: Cell<bool>,
     pending_workspace_push: Cell<bool>,
+    pending_after_restart: RefCell<Option<PendingAfterRestart>>,
+}
+
+enum PendingAfterRestart {
+    Intent(SessionIntent),
+    Batch,
 }
 impl DesktopController {
     pub fn new(app: &adw::Application, backend: &str, fallback: bool) -> Rc<Self> {
@@ -748,8 +785,8 @@ impl DesktopController {
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("GameSetupAdvisor")
-            .default_width(1200)
-            .default_height(800)
+            .default_width(1340)
+            .default_height(840)
             .width_request(360)
             .height_request(360)
             .build();
@@ -1433,6 +1470,7 @@ impl DesktopController {
             force_close: Cell::new(false),
             popping_workspace: Cell::new(false),
             pending_workspace_push: Cell::new(false),
+            pending_after_restart: RefCell::new(None),
         });
         controller_slot.replace(Some(Rc::downgrade(&controller)));
         {
@@ -2281,19 +2319,28 @@ impl DesktopController {
         dialog.set_child(Some(&toast_overlay));
         dialog.present(Some(&self.window));
     }
-    fn submit_intent(self: &Rc<Self>, intent: SessionIntent) {
+    fn submit_intent(self: &Rc<Self>, mut intent: SessionIntent) {
         if self.history.busy() || self.batch.borrow().is_some() {
             return;
         }
         self.remember_reading();
-        let Some(request) = self.session.borrow_mut().intent(intent) else {
-            return;
-        };
         // Spawn/disconnection recovery is explicit, never an automatic retry.
+        // If a disconnected service is being respawned on a user-initiated Assess/Recheck,
+        // first run a discovery on the fresh worker so its `available` and `lookup_slot`
+        // tables are populated, then automatically follow up with the requested intent.
         if self.service.borrow().is_none() {
             self.service.replace(WorkspaceService::spawn().ok());
             self.attach_service_streams();
+            if self.service.borrow().is_some() && !matches!(intent, SessionIntent::Refresh) {
+                self.pending_after_restart
+                    .replace(Some(PendingAfterRestart::Intent(intent)));
+                intent = SessionIntent::Refresh;
+            }
         }
+        let Some(request) = self.session.borrow_mut().intent(intent) else {
+            self.pending_after_restart.take();
+            return;
+        };
         let result = self
             .service
             .borrow_mut()
@@ -2301,6 +2348,7 @@ impl DesktopController {
             .ok_or(ServiceError::Failed)
             .and_then(|s| s.try_submit(request.clone()));
         if let Err(error) = result {
+            self.pending_after_restart.take();
             self.session.borrow_mut().fail_active(error);
         } else {
             self.ensure_elapsed_timer();
@@ -2313,6 +2361,12 @@ impl DesktopController {
     }
     fn start_batch(self: &Rc<Self>) {
         if self.history.busy() || self.session.borrow().busy() || self.batch.borrow().is_some() {
+            return;
+        }
+        if self.service.borrow().is_none() {
+            self.pending_after_restart
+                .replace(Some(PendingAfterRestart::Batch));
+            self.submit_intent(SessionIntent::Refresh);
             return;
         }
         let targets = self.session.borrow().batch_targets();
@@ -2464,6 +2518,7 @@ impl DesktopController {
     }
     fn handle_service_error(self: &Rc<Self>, error: ServiceError) {
         let active = self.session.borrow().active().cloned();
+        self.pending_after_restart.take();
         self.remove_source();
         if self.session.borrow().busy() {
             self.session.borrow_mut().fail_active(error);
@@ -2482,11 +2537,13 @@ impl DesktopController {
     }
     fn handle_job_event(self: &Rc<Self>, event: JobEvent) {
         let active = self.session.borrow().active().cloned();
+        let mut restart_followup: Option<PendingAfterRestart> = None;
         match event {
             JobEvent::Discovered { token, result } => {
                 if self.session.borrow().active() != Some(&JobRequest::Discover { token }) {
                     return;
                 }
+                let discovered_ok = result.is_ok();
                 let initial = self.session.borrow().discovery().is_none();
                 let library_had_focus = gtk::prelude::GtkWindowExt::focus(&self.window)
                     .is_some_and(|focus| focus.is_ancestor(&self.library.root));
@@ -2499,6 +2556,10 @@ impl DesktopController {
                 if self.session.borrow().library_visible() && (initial || library_had_focus) {
                     let anchor = self.session.borrow().library_anchor();
                     self.library.restore(&anchor);
+                }
+                let pending = self.pending_after_restart.take();
+                if discovered_ok {
+                    restart_followup = pending;
                 }
             }
             JobEvent::Finished { token, key, result } => {
@@ -2559,6 +2620,12 @@ impl DesktopController {
         self.refresh_global_recommendations_bar(None);
         self.sensitivity();
         self.announce_operation(active.as_ref());
+        if let Some(followup) = restart_followup {
+            match followup {
+                PendingAfterRestart::Intent(intent) => self.submit_intent(intent),
+                PendingAfterRestart::Batch => self.start_batch(),
+            }
+        }
     }
     fn announce_message(&self, message: &str) {
         safe_announce(

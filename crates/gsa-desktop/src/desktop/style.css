@@ -1032,30 +1032,85 @@
   background: alpha(@window_fg_color, 0.04);
 }
 
+/* Anti-Cheat Mod Conflict & Restore cards: readable typography & clear option hierarchy */
+.gsa-workspace .gsa-status-strip.gsa-mod-card {
+  padding: 14px 16px;
+}
+.gsa-workspace .gsa-mod-lead {
+  font-size: 10pt;
+  opacity: 0.88;
+}
+.gsa-workspace .gsa-mod-file-chip {
+  font-family: monospace;
+  font-size: 9.5pt;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: alpha(@window_fg_color, 0.07);
+  color: alpha(@window_fg_color, 0.90);
+}
+.gsa-workspace .gsa-mod-file-more {
+  font-size: 9.5pt;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: alpha(@window_fg_color, 0.04);
+  color: alpha(@window_fg_color, 0.72);
+}
+.gsa-workspace .gsa-mod-option {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: alpha(@window_fg_color, 0.04);
+  border-left: 3px solid alpha(@window_fg_color, 0.18);
+}
+.gsa-workspace .gsa-mod-option.gsa-mod-option-recommended {
+  background: alpha(@accent_bg_color, 0.09);
+  border-left: 3px solid @accent_color;
+}
+.gsa-workspace .gsa-mod-option-title {
+  font-size: 10.5pt;
+  font-weight: 700;
+}
+.gsa-workspace .gsa-mod-option-body {
+  font-size: 10pt;
+  opacity: 0.88;
+}
+.gsa-workspace .gsa-mod-footnote {
+  font-size: 9.5pt;
+  opacity: 0.72;
+}
+
 /* Cohesive themed toasts matching the app's card/popover palette */
-toast {
+toast,
+.gsa-workspace toast {
   background-color: mix(@popover_bg_color, @accent_color, 0.05);
   background-image: none;
   color: @popover_fg_color;
-  border-radius: 12px;
+  border-radius: 10px;
   border: 1px solid alpha(@accent_color, 0.34);
   border-left: 3px solid @accent_color;
   box-shadow: 0 6px 20px alpha(black, 0.36);
-  padding: 2px 6px;
+  padding: 2px 8px;
+  min-height: 30px;
 }
-toast > label.heading {
-  font-size: 10pt;
-  font-weight: 600;
+toast label,
+toast label.heading,
+.gsa-workspace toast label,
+.gsa-workspace toast label.heading {
+  font-size: 9.5pt;
+  font-weight: 500;
   color: @popover_fg_color;
 }
-toast button {
+toast button,
+.gsa-workspace toast button {
+  font-size: 9.5pt;
   color: @gsa_action_ink;
   border-radius: 8px;
 }
-toast button.circular {
+toast button.circular,
+.gsa-workspace toast button.circular {
   color: alpha(@popover_fg_color, 0.72);
 }
-toast button.circular:hover {
+toast button.circular:hover,
+.gsa-workspace toast button.circular:hover {
   color: @popover_fg_color;
   background: alpha(@window_fg_color, 0.10);
 }

@@ -232,7 +232,7 @@ fn mod_restore_card_renders_when_conflicts_cleared_and_displays_all_anticheat_la
             Some(Rc::new(|| {})),
             None,
             None,
-            None,
+            Some(Rc::new(|_action, _files, _on_done| {})),
             None,
         );
         let hygiene_card = descendants(&settings.root)
@@ -247,12 +247,33 @@ fn mod_restore_card_renders_when_conflicts_cleared_and_displays_all_anticheat_la
             "Anti-Cheat Expert (ACE)",
             "Valve Anti-Cheat (VAC)",
             "Denuvo Anti-Cheat",
+            "Quarantine",
+            "Recommended",
+            "Disable in place",
+            "Neither option deletes files",
         ] {
             assert!(
                 hygiene_text.contains(label),
                 "Missing {label} in {hygiene_text}"
             );
         }
+        let quarantine_btn = descendants(&hygiene_card)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-mod-quarantine-btn")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .expect("gsa-mod-quarantine-btn");
+        assert_eq!(
+            quarantine_btn.label().as_deref(),
+            Some("Quarantine (Recommended)…")
+        );
+        assert!(quarantine_btn.has_css_class("suggested-action"));
+        assert!(!quarantine_btn.has_css_class("destructive-action"));
+        let disable_btn = descendants(&hygiene_card)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-mod-disable-btn")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .expect("gsa-mod-disable-btn");
+        assert_eq!(disable_btn.label().as_deref(), Some("Disable in place…"));
 
         // 2. After all conflicts are quarantined/disabled and mod_hygiene is None,
         //    the Restore card still renders with a guarded "Restore mods…" button.

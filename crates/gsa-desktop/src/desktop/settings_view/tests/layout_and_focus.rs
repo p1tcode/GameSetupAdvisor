@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::tests::until;
 
 pub(super) fn about_dialog_is_readable_and_dismissible() {
     gtk::IconTheme::for_display(&gtk::gdk::Display::default().unwrap())
@@ -141,21 +142,25 @@ pub(super) fn collapsed_expanders_traverse_focus_without_criticals() {
         .build();
     lib_win.add_css_class("gsa-workspace");
     lib_win.present();
+    until(|| lib_win.is_mapped());
     settle();
-    assert_expander_focus_sweep(&lib_win, &library.root, &["Discovery coverage"]);
-    // Toggling expand -> collapse must keep child visibility synced and focus safe.
-    let cov_exp = descendants(&library.root)
+    // Clicking Coverage in the rail opens the Discovery coverage modal cleanly and closes without criticals.
+    let cov_btn = descendants(&library.root)
         .into_iter()
-        .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-        .find(|e| e.label().as_deref() == Some("Discovery coverage"))
-        .unwrap();
-    cov_exp.set_expanded(true);
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.widget_name() == "rail-coverage-button")
+        .expect("rail-coverage-button");
+    cov_btn.emit_clicked();
+    until(|| library.coverage_dialog.is_mapped());
     settle();
-    assert!(cov_exp.child().is_some_and(|c| c.is_visible()));
-    cov_exp.set_expanded(false);
+    assert!(
+        all_labels(&library.coverage)
+            .iter()
+            .any(|t| t.contains("Discovery result "))
+    );
+    library.coverage_dialog.close();
+    until(|| !library.coverage_dialog.is_mapped());
     settle();
-    assert!(cov_exp.child().is_some_and(|c| !c.is_visible()));
-    assert_expander_focus_sweep(&lib_win, &library.root, &["Discovery coverage"]);
     lib_win.close();
     settle();
 

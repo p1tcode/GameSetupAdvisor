@@ -1260,8 +1260,12 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
                 .available("steam-native-2183900-0123456789ab")
         );
 
-        // Click retained unavailable button in Coverage to open unavailable installation -> banner revealed
-        controller.library.coverage_exp.set_expanded(true);
+        // Click retained unavailable button in Coverage modal to open unavailable installation -> banner revealed
+        controller
+            .library
+            .coverage_dialog
+            .present(Some(&controller.window));
+        until(|| controller.library.coverage_dialog.is_mapped());
         settle();
         let retained_btn = descendants(&controller.library.coverage)
             .into_iter()
@@ -1272,7 +1276,7 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
             })
             .expect("retained unavailable button");
         retained_btn.emit_clicked();
-        controller.library.coverage_exp.set_expanded(false);
+        until(|| !controller.library.coverage_dialog.is_mapped());
         until(|| {
             controller
                 .nav

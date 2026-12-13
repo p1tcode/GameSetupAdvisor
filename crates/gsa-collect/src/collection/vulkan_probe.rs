@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsStr,
     io::{BufRead, BufReader, Read},
-    os::unix::{fs::PermissionsExt, process::CommandExt},
-    path::{Component, Path, PathBuf},
+    os::unix::process::CommandExt,
+    path::PathBuf,
     process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
@@ -21,6 +21,15 @@ use std::{
 const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DEVICES: usize = 16;
 const WALL_LIMIT: Duration = Duration::from_secs(5);
+const MAX_FORWARDED_ENV_BYTES: usize = 8192;
+const SAFE_VULKAN_LOADER_ENV_VARS: &[&str] = &[
+    "HOME",
+    "XDG_DATA_DIRS",
+    "XDG_DATA_HOME",
+    "VK_DRIVER_FILES",
+    "VK_ICD_FILENAMES",
+    "VK_ADD_DRIVER_FILES",
+];
 const FALLBACK_BIN_DIRS: &[&str] = &[
     "/usr/bin",
     "/usr/local/bin",
@@ -403,86 +412,32 @@ pub fn parse_vulkaninfo_extended<R: BufRead>(
     Ok(devices)
 }
 
-fn is_safe_path_syntax(path: &Path) -> bool {
-    if !path.is_absolute()
-        || !path
-            .components()
-            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
-    {
-        return false;
-    }
-    let Some(s) = path.to_str() else {
-        return false;
-    };
-    !s.is_empty()
-        && s.len() <= 4096
-        && !s.chars().any(|ch| {
-            ch.is_control()
-                || matches!(
-                    ch,
-                    '\'' | '"'
-                        | '\\'
-                        | '$'
-                        | '`'
-                        | ';'
-                        | '|'
-                        | '&'
-                        | '<'
-                        | '>'
-                        | '('
-                        | ')'
-                        | '*'
-                        | '?'
-                        | '['
-                        | ']'
-                        | '{'
-                        | '}'
-                        | '~'
-                        | '#'
-                )
-        })
-}
-
-fn is_safe_executable(path: &Path) -> bool {
-    if !is_safe_path_syntax(path) {
-        return false;
-    }
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() || (meta.permissions().mode() & 0o111 == 0) {
-        return false;
-    }
-    let Ok(resolved) = std::fs::canonicalize(path) else {
-        return false;
-    };
-    is_safe_path_syntax(&resolved)
-}
-
 fn find_vulkaninfo() -> Option<PathBuf> {
     let path_env = std::env::var_os("PATH");
     find_vulkaninfo_with(path_env.as_deref())
 }
 
 fn find_vulkaninfo_with(path_env: Option<&OsStr>) -> Option<PathBuf> {
-    if let Some(path_env) = path_env {
-        for dir in std::env::split_paths(path_env) {
-            if dir.as_os_str().is_empty() {
-                continue;
-            }
-            let candidate = dir.join("vulkaninfo");
-            if is_safe_executable(&candidate) {
-                return Some(candidate);
-            }
+    gsa_storage::exec::resolve_host_binary("vulkaninfo", path_env, FALLBACK_BIN_DIRS)
+}
+
+fn sanitize_vulkan_loader_env(raw: &OsStr) -> Option<&OsStr> {
+    let text = raw.to_str()?;
+    if text.is_empty() || text.len() > MAX_FORWARDED_ENV_BYTES || text.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(raw)
+}
+
+fn apply_safe_vulkan_loader_env(command: &mut Command) {
+    for &key in SAFE_VULKAN_LOADER_ENV_VARS {
+        if let Some(raw) = std::env::var_os(key)
+            && let Some(clean) = sanitize_vulkan_loader_env(&raw)
+        {
+            command.env(key, clean);
         }
     }
-    for dir in FALLBACK_BIN_DIRS {
-        let candidate = Path::new(dir).join("vulkaninfo");
-        if is_safe_executable(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
 }
 
 struct ChildGuard {
@@ -522,9 +477,11 @@ pub(crate) fn probe_host_extended(
         return Err(CollectionIssue::Missing);
     };
     let mut command = Command::new(binary);
+    command.arg("--text").env_clear();
+    // Preserve Vulkan ICD discovery paths (NixOS /run/opengl-driver/share, user ICDs,
+    // explicit VK_DRIVER_FILES / VK_ICD_FILENAMES) while stripping everything else.
+    apply_safe_vulkan_loader_env(&mut command);
     command
-        .arg("--text")
-        .env_clear()
         // Disable implicit Vulkan layers and shader caches so probing stays fast,
         // read-only, and cannot write cache files into user or sandbox directories.
         .env("VK_LOADER_LAYERS_DISABLE", "*")
@@ -723,7 +680,7 @@ GPU0:
 
     #[test]
     fn find_vulkaninfo_with_resolves_path_symlinks_and_rejects_invalid_entries() {
-        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::{PermissionsExt, symlink};
 
         let tmp = tempfile::tempdir().unwrap();
         let path_bin = tmp.path().join("bin");
@@ -748,5 +705,20 @@ GPU0:
         let link = path_bin.join("vulkaninfo");
         symlink(&target, &link).unwrap();
         assert_eq!(find_vulkaninfo_with(Some(path_bin.as_os_str())), Some(link));
+    }
+
+    #[test]
+    fn sanitize_vulkan_loader_env_allows_icd_paths_and_rejects_control_or_oversized() {
+        assert_eq!(
+            sanitize_vulkan_loader_env(OsStr::new("/run/opengl-driver/share:/usr/share")),
+            Some(OsStr::new("/run/opengl-driver/share:/usr/share"))
+        );
+        assert_eq!(sanitize_vulkan_loader_env(OsStr::new("")), None);
+        assert_eq!(
+            sanitize_vulkan_loader_env(OsStr::new("/usr/share\n/evil")),
+            None
+        );
+        let huge = "a".repeat(MAX_FORWARDED_ENV_BYTES + 1);
+        assert_eq!(sanitize_vulkan_loader_env(OsStr::new(&huge)), None);
     }
 }

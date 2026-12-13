@@ -609,8 +609,7 @@ pub struct LibraryView {
     pub(super) steam_bulk_setup: gtk::Button,
     pub(super) history: gtk::Button,
     pub(super) coverage: gtk::Box,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) coverage_exp: gtk::Expander,
+    pub(super) coverage_dialog: adw::Dialog,
     pub(super) split: adw::OverlaySplitView,
     rail_refresh_slot: adw::Bin,
     rail_utils_slot: gtk::Box,
@@ -879,17 +878,35 @@ impl LibraryView {
         page.set_margin_start(16);
         page.set_margin_end(16);
 
-        let coverage = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let coverage = gtk::Box::new(gtk::Orientation::Vertical, 12);
         coverage.set_widget_name("library-coverage");
+        coverage.set_margin_top(16);
+        coverage.set_margin_bottom(20);
+        coverage.set_margin_start(20);
+        coverage.set_margin_end(20);
+        let coverage_clamp = adw::Clamp::builder()
+            .maximum_size(620)
+            .tightening_threshold(480)
+            .child(&coverage)
+            .build();
         let coverage_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
-            .propagate_natural_height(true)
-            .max_content_height(180)
-            .child(&coverage)
+            .hexpand(true)
+            .vexpand(true)
+            .child(&coverage_clamp)
             .build();
-        let coverage_exp = super::expander("Discovery coverage");
-        coverage_exp.set_child(Some(&coverage_scroll));
+        let coverage_toolbar = adw::ToolbarView::new();
+        coverage_toolbar.add_top_bar(&adw::HeaderBar::new());
+        coverage_toolbar.set_content(Some(&coverage_scroll));
+        let coverage_dialog = adw::Dialog::builder()
+            .title("Discovery coverage")
+            .content_width(640)
+            .content_height(560)
+            .child(&coverage_toolbar)
+            .build();
+        coverage_dialog.add_css_class("gsa-workspace");
+        coverage_dialog.set_widget_name("library-coverage-dialog");
 
         page.append(&search.top_bar);
 
@@ -1149,7 +1166,6 @@ impl LibraryView {
                 }
             });
         page.append(&scroller);
-        page.append(&coverage_exp);
 
         let canvas_clamp = adw::Clamp::builder()
             .maximum_size(1280)
@@ -1212,19 +1228,20 @@ impl LibraryView {
             });
         }
 
-        // Clicking Coverage in the rail expands Discovery coverage (and closes drawer on narrow screens)
+        // Clicking Coverage in the rail opens the Discovery coverage modal (and closes drawer on narrow screens)
         {
-            let cov_w = coverage_exp.downgrade();
+            let dlg_w = coverage_dialog.downgrade();
             let split_w = split.downgrade();
-            coverage_jump.connect_clicked(move |_| {
+            coverage_jump.connect_clicked(move |btn| {
                 if let Some(sp) = split_w.upgrade()
                     && sp.is_collapsed()
                 {
                     sp.set_show_sidebar(false);
                 }
-                if let Some(exp) = cov_w.upgrade() {
-                    exp.set_expanded(!exp.is_expanded());
-                    exp.grab_focus();
+                if let Some(dlg) = dlg_w.upgrade()
+                    && !dlg.is_mapped()
+                {
+                    dlg.present(Some(btn));
                 }
             });
         }
@@ -1301,7 +1318,7 @@ impl LibraryView {
             steam_bulk_setup,
             history,
             coverage,
-            coverage_exp,
+            coverage_dialog,
             split,
             rail_refresh_slot,
             rail_utils_slot,
@@ -1851,7 +1868,13 @@ impl LibraryView {
                 button.set_tooltip_text(Some(&text));
                 let handler = self.handler.clone();
                 let key = row.key.clone();
+                let dlg_w = self.coverage_dialog.downgrade();
                 button.connect_clicked(move |_| {
+                    if let Some(dlg) = dlg_w.upgrade()
+                        && dlg.is_mapped()
+                    {
+                        dlg.close();
+                    }
                     if let Some(handler) = handler.borrow().as_ref() {
                         handler(SessionIntent::Activate(key.clone()));
                     }

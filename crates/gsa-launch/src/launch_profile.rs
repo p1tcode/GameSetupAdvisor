@@ -4,7 +4,11 @@ use crate::{
     env_registry,
     gamescope_profile::{GsaGamescopeConfig, ResolvedGamescope},
 };
-use gsa_storage::{TOOL_ID, atomic, dir_entry_kind, open_user_dir_pinned, physical_syntax};
+use gsa_storage::{
+    TOOL_ID, atomic, dir_entry_kind,
+    exec::{is_safe_command_path, is_safe_executable},
+    open_user_dir_pinned, physical_syntax,
+};
 use rustix::{
     fd::OwnedFd,
     fs::{
@@ -911,14 +915,15 @@ pub fn resolve(
     eff
 }
 
-/// Resolve the cleanest command token for `gsa-run`:
-/// 1. Bare `"gsa-run"` when found as a regular executable on `$PATH` (following `$PATH` symlinks).
+/// Resolve the safest full command token for `gsa-run`:
+/// 1. Full path from `$PATH` when found as a regular executable (preserving symlinks like
+///    `/run/current-system/sw/bin/gsa-run` and avoiding missing `~/.local/bin` in Steam/Lutris PATH).
 /// 2. Full `$HOME/.local/bin/gsa-run` path when that file exists as a regular executable.
 /// 3. Full `exe_dir/gsa-run` sibling path (e.g. `<repo>/target/debug/gsa-run`) when executable.
 /// 4. Fallback `"gsa-run"`.
 ///
 /// Inside an AppImage (`APPIMAGE` set), never returns an ephemeral `/tmp/.mount_*` path;
-/// instead resolves to `gsa-run` (if on a persistent `$PATH` entry) or `~/.local/bin/gsa-run`.
+/// instead resolves to a persistent `$PATH` entry or `~/.local/bin/gsa-run`.
 pub fn resolve_gsa_run_command() -> String {
     let path_env = std::env::var_os("PATH");
     let home = std::env::var_os("HOME")
@@ -1025,7 +1030,7 @@ fn resolve_gsa_run_command_for_env_with_flatpak(
             }
             let candidate = dir.join("gsa-run");
             if is_safe_command_path(&candidate) && is_executable_file(&candidate) {
-                return "gsa-run".into();
+                return candidate.to_string_lossy().into_owned();
             }
         }
     }
@@ -1128,11 +1133,23 @@ fn ensure_persistent_gsa_run_with(appdir: &Path, home: &Path) -> Result<Option<P
     if let Ok(meta) = std::fs::symlink_metadata(&dest)
         && meta.file_type().is_file()
         && (meta.permissions().mode() & 0o111 != 0)
-        && meta.len() == source_bytes.len() as u64
-        && let Ok(existing) = std::fs::read(&dest)
-        && Sha256::digest(&existing) == source_hash
     {
-        return Ok(Some(dest));
+        if meta.len() == source_bytes.len() as u64
+            && let Ok(existing) = std::fs::read(&dest)
+            && Sha256::digest(&existing) == source_hash
+        {
+            return Ok(Some(dest));
+        }
+        // Never downgrade a newer installed `gsa-run` binary when launching an older AppImage.
+        if let Some(existing_ver) = probe_gsa_run_semver(&dest) {
+            let bundled_ver = probe_gsa_run_semver(&source)
+                .or_else(|| parse_gsa_run_semver(env!("CARGO_PKG_VERSION")));
+            if let Some(bundled_ver) = bundled_ver
+                && existing_ver > bundled_ver
+            {
+                return Ok(Some(dest));
+            }
+        }
     }
 
     std::fs::create_dir_all(&bin_dir)
@@ -1160,45 +1177,76 @@ fn ensure_persistent_gsa_run_with(appdir: &Path, home: &Path) -> Result<Option<P
             "Could not install persistent gsa-run binary: {err}"
         ));
     }
+    if let Ok(dir_fd) = open_user_dir_pinned(&bin_dir, &[], false) {
+        let _ = atomic::sync_directory(&dir_fd);
+    }
     Ok(Some(dest))
 }
 
-fn is_safe_command_path(path: &Path) -> bool {
-    if !physical_syntax(path) {
-        return false;
-    }
-    let Some(s) = path.to_str() else {
-        return false;
+fn parse_gsa_run_semver(raw: &str) -> Option<(u64, u64, u64, bool)> {
+    let trimmed = raw.trim();
+    let ver = trimmed.strip_prefix("gsa-run ").unwrap_or(trimmed).trim();
+    let core_and_pre = ver.split('+').next()?;
+    let (core, is_stable) = match core_and_pre.split_once('-') {
+        Some((c, _)) => (c, false),
+        None => (core_and_pre, true),
     };
-    !s.is_empty()
-        && s.len() <= 4096
-        && !s.chars().any(|ch| {
-            ch.is_control()
-                || ch.is_whitespace()
-                || matches!(
-                    ch,
-                    '\'' | '"'
-                        | '\\'
-                        | '$'
-                        | '`'
-                        | ';'
-                        | '|'
-                        | '&'
-                        | '<'
-                        | '>'
-                        | '('
-                        | ')'
-                        | '*'
-                        | '?'
-                        | '['
-                        | ']'
-                        | '{'
-                        | '}'
-                        | '~'
-                        | '#'
-                        | '!'
-                )
-        })
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch, is_stable))
+}
+
+fn probe_gsa_run_semver(binary: &Path) -> Option<(u64, u64, u64, bool)> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    if !is_safe_executable(binary) {
+        return None;
+    }
+    let mut child = Command::new(binary)
+        .arg("--version")
+        .env_clear()
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let mut stdout = child.stdout.take()?;
+                let mut buf = [0u8; 128];
+                let n = stdout.read(&mut buf).ok()?;
+                let text = std::str::from_utf8(&buf[..n]).ok()?.trim();
+                if !text.starts_with("gsa-run ") {
+                    return None;
+                }
+                return parse_gsa_run_semver(text);
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -1439,7 +1487,7 @@ impl GsaProfileStore {
             &self.tail_with(Some("games")),
             &format!("{id}.json"),
         )?;
-        let _ = self.remove_index_entry(id);
+        self.remove_index_entry(id)?;
         Ok(removed)
     }
 
@@ -2380,7 +2428,8 @@ fn write_profile_file(
         None
     };
 
-    atomic::publish(&dir_fd, filename, serialized.as_bytes(), true).map_err(str::to_owned)?;
+    atomic::publish_without_dir_sync(&dir_fd, filename, serialized.as_bytes(), true)
+        .map_err(str::to_owned)?;
     Ok(backup)
 }
 
@@ -2461,7 +2510,8 @@ fn write_receipt_file(
     if serialized.len() as u64 > MAX_RECEIPT_BYTES {
         return Err("Encoded GSA launch receipt exceeds safety size limit.".into());
     }
-    atomic::publish(&dir_fd, filename, serialized.as_bytes(), true).map_err(str::to_owned)?;
+    atomic::publish_without_dir_sync(&dir_fd, filename, serialized.as_bytes(), true)
+        .map_err(str::to_owned)?;
     Ok(())
 }
 
@@ -3014,12 +3064,14 @@ mod tests {
             local_gsa.to_string_lossy()
         );
 
-        // 3. Executable symlink on $PATH (e.g. NixOS / Linuxbrew) returns bare "gsa-run".
+        // 3. Executable symlink on $PATH (e.g. NixOS / Linuxbrew) returns its full $PATH entry
+        // (preserving the symlink path without resolving into ephemeral /nix/store hashes).
         make_exec(&nix_store);
-        symlink(&nix_store, path_bin.join("gsa-run")).unwrap();
+        let path_link = path_bin.join("gsa-run");
+        symlink(&nix_store, &path_link).unwrap();
         assert_eq!(
             resolve_gsa_run_command_with(Some(path_bin.as_os_str()), Some(&home), Some(&exe_dir)),
-            "gsa-run"
+            path_link.to_string_lossy()
         );
 
         // 4. Reject directories and unsafe metacharacters in $PATH / exe_dir.
@@ -3636,5 +3688,158 @@ mod tests {
         }
         assert_eq!(receipt.unset.len(), 129);
         assert!(receipt.validate().is_err());
+    }
+
+    #[test]
+    fn ensure_persistent_gsa_run_never_downgrades_newer_binary() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let appdir = tmp.path().join("appdir");
+        let bundled_dir = appdir.join("share/gamesetupadvisor");
+        let local_bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bundled_dir).unwrap();
+        std::fs::create_dir_all(&local_bin).unwrap();
+
+        let bundled = bundled_dir.join("gsa-run");
+        let dest = local_bin.join("gsa-run");
+
+        let write_ver_script = |path: &Path, ver: &str| {
+            std::fs::write(path, format!("#!/bin/sh\necho 'gsa-run {ver}'\n")).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+
+        // Newer installed 0.3.0 must NOT be downgraded by older bundled 0.2.1.
+        write_ver_script(&dest, "0.3.0");
+        write_ver_script(&bundled, "0.2.1");
+        let kept = ensure_persistent_gsa_run_with(&appdir, &home)
+            .unwrap()
+            .expect("returns dest path");
+        assert_eq!(kept, dest);
+        assert!(
+            std::fs::read_to_string(&dest).unwrap().contains("0.3.0"),
+            "older AppImage must not downgrade newer gsa-run"
+        );
+
+        // Newer bundled 0.4.0 MUST upgrade older installed 0.3.0.
+        write_ver_script(&bundled, "0.4.0");
+        ensure_persistent_gsa_run_with(&appdir, &home).unwrap();
+        assert!(
+            std::fs::read_to_string(&dest).unwrap().contains("0.4.0"),
+            "newer AppImage must upgrade older gsa-run"
+        );
+    }
+
+    #[test]
+    fn known_lenient_parser_fields_stay_in_sync_with_serialized_structs() {
+        use crate::gamescope_profile::{
+            GamescopeBackend, GamescopeDrmMode, GamescopeFilter, GamescopeOrientation,
+            GamescopeScaler, GamescopeWindowMode,
+        };
+
+        let full_gamescope = GsaGamescopeConfig {
+            enabled: Some(true),
+            output_width: Some(2560),
+            output_height: Some(1440),
+            nested_width: Some(1920),
+            nested_height: Some(1080),
+            window_mode: Some(GamescopeWindowMode::Fullscreen),
+            refresh_rate: Some(144),
+            upscaler_filter: Some(GamescopeFilter::Fsr),
+            sharpness: Some(5),
+            hdr_enabled: Some(true),
+            adaptive_sync: Some(true),
+            mangoapp: Some(true),
+            scaler: Some(GamescopeScaler::Auto),
+            max_scale: Some("2".into()),
+            force_orientation: Some(GamescopeOrientation::Normal),
+            force_windows_fullscreen: Some(true),
+            display_index: Some(0),
+            prefer_vk_device: Some("1002:744c".into()),
+            generate_drm_mode: Some(GamescopeDrmMode::Cvt),
+            unfocused_refresh_rate: Some(60),
+            framerate_limit: Some(120),
+            immediate_flips: Some(true),
+            rt_scheduling: Some(true),
+            hdr_itm_enabled: Some(true),
+            hdr_sdr_content_nits: Some(200),
+            hdr_itm_sdr_nits: Some(100),
+            hdr_itm_target_nits: Some(1000),
+            sdr_gamut_wideness: Some("0.5".into()),
+            hdr_debug_force_support: Some(false),
+            hdr_debug_force_output: Some(false),
+            disable_color_management: Some(false),
+            force_grab_cursor: Some(true),
+            cursor_scale_height: Some(720),
+            grab_keyboard: Some(true),
+            mouse_sensitivity: Some("1.0".into()),
+            hide_cursor_delay: Some(3000),
+            expose_wayland: Some(true),
+            steam_integration: Some(false),
+            backend: Some(GamescopeBackend::Auto),
+            xwayland_count: Some(1),
+            force_composition: Some(false),
+            disable_layers: Some(false),
+            keep_alive: Some(false),
+        };
+        let gs_obj = serde_json::to_value(&full_gamescope)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .clone();
+        let gs_keys: BTreeSet<&str> = gs_obj.keys().map(String::as_str).collect();
+        let gs_known: BTreeSet<&str> = KNOWN_GAMESCOPE_FIELDS.iter().copied().collect();
+        assert_eq!(gs_keys, gs_known, "KNOWN_GAMESCOPE_FIELDS out of sync");
+
+        let mut full_profile = GsaLaunchProfile::new_empty();
+        full_profile.show_launch_splash = true;
+        full_profile
+            .env
+            .insert("PROTON_USE_NTSYNC".into(), "1".into());
+        full_profile.custom_env.insert("FOO".into(), "bar".into());
+        full_profile.unset.insert("DXVK_HUD".into());
+        full_profile.wrappers.push(GsaWrapper::Gamemode);
+        full_profile
+            .disable_wrappers
+            .insert(GsaWrapper::GamePerformance);
+        full_profile.gamescope = Some(full_gamescope);
+        let prof_obj = serde_json::to_value(&full_profile)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .clone();
+        let prof_keys: BTreeSet<&str> = prof_obj.keys().map(String::as_str).collect();
+        let prof_known: BTreeSet<&str> = KNOWN_PROFILE_FIELDS.iter().copied().collect();
+        assert_eq!(prof_keys, prof_known, "KNOWN_PROFILE_FIELDS out of sync");
+
+        let full_lookup = GsaLookupEntry {
+            launcher: "steam".into(),
+            local_id: "12345".into(),
+            install_dir: "/games/demo".into(),
+            executable: Some("demo.exe".into()),
+            prefix_dir: Some("/games/pfx".into()),
+        };
+        let lk_obj = serde_json::to_value(&full_lookup)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .clone();
+        let lk_keys: BTreeSet<&str> = lk_obj.keys().map(String::as_str).collect();
+        let lk_known: BTreeSet<&str> = KNOWN_LOOKUP_ENTRY_FIELDS.iter().copied().collect();
+        assert_eq!(lk_keys, lk_known, "KNOWN_LOOKUP_ENTRY_FIELDS out of sync");
+
+        let mut full_index = GsaProfileIndex::default();
+        full_index
+            .entries
+            .insert("steam-native-1-abcd".into(), full_lookup);
+        let idx_obj = serde_json::to_value(&full_index)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .clone();
+        let idx_keys: BTreeSet<&str> = idx_obj.keys().map(String::as_str).collect();
+        let idx_known: BTreeSet<&str> = KNOWN_INDEX_FIELDS.iter().copied().collect();
+        assert_eq!(idx_keys, idx_known, "KNOWN_INDEX_FIELDS out of sync");
     }
 }

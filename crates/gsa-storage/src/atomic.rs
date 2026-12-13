@@ -37,6 +37,7 @@ fn publish_inner(
     bytes: &[u8],
     replace: bool,
     preserve_mode: bool,
+    sync_dir: bool,
 ) -> Result<bool, &'static str> {
     let preserved_mode = if replace && preserve_mode {
         statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)
@@ -83,7 +84,7 @@ fn publish_inner(
         }
     })();
     let _ = unlinkat(directory, &temporary, AtFlags::empty());
-    if result.is_ok() {
+    if result.is_ok() && sync_dir {
         sync_directory(directory)?;
     }
     result
@@ -101,7 +102,19 @@ pub fn publish(
     bytes: &[u8],
     replace: bool,
 ) -> Result<bool, &'static str> {
-    publish_inner(directory, name, bytes, replace, replace)
+    publish_inner(directory, name, bytes, replace, replace, true)
+}
+
+/// Atomic publication without a trailing directory `fsync`, suitable for
+/// best-effort metadata like game launch receipts where minimizing launch-path
+/// latency matters more than surviving an immediate power loss.
+pub fn publish_without_dir_sync(
+    directory: &OwnedFd,
+    name: &str,
+    bytes: &[u8],
+    replace: bool,
+) -> Result<bool, &'static str> {
+    publish_inner(directory, name, bytes, replace, replace, false)
 }
 
 /// Atomically publish a private (`0o600`) file at `path`.
@@ -146,7 +159,7 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
         Ok(_) | Err(Errno::NOENT) => {}
         Err(err) => return Err(format!("Could not inspect target file: {err}")),
     }
-    publish_inner(&dir_fd, name, bytes, true, false)
+    publish_inner(&dir_fd, name, bytes, true, false, true)
         .map_err(|err| format!("Could not write {}: {err}", path.display()))?;
     Ok(())
 }

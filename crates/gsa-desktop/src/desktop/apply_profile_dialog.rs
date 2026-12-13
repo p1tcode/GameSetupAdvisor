@@ -1580,25 +1580,24 @@ fn spawn_mutate_and_rebuild(
     let body_w = body.downgrade();
     let ctx_c = ctx.clone();
     let store = (*ctx.store).clone();
-    glib::MainContext::default().spawn_local(async move {
-        let ok =
-            gtk::gio::spawn_blocking(move || mutate_profile(&store, game_id.as_deref(), mutate))
-                .await
-                .unwrap_or(false);
-        if ok {
-            (ctx_c.on_changed)();
-            if let Some(b) = body_w.upgrade() {
-                spawn_rebuild_manager_body(&b, &ctx_c);
+    super::run_bg(
+        move || mutate_profile(&store, game_id.as_deref(), mutate),
+        move |ok| {
+            if ok {
+                (ctx_c.on_changed)();
+                if let Some(b) = body_w.upgrade() {
+                    spawn_rebuild_manager_body(&b, &ctx_c);
+                } else {
+                    ctx_c.finish_mutation();
+                }
             } else {
                 ctx_c.finish_mutation();
+                if let Some(b) = body_w.upgrade() {
+                    show_toast(&b, "Could not update profile.");
+                }
             }
-        } else {
-            ctx_c.finish_mutation();
-            if let Some(b) = body_w.upgrade() {
-                show_toast(&b, "Could not update profile.");
-            }
-        }
-    });
+        },
+    );
 }
 
 fn render_manager_body(body: &gtk::Box, ctx: &ManagerCtx, snapshot: ManagerSnapshot) {
@@ -1632,11 +1631,9 @@ fn render_manager_body(body: &gtk::Box, ctx: &ManagerCtx, snapshot: ManagerSnaps
                 let ctx_done = ctx_c.clone();
                 let body_done = body_w.clone();
                 let store = (*ctx_c.store).clone();
-                glib::MainContext::default().spawn_local(async move {
-                    let res = gtk::gio::spawn_blocking(move || store.delete_global())
-                        .await
-                        .unwrap_or_else(|_| Err("Background delete failed.".to_owned()));
-                    match res {
+                super::run_bg_result(
+                    move || store.delete_global(),
+                    move |res| match res {
                         Ok(_) => {
                             (ctx_done.on_changed)();
                             if let Some(b) = body_done.upgrade() {
@@ -1651,8 +1648,8 @@ fn render_manager_body(body: &gtk::Box, ctx: &ManagerCtx, snapshot: ManagerSnaps
                                 show_toast(&b, &format!("Could not delete global profile: {err}"));
                             }
                         }
-                    }
-                });
+                    },
+                );
             });
             row.add_suffix(&del);
             global_group.add(&row);
@@ -1703,14 +1700,9 @@ fn render_manager_body(body: &gtk::Box, ctx: &ManagerCtx, snapshot: ManagerSnaps
                             let body_done = body_w.clone();
                             let id_bg = id_c.clone();
                             let store = (*ctx_c.store).clone();
-                            glib::MainContext::default().spawn_local(async move {
-                                let res =
-                                    gtk::gio::spawn_blocking(move || store.delete_game(&id_bg))
-                                        .await
-                                        .unwrap_or_else(|_| {
-                                            Err("Background delete failed.".to_owned())
-                                        });
-                                match res {
+                            super::run_bg_result(
+                                move || store.delete_game(&id_bg),
+                                move |res| match res {
                                     Ok(_) => {
                                         (ctx_done.on_changed)();
                                         if let Some(b) = body_done.upgrade() {
@@ -1728,8 +1720,8 @@ fn render_manager_body(body: &gtk::Box, ctx: &ManagerCtx, snapshot: ManagerSnaps
                                             );
                                         }
                                     }
-                                }
-                            });
+                                },
+                            );
                         });
                         row.add_suffix(&del);
                         games_group.add(&row);

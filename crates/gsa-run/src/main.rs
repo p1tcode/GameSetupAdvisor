@@ -22,7 +22,7 @@ use std::{
     ffi::{OsStr, OsString},
     io::ErrorKind,
     os::unix::process::CommandExt,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -432,27 +432,7 @@ fn resolve_host_binary(name: &str) -> Option<PathBuf> {
 }
 
 fn resolve_host_binary_with(name: &str, path_env: Option<&OsStr>) -> Option<PathBuf> {
-    if name.is_empty() || name.contains('/') || name.contains('\0') {
-        return None;
-    }
-    if let Some(path_env) = path_env {
-        for dir in std::env::split_paths(path_env) {
-            if dir.as_os_str().is_empty() {
-                continue;
-            }
-            let candidate = dir.join(name);
-            if is_safe_executable(&candidate) {
-                return Some(candidate);
-            }
-        }
-    }
-    for dir in HOST_BIN_FALLBACK_DIRS {
-        let candidate = Path::new(dir).join(name);
-        if is_safe_executable(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
+    gsa_storage::exec::resolve_host_binary(name, path_env, HOST_BIN_FALLBACK_DIRS)
 }
 
 fn already_inside_gamescope() -> bool {
@@ -460,62 +440,6 @@ fn already_inside_gamescope() -> bool {
         || std::env::var("WAYLAND_DISPLAY")
             .ok()
             .is_some_and(|v| v.starts_with("gamescope-"))
-}
-
-fn is_safe_path_syntax(path: &Path) -> bool {
-    if !path.is_absolute()
-        || !path
-            .components()
-            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
-    {
-        return false;
-    }
-    let Some(s) = path.to_str() else {
-        return false;
-    };
-    !s.is_empty()
-        && s.len() <= 4096
-        && !s.chars().any(|ch| {
-            ch.is_control()
-                || matches!(
-                    ch,
-                    '\'' | '"'
-                        | '\\'
-                        | '$'
-                        | '`'
-                        | ';'
-                        | '|'
-                        | '&'
-                        | '<'
-                        | '>'
-                        | '('
-                        | ')'
-                        | '*'
-                        | '?'
-                        | '['
-                        | ']'
-                        | '{'
-                        | '}'
-                        | '~'
-                        | '#'
-                )
-        })
-}
-
-fn is_safe_executable(path: &Path) -> bool {
-    if !is_safe_path_syntax(path) {
-        return false;
-    }
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() || access(path, Access::EXEC_OK).is_err() {
-        return false;
-    }
-    let Ok(resolved) = std::fs::canonicalize(path) else {
-        return false;
-    };
-    is_safe_path_syntax(&resolved)
 }
 
 fn now_unix_ms() -> u64 {

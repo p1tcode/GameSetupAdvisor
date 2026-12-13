@@ -2892,14 +2892,67 @@ fn profile_items_preview(items: &[ProfileItem]) -> gtk::Box {
     guide
 }
 
+fn build_mod_file_chips(items: &[String]) -> Option<gtk::FlowBox> {
+    if items.is_empty() {
+        return None;
+    }
+    let chips = gtk::FlowBox::builder()
+        .halign(gtk::Align::Fill)
+        .focusable(false)
+        .selection_mode(gtk::SelectionMode::None)
+        .min_children_per_line(1)
+        .max_children_per_line(4)
+        .column_spacing(6)
+        .row_spacing(6)
+        .build();
+    for item in items.iter().take(6) {
+        let chip = label(item, "gsa-mod-file-chip");
+        chip.set_wrap(false);
+        chip.set_selectable(true);
+        super::flow_item(&chips, &chip);
+    }
+    if items.len() > 6 {
+        let more = label(&format!("+{} more", items.len() - 6), "gsa-mod-file-more");
+        more.set_wrap(false);
+        super::flow_item(&chips, &more);
+    }
+    Some(chips)
+}
+
+fn build_mod_option_box(title: &str, recommended: bool, body: &str) -> gtk::Box {
+    let opt = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    opt.add_css_class("gsa-mod-option");
+    if recommended {
+        opt.add_css_class("gsa-mod-option-recommended");
+    }
+
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let title_lbl = label(title, "gsa-mod-option-title");
+    title_lbl.set_wrap(false);
+    head.append(&title_lbl);
+    if recommended {
+        let rec_pill = label("Recommended", "gsa-scope-pill");
+        rec_pill.add_css_class("gsa-accent");
+        rec_pill.set_wrap(false);
+        rec_pill.set_valign(gtk::Align::Center);
+        head.append(&rec_pill);
+    }
+    opt.append(&head);
+
+    let body_lbl = label(body, "gsa-mod-option-body");
+    opt.append(&body_lbl);
+    opt
+}
+
 fn build_mod_hygiene_card(
     hygiene: &gsa_collect::collection::ModHygieneReport,
     is_live: bool,
     on_remediate: Option<RemediateAction>,
     on_reassess: Option<Rc<dyn Fn()>>,
 ) -> gtk::Box {
-    let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
     card.add_css_class("gsa-status-strip");
+    card.add_css_class("gsa-mod-card");
     card.set_widget_name("gsa-mod-hygiene-card");
 
     let head_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -2942,21 +2995,33 @@ fn build_mod_hygiene_card(
         &format!(
             "{engine_text} detected alongside leftover mod, proxy DLL, or injector files next to the game executable. These files can trigger launch failures or integrity kicks."
         ),
-        "metadata",
+        "gsa-mod-lead",
     ));
 
-    let preview_files: Vec<String> = files.iter().take(6).cloned().collect();
-    let mut file_summary = preview_files.join(", ");
-    if files.len() > 6 {
-        file_summary.push_str(&format!(" (+{} more)", files.len() - 6));
-    }
-    if !file_summary.is_empty() {
-        let files_lbl = label(&file_summary, "gsa-tweak-key");
-        files_lbl.set_selectable(true);
-        card.append(&files_lbl);
+    if let Some(chips) = build_mod_file_chips(&files) {
+        card.append(&chips);
     }
 
     if is_live && let Some(remediate_cb) = on_remediate {
+        let guide_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        guide_box.set_margin_top(2);
+
+        guide_box.append(&build_mod_option_box(
+            "Quarantine",
+            true,
+            "Moves detected files and mod folders out of the game directory into .gsa-quarantine/ with SHA-256 verification. Best for anti-cheat because nothing stays in scanned folders.",
+        ));
+        guide_box.append(&build_mod_option_box(
+            "Disable in place",
+            false,
+            "Renames regular files to *.disabled in the same folder so Wine/Proton will not load them. Leaves mod folders untouched, and some anti-cheat scanners still inspect extra files.",
+        ));
+        guide_box.append(&label(
+            "Neither option deletes files — restore them anytime with Restore mods.",
+            "gsa-mod-footnote",
+        ));
+        card.append(&guide_box);
+
         let actions_row = gtk::FlowBox::builder()
             .halign(gtk::Align::Start)
             .focusable(false)
@@ -2966,36 +3031,46 @@ fn build_mod_hygiene_card(
             .column_spacing(8)
             .row_spacing(6)
             .build();
-        actions_row.set_margin_top(2);
+        actions_row.set_margin_top(4);
 
-        let quarantine_btn = gtk::Button::with_label("Quarantine detected files…");
-        quarantine_btn.add_css_class("destructive-action");
+        let quarantine_btn = gtk::Button::with_label("Quarantine (Recommended)…");
+        quarantine_btn.add_css_class("suggested-action");
         quarantine_btn.set_halign(gtk::Align::Start);
         quarantine_btn.set_widget_name("gsa-mod-quarantine-btn");
+        quarantine_btn.set_tooltip_text(Some(
+            "Recommended for anti-cheat: moves detected files and folders into .gsa-quarantine/ with SHA-256 verification. Fully reversible.",
+        ));
 
-        let disable_btn = gtk::Button::with_label("Disable detected files…");
+        let disable_btn = gtk::Button::with_label("Disable in place…");
         disable_btn.set_halign(gtk::Align::Start);
         disable_btn.set_widget_name("gsa-mod-disable-btn");
         disable_btn.set_sensitive(!regular_files.is_empty());
+        disable_btn.set_tooltip_text(Some(if regular_files.is_empty() {
+            "Only mod folders were detected; Disable only renames individual files. Use Quarantine instead."
+        } else {
+            "Renames detected regular files in place with a .disabled suffix so the game will not load them. Leaves files in the game folder and skips mod folders. Reversible."
+        }));
 
         let q_weak = quarantine_btn.downgrade();
         let d_weak = disable_btn.downgrade();
-        for (btn, action, files_arg, verb, noun, desc) in [
+        for (btn, action, files_arg, verb, noun, desc, appearance) in [
             (
                 &quarantine_btn,
                 gsa_collect::remediation::RemediationAction::Quarantine,
                 files.clone(),
                 "Quarantine",
                 "Quarantine detected mod/proxy files?",
-                "Moves the detected files into .gsa-quarantine/ inside the game folder with a manifest so they can be restored later.",
+                "Recommended for anti-cheat. Moves the detected files and folders out of the game directory into .gsa-quarantine/ with a SHA-256 manifest so they can be verified and restored later. Nothing is deleted.",
+                adw::ResponseAppearance::Suggested,
             ),
             (
                 &disable_btn,
                 gsa_collect::remediation::RemediationAction::Disable,
                 regular_files,
                 "Disable",
-                "Disable detected mod/proxy files?",
-                "Renames the detected regular files in place with a .disabled suffix so the game no longer loads them.",
+                "Disable detected mod/proxy files in place?",
+                "Renames the detected regular files in place with a .disabled suffix so the game no longer loads them. Files stay in the game folder and mod folders are skipped — use Quarantine if anti-cheat still flags leftover files. Nothing is deleted.",
+                adw::ResponseAppearance::Default,
             ),
         ] {
             let cb = remediate_cb.clone();
@@ -3016,7 +3091,7 @@ fn build_mod_hygiene_card(
                 prompt.add_responses(&[("cancel", "Cancel"), ("confirm", verb)]);
                 prompt.set_default_response(Some("cancel"));
                 prompt.set_close_response("cancel");
-                prompt.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
+                prompt.set_response_appearance("confirm", appearance);
                 let cb_exec = cb.clone();
                 let files_exec = files_arg.clone();
                 let reassess_exec = reassess_cb.clone();
@@ -3086,8 +3161,9 @@ fn build_mod_restore_card(
     on_remediate: Option<RemediateAction>,
     on_reassess: Option<Rc<dyn Fn()>>,
 ) -> gtk::Box {
-    let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
     card.add_css_class("gsa-status-strip");
+    card.add_css_class("gsa-mod-card");
     card.set_widget_name("gsa-mod-restore-card");
 
     let total = inventory.quarantined_files.len() + inventory.disabled_files.len();
@@ -3104,7 +3180,7 @@ fn build_mod_restore_card(
 
     card.append(&label(
         "Previously quarantined (.gsa-quarantine/) or disabled (.disabled) mod files exist in this game folder. Restore them to return them to their original locations.",
-        "metadata",
+        "gsa-mod-lead",
     ));
 
     let mut preview_items = Vec::new();
@@ -3114,15 +3190,8 @@ fn build_mod_restore_card(
     for rel in &inventory.disabled_files {
         preview_items.push(rel.clone());
     }
-    let shown: Vec<String> = preview_items.iter().take(6).cloned().collect();
-    let mut summary = shown.join(", ");
-    if preview_items.len() > 6 {
-        summary.push_str(&format!(" (+{} more)", preview_items.len() - 6));
-    }
-    if !summary.is_empty() {
-        let files_lbl = label(&summary, "gsa-tweak-key");
-        files_lbl.set_selectable(true);
-        card.append(&files_lbl);
+    if let Some(chips) = build_mod_file_chips(&preview_items) {
+        card.append(&chips);
     }
 
     if is_live && let Some(remediate_cb) = on_remediate {

@@ -328,12 +328,15 @@ impl CurlTransport {
         Self
     }
 
-    fn resolve_curl() -> &'static str {
-        if Path::new("/usr/bin/curl").is_file() {
-            "/usr/bin/curl"
-        } else {
-            "curl"
-        }
+    fn resolve_curl() -> Result<PathBuf, NetworkError> {
+        gsa_storage::exec::resolve_host_binary(
+            "curl",
+            std::env::var_os("PATH").as_deref(),
+            gsa_storage::exec::STANDARD_FALLBACK_BIN_DIRS,
+        )
+        .ok_or_else(|| {
+            NetworkError::Transport("curl binary not found in trusted executable paths".into())
+        })
     }
 
     fn extract_https_host(url: &str) -> Option<&str> {
@@ -447,7 +450,8 @@ impl CurlTransport {
     ) -> Result<(u16, String, Vec<u8>), NetworkError> {
         let secs = timeout.as_secs().max(1);
         let args = Self::build_curl_args(url, secs, max_bytes);
-        let child = Command::new(Self::resolve_curl())
+        let curl_bin = Self::resolve_curl()?;
+        let child = Command::new(curl_bin)
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

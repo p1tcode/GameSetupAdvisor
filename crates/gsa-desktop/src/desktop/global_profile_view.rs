@@ -674,31 +674,30 @@ impl GlobalProfilePage {
                         let sum_r2 = sum_r.clone();
                         let assess_r2 = assess_r.clone();
                         let ignore_r2 = ignore_r.clone();
-                        glib::MainContext::default().spawn_local(async move {
-                            let saved_global = gtk::gio::spawn_blocking(|| {
+                        crate::desktop::run_bg(
+                            || {
                                 GsaProfileStore::from_environment()
                                     .and_then(|st| st.load_global())
                                     .ok()
                                     .flatten()
-                            })
-                            .await
-                            .ok()
-                            .flatten();
-                            tw_reload2.apply_loaded_profiles(saved_global.clone(), None);
-                            sync_r2(saved_global.as_ref());
-                            on_saved_r2(ApplyDialogOutcome::default());
-                            if let Some(card) = recs_r2.upgrade() {
-                                let sum = sum_r2.borrow().clone();
-                                render_global_recs_card(
-                                    &card,
-                                    &sum,
-                                    &tw_reload2,
-                                    &assess_r2,
-                                    &ignore_r2,
-                                    saved_global.as_ref(),
-                                );
-                            }
-                        });
+                            },
+                            move |saved_global| {
+                                tw_reload2.apply_loaded_profiles(saved_global.clone(), None);
+                                sync_r2(saved_global.as_ref());
+                                on_saved_r2(ApplyDialogOutcome::default());
+                                if let Some(card) = recs_r2.upgrade() {
+                                    let sum = sum_r2.borrow().clone();
+                                    render_global_recs_card(
+                                        &card,
+                                        &sum,
+                                        &tw_reload2,
+                                        &assess_r2,
+                                        &ignore_r2,
+                                        saved_global.as_ref(),
+                                    );
+                                }
+                            },
+                        );
                     },
                 );
             });
@@ -972,51 +971,50 @@ impl GlobalProfilePage {
         let ignore_hooks = self.ignore_hooks.clone();
         let advice_bg = global_advice;
 
-        glib::MainContext::default().spawn_local(async move {
-            let saved_global = gtk::gio::spawn_blocking(|| {
+        crate::desktop::run_bg(
+            || {
                 GsaProfileStore::from_environment()
                     .and_then(|s| s.load_global())
                     .ok()
                     .flatten()
-            })
-            .await
-            .ok()
-            .flatten();
-            if refresh_seq.get() != seq {
-                return;
-            }
-            let unapplied_count = advice_bg.unapplied_items(saved_global.as_ref()).len();
-            unapplied_rec_count.set(unapplied_count);
-            if let Some(badge) = badge_w.upgrade() {
-                sync_global_tweaks_badge(&badge, staged_count.get(), unapplied_count);
-            }
-            if !active_guard.is_in_flight()
-                && let Some(sw) = sw_w.upgrade()
-            {
-                let enabled = saved_global.as_ref().is_none_or(|p| p.enabled);
-                active_guard.set_synced(&sw, enabled);
-            }
-            let gs_active = saved_global.as_ref().is_some_and(|p| {
-                p.enabled
-                    && p.gamescope
-                        .as_ref()
-                        .is_some_and(|g| g.enabled == Some(true))
-            });
-            if let Some(dot) = dot_w.upgrade() {
-                dot.set_visible(gs_active);
-            }
-            tweaks.apply_loaded_profiles(saved_global.clone(), None);
-            if let Some(card) = recs_w.upgrade() {
-                render_global_recs_card(
-                    &card,
-                    &advice_bg,
-                    &tweaks,
-                    &on_assess_all,
-                    &ignore_hooks,
-                    saved_global.as_ref(),
-                );
-            }
-        });
+            },
+            move |saved_global| {
+                if refresh_seq.get() != seq {
+                    return;
+                }
+                let unapplied_count = advice_bg.unapplied_items(saved_global.as_ref()).len();
+                unapplied_rec_count.set(unapplied_count);
+                if let Some(badge) = badge_w.upgrade() {
+                    sync_global_tweaks_badge(&badge, staged_count.get(), unapplied_count);
+                }
+                if !active_guard.is_in_flight()
+                    && let Some(sw) = sw_w.upgrade()
+                {
+                    let enabled = saved_global.as_ref().is_none_or(|p| p.enabled);
+                    active_guard.set_synced(&sw, enabled);
+                }
+                let gs_active = saved_global.as_ref().is_some_and(|p| {
+                    p.enabled
+                        && p.gamescope
+                            .as_ref()
+                            .is_some_and(|g| g.enabled == Some(true))
+                });
+                if let Some(dot) = dot_w.upgrade() {
+                    dot.set_visible(gs_active);
+                }
+                tweaks.apply_loaded_profiles(saved_global.clone(), None);
+                if let Some(card) = recs_w.upgrade() {
+                    render_global_recs_card(
+                        &card,
+                        &advice_bg,
+                        &tweaks,
+                        &on_assess_all,
+                        &ignore_hooks,
+                        saved_global.as_ref(),
+                    );
+                }
+            },
+        );
     }
 }
 

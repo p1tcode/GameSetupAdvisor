@@ -992,9 +992,11 @@ class TestDesktopTier1LibraryShellAndHistory(unittest.TestCase):
             fx.build_steam_game(sb, title="AboutGame")
             pid = self.bridge.launch(self.desktop, env, sb)
             try:
-                self.bridge.wait_name(pid, "Discovery coverage")
-                self.bridge.activate(pid, "Discovery coverage", roles=["ATSPI_ROLE_BUTTON", "ATSPI_ROLE_TOGGLE_BUTTON"])
+                self.bridge.wait_name(pid, "Coverage")
+                self.bridge.click(pid, "Coverage")
                 self.bridge.wait_substring(pid, "Discovery result ")
+                self.bridge.send_key("Escape")
+                self.bridge.wait_absent(pid, "Discovery result ")
                 self.bridge.click(pid, "About GameSetupAdvisor")
                 items = self.bridge.wait_substring(pid, "GameSetupAdvisor contributors")
                 about_text = _all_text(items)

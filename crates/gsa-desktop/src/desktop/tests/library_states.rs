@@ -153,7 +153,8 @@ fn library_view_empty_error_coverage_and_retained_states() {
                 out.replace(Some(k));
             }
         });
-        library.coverage_exp.set_expanded(true);
+        library.coverage_dialog.present(Some(&window));
+        until(|| library.coverage_dialog.is_mapped());
         settle();
         let retained_btn = descendants(&library.coverage)
             .into_iter()
@@ -164,6 +165,8 @@ fn library_view_empty_error_coverage_and_retained_states() {
             })
             .expect("retained button");
         retained_btn.emit_clicked();
+        until(|| !library.coverage_dialog.is_mapped());
+        settle();
         assert_eq!(
             emitted.borrow().as_deref(),
             Some("steam-native-2183900-0123456789ab")

@@ -606,14 +606,15 @@ fn resolves_symlinked_wrappers_on_path_and_gsa_run_command_portability() {
         local_gsa.to_string_lossy()
     );
 
-    symlink(GSA_RUN, path_bin.join("gsa-run")).unwrap();
+    let path_gsa = path_bin.join("gsa-run");
+    symlink(GSA_RUN, &path_gsa).unwrap();
     assert_eq!(
         resolve_gsa_run_command_with(
             Some(path_bin.as_os_str()),
             Some(&fake_home),
             Some(gsa_exe_dir)
         ),
-        "gsa-run"
+        path_gsa.to_string_lossy()
     );
 }
 

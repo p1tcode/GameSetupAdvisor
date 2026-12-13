@@ -1,6 +1,7 @@
 //! Low-level XDG path validation, pinned directory opens, flock, and atomic file publication.
 
 pub mod atomic;
+pub mod exec;
 
 use rustix::{
     fd::OwnedFd,
