@@ -603,18 +603,37 @@ fn comparison_text_has_a_readable_stable_contract() {
 }
 
 #[test]
-fn listing_limits_are_explicit_and_orphaned_temporary_files_are_ignored() {
+fn listing_limits_degrade_gracefully_and_orphaned_temporary_files_are_ignored() {
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().join("data");
     let store = Store::testing(data.clone(), temp.path().join("state"));
-    store.save(report(), 1000).unwrap();
+    let first = store.save_captured(report(), 1000, 1000).unwrap();
     let directory = data.join("gamesetupadvisor/snapshots");
     fs::write(directory.join(".pending-interrupted.tmp"), b"incomplete").unwrap();
     assert_eq!(store.list(None).unwrap().len(), 1);
-    for i in 0..1024 {
-        fs::write(directory.join(format!("{i:064x}.json")), b"{}").unwrap();
+
+    // Save 1025 valid snapshots (by cloning the first valid snapshot payload under unique valid IDs
+    // or distinct timestamps); listing must gracefully truncate to the newest 1024 instead of failing.
+    let valid_bytes = fs::read(directory.join(format!("{}.json", first.id))).unwrap();
+    // Create 1025 distinct valid private (0600) snapshots with distinct timestamps.
+    for i in 1..=1025u64 {
+        let mut snap: Snapshot = serde_json::from_slice(&valid_bytes).unwrap();
+        snap.capture.started_unix_ms = 1000 + i;
+        snap.capture.finished_unix_ms = 1000 + i;
+        let id = hash(&snap.capture).unwrap();
+        snap.id = id.clone();
+        let encoded = canonical(&snap).unwrap();
+        let path = directory.join(format!("{id}.json"));
+        fs::write(&path, encoded).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     }
-    assert!(store.list(None).unwrap_err().contains("listing limit"));
+    let listed = store.list(None).unwrap();
+    assert_eq!(listed.len(), 1024);
+
+    // Pruning keeps only the requested newest snapshots.
+    let pruned = store.prune_keeping_newest(10).unwrap();
+    assert_eq!(pruned, 1016);
+    assert_eq!(store.list(None).unwrap().len(), 10);
 }
 
 #[test]

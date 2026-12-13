@@ -1,3 +1,15 @@
+# PACKAGING TEMPLATE (Read-Only Advice Mode)
+# ---------------------------------------------------------------------------
+# 1. Offline Cargo build: Generate `cargo-sources.json` via
+#    `flatpak-cargo-generator Cargo.lock -o cargo-sources.json` and append it
+#    to `sources:` below before building with `flatpak-builder`.
+# 2. Sandbox permissions: All launcher mounts below are intentionally `:ro`,
+#    and Flatpak's PID namespace prevents checking host launcher processes.
+#    In this template configuration the app operates in read-only inspection
+#    and advice mode (copying `flatpak run --command=gsa-run ...` commands
+#    manually into launchers). Automatic launcher-config patching requires
+#    either a native/AppImage install or explicit per-config write grants plus
+#    a host process-check portal.
 app-id: io.github.p1tcode.GameSetupAdvisor
 runtime: org.gnome.Platform
 runtime-version: '48'

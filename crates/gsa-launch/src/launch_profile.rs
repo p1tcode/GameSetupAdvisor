@@ -938,12 +938,16 @@ pub fn resolve_gsa_run_command() -> String {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
     let flatpak_id = running_in_flatpak().then(current_flatpak_id);
-    resolve_gsa_run_command_for_env_with_flatpak(
+    let cargo_target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    resolve_gsa_run_command_for_env_with_options(
         path_env.as_deref(),
         home.as_deref(),
         exe_dir.as_deref(),
         appdir.as_deref(),
         flatpak_id.as_deref(),
+        cargo_target_dir.as_deref(),
     )
 }
 
@@ -992,6 +996,34 @@ fn is_ephemeral_appimage_path(path: &Path, appdir: Option<&Path>) -> bool {
         .is_some_and(|s| s.starts_with("/tmp/.mount_") || s.contains("/.mount_"))
 }
 
+fn is_cargo_target_dir(path: &Path, cargo_target_dir: Option<&Path>) -> bool {
+    if let Some(target_dir) = cargo_target_dir.filter(|p| !p.as_os_str().is_empty())
+        && path.starts_with(target_dir)
+    {
+        return true;
+    }
+    let components: Vec<&OsStr> = path
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    if let Some(last) = components.last().and_then(|s| s.to_str())
+        && matches!(last, "debug" | "release")
+    {
+        // Match `.../target/debug`, `.../target/release`, or `.../target/<triple>/{debug,release}`.
+        let start = components.len().saturating_sub(3);
+        if components[start..components.len() - 1]
+            .iter()
+            .any(|c| c.to_str() == Some("target"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_sandbox_only_path(path: &Path, appdir: Option<&Path>, in_flatpak: bool) -> bool {
     is_ephemeral_appimage_path(path, appdir)
         || (in_flatpak && (path.starts_with("/app") || path.starts_with("/usr/bin")))
@@ -1022,10 +1054,24 @@ fn resolve_gsa_run_command_for_env_with_flatpak(
     appdir: Option<&Path>,
     flatpak_id: Option<&str>,
 ) -> String {
+    resolve_gsa_run_command_for_env_with_options(path_env, home, exe_dir, appdir, flatpak_id, None)
+}
+
+fn resolve_gsa_run_command_for_env_with_options(
+    path_env: Option<&OsStr>,
+    home: Option<&Path>,
+    exe_dir: Option<&Path>,
+    appdir: Option<&Path>,
+    flatpak_id: Option<&str>,
+    cargo_target_dir: Option<&Path>,
+) -> String {
     let in_flatpak = flatpak_id.is_some();
     if let Some(path_env) = path_env {
         for dir in std::env::split_paths(path_env) {
-            if dir.as_os_str().is_empty() || is_sandbox_only_path(&dir, appdir, in_flatpak) {
+            if dir.as_os_str().is_empty()
+                || is_sandbox_only_path(&dir, appdir, in_flatpak)
+                || is_cargo_target_dir(&dir, cargo_target_dir)
+            {
                 continue;
             }
             let candidate = dir.join("gsa-run");
@@ -2428,8 +2474,7 @@ fn write_profile_file(
         None
     };
 
-    atomic::publish_without_dir_sync(&dir_fd, filename, serialized.as_bytes(), true)
-        .map_err(str::to_owned)?;
+    atomic::publish(&dir_fd, filename, serialized.as_bytes(), true).map_err(str::to_owned)?;
     Ok(backup)
 }
 
@@ -3055,6 +3100,28 @@ mod tests {
             resolve_gsa_run_command_with(None, Some(&home), Some(&exe_dir)),
             sibling.to_string_lossy()
         );
+
+        // 1b. Cargo target/debug and CARGO_TARGET_DIR entries on PATH are skipped so
+        // dev.sh never writes transient build paths ahead of a persistent ~/.local/bin install.
+        let installed_local = local_bin.join("gsa-run");
+        make_exec(&installed_local);
+        let custom_target = tmp.path().join("custom-build-out");
+        let custom_debug = custom_target.join("debug");
+        std::fs::create_dir_all(&custom_debug).unwrap();
+        make_exec(&custom_debug.join("gsa-run"));
+        let joined_dev_path = std::env::join_paths([&exe_dir, &custom_debug]).unwrap();
+        assert_eq!(
+            resolve_gsa_run_command_for_env_with_options(
+                Some(&joined_dev_path),
+                Some(&home),
+                Some(&exe_dir),
+                None,
+                None,
+                Some(&custom_target),
+            ),
+            installed_local.to_string_lossy()
+        );
+        std::fs::remove_file(&installed_local).unwrap();
 
         // 2. Executable ~/.local/bin/gsa-run takes precedence over sibling exe_dir.
         let local_gsa = local_bin.join("gsa-run");

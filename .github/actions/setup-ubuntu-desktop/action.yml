@@ -1,0 +1,46 @@
+name: Setup Ubuntu Desktop Prerequisites
+description: Install shared GTK4/libadwaita, Xvfb, and AppStream build/test packages on Ubuntu 24.04.
+
+inputs:
+  include-atspi:
+    description: Install AT-SPI2 / PyGObject GUI automation packages
+    required: false
+    default: "false"
+  extra-packages:
+    description: Space-separated additional apt packages to install
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install Ubuntu desktop prerequisites
+      shell: bash
+      run: |
+        pkgs=(
+          pkg-config
+          libgtk-4-dev
+          libadwaita-1-dev
+          desktop-file-utils
+          appstream
+          librsvg2-common
+          adwaita-icon-theme
+          hicolor-icon-theme
+          xvfb
+          xauth
+        )
+        if [ "${{ inputs.include-atspi }}" = "true" ]; then
+          pkgs+=(
+            dbus-x11
+            at-spi2-core
+            python3-gi
+            gir1.2-atspi-2.0
+            gir1.2-gtk-4.0
+          )
+        fi
+        if [ -n "${{ inputs.extra-packages }}" ]; then
+          # shellcheck disable=SC2206
+          pkgs+=(${{ inputs.extra-packages }})
+        fi
+        sudo apt-get update
+        sudo apt-get install -y "${pkgs[@]}"

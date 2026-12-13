@@ -25,6 +25,7 @@ case "${1:-desktop}" in
             /*) bin_dir="$CARGO_TARGET_DIR/debug" ;;
             *) bin_dir="$project_root/$CARGO_TARGET_DIR/debug" ;;
         esac
+        cargo build --locked -p gsa-run --bin gsa-run
         PATH="$bin_dir${PATH:+:$PATH}"
         export PATH
         exec cargo run --locked -p gsa-desktop --features desktop --bin gsadvisor-desktop

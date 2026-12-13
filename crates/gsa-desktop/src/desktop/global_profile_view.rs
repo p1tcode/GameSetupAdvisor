@@ -674,14 +674,10 @@ impl GlobalProfilePage {
                         let sum_r2 = sum_r.clone();
                         let assess_r2 = assess_r.clone();
                         let ignore_r2 = ignore_r.clone();
-                        crate::desktop::run_bg(
-                            || {
-                                GsaProfileStore::from_environment()
-                                    .and_then(|st| st.load_global())
-                                    .ok()
-                                    .flatten()
-                            },
-                            move |saved_global| {
+                        crate::desktop::run_bg_result(
+                            || GsaProfileStore::from_environment().and_then(|st| st.load_global()),
+                            move |result| {
+                                let saved_global = result.ok().flatten();
                                 tw_reload2.apply_loaded_profiles(saved_global.clone(), None);
                                 sync_r2(saved_global.as_ref());
                                 on_saved_r2(ApplyDialogOutcome::default());

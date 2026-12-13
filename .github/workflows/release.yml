@@ -43,32 +43,22 @@ jobs:
               out.write(f"tag={tag}\n")
               out.write(f"prerelease={prerelease}\n")
 
+      # Clean build without Swatinem/rust-cache so signed/attested release artifacts
+      # are reproducible and isolated from branch/PR build caches.
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
           toolchain: 1.99.1
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          components: clippy
 
       - name: Install native build and AppImage prerequisites
+        uses: ./.github/actions/setup-ubuntu-desktop
+        with:
+          extra-packages: "libglib2.0-bin file patchelf squashfs-tools zsync curl"
+
+      - name: Gate release on workspace clippy and tests
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config \
-            libgtk-4-dev \
-            libadwaita-1-dev \
-            desktop-file-utils \
-            appstream \
-            librsvg2-common \
-            adwaita-icon-theme \
-            hicolor-icon-theme \
-            libglib2.0-bin \
-            file \
-            patchelf \
-            squashfs-tools \
-            zsync \
-            xvfb \
-            xauth \
-            curl
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+          cargo test --locked --workspace --all-features -- --test-threads=1
 
       - name: Build release binaries and package tar.gz archive
         run: |

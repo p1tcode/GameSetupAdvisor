@@ -2913,7 +2913,6 @@ fn write_backups_and_publish(
     dir: &Path,
     name: &str,
     prev: Option<&[u8]>,
-    prev_mode: Option<u32>,
     new_bytes: &[u8],
 ) -> Result<Option<PathBuf>, String> {
     let backup = if let Some(prev_bytes) = prev {
@@ -2940,9 +2939,6 @@ fn write_backups_and_publish(
     };
 
     atomic::publish(dir_fd, name, new_bytes, true).map_err(str::to_owned)?;
-    if let Some(mode) = prev_mode {
-        preserve_file_mode(dir_fd, name, mode);
-    }
     Ok(backup)
 }
 
@@ -2984,7 +2980,7 @@ fn update_file_pinned_with_limit(
     flock(&dir_fd, FlockOperation::LockExclusive)
         .map_err(|e| format!("Could not lock launcher config directory: {e}"))?;
 
-    let (existing_bytes, existing_mode) = match openat(
+    let existing_bytes = match openat(
         &dir_fd,
         name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
@@ -2995,7 +2991,6 @@ fn update_file_pinned_with_limit(
             if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
                 return Err("Refusing to overwrite symlink or non-regular launcher config.".into());
             }
-            let mode = st.st_mode & 0o777;
             let mut buf = Vec::new();
             File::from(fd)
                 .take(max_bytes + 1)
@@ -3004,9 +2999,9 @@ fn update_file_pinned_with_limit(
             if buf.len() as u64 > max_bytes {
                 return Err("Launcher config exceeds safety size limit.".into());
             }
-            (Some(buf), Some(mode))
+            Some(buf)
         }
-        Err(Errno::NOENT) if create_missing => (None, None),
+        Err(Errno::NOENT) if create_missing => None,
         Err(Errno::NOENT) => return Err(format!("Launcher config file not found: {name}")),
         Err(Errno::LOOP) => return Err("Refusing to overwrite symlinked launcher config.".into()),
         Err(err) => return Err(format!("Could not inspect launcher config: {err}")),
@@ -3021,14 +3016,8 @@ fn update_file_pinned_with_limit(
     // Re-verify launcher is still closed under the exclusive flock right before publishing.
     ensure_launcher_not_running(guard_target)?;
 
-    let backup = write_backups_and_publish(
-        &dir_fd,
-        dir,
-        name,
-        existing_bytes.as_deref(),
-        existing_mode,
-        &new_bytes,
-    )?;
+    let backup =
+        write_backups_and_publish(&dir_fd, dir, name, existing_bytes.as_deref(), &new_bytes)?;
     Ok((false, backup))
 }
 
@@ -3063,7 +3052,7 @@ fn update_existing_file_pinned_with_limit(
     flock(&dir_fd, FlockOperation::LockExclusive)
         .map_err(|e| format!("Could not lock launcher config directory: {e}"))?;
 
-    let (existing_bytes, existing_mode) = match openat(
+    let existing_bytes = match openat(
         &dir_fd,
         name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
@@ -3074,7 +3063,6 @@ fn update_existing_file_pinned_with_limit(
             if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
                 return Err("Refusing to overwrite symlink or non-regular launcher config.".into());
             }
-            let mode = st.st_mode & 0o777;
             let mut buf = Vec::new();
             File::from(fd)
                 .take(max_bytes + 1)
@@ -3083,7 +3071,7 @@ fn update_existing_file_pinned_with_limit(
             if buf.len() as u64 > max_bytes {
                 return Err("Launcher config exceeds safety size limit.".into());
             }
-            (buf, mode)
+            buf
         }
         Err(Errno::NOENT) => return Ok((false, None)),
         Err(Errno::LOOP) => return Err("Refusing to overwrite symlinked launcher config.".into()),
@@ -3099,14 +3087,7 @@ fn update_existing_file_pinned_with_limit(
     // Re-verify launcher is still closed under the exclusive flock right before publishing.
     ensure_launcher_not_running(guard_target)?;
 
-    let backup = write_backups_and_publish(
-        &dir_fd,
-        dir,
-        name,
-        Some(&existing_bytes),
-        Some(existing_mode),
-        &new_bytes,
-    )?;
+    let backup = write_backups_and_publish(&dir_fd, dir, name, Some(&existing_bytes), &new_bytes)?;
     Ok((true, backup))
 }
 

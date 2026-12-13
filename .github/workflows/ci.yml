@@ -29,24 +29,9 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install native build and GUI test prerequisites
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config \
-            libgtk-4-dev \
-            libadwaita-1-dev \
-            desktop-file-utils \
-            appstream \
-            librsvg2-common \
-            adwaita-icon-theme \
-            hicolor-icon-theme \
-            xvfb \
-            xauth \
-            dbus-x11 \
-            at-spi2-core \
-            python3-gi \
-            gir1.2-atspi-2.0 \
-            gir1.2-gtk-4.0
+        uses: ./.github/actions/setup-ubuntu-desktop
+        with:
+          include-atspi: "true"
       - name: Formatting check
         run: cargo fmt --all --check
       - name: Headless build & lint (--no-default-features)
@@ -57,10 +42,12 @@ jobs:
         run: |
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
           set +e
+          # Intentionally single-threaded on shared 4-vCPU runners to prevent timing flakes
+          # under parallel CPU contention (restored in 49c4fee; see gtk4-arch-ubuntu-ci skill).
           cargo test --locked --workspace --all-features -- --test-threads=1 2>&1 | tee /tmp/unit-tests.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ]; then
-            python3 -c 'import re; t=open("/tmp/unit-tests.log", errors="replace").read(); [print("::error::" + m.group(1).strip() + " => " + " | ".join(l.strip() for l in m.group(2).splitlines() if l.strip())[:350]) for m in re.finditer(r"---- ([^\n]+) stdout ----\n(.*?)(?=\n---- |\nfailures:\n|\Z)", t, re.S)]' | head -n 10
+            python3 -I -B scripts/annotate_test_failures.py /tmp/unit-tests.log --mode cargo
           fi
           exit "$rc"
       - name: Run GTK widget tests under Xvfb
@@ -72,7 +59,7 @@ jobs:
             2>&1 | tee /tmp/gtk-widget-tests.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ]; then
-            python3 -c 'import re; t=open("/tmp/gtk-widget-tests.log", errors="replace").read(); [print("::error::" + m.group(1).strip() + " => " + " | ".join(l.strip() for l in m.group(2).splitlines() if l.strip())[:350]) for m in re.finditer(r"---- ([^\n]+) stdout ----\n(.*?)(?=\n---- |\nfailures:\n|\Z)", t, re.S)]' | head -n 10
+            python3 -I -B scripts/annotate_test_failures.py /tmp/gtk-widget-tests.log --mode cargo
           fi
           exit "$rc"
       - name: Bounded desktop E2E smoke check
@@ -87,9 +74,7 @@ jobs:
             -v 2>&1 | tee /tmp/e2e-smoke.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ]; then
-            grep -E "FAIL:|ERROR:|AssertionError:|TimeoutError:|RuntimeError:|LookupError:" /tmp/e2e-smoke.log | head -n 10 | while IFS= read -r line; do
-              echo "::error::${line}"
-            done
+            python3 -I -B scripts/annotate_test_failures.py /tmp/e2e-smoke.log --mode unittest
           fi
           exit "$rc"
       - name: Validate AppStream metainfo, docs, PE fixtures, and rustdoc
@@ -239,8 +224,8 @@ jobs:
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
           tool: cargo-llvm-cov
-      - name: Fuzz target compile smoke check
-        run: cargo check --locked --manifest-path fuzz/Cargo.toml
+      - name: Fuzz targets compile smoke check
+        run: cargo check --locked --manifest-path fuzz/Cargo.toml --all-targets
       - name: Headless workspace coverage summary (llvm-cov)
         run: cargo llvm-cov --locked --workspace --no-default-features --summary-only
 
@@ -256,24 +241,9 @@ jobs:
           components: rustfmt, clippy, rust-analyzer, rust-src
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install native build and desktop E2E prerequisites
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config \
-            libgtk-4-dev \
-            libadwaita-1-dev \
-            desktop-file-utils \
-            appstream \
-            librsvg2-common \
-            adwaita-icon-theme \
-            hicolor-icon-theme \
-            xvfb \
-            xauth \
-            dbus-x11 \
-            at-spi2-core \
-            python3-gi \
-            gir1.2-atspi-2.0 \
-            gir1.2-gtk-4.0 \
-            imagemagick
+        uses: ./.github/actions/setup-ubuntu-desktop
+        with:
+          include-atspi: "true"
+          extra-packages: "imagemagick"
       - name: Run full code, desktop E2E (including check_desktop tracer & guard), and LSP validation
         run: python3 -I -B scripts/validate.py --group code --lsp

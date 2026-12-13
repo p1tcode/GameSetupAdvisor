@@ -123,7 +123,30 @@ struct ManifestEntry {
     sha256: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     is_directory: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pending: bool,
     timestamp_unix_s: u64,
+}
+
+fn quarantined_entry_exists(qfd: &OwnedFd, entry: &ManifestEntry) -> bool {
+    let Ok(q_segs) = validate_rel_path(&entry.quarantined_relative_path, false) else {
+        return false;
+    };
+    let (q_parent_segs, q_name) = q_segs.split_at(q_segs.len() - 1);
+    let Ok(Some(q_parent_fd)) = open_rel_dir(qfd, q_parent_segs, false) else {
+        return false;
+    };
+    match statat(&q_parent_fd, &q_name[0], AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) => {
+            let ftype = FileType::from_raw_mode(st.st_mode);
+            if entry.is_directory {
+                ftype == FileType::Directory
+            } else {
+                ftype == FileType::RegularFile
+            }
+        }
+        Err(_) => false,
+    }
 }
 
 fn now_unix_s() -> u64 {
@@ -518,6 +541,9 @@ pub fn inspect_remediation_state(
     if let Some(qfd) = open_rel_dir(&root_fd, &[QUARANTINE_DIR.to_owned()], false)? {
         let manifest = read_manifest(&qfd)?;
         for entry in manifest.entries {
+            if entry.pending && !quarantined_entry_exists(&qfd, &entry) {
+                continue;
+            }
             if validate_rel_path(&entry.original_relative_path, false).is_ok() {
                 quarantined_files.push(entry.original_relative_path);
             }
@@ -898,99 +924,82 @@ fn quarantine_targets(
     let mut processed = Vec::new();
     let skipped = Vec::new();
     let timestamp = now_unix_s();
-    let mut moved_any = false;
 
     for item in prepared {
-        let mut recorded_this_item = false;
-        let step: Result<String, RemediationError> = (|| {
-            let dst_rel_in_q = if let Some(qfd) = &quarantine_fd {
-                let dst_parent = open_rel_dir(qfd, &item.parent_segs, !dry_run)?;
-                let dest_name = match &dst_parent {
-                    Some(dp) => unique_dest_name(dp, &item.file_name, None)?,
-                    None => item.file_name.clone(),
-                };
-                let q_rel = if item.parent_segs.is_empty() {
-                    dest_name.clone()
-                } else {
-                    format!("{}/{dest_name}", item.parent_segs.join("/"))
-                };
-                if !dry_run {
-                    guard.check()?;
-                    let dp = dst_parent.ok_or_else(|| {
-                        RemediationError::Io("Missing created quarantine parent directory".into())
-                    })?;
-                    if item.is_directory {
-                        renameat(&item.src_parent_fd, &item.file_name, &dp, &dest_name).map_err(
-                            |e| {
-                                RemediationError::Io(format!(
-                                    "Could not quarantine directory `{}`: {e}",
-                                    item.rel
-                                ))
-                            },
-                        )?;
-                    } else {
-                        renameat_with(
-                            &item.src_parent_fd,
-                            &item.file_name,
-                            &dp,
-                            &dest_name,
-                            RenameFlags::NOREPLACE,
-                        )
-                        .map_err(|e| {
-                            RemediationError::Io(format!(
-                                "Could not quarantine `{}`: {e}",
-                                item.rel
-                            ))
-                        })?;
-                    }
-                    moved_any = true;
-                    manifest.entries.push(ManifestEntry {
-                        original_relative_path: item.rel.clone(),
-                        quarantined_relative_path: q_rel.clone(),
-                        sha256: item.sha256.clone(),
-                        is_directory: item.is_directory,
-                        timestamp_unix_s: timestamp,
-                    });
-                    recorded_this_item = true;
-                    atomic::sync_directory(&dp).map_err(|e| RemediationError::Io(e.to_owned()))?;
-                    atomic::sync_directory(&item.src_parent_fd)
-                        .map_err(|e| RemediationError::Io(e.to_owned()))?;
-                }
-                q_rel
-            } else {
-                item.rel.clone()
+        let dst_rel_in_q = if let Some(qfd) = &quarantine_fd {
+            let dst_parent = open_rel_dir(qfd, &item.parent_segs, !dry_run)?;
+            let dest_name = match &dst_parent {
+                Some(dp) => unique_dest_name(dp, &item.file_name, None)?,
+                None => item.file_name.clone(),
             };
-            Ok(dst_rel_in_q)
-        })();
+            let q_rel = if item.parent_segs.is_empty() {
+                dest_name.clone()
+            } else {
+                format!("{}/{dest_name}", item.parent_segs.join("/"))
+            };
+            if !dry_run {
+                guard.check()?;
+                let dp = dst_parent.ok_or_else(|| {
+                    RemediationError::Io("Missing created quarantine parent directory".into())
+                })?;
+                // Write-ahead: persist pending manifest entry BEFORE moving the file so a
+                // crash or kill right after rename never strands a file without a manifest entry.
+                manifest.entries.push(ManifestEntry {
+                    original_relative_path: item.rel.clone(),
+                    quarantined_relative_path: q_rel.clone(),
+                    sha256: item.sha256.clone(),
+                    is_directory: item.is_directory,
+                    pending: true,
+                    timestamp_unix_s: timestamp,
+                });
+                write_manifest(qfd, &manifest)?;
 
-        let dst_rel_in_q = match step {
-            Ok(v) => v,
-            Err(err) => {
-                if !dry_run
-                    && moved_any
-                    && let Some(qfd) = &quarantine_fd
-                {
+                let move_res = if item.is_directory {
+                    renameat(&item.src_parent_fd, &item.file_name, &dp, &dest_name).map_err(|e| {
+                        RemediationError::Io(format!(
+                            "Could not quarantine directory `{}`: {e}",
+                            item.rel
+                        ))
+                    })
+                } else {
+                    renameat_with(
+                        &item.src_parent_fd,
+                        &item.file_name,
+                        &dp,
+                        &dest_name,
+                        RenameFlags::NOREPLACE,
+                    )
+                    .map_err(|e| {
+                        RemediationError::Io(format!("Could not quarantine `{}`: {e}", item.rel))
+                    })
+                };
+                if let Err(err) = move_res {
+                    manifest.entries.pop();
                     let _ = write_manifest(qfd, &manifest);
+                    return Err(err);
                 }
-                return Err(err);
+
+                atomic::sync_directory(&dp).map_err(|e| RemediationError::Io(e.to_owned()))?;
+                atomic::sync_directory(&item.src_parent_fd)
+                    .map_err(|e| RemediationError::Io(e.to_owned()))?;
+
+                if let Some(last) = manifest.entries.last_mut() {
+                    last.pending = false;
+                }
+                write_manifest(qfd, &manifest)?;
             }
+            q_rel
+        } else {
+            item.rel.clone()
         };
 
         let full_quarantine_rel = format!("{QUARANTINE_DIR}/{dst_rel_in_q}");
-        let _ = recorded_this_item;
         processed.push(RemediatedFile {
             relative_path: item.rel,
             destination_path: Some(full_quarantine_rel),
             sha256: item.sha256,
             is_directory: item.is_directory,
         });
-    }
-
-    if !dry_run
-        && !processed.is_empty()
-        && let Some(qfd) = quarantine_fd
-    {
-        write_manifest(&qfd, &manifest)?;
     }
 
     Ok(RemediationOutcome {
@@ -1049,6 +1058,7 @@ fn restore_targets(
             }
 
             let mut moved_this_entry = false;
+            let mut drop_stale_pending = false;
             let step: Result<Option<RemediatedFile>, RemediationError> = (|| {
                 let orig_segs = validate_rel_path(&entry.original_relative_path, false)?;
                 let q_segs = validate_rel_path(&entry.quarantined_relative_path, false)?;
@@ -1058,6 +1068,11 @@ fn restore_targets(
                 let orig_name = &orig_name[0];
 
                 let Some(q_parent_fd) = open_rel_dir(&qfd, q_parent_segs, false)? else {
+                    if entry.pending {
+                        drop_stale_pending = true;
+                        manifest_changed = true;
+                        return Ok(None);
+                    }
                     skipped.push(format!(
                         "{}: quarantined source directory missing",
                         entry.original_relative_path
@@ -1067,6 +1082,11 @@ fn restore_targets(
                 let q_st = match statat(&q_parent_fd, q_name, AtFlags::SYMLINK_NOFOLLOW) {
                     Ok(st) => st,
                     Err(Errno::NOENT) => {
+                        if entry.pending {
+                            drop_stale_pending = true;
+                            manifest_changed = true;
+                            return Ok(None);
+                        }
                         skipped.push(format!(
                             "{}: quarantined file missing",
                             entry.original_relative_path
@@ -1177,7 +1197,9 @@ fn restore_targets(
                     processed.push(remediated);
                 }
                 Ok(None) => {
-                    remaining_entries.push(entry);
+                    if !drop_stale_pending {
+                        remaining_entries.push(entry);
+                    }
                 }
                 Err(err) => {
                     if !dry_run && manifest_changed {
@@ -1530,5 +1552,70 @@ mod tests {
         remediate_with_test_guard(&game_root, None, RemediationAction::Restore, None, false)
             .unwrap();
         assert!(game_root.join("dxgi.dll").is_file());
+    }
+
+    #[test]
+    fn write_ahead_pending_manifest_entries_recover_cleanly_after_crash() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let qdir = root.join(QUARANTINE_DIR);
+        std::fs::create_dir_all(&qdir).unwrap();
+
+        // Simulate two crash windows in .gsa-quarantine/manifest.json:
+        // 1. `moved.dll`: crashed after rename, before clearing `pending: true` (file is in quarantine).
+        // 2. `unmoved.dll`: crashed after write-ahead manifest write, before rename (file never moved).
+        let payload = b"synthetic-moved-proxy-dll";
+        std::fs::write(qdir.join("moved.dll"), payload).unwrap();
+        let digest: String = Sha256::digest(payload)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let manifest = QuarantineManifest {
+            schema_version: 1,
+            entries: vec![
+                ManifestEntry {
+                    original_relative_path: "moved.dll".into(),
+                    quarantined_relative_path: "moved.dll".into(),
+                    sha256: Some(digest),
+                    is_directory: false,
+                    pending: true,
+                    timestamp_unix_s: 1234,
+                },
+                ManifestEntry {
+                    original_relative_path: "unmoved.dll".into(),
+                    quarantined_relative_path: "unmoved.dll".into(),
+                    sha256: Some("0".repeat(64)),
+                    is_directory: false,
+                    pending: true,
+                    timestamp_unix_s: 1234,
+                },
+            ],
+        };
+        std::fs::write(
+            qdir.join(MANIFEST_FILE),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        // Inventory surfaces the moved pending file and ignores the unmoved intent.
+        let inv = inspect_remediation_state(root).unwrap();
+        assert_eq!(inv.quarantined_files, vec!["moved.dll"]);
+
+        // Restore recovers `moved.dll` with SHA-256 verification and cleans up the stale `unmoved.dll` entry.
+        let restored =
+            remediate_with_test_guard(root, None, RemediationAction::Restore, None, false).unwrap();
+        assert_eq!(restored.processed.len(), 1);
+        assert_eq!(
+            restored.processed[0].destination_path.as_deref(),
+            Some("moved.dll")
+        );
+        assert!(restored.skipped.is_empty());
+        assert_eq!(std::fs::read(root.join("moved.dll")).unwrap(), payload);
+
+        let inv_after = inspect_remediation_state(root).unwrap();
+        assert!(inv_after.quarantined_files.is_empty());
+        let manifest_after: QuarantineManifest =
+            serde_json::from_slice(&std::fs::read(qdir.join(MANIFEST_FILE)).unwrap()).unwrap();
+        assert!(manifest_after.entries.is_empty());
     }
 }

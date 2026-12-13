@@ -19,4 +19,25 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "binary_vdf"
+path = "fuzz_targets/binary_vdf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "appinfo"
+path = "fuzz_targets/appinfo.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "yaml"
+path = "fuzz_targets/yaml.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]

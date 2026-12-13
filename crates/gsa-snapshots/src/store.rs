@@ -4,18 +4,96 @@ use gsa_core::model::{AnalysisStatus, GameId};
 use gsa_storage::atomic::{publish, random_name, sync_directory};
 use rustix::{
     fd::OwnedFd,
-    fs::{AtFlags, Dir, Mode, OFlags, mkdirat, open, openat, unlinkat},
+    fs::{AtFlags, Dir, FileType, Mode, OFlags, mkdirat, open, openat, statat, unlinkat},
     io::Errno,
 };
 use std::{
+    collections::BTreeMap,
     fs::{DirBuilder, File},
     io::Read,
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::{SystemTime, UNIX_EPOCH},
 };
+use tracing::warn;
 
 const MAX_SNAPSHOT: u64 = 4 * 1024 * 1024;
 const MAX_LIST_BYTES: usize = 64 * 1024 * 1024;
+const MAX_LIST_SNAPSHOTS: usize = 1024;
+const MAX_DIR_ENTRIES: usize = 4096;
+const MAX_STAT_CACHE_ENTRIES: usize = 2048;
+/// Only trust stat-fingerprint cache hits when the file's mtime is strictly older
+/// than this window to avoid same-tick coarse-clock tampering ("racy stat").
+const RACY_STAT_WINDOW_SECS: i64 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StatStamp {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime_sec: i64,
+    mtime_nsec: u64,
+    ctime_sec: i64,
+    ctime_nsec: u64,
+}
+
+impl StatStamp {
+    fn from_stat(st: &rustix::fs::Stat) -> Self {
+        Self {
+            dev: st.st_dev,
+            ino: st.st_ino,
+            size: u64::try_from(st.st_size).unwrap_or(u64::MAX),
+            mtime_sec: st.st_mtime,
+            mtime_nsec: st.st_mtime_nsec,
+            ctime_sec: st.st_ctime,
+            ctime_nsec: st.st_ctime_nsec,
+        }
+    }
+
+    fn is_racy_clean(self, now_sec: i64) -> bool {
+        now_sec.saturating_sub(self.mtime_sec) >= RACY_STAT_WINDOW_SECS
+            && now_sec.saturating_sub(self.ctime_sec) >= RACY_STAT_WINDOW_SECS
+    }
+}
+
+type StatShaCache = BTreeMap<(PathBuf, Id), (StatStamp, [u8; 32])>;
+
+fn stat_sha_cache() -> &'static Mutex<StatShaCache> {
+    static CACHE: OnceLock<Mutex<StatShaCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn lookup_stat_sha(root: &Path, id: &Id, stamp: StatStamp, now_sec: i64) -> Option<[u8; 32]> {
+    if !stamp.is_racy_clean(now_sec) {
+        return None;
+    }
+    let guard = stat_sha_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard
+        .get(&(root.to_path_buf(), id.clone()))
+        .filter(|(cached, _)| *cached == stamp)
+        .map(|(_, sha)| *sha)
+}
+
+fn record_stat_sha(root: &Path, id: &Id, stamp: StatStamp, sha: [u8; 32]) {
+    let mut guard = stat_sha_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.len() >= MAX_STAT_CACHE_ENTRIES {
+        guard.clear();
+    }
+    guard.insert((root.to_path_buf(), id.clone()), (stamp, sha));
+}
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}
 /// Input to a cached snapshot scan callback in [`Store::list_visiting_cached`]
 /// and [`Store::scan_cached`].
 #[doc(hidden)]
@@ -220,13 +298,15 @@ impl Store {
             Err(Errno::NOENT) => return Ok(Vec::new()),
             Err(_) => return Err("snapshot storage unavailable or unsafe"),
         };
-        let mut ids = Vec::new();
+        let mut candidates: Vec<(Id, Option<StatStamp>, bool)> = Vec::new();
+        let mut dir_truncated = false;
         for (count, entry) in Dir::read_from(&directory)
             .map_err(|_| "cannot list snapshots")?
             .enumerate()
         {
-            if count >= 4096 {
-                return Err("snapshot directory entry limit reached");
+            if count >= MAX_DIR_ENTRIES {
+                dir_truncated = true;
+                break;
             }
             let entry = entry.map_err(|_| "cannot list snapshots")?;
             let Some(name) = entry
@@ -240,14 +320,42 @@ impl Store {
             if name == "local-instance.json" {
                 continue;
             }
-            if let Some(id) = name.strip_suffix(".json") {
-                ids.push(Id::try_from(id.to_owned())?);
-            }
-            if ids.len() > 1024 {
-                return Err("snapshot listing limit reached (1024 snapshots)");
+            if let Some(id_str) = name.strip_suffix(".json") {
+                let id = Id::try_from(id_str.to_owned())?;
+                let (stamp, is_regular) = match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW)
+                {
+                    Ok(st) => (
+                        Some(StatStamp::from_stat(&st)),
+                        FileType::from_raw_mode(st.st_mode) == FileType::RegularFile
+                            && (st.st_mode & 0o077) == 0
+                            && st.st_nlink == 1,
+                    ),
+                    Err(_) => (None, false),
+                };
+                candidates.push((id, stamp, is_regular));
             }
         }
-        ids.sort();
+        if dir_truncated {
+            warn!(
+                limit = MAX_DIR_ENTRIES,
+                "snapshot directory entry limit reached; listing newest scanned snapshots"
+            );
+        }
+        // Sort newest-first by filesystem mtime (breaking ties by descending Id) so
+        // graceful truncation always retains the user's most recent snapshots.
+        candidates.sort_by(|(a_id, a_st, _), (b_id, b_st, _)| {
+            let a_key = a_st.map_or((i64::MIN, 0u64), |s| (s.mtime_sec, s.mtime_nsec));
+            let b_key = b_st.map_or((i64::MIN, 0u64), |s| (s.mtime_sec, s.mtime_nsec));
+            b_key.cmp(&a_key).then_with(|| b_id.cmp(a_id))
+        });
+        if candidates.len() > MAX_LIST_SNAPSHOTS {
+            warn!(
+                total = candidates.len(),
+                kept = MAX_LIST_SNAPSHOTS,
+                "snapshot listing limit reached; showing newest snapshots only"
+            );
+            candidates.truncate(MAX_LIST_SNAPSHOTS);
+        }
         let marks_dir = if collect_entries {
             match self.directory(true, false) {
                 Ok(v) => Some(v),
@@ -257,53 +365,81 @@ impl Store {
         } else {
             None
         };
-        let mut bytes_read = 0;
+        let now_sec = now_unix_secs();
+        let mut bytes_read = 0usize;
         let mut entries = Vec::new();
-        for id in ids {
-            let bytes = read(&directory, &format!("{id}.json"), MAX_SNAPSHOT)?
-                .ok_or("snapshot changed during listing")?;
-            bytes_read += bytes.len();
-            if bytes_read > MAX_LIST_BYTES {
-                return Err("snapshot listing byte limit reached");
-            }
-            if let Some(target_game) = game
-                && let Ok(header) = serde_json::from_slice::<SnapshotGameHeader>(&bytes)
-                && &header.capture.key.game != target_game
+        for (idx, (id, stamp, is_regular)) in candidates.iter().enumerate() {
+            // Fast path: if stat fingerprint is racy-clean and already verified in our
+            // stat->sha256 memo, probe the caller cache without reading or hashing the file.
+            let mut cached_entry_meta = None;
+            if use_cache
+                && *is_regular
+                && let Some(st) = *stamp
+                && st.size <= MAX_SNAPSHOT
+                && let Some(cached_sha) = lookup_stat_sha(&self.data, id, st, now_sec)
+                && let Some(meta) = visit(SnapshotLookup::Probe(id, cached_sha))
             {
-                continue;
+                cached_entry_meta = Some(meta);
             }
-            let file_sha256: [u8; 32] = if use_cache {
-                Sha256::digest(&bytes).into()
+
+            let entry_meta = if let Some(meta) = cached_entry_meta {
+                meta
             } else {
-                [0; 32]
-            };
-            let entry_meta = if use_cache
-                && let Some(cached_meta) = visit(SnapshotLookup::Probe(&id, file_sha256))
-            {
-                cached_meta
-            } else {
-                let snapshot = decode(&bytes, &id)?;
-                if game.is_some_and(|g| g != &snapshot.capture.key.game) {
+                let bytes = read(&directory, &format!("{id}.json"), MAX_SNAPSHOT)?
+                    .ok_or("snapshot changed during listing")?;
+                bytes_read = bytes_read.saturating_add(bytes.len());
+                if bytes_read > MAX_LIST_BYTES {
+                    warn!(
+                        bytes_read,
+                        limit = MAX_LIST_BYTES,
+                        skipped = candidates.len().saturating_sub(idx),
+                        "snapshot listing byte limit reached; returning newest snapshots read so far"
+                    );
+                    break;
+                }
+                if let Some(target_game) = game
+                    && let Ok(header) = serde_json::from_slice::<SnapshotGameHeader>(&bytes)
+                    && &header.capture.key.game != target_game
+                {
                     continue;
                 }
-                let _ = visit(SnapshotLookup::Decoded(&snapshot, file_sha256));
-                collect_entries.then_some((
-                    snapshot.capture.key,
-                    snapshot.capture.finished_unix_ms,
-                    snapshot.capture.report.status,
-                ))
+                let file_sha256: [u8; 32] = if use_cache {
+                    let sha: [u8; 32] = Sha256::digest(&bytes).into();
+                    if *is_regular && let Some(st) = *stamp {
+                        record_stat_sha(&self.data, id, st, sha);
+                    }
+                    sha
+                } else {
+                    [0; 32]
+                };
+                if use_cache
+                    && let Some(cached_meta) = visit(SnapshotLookup::Probe(id, file_sha256))
+                {
+                    cached_meta
+                } else {
+                    let snapshot = decode(&bytes, id)?;
+                    if game.is_some_and(|g| g != &snapshot.capture.key.game) {
+                        continue;
+                    }
+                    let _ = visit(SnapshotLookup::Decoded(&snapshot, file_sha256));
+                    collect_entries.then_some((
+                        snapshot.capture.key,
+                        snapshot.capture.finished_unix_ms,
+                        snapshot.capture.report.status,
+                    ))
+                }
             };
             if collect_entries && let Some((key, finished_unix_ms, status)) = entry_meta {
                 if game.is_some_and(|g| g != &key.game) {
                     continue;
                 }
                 let mark = match &marks_dir {
-                    Some(dir) => read_mark_in_dir(dir, &id)?,
+                    Some(dir) => read_mark_in_dir(dir, id)?,
                     None => None,
                 };
                 entries.push(Entry {
                     mark,
-                    id,
+                    id: id.clone(),
                     key,
                     finished_unix_ms,
                     status,
@@ -314,6 +450,68 @@ impl Store {
             entries.sort_by(|a, b| (a.finished_unix_ms, &a.id).cmp(&(b.finished_unix_ms, &b.id)));
         }
         Ok(entries)
+    }
+    /// Remove the oldest snapshots beyond `max_keep` (along with their user marks)
+    /// and return how many snapshots were pruned.
+    pub fn prune_keeping_newest(&self, max_keep: usize) -> Result<usize, &'static str> {
+        let directory = match self.directory(false, false) {
+            Ok(v) => v,
+            Err(Errno::NOENT) => return Ok(0),
+            Err(_) => return Err("snapshot storage unavailable or unsafe"),
+        };
+        let marks_dir = match self.directory(true, false) {
+            Ok(v) => Some(v),
+            Err(Errno::NOENT) => None,
+            Err(_) => return Err("snapshot mark storage unavailable or unsafe"),
+        };
+        let mut items: Vec<(Id, (i64, u64))> = Vec::new();
+        for entry in Dir::read_from(&directory).map_err(|_| "cannot list snapshots")? {
+            let entry = entry.map_err(|_| "cannot list snapshots")?;
+            let Some(name) = entry
+                .file_name()
+                .to_str()
+                .ok()
+                .filter(|n| !n.starts_with('.'))
+            else {
+                continue;
+            };
+            if name == "local-instance.json" {
+                continue;
+            }
+            if let Some(id_str) = name.strip_suffix(".json")
+                && let Ok(id) = Id::try_from(id_str.to_owned())
+            {
+                let key = statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW)
+                    .map(|st| (st.st_mtime, st.st_mtime_nsec))
+                    .unwrap_or((i64::MIN, 0));
+                items.push((id, key));
+            }
+        }
+        if items.len() <= max_keep {
+            return Ok(0);
+        }
+        items.sort_by(|(a_id, a_k), (b_id, b_k)| b_k.cmp(a_k).then_with(|| b_id.cmp(a_id)));
+        let mut pruned = 0usize;
+        for (id, _) in items.into_iter().skip(max_keep) {
+            let file_name = format!("{id}.json");
+            match unlinkat(&directory, &file_name, AtFlags::empty()) {
+                Ok(()) => {
+                    pruned += 1;
+                    if let Some(mdir) = &marks_dir {
+                        let _ = unlinkat(mdir, &file_name, AtFlags::empty());
+                    }
+                }
+                Err(Errno::NOENT) => {}
+                Err(_) => return Err("cannot prune old snapshot"),
+            }
+        }
+        if pruned > 0 {
+            sync_directory(&directory)?;
+            if let Some(mdir) = &marks_dir {
+                let _ = sync_directory(mdir);
+            }
+        }
+        Ok(pruned)
     }
     pub fn mark_for(&self, id: &Id) -> Result<Option<Mark>, &'static str> {
         let directory = match self.directory(true, false) {

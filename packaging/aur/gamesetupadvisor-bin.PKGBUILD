@@ -1,3 +1,5 @@
+# PACKAGING TEMPLATE: Replace `sha256sums` with the published
+# GameSetupAdvisor-$pkgver-linux-x86_64.tar.gz.sha256 digest before publishing to AUR.
 # Maintainer: GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues>
 pkgname=gamesetupadvisor-bin
 pkgver=0.2.1
