@@ -244,6 +244,25 @@ pub(super) fn show_toast(widget: &impl IsA<gtk::Widget>, message: &str) {
     show_toast_for(widget, message, 2);
 }
 
+pub(super) fn code_preview_block(caption: &str, text: &str) -> gtk::Box {
+    let section = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let cap = label(caption, "caption");
+    cap.add_css_class("dim-label");
+    section.append(&cap);
+
+    let frame = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    frame.add_css_class("gsa-code-block");
+    let preview = label(text, "monospace");
+    preview.set_selectable(true);
+    preview.set_can_focus(false);
+    preview.set_wrap(true);
+    preview.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    preview.set_hexpand(true);
+    frame.append(&preview);
+    section.append(&frame);
+    section
+}
+
 pub(super) fn can_announce_on(
     realized: bool,
     dbus_addr: Option<&std::ffi::OsStr>,

@@ -90,6 +90,22 @@ fn telemetry_rules_positive_and_negative_fixtures() {
             "unexpected false-positive for {rule_id}"
         );
     }
+
+    // RLIM_INFINITY maps to hard: None in rustix; must never trigger cpu.rlimit_nofile.
+    let unlimited_hard = ReportBuilder::windows_steam(100)
+        .with_telemetry(HostTelemetry {
+            rlimit_nofile: Some(RlimitNofile {
+                soft: Some(1024),
+                hard: None,
+            }),
+            ..Default::default()
+        })
+        .build();
+    let unlimited_assessed = assess(&unlimited_hard, false).unwrap();
+    assert!(
+        find_rule(&unlimited_assessed, "cpu.rlimit_nofile").is_none(),
+        "RLIM_INFINITY (hard: None) must never trigger cpu.rlimit_nofile"
+    );
 }
 
 #[test]

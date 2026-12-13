@@ -4,9 +4,12 @@ use super::{
 };
 use crate::desktop::{
     apply_profile_dialog::{self, ProfileChangeSet, StagedReviewContext},
-    clear,
+    clear, code_preview_block,
     detail_view::DetailContent,
     expander, heading, label, show_toast,
+    system_fix::{
+        AdminApplyAvailability, HostSystemEnv, SystemFixKind, build_plan, present_apply_dialog,
+    },
     tweaks_view::{
         AdviceOverlay, TweaksContext, TweaksView, discovered_gpus_from_report,
         relevance_from_report,
@@ -22,7 +25,11 @@ use gsa_launch::launch_profile::{
 use gsa_launch::tweak_catalog::{self, StagedProfileDraft};
 use gsa_workspace::*;
 use gtk::accessible::Property;
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+};
 
 #[derive(Clone)]
 struct InspectorItem {
@@ -44,8 +51,9 @@ struct InspectorApplyCtx {
     setup_label: Option<String>,
     setup_command: Option<String>,
     setup_note: Option<String>,
+    is_live: bool,
     editable_native: bool,
-    distro_label: Option<&'static str>,
+    host_env: OnceCell<HostSystemEnv>,
     tweaks: TweaksView,
     on_reassess: Option<Rc<dyn Fn()>>,
     on_profile_saved: Option<Rc<dyn Fn(bool)>>,
@@ -326,8 +334,9 @@ pub(super) fn build(
         setup_label,
         setup_command: Some(setup_cmd_fallback),
         setup_note,
+        is_live,
         editable_native,
-        distro_label: view.diagnostics.system.distro,
+        host_env: OnceCell::new(),
         tweaks: tweaks.clone(),
         on_reassess: on_reassess.clone(),
         on_profile_saved: on_profile_saved.clone(),
@@ -1330,12 +1339,15 @@ fn build_advice_card(
     meta.append(&badge);
 
     let change_opt = setting.change(false);
-    let system_fix_bundle = if !keep && item.profile_item.is_none() {
+    let system_fix_bundle = if apply_ctx.is_live && !keep && item.profile_item.is_none() {
         change_opt
-            .and_then(|c| super::super::system_fix::SystemFixKind::from_targets(&c.targets))
+            .and_then(|c| SystemFixKind::from_targets(&c.targets))
             .map(|kind| {
-                let env = super::super::system_fix::HostSystemEnv::detect(apply_ctx.distro_label);
-                let plan = super::super::system_fix::build_plan(kind, &env);
+                let env = apply_ctx
+                    .host_env
+                    .get_or_init(HostSystemEnv::detect)
+                    .clone();
+                let plan = build_plan(kind, &env);
                 (plan, env)
             })
     } else {
@@ -1501,12 +1513,12 @@ fn build_advice_card(
         }
         actions.append(&copy_btn);
 
-        if apply_ctx.editable_native {
+        if apply_ctx.is_live {
             let admin_btn = gtk::Button::with_label("Apply as admin…");
             admin_btn.set_widget_name("system-fix-apply-admin");
             admin_btn.add_css_class("gsa-action-btn");
             match plan.admin_apply {
-                super::super::system_fix::AdminApplyAvailability::Available => {
+                AdminApplyAvailability::Available => {
                     admin_btn.set_tooltip_text(Some(
                         "Review exact drop-in file and apply with an administrator password prompt",
                     ));
@@ -1521,15 +1533,10 @@ fn build_advice_card(
                                 }
                             }) as Rc<dyn Fn(bool)>
                         });
-                        super::super::system_fix::present_apply_dialog(
-                            btn,
-                            plan_c.clone(),
-                            env_c.clone(),
-                            on_ok,
-                        );
+                        present_apply_dialog(btn, plan_c.clone(), env_c.clone(), on_ok);
                     });
                 }
-                super::super::system_fix::AdminApplyAvailability::Unavailable(reason) => {
+                AdminApplyAvailability::Unavailable(reason) => {
                     admin_btn.set_sensitive(false);
                     admin_btn.set_tooltip_text(Some(reason));
                 }
@@ -2022,24 +2029,6 @@ fn quick_apply_card(
     }
 
     card
-}
-
-fn code_preview_block(caption: &str, text: &str) -> gtk::Box {
-    let section = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let heading = label(caption, "caption");
-    heading.add_css_class("dim-label");
-    section.append(&heading);
-
-    let frame = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    frame.add_css_class("gsa-code-block");
-    let preview = label(text, "monospace");
-    preview.set_selectable(true);
-    preview.set_wrap(true);
-    preview.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    preview.set_hexpand(true);
-    frame.append(&preview);
-    section.append(&frame);
-    section
 }
 
 fn copy_button_with_feedback(

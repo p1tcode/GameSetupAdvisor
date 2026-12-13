@@ -280,7 +280,7 @@ pub(super) fn project(
                     .telemetry
                     .as_ref()
                     .and_then(|t| t.rlimit_nofile.as_ref())
-                    .and_then(|r| r.hard.or(r.soft))
+                    .and_then(|r| r.hard)
                     .map_or_else(
                         || "RLIMIT_NOFILE below 524288".into(),
                         |v| format!("RLIMIT_NOFILE hard = {v}"),

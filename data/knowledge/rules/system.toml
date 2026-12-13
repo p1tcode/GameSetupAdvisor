@@ -93,7 +93,7 @@ target = "RLIMIT_NOFILE"
 priority = 70
 title = "Raise open file descriptor limit for Proton ESync"
 rationale = "Your current open-file hard limit ({actual}) is below 524288, so Proton cannot raise its file descriptor limit for ESync and may fail under high handle counts."
-limitations = ["Requires updating systemd DefaultLimitNOFILE or PAM limits.d for your user session and logging out and back in."]
+limitations = ["Requires updating systemd DefaultLimitNOFILE (needs a reboot) or PAM limits.d (needs re-login)."]
 sources = ["K039"]
 [rules.review]
 reviewer = "Teamwork S3-M2 maintainer"
@@ -102,10 +102,10 @@ date = "2026-12-11"
 K039 = "proton-wiki-ntfs-esync-2026-12-01"
 
 [[rules.branches]]
-when = { op = "all", conditions = [{ op = "windows_platform", expected = true }, { op = "rlimit_nofile_soft_below", threshold = 524288 }] }
+when = { op = "all", conditions = [{ op = "windows_platform", expected = true }, { op = "rlimit_nofile_hard_below", threshold = 524288 }] }
 operation = "trial"
 target = "RLIMIT_NOFILE"
 basis = "Current hard open-file limit (RLIMIT_NOFILE) is {actual} (ESync requires at least 524288)."
-instruction = "Raise the hard open-file limit to at least 524288 (for example DefaultLimitNOFILE=1024:524288 in systemd or '* hard nofile 524288' in limits.d) and log out and back in."
+instruction = "Raise the hard open-file limit to at least 524288 (for example DefaultLimitNOFILE=1024:524288 in systemd and reboot, or '* hard nofile 524288' in limits.d and log out/back in)."
 conditions = ["Not needed if you already run with FSync or NTSync active."]
-rollback = "Remove the drop-in file and restart your session."
+rollback = "Remove the drop-in file and reboot (or restart your session)."
