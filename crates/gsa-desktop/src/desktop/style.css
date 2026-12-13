@@ -20,7 +20,7 @@
   padding: 16px 20px;
   border-radius: 14px;
   background: @card_bg_color;
-  border: 1px solid alpha(@window_fg_color, 0.09);
+  border: 1px solid transparent;
 }
 
 .gsa-workspace .gsa-attempt-card,
@@ -62,8 +62,8 @@
   padding: 16px 18px;
   border-radius: 14px;
   background: @card_bg_color;
-  box-shadow: 0 1px 2px alpha(black, 0.07);
-  border: 1px solid alpha(@window_fg_color, 0.09);
+  box-shadow: 0 2px 6px alpha(black, 0.10);
+  border: 1px solid transparent;
   border-left-width: 4px;
 }
 .gsa-workspace .gsa-setting.gsa-high { border-left-color: @error_color; }
@@ -114,13 +114,13 @@
 .gsa-workspace .gsa-detail-notice { padding: 10px 14px; border-radius: 10px; background: alpha(@window_fg_color, 0.065); font-weight: 600; }
 .gsa-workspace .gsa-evidence-text { font-size: 10pt; }
 .gsa-workspace .gsa-evidence-text, .gsa-workspace .gsa-evidence-text text { background: transparent; color: @window_fg_color; }
-.gsa-workspace .gsa-overview { padding: 14px 16px; border-radius: 12px; background: @card_bg_color; border: 1px solid alpha(@window_fg_color, 0.10); }
-.gsa-workspace .gsa-component-summary { padding: 12px 16px; border-radius: 10px; background: alpha(@accent_color, 0.055); border: 1px solid alpha(@window_fg_color, 0.11); }
+.gsa-workspace .gsa-overview { padding: 14px 16px; border-radius: 12px; background: @card_bg_color; border: 1px solid transparent; }
+.gsa-workspace .gsa-component-summary { padding: 12px 16px; border-radius: 10px; background: alpha(@accent_color, 0.055); border: 1px solid transparent; }
 .gsa-workspace .gsa-component-summary:hover { border-color: @accent_color; }
 .gsa-workspace .gsa-cap-bar progress { background: @accent_color; min-height: 5px; }
 .gsa-workspace .gsa-cap-bar trough { min-height: 5px; }
 
-.gsa-workspace .gsa-cap-row { padding: 12px 14px; border-radius: 10px; background: @card_bg_color; border: 1px solid alpha(@window_fg_color, 0.10); border-left-width: 3px; }
+.gsa-workspace .gsa-cap-row { padding: 12px 14px; border-radius: 10px; background: @card_bg_color; border: 1px solid transparent; border-left-width: 3px; }
 .gsa-workspace .gsa-cap-row.gsa-goal-attention { border-left-color: @accent_color; background: alpha(@accent_color, 0.05); }
 .gsa-workspace .gsa-cap-row:hover { border-color: @accent_color; }
 .gsa-workspace .gsa-cap-row .metadata { font-weight: 400; }
@@ -196,10 +196,14 @@
 .gsa-workspace .installations child { padding: 5px; background: transparent; }
 .gsa-workspace .gsa-game-card {
   padding: 0; background: @card_bg_color; color: @window_fg_color;
-  border-radius: 12px; border: 1px solid alpha(@window_fg_color, 0.12);
-  box-shadow: 0 1px 3px alpha(black, 0.11);
+  border-radius: 12px; border: 1.5px solid transparent;
+  box-shadow: 0 2px 6px alpha(black, 0.14);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
 }
-.gsa-workspace .gsa-game-card:hover { border-color: @accent_color; }
+.gsa-workspace .gsa-game-card:hover {
+  border-color: @accent_color;
+  box-shadow: 0 4px 14px alpha(black, 0.24);
+}
 .gsa-workspace .gsa-game-card:focus-visible { outline: 3px solid @accent_color; outline-offset: 1px; }
 .gsa-workspace .gsa-game-card-body { min-height: 118px; }
 .gsa-workspace .gsa-game-caption { padding: 9px 11px 8px; }
@@ -272,7 +276,7 @@
   background: mix(@card_bg_color, @success_bg_color, 0.17); color: @gsa_low_ink; border-color: alpha(@success_color, 0.55);
 }
 .gsa-workspace .gsa-good .gsa-decision-link { color: @gsa_low_ink; }
-.gsa-workspace .gsa-library-shortcut { padding: 6px 8px; background: @card_bg_color; border: 1px solid alpha(@window_fg_color, 0.1); border-radius: 10px; }
+.gsa-workspace .gsa-library-shortcut { padding: 6px 8px; background: @card_bg_color; border: 1px solid transparent; border-radius: 10px; }
 .gsa-workspace .gsa-library-shortcut:hover { border-color: @accent_color; }
 .gsa-workspace .gsa-library-primary { padding: 6px 12px; border-radius: 10px; }
 .gsa-workspace .gsa-batch-card {
@@ -515,7 +519,7 @@
 /* Categorized Tweaks Catalog, Pending Changes Bar & gsa-run Status Strip */
 .gsa-workspace .gsa-tweak-section {
   background: @card_bg_color;
-  border: 1px solid alpha(@window_fg_color, 0.10);
+  border: 1px solid transparent;
   border-radius: 10px;
   padding: 10px 14px;
 }
@@ -631,15 +635,15 @@
 .gsa-workspace .gsa-status-strip {
   padding: 8px 14px;
   border-radius: 10px;
-  border: 1px solid alpha(@window_fg_color, 0.14);
+  border: 1.5px solid transparent;
   background: @card_bg_color;
 }
 .gsa-workspace .gsa-status-strip.gsa-active {
-  border-color: alpha(@success_color, 0.38);
+  border-color: alpha(@success_color, 0.48);
   background: mix(@card_bg_color, @success_bg_color, 0.14);
 }
 .gsa-workspace .gsa-status-strip.gsa-setup {
-  border-color: alpha(@warning_color, 0.38);
+  border-color: alpha(@warning_color, 0.48);
   background: mix(@card_bg_color, @warning_bg_color, 0.14);
 }
 .gsa-workspace .gsa-scope-pill.gsa-good {
@@ -666,13 +670,13 @@
 .gsa-workspace .gsa-global-tabbar {
   padding: 8px 12px;
   border-radius: 10px;
-  border: 1px solid alpha(@window_fg_color, 0.10);
+  border: 1px solid transparent;
 }
 .gsa-workspace .gsa-global-shortcuts-bar {
   padding: 5px 8px;
   border-radius: 10px;
   background: alpha(@window_fg_color, 0.035);
-  border: 1px solid alpha(@window_fg_color, 0.09);
+  border: 1px solid transparent;
 }
 .gsa-workspace .gsa-global-tweaks-btn {
   border-color: alpha(@success_color, 0.35);
@@ -691,7 +695,7 @@
 }
 .gsa-workspace .gsa-selected-advice-card {
   background: @card_bg_color;
-  border: 1px solid alpha(@window_fg_color, 0.12);
+  border: 1px solid transparent;
   border-radius: 12px;
   padding: 18px 20px;
 }
@@ -752,11 +756,11 @@
   padding: 10px 12px;
   border-radius: 8px;
   background: alpha(@window_fg_color, 0.045);
-  border: 1px solid alpha(@window_fg_color, 0.11);
+  border: 1.5px solid transparent;
 }
 .gsa-workspace .gsa-gamescope-master-row.gsa-gamescope-master-on {
   background: alpha(@success_bg_color, 0.11);
-  border-color: alpha(@success_color, 0.42);
+  border-color: alpha(@success_color, 0.48);
 }
 .gsa-workspace .gsa-gamescope-import-banner {
   padding: 8px 12px;
@@ -829,7 +833,10 @@
 }
 .gsa-workspace .gsa-nav-rail {
   background: mix(@window_bg_color, @card_bg_color, 0.42);
-  border-right: 1px solid alpha(@window_fg_color, 0.09);
+  border-right: none;
+}
+.gsa-workspace .gsa-nav-rail separator {
+  background: alpha(@window_fg_color, 0.05);
 }
 .gsa-workspace .gsa-rail-back {
   padding: 4px 8px;
@@ -1013,10 +1020,10 @@
 .gsa-workspace .gsa-global-recs-card {
   padding: 14px 16px;
   border-radius: 12px;
-  border: 1px solid alpha(@window_fg_color, 0.10);
+  border: 1.5px solid transparent;
 }
 .gsa-workspace .gsa-global-recs-ready {
-  border-color: alpha(@accent_color, 0.36);
+  border-color: alpha(@accent_color, 0.42);
   background: alpha(@accent_bg_color, 0.06);
 }
 .gsa-workspace .gsa-global-rec-row {

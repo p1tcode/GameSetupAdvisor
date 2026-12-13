@@ -12,9 +12,13 @@ GameSetupAdvisor is a Linux desktop application (**GTK4** + **libadwaita**) and 
 
 ## Screenshots
 
-| Game Library (Light) | 4-Tab Unified Workspace (Dark) |
+| Game Library (Dark) | Advice & Quick Apply |
 | --- | --- |
-| ![Game library view across Steam, Lutris, Heroic, and Faugus](images/library-light.png) | ![Four-tab workspace showing Advice, Tweaks, Gamescope, and Diagnostics & Evidence](images/workspace-dark.png) |
+| ![Game library view across Steam, Lutris, Heroic, and Faugus](images/library-dark.png) | ![Advice tab with prioritized cards and Quick Apply](images/workspace-dark.png) |
+| **Tweaks & VKD3D Controls** | **Gamescope Compositor** |
+| ![Categorized Tweaks tab with VKD3D Descriptor Heap control](images/tweaks-dark.png) | ![Gamescope compositor configuration and live preview](images/gamescope-dark.png) |
+
+*Also available in Light mode ([Game Library Light](images/library-light.png)) with 5 built-in color palettes.*
 
 ## Read-Only Inspection vs Opt-In Writes
 

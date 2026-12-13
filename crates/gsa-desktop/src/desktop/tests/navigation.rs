@@ -1116,6 +1116,17 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
             || assert!(controller.settings.root.width() <= controller.window.width()),
         );
 
+        if std::env::var_os("GSA_TEST_SCREENSHOT_DIR").is_some() {
+            adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+            resize_and_settle(&controller.window, 1280, 900);
+            controller.shortcut_switch_tab(2);
+            settle();
+            screenshot(&controller.window, "scene-tweaks-1280x900-dark.png");
+            controller.shortcut_switch_tab(3);
+            settle();
+            screenshot(&controller.window, "scene-gamescope-1280x900-dark.png");
+        }
+
         controller.shortcut_switch_tab(1);
         settle();
         assert_eq!(controller.settings.visible_tab().as_deref(), Some("advice"));

@@ -38,19 +38,31 @@
   <screenshots>
     <screenshot type="default">
       <caption>Game library view across Steam, Lutris, Heroic, Bottles, and itch.io</caption>
-      <image type="source" width="1280" height="800">https://p1tcode.github.io/GameSetupAdvisor/images/library-light.png</image>
+      <image type="source" width="1280" height="900">https://p1tcode.github.io/GameSetupAdvisor/images/library-dark.png</image>
     </screenshot>
     <screenshot>
-      <caption>Four-tab workspace: Advice, Tweaks, Gamescope, and Diagnostics</caption>
-      <image type="source" width="1280" height="800">https://p1tcode.github.io/GameSetupAdvisor/images/workspace-dark.png</image>
+      <caption>Game library view in Light mode</caption>
+      <image type="source" width="1280" height="900">https://p1tcode.github.io/GameSetupAdvisor/images/library-light.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Four-tab workspace: Advice and Quick Apply</caption>
+      <image type="source" width="1280" height="900">https://p1tcode.github.io/GameSetupAdvisor/images/workspace-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Categorized Tweaks tab with VKD3D Descriptor Heap controls</caption>
+      <image type="source" width="1280" height="900">https://p1tcode.github.io/GameSetupAdvisor/images/tweaks-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Gamescope compositor configuration and live preview</caption>
+      <image type="source" width="1280" height="900">https://p1tcode.github.io/GameSetupAdvisor/images/gamescope-dark.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.2.0" type="stable" date="2026-12-12">
+    <release version="0.2.0" type="stable" date="2026-12-13">
       <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.0</url>
       <description>
-        <p>Major architecture and desktop UX upgrade introducing a 10-crate workspace, a Left Navigation Rail 4-tab workspace (Advice, Tweaks, Gamescope, Diagnostics &amp; Evidence) with always-live Profile active and Gamescope toggles, dedicated VKD3D Descriptor Heap 3-way control, amber staged-change highlights, host-wide Global Recommendations, Bottles/itch.io/Snap/non-Steam support, and declarative TOML rules.</p>
+        <p>Major architecture and desktop UX upgrade introducing a 10-crate workspace, a Left Navigation Rail 4-tab workspace (Advice, Tweaks, Gamescope, Diagnostics &amp; Evidence) with always-live Profile active and Gamescope toggles, top Quick apply, persistent ignored rules, dedicated VKD3D Descriptor Heap 3-way control, amber staged-change highlights, host-wide Global Recommendations, Bottles/itch.io/Snap/non-Steam support, and declarative TOML rules.</p>
       </description>
     </release>
     <release version="0.1.0" type="stable" date="2026-12-05">

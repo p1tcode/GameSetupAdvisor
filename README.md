@@ -6,9 +6,13 @@ Inspect your Linux® game setups, catch broken flags and anti-cheat mod conflict
 - **CLI & Wrapper:** Headless Rust (`gsadvisor` + `gsa-run`, no GTK required)
 - **Docs:** [p1tcode.github.io/GameSetupAdvisor](https://p1tcode.github.io/GameSetupAdvisor/)
 
-| Game Library | Game Workspace |
+| Game Library | Advice & Quick Apply |
 | --- | --- |
-| ![Game library](docs/images/library-light.png) | ![Workspace](docs/images/workspace-dark.png) |
+| ![Game library](docs/images/library-dark.png) | ![Advice and Quick Apply](docs/images/workspace-dark.png) |
+| **Tweaks & VKD3D Controls** | **Gamescope Compositor** |
+| ![Categorized Tweaks and VKD3D Descriptor Heap](docs/images/tweaks-dark.png) | ![Gamescope compositor settings](docs/images/gamescope-dark.png) |
+
+<sub>Also available in Light mode ([preview](docs/images/library-light.png)) with 5 built-in color themes.</sub>
 
 ---
 
@@ -66,16 +70,16 @@ python3 scripts/install_desktop.py --uninstall
 
 ## What It Does
 
-- **Finds your games automatically:** Steam (Native, Flatpak, Snap, non-Steam shortcuts), Lutris, Heroic (Epic, GOG, Amazon, Sideload), Faugus, Bottles, and itch.io.
+- **Finds your games automatically:** Steam (Native, Flatpak, Snap, and non-Steam shortcuts — skipping Steam-hidden items & leftover installers), Lutris, Heroic (Epic, GOG, Amazon, Sideload), Faugus, Bottles, and itch.io.
 - **Tells you what to fix — and why:** Runs 56 source-pinned checks across Proton, DXVK, VKD3D, GPU drivers, Wayland/HDR, and sysctls. Run **Assess all** to also surface host-wide recommendations for your **Global Tweaks Profile**.
 - **Clean 4-tab game workspace:**
-  - **Advice** — Prioritized `Current → Recommended` cards with 1-click **Stage / Apply** and Undo.
-  - **Tweaks** — 83 allowlisted env vars (`data/knowledge/env_vars.toml`), opt-in `custom_env`, and `game-performance` / `gamemoderun`. Unlocked even before assessing.
+  - **Advice** — Prioritized `Current → Recommended` cards, top **Quick apply**, 1-click **Stage / Apply** + Undo, persistent **Ignore / Restore** for intentional overrides, and guided system-fix commands (copy or optional `pkexec`).
+  - **Tweaks** — 83 allowlisted env vars (`data/knowledge/env_vars.toml`), dedicated **VKD3D Descriptor Heap** (`Auto | On | Off`), opt-in `custom_env`, and `game-performance` / `gamemoderun`. Unlocked even before assessing.
   - **Gamescope** — Quick On/Off switch right in the left rail (no Assess needed) + full resolution, Steam Deck preset, FSR/NIS, HDR, VRR, and `--mangoapp` controls.
   - **Diagnostics** — Hardware/Vulkan/sysctl overview, optional Proton log import, saved snapshots, and sanitized diagnostics export.
 - **Cascading `gsa-run` profiles:** Global defaults (`~/.config/gamesetupadvisor/launch/global.json`) cascade into per-game overrides (`games/<id>.json`). Includes automatic `.bak`-safe setup for Lutris/Heroic/Faugus and guarded offline Steam `localconfig.vdf` patching.
 - **Anti-cheat mod hygiene:** Flags leftover OptiScaler, ReShade, `fgmod`, `.asi`, or proxy DLLs next to EAC/BattlEye games with reversible **Quarantine**, **Disable**, and **Restore**.
-- **Community & Protonfixes:** 1-click links to ProtonDB, PCGamingWiki, and `umu-protonfixes`, read-only local protonfix parsing, plus opt-in online lookups.
+- **Community, Protonfixes & Themes:** 1-click links to ProtonDB, PCGamingWiki, and `umu-protonfixes`, read-only local protonfix parsing, opt-in online lookups, and 5 Light/Dark/System themes.
 
 ---
 
