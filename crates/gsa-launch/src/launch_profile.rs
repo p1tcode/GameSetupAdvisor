@@ -961,15 +961,15 @@ pub fn resolve(
     eff
 }
 
-/// Resolve the safest full command token for `gsa-run`:
-/// 1. Full path from `$PATH` when found as a regular executable (preserving symlinks like
-///    `/run/current-system/sw/bin/gsa-run` and avoiding missing `~/.local/bin` in Steam/Lutris PATH).
+/// Resolve the best portable `gsa-run` invocation for launcher configs and copyable commands:
+/// 1. `"gsa-run"` when a safe executable `gsa-run` is already reachable on `$PATH`
+///    (excluding ephemeral AppImage, sandbox, and Cargo `target/` paths).
 /// 2. Full `$HOME/.local/bin/gsa-run` path when that file exists as a regular executable.
 /// 3. Full `exe_dir/gsa-run` sibling path (e.g. `<repo>/target/debug/gsa-run`) when executable.
 /// 4. Fallback `"gsa-run"`.
 ///
 /// Inside an AppImage (`APPIMAGE` set), never returns an ephemeral `/tmp/.mount_*` path;
-/// instead resolves to a persistent `$PATH` entry or `~/.local/bin/gsa-run`.
+/// instead resolves to `gsa-run` (if on a persistent `$PATH` entry) or `~/.local/bin/gsa-run`.
 pub fn resolve_gsa_run_command() -> String {
     let path_env = std::env::var_os("PATH");
     let home = std::env::var_os("HOME")
@@ -1122,7 +1122,7 @@ fn resolve_gsa_run_command_for_env_with_options(
             }
             let candidate = dir.join("gsa-run");
             if is_safe_command_path(&candidate) && is_executable_file(&candidate) {
-                return candidate.to_string_lossy().into_owned();
+                return "gsa-run".into();
             }
         }
     }
@@ -3207,14 +3207,14 @@ mod tests {
             local_gsa.to_string_lossy()
         );
 
-        // 3. Executable symlink on $PATH (e.g. NixOS / Linuxbrew) returns its full $PATH entry
-        // (preserving the symlink path without resolving into ephemeral /nix/store hashes).
+        // 3. Executable symlink on $PATH (e.g. NixOS / Linuxbrew / ~/.local/bin in PATH)
+        // respects $PATH and returns bare "gsa-run".
         make_exec(&nix_store);
         let path_link = path_bin.join("gsa-run");
         symlink(&nix_store, &path_link).unwrap();
         assert_eq!(
             resolve_gsa_run_command_with(Some(path_bin.as_os_str()), Some(&home), Some(&exe_dir)),
-            path_link.to_string_lossy()
+            "gsa-run"
         );
 
         // 4. Reject directories and unsafe metacharacters in $PATH / exe_dir.

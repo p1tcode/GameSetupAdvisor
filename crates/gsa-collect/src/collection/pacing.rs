@@ -540,3 +540,92 @@ fn setting(option: OptionKey, layers: &[Layer]) -> Setting {
         facts,
     }
 }
+
+/// Format active `DXVK_CONFIG` environment declarations from collected pacing layers as
+/// `key=value` tokens. Returns `None` if an active `DXVK_CONFIG` layer had a collection issue.
+pub fn active_dxvk_env_tokens(layers: &[Layer]) -> Option<Vec<String>> {
+    let mut tokens = Vec::new();
+    for layer in layers {
+        if layer.source != Source::DxvkEnvironment || layer.selection != Selection::Configured {
+            continue;
+        }
+        if layer.issue.is_some() {
+            return None;
+        }
+        for decl in &layer.declarations {
+            let key = match decl.option {
+                OptionKey::DxgiMaxFrameRate => "dxgi.maxFrameRate",
+                OptionKey::D3d9MaxFrameRate => "d3d9.maxFrameRate",
+                OptionKey::DxvkMaxFrameRate => "dxvk.maxFrameRate",
+                OptionKey::DxgiMaxFrameLatency => "dxgi.maxFrameLatency",
+                OptionKey::D3d9MaxFrameLatency => "d3d9.maxFrameLatency",
+                OptionKey::DxgiSyncInterval => "dxgi.syncInterval",
+                OptionKey::D3d9PresentInterval => "d3d9.presentInterval",
+                OptionKey::DxvkLatencySleep => "dxvk.latencySleep",
+                OptionKey::DxvkDisableNvLowLatency2 => "dxvk.disableNvLowLatency2",
+                _ => continue,
+            };
+            let val = match &decl.value {
+                Value::Rates(rates) if !rates.is_empty() => rates
+                    .iter()
+                    .map(|r| {
+                        if (r.fract()).abs() < f64::EPSILON {
+                            format!("{}", *r as i64)
+                        } else {
+                            r.to_string()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(","),
+                Value::Integers(ints) if !ints.is_empty() => ints
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+                Value::Choice(c) => match c {
+                    Choice::Auto => "auto",
+                    Choice::Enabled => "true",
+                    Choice::Disabled => "false",
+                    Choice::Early => "early",
+                    Choice::Late => "late",
+                    Choice::Fifo => "fifo",
+                    Choice::Relaxed => "fifo_relaxed",
+                    Choice::Immediate => "immediate",
+                    Choice::Mailbox => "mailbox",
+                    Choice::SharedDemandRefresh => "shared_demand_refresh",
+                    Choice::SharedContinuousRefresh => "shared_continuous_refresh",
+                    Choice::FifoLatestReady => "fifo_latest_ready",
+                }
+                .into(),
+                _ => continue,
+            };
+            tokens.push(format!("{key}={val}"));
+        }
+    }
+    Some(tokens)
+}
+
+/// Returns `true` when the effective configured DXVK pacing declaration disables VSync
+/// (`dxgi.syncInterval=0` or `d3d9.presentInterval=0`) via `DXVK_CONFIG` or an explicit `dxvk.conf`.
+pub fn dxvk_sync_interval_disabled(layers: &[Layer]) -> bool {
+    let mut dxgi_sync: Option<&Value> = None;
+    let mut d3d9_sync: Option<&Value> = None;
+    for layer in layers {
+        if !matches!(layer.source, Source::DxvkEnvironment | Source::DxvkExplicit)
+            || layer.selection != Selection::Configured
+            || layer.issue.is_some()
+        {
+            continue;
+        }
+        for decl in &layer.declarations {
+            match decl.option {
+                OptionKey::DxgiSyncInterval => dxgi_sync = Some(&decl.value),
+                OptionKey::D3d9PresentInterval => d3d9_sync = Some(&decl.value),
+                _ => (),
+            }
+        }
+    }
+    matches!(dxgi_sync, Some(Value::Integers(v)) if v.as_slice() == [0])
+        || (dxgi_sync.is_none()
+            && matches!(d3d9_sync, Some(Value::Integers(v)) if v.as_slice() == [0]))
+}

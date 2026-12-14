@@ -230,6 +230,7 @@ fn builtin_publishes_only_the_reviewed_checks() {
             "graphics.shader_cache_size",
             "graphics.leftover_debug_flags",
             "graphics.amd_vulkan_icd",
+            "graphics.gamescope_nvidia_upscale_fifo",
             "cpu.windows_filesystem",
             "cpu.vm_max_map_count",
             "cpu.split_lock_mitigate",

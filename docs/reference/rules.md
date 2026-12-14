@@ -8,8 +8,8 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 `data/engines/*.toml`.
 
 - **Knowledge catalog version (`advice.toml`):** `0.4.0`
-- **Total active rules:** **56** (42 core rules in `advice.toml` + 14 declarative DSL rules in `rules/*.toml`)
-- **Pinned sources:** 52
+- **Total active rules:** **57** (43 core rules in `advice.toml` + 14 declarative DSL rules in `rules/*.toml`)
+- **Pinned sources:** 53
 - **Component capabilities:** 1 (`components.toml` v`0.2.2`)
 - **Game & engine config probes:** 4 game(s), 1 engine(s)
 
@@ -59,6 +59,7 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 | `graphics.shader_cache_size` | `advice.toml` | v1 | `proactive` | — | Configure Mesa shader cache size and clean up mismatched cache limits | `K007`, `K033`, `K035` |
 | `graphics.leftover_debug_flags` | `advice.toml` | v1 | `proactive` | — | Clean up leftover RADV_DEBUG and DXVK_HUD diagnostic flags | `K007`, `K037` |
 | `graphics.amd_vulkan_icd` | `advice.toml` | v1 | `AMD_VULKAN_ICD` | 70 | Prefer Mesa RADV over AMDVLK for AMD Vulkan gaming | `K007`, `K033` |
+| `graphics.gamescope_nvidia_upscale_fifo` | `advice.toml` | v1 | `DXVK_CONFIG` | 75 | Avoid Gamescope upscaler + VSync crash on NVIDIA | `K029`, `K037`, `K045` |
 | `cpu.sched_ext_conflict` | `rules/cpu.toml` | v1 | `cpu.sched_ext` | 72 | Avoid stacking GameMode or ananicy-cpp on top of sched_ext | `K044`, `K033` |
 | `graphics.vulkan_icd_health` | `rules/graphics.toml` | v1 | `system.vulkan_icd` | 95 | Ensure hardware Vulkan drivers (and 32-bit support) are installed | `K041` |
 | `graphics.hybrid_prime_offload` | `rules/graphics.toml` | v1 | `__NV_PRIME_RENDER_OFFLOAD` | 78 | Clean up conflicting hybrid-GPU PRIME offload flags | `K007`, `K035` |
@@ -453,6 +454,15 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 - **Sources:** [`K007`](https://docs.mesa3d.org/envvars.html), [`K033`](https://wiki.cachyos.org/configuration/gaming/)
 - **Limitations & conditions:**
   - Keep AMDVLK only if you specifically tested this title and require it.
+
+#### `graphics.gamescope_nvidia_upscale_fifo` — Avoid Gamescope upscaler + VSync crash on NVIDIA
+
+- **Metadata:** Version: `v1` · Target: `DXVK_CONFIG` · Evaluator: `proactive` · Priority: `75` · Reviewed: `2026-12-14` by Project owner (conversation approval)
+- **Rationale:** On NVIDIA GPUs, Gamescope's pre-emptive upscaling path with non-default filters (-F fsr, nis, nearest, pixel, sgsr) and resolution scaling can crash gamescope-wl with a Vulkan semaphore import error when a game commits frames with VSync (FIFO) enabled. Setting DXVK_CONFIG=dxgi.syncInterval=0, disabling in-game VSync, or leaving the Gamescope upscaler filter off prevents the crash.
+- **Sources:** [`K029`](https://github.com/ValveSoftware/gamescope/blob/309eee74f967d458cf71836619132010f88ee796/README.md#examples), [`K037`](https://github.com/doitsujin/dxvk/blob/a78a467cadb22bee928904290cf8e7921b121851/README.md), [`K045`](https://github.com/ValveSoftware/gamescope/issues/1662)
+- **Limitations & conditions:**
+  - Only affects games that present with VSync (FIFO) enabled while Gamescope scales with a non-linear -F filter on NVIDIA. Games that already run with in-game VSync off do not crash and can safely ignore this check.
+  - DXVK_CONFIG=dxgi.syncInterval=0 applies to Direct3D 9, 10, and 11 games running through DXVK; native Linux and Direct3D 12 (VKD3D-Proton) titles should disable in-game VSync or set Gamescope Upscaler filter to Off (default) instead.
 
 ### Rules from `rules/cpu.toml`
 

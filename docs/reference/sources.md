@@ -7,7 +7,7 @@ All advice rules, component capabilities, and probes in GameSetupAdvisor trace b
 upstream sources recorded in `data/knowledge/advice.toml`, `data/knowledge/rules/*.toml`, and
 `data/knowledge/components.toml`.
 
-- **Total pinned sources:** 52
+- **Total pinned sources:** 53
 - **Historical comparison cases:** 3
 
 For narrative research notes and earlier manual evaluations, see [Sources overview](../sources.md) and
@@ -61,6 +61,7 @@ For narrative research notes and earlier manual evaluations, see [Sources overvi
 | `K042` | A | 2026-12-01 | [K042](https://docs.mesa3d.org/drivers/radv.html) (`mesa-radv-docs-2026-12-01`) | Mesa RADV documentation: ACO, GPL, NGGC, and SAM have been enabled or removed in modern Mesa releases and no longer require RADV_PERFTEST flags. |
 | `K043` | A | 2026-12-01 | [K043](https://github.com/jp7677/dxvk-nvapi/blob/0f26995d8126617d4d99f62c9571715fc7765da1/README.md) (`0f26995d8126617d4d99f62c9571715fc7765da1`) | dxvk-nvapi configuration options for NVIDIA DLSS, Reflex, and cross-driver overrides. |
 | `K044` | B | 2026-12-01 | [K044](https://wiki.cachyos.org/configuration/sched-ext/) (`cachyos-sched-ext-2026-12-01`) | Linux sched_ext BPF CPU scheduler interaction with userspace CPU priority helpers like gamemoderun and ananicy-cpp. |
+| `K045` | B | 2026-12-14 | [K045](https://github.com/ValveSoftware/gamescope/issues/1662) (`gamescope-issue-1662-checked-2026-12-14`) | Gamescope pre-emptive upscaling (cv_upscale_preemptive) with non-linear upscaling filters (-F fsr, nis, nearest, pixel, sgsr) and FIFO VSync commits can fail Vulkan semaphore import (drmSyncobjFDToHandle / vkImportSemaphoreFdKHR) and crash on NVIDIA drivers unless VSync (FIFO) is disabled (for example via DXVK_CONFIG=dxgi.syncInterval=0 or in-game VSync off) or the upscaler filter is left on default linear. |
 | `S001` | A | 2026-10-31 | [S001](https://github.com/ValveSoftware/Proton/blob/bc896217ffcd67f892f952b010f898fe7bd0f0a1/README.md) (`bc896217ffcd67f892f952b010f898fe7bd0f0a1`) | Runtime Config Options; lines 293-321 |
 | `S002` | A | 2026-10-31 | [S002](https://github.com/CachyOS/proton-cachyos/blob/26827b131c93a1ef9e29f27e0260f1051fccbff5/proton) (`26827b131c93a1ef9e29f27e0260f1051fccbff5`) | lines 1214-1218, 1851-1858 and 2036; extras/vkd3d-low-latency gitlink |
 | `S003` | A | 2026-10-31 | [S003](https://github.com/netborg-afps/vkd3d-low-latency/blob/f4e0518cdd35fee0629e25367422bcbc17cbc122/README.md) (`f4e0518cdd35fee0629e25367422bcbc17cbc122`) | Options; Reflex API Requirements; Status & Limitations |

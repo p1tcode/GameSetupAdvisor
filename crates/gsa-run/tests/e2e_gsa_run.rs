@@ -614,7 +614,7 @@ fn resolves_symlinked_wrappers_on_path_and_gsa_run_command_portability() {
             Some(&fake_home),
             Some(gsa_exe_dir)
         ),
-        path_gsa.to_string_lossy()
+        "gsa-run"
     );
 }
 

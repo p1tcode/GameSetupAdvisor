@@ -346,6 +346,8 @@ pub(super) fn advice_literal(value: &gsa_advice::advice::Value) -> Option<String
             .is_some()
             {
                 Some(joined)
+            } else if tokens.iter().all(|s| s.contains('=')) {
+                gsa_launch::env_registry::validate_dxvk_config(&tokens.join(";")).ok()
             } else {
                 None
             }
@@ -437,6 +439,10 @@ pub(super) fn environment_with(
         "VKD3D_CONFIG" => (
             "VKD3D_CONFIG",
             "Advanced graphics options for DirectX 12 games.",
+        ),
+        "DXVK_CONFIG" => (
+            "DXVK_CONFIG",
+            "Configures DXVK Direct3D 9, 10, and 11 sync interval, frame-rate limits, and pacing options.",
         ),
         "PROTON_ENABLE_WAYLAND" => (
             "PROTON_ENABLE_WAYLAND",

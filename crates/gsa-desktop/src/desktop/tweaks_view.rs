@@ -856,6 +856,41 @@ impl TweaksInner {
                         let mut merged = vkd3d_extra_tokens_of(&eff);
                         merged.insert(0, val);
                         val = merged.join(",");
+                    } else if key == "DXVK_CONFIG" {
+                        let eff = self.compute_effective_with(
+                            spec,
+                            to_global,
+                            &draft,
+                            saved_g.as_ref(),
+                            saved_p.as_ref(),
+                        );
+                        if let Some(existing) = effective_value(&eff).filter(|s| !s.is_empty()) {
+                            let incoming: Vec<(&str, &str)> = val
+                                .split([';', ','])
+                                .filter_map(|part| part.trim().split_once('='))
+                                .map(|(k, v)| (k.trim(), v.trim()))
+                                .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+                                .collect();
+                            let mut merged: Vec<String> = existing
+                                .split([';', ','])
+                                .filter_map(|part| part.trim().split_once('='))
+                                .map(|(k, v)| (k.trim(), v.trim()))
+                                .filter(|(k, v)| {
+                                    !k.is_empty()
+                                        && !v.is_empty()
+                                        && !incoming.iter().any(|(ik, _)| ik == k)
+                                })
+                                .map(|(k, v)| format!("{k}={v}"))
+                                .collect();
+                            for (k, v) in incoming {
+                                merged.push(format!("{k}={v}"));
+                            }
+                            if let Ok(norm) =
+                                gsa_launch::env_registry::validate_dxvk_config(&merged.join(";"))
+                            {
+                                val = norm;
+                            }
+                        }
                     }
                     let _ = if to_global {
                         draft.stage_global_env(saved_g.as_ref(), key, StagedEnvAction::Set(val))

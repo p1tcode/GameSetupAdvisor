@@ -398,6 +398,8 @@ fn format_action_value(target: &str, value: &Value) -> Option<String> {
                 let joined = tokens.join(",");
                 graphics_config::literal(graphics_config::Key::RadvPerftest, &joined)
                     .map(|_| joined)
+            } else if target == "DXVK_CONFIG" {
+                gsa_launch::env_registry::validate_dxvk_config(&tokens.join(";")).ok()
             } else if tokens.len() == 1
                 && ((target == "MESA_SHADER_CACHE_MAX_SIZE"
                     && graphics_config::literal(
@@ -431,6 +433,7 @@ fn is_env_target(name: &str) -> bool {
     proton_config::Key::from_name(name).is_some()
         || graphics_config::Key::from_name(name).is_some()
         || gsa_advice::advice::is_key(name)
+        || name == "DXVK_CONFIG"
 }
 
 fn is_wrapper_target(name: &str) -> bool {

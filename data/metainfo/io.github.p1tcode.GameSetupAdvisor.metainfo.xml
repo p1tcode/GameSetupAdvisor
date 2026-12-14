@@ -59,10 +59,10 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.2.2" type="stable" date="2026-12-13">
+    <release version="0.2.2" type="stable" date="2026-12-14">
       <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.2</url>
       <description>
-        <p>Hardened gsa-run upgrades, write-ahead mod quarantine crash recovery, Vulkan/binary resolution, snapshot history scalability, and release CI gating; polished desktop UX with 4-card launch width, proportional toasts, structured Anti-Cheat Mod Conflict guidance recommending Quarantine, and a dedicated Discovery coverage modal.</p>
+        <p>Added NVIDIA Gamescope upscaler + VSync crash detection, manual gsa-run setup copy boxes, and a Discovery coverage modal; hardened Steam VDF verification, transactional profile applies, safe snapshot pruning, write-ahead mod quarantine/restore, desktop failure recovery, and release CI gating; fixed stray --fsr-sharpness emission and polished desktop layout and readability.</p>
       </description>
     </release>
     <release version="0.2.1" type="stable" date="2026-12-13">

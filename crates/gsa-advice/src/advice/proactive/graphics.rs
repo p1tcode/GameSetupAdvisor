@@ -492,3 +492,141 @@ pub(super) fn eval_amd_vulkan_icd(
         Some(&rollback),
     ))
 }
+
+/// Summary of a Gamescope invocation that enables a non-linear upscaling filter (`-F`) with
+/// resolution scaling and without `--immediate-flips`.
+#[doc(hidden)]
+pub fn gamescope_nvidia_upscale_summary(report: &AutomaticReport) -> Option<String> {
+    use gsa_launch::gamescope_profile::{GamescopeFilter, GsaGamescopeConfig};
+    for inv in &report.launch.chain.gamescope {
+        let cfg = GsaGamescopeConfig::from_invocation(inv);
+        let Some(filter) = cfg.upscaler_filter else {
+            continue;
+        };
+        if !matches!(
+            filter,
+            GamescopeFilter::Fsr
+                | GamescopeFilter::Nis
+                | GamescopeFilter::Nearest
+                | GamescopeFilter::Pixel
+                | GamescopeFilter::Sgsr
+        ) {
+            continue;
+        }
+        let has_nested =
+            cfg.nested_width.is_some_and(|w| w > 0) || cfg.nested_height.is_some_and(|h| h > 0);
+        if !has_nested {
+            continue;
+        }
+        let same_as_output = cfg.nested_width.is_some()
+            && cfg.output_width.is_some()
+            && cfg.nested_width == cfg.output_width
+            && cfg.nested_height == cfg.output_height;
+        if same_as_output || cfg.immediate_flips == Some(true) {
+            continue;
+        }
+        let filter_cli = filter.cli_value().unwrap_or("custom");
+        return Some(
+            match (
+                cfg.nested_width,
+                cfg.nested_height,
+                cfg.output_width,
+                cfg.output_height,
+            ) {
+                (Some(nw), Some(nh), Some(ow), Some(oh))
+                    if nw > 0 && nh > 0 && ow > 0 && oh > 0 =>
+                {
+                    format!("Gamescope -F {filter_cli} ({nw}x{nh} to {ow}x{oh})")
+                }
+                (Some(nw), Some(nh), _, _) if nw > 0 && nh > 0 => {
+                    format!("Gamescope -F {filter_cli} ({nw}x{nh} nested)")
+                }
+                _ => format!("Gamescope -F {filter_cli}"),
+            },
+        );
+    }
+    None
+}
+
+pub(super) fn eval_gamescope_nvidia_upscale_fifo(
+    report: &AutomaticReport,
+    context: &Context,
+    facts: &FactView<'_>,
+    finding: &mut Finding,
+) -> Option<Action> {
+    if !facts.has_nvidia {
+        return None;
+    }
+    let location = edit_location(report)?;
+    let gs_summary = gamescope_nvidia_upscale_summary(report)?;
+    if gsa_collect::collection::pacing::dxvk_sync_interval_disabled(&report.configuration.pacing) {
+        return None;
+    }
+
+    let wined3d_active = proton_enabled(facts, PKey::UseWined3d);
+    let native_vulkan = report.launch.facts.features.graphics_api.value
+        == Some(gsa_core::model::GraphicsApi::Vulkan);
+    let strictly_d3d12 = matches!(
+        super::super::game_api::classify_d3d12(report, context),
+        super::super::game_api::D3d12Evidence::Documented { .. }
+            | super::super::game_api::D3d12Evidence::StaticPeD3d12 {
+                multi_api: false,
+                executable_imports: true,
+                ..
+            }
+    );
+    let existing_dxvk =
+        gsa_collect::collection::pacing::active_dxvk_env_tokens(&report.configuration.pacing);
+    let can_use_dxvk = is_windows(report)
+        && !wined3d_active
+        && !native_vulkan
+        && !strictly_d3d12
+        && existing_dxvk.is_some();
+
+    finding.basis.push(format!(
+        "An NVIDIA GPU was detected with {gs_summary}, and neither --immediate-flips nor DXVK dxgi.syncInterval=0 is configured."
+    ));
+
+    if can_use_dxvk {
+        let mut tokens: Vec<String> = existing_dxvk
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| !t.starts_with("dxgi.syncInterval="))
+            .collect();
+        tokens.push("dxgi.syncInterval=0".into());
+        let joined = tokens.join(";");
+        let (instruction, rollback) = set_env_instruction(report, "DXVK_CONFIG", &joined, location);
+        return Some(action(
+            Operation::Set,
+            "DXVK_CONFIG",
+            Some(Value::Tokens(tokens)),
+            &instruction,
+            &[
+                "On NVIDIA, Gamescope pre-emptive upscaling with non-default -F filters crashes gamescope-wl when a game presents with VSync (FIFO) enabled.",
+                "Alternatives: disable VSync inside the game's video settings, or set Gamescope Upscaler filter (-F) to Off (default).",
+                "If this game already runs with in-game VSync off and launches cleanly under Gamescope, you can safely Ignore this recommendation.",
+            ],
+            Some(&rollback),
+        ));
+    }
+
+    let instruction = if uses_gsa_run(report) {
+        "Disable VSync inside the game's video settings, or open the Gamescope tab and set Upscaler filter (-F) to Off (default) so Gamescope uses linear scaling without triggering the NVIDIA pre-emptive upscaling crash."
+    } else {
+        "Disable VSync inside the game's video settings, or remove the -F upscaler filter flag from your Gamescope launch options so Gamescope uses default linear scaling on NVIDIA."
+    };
+    Some(action(
+        Operation::Set,
+        "gamescope.upscaler_filter",
+        None,
+        instruction,
+        &[
+            "On NVIDIA, Gamescope pre-emptive upscaling with non-default -F filters crashes gamescope-wl when a game presents with VSync (FIFO) enabled.",
+            "DXVK_CONFIG=dxgi.syncInterval=0 does not apply to native Linux or Direct3D 12 (VKD3D-Proton) swapchains.",
+            "If this game already runs with in-game VSync off and launches cleanly under Gamescope, you can safely Ignore this recommendation.",
+        ],
+        Some(
+            "Re-enable in-game VSync or restore your Gamescope -F filter setting to undo this change.",
+        ),
+    ))
+}

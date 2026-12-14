@@ -254,10 +254,13 @@ pub(super) fn change_summary(
         vec!["Advanced Video → Low Latency".into()]
     } else if action.target == "goverlay.GOVERLAY_OPTISCALER" {
         vec!["GOverlay → OptiScaler (GOVERLAY_OPTISCALER=0)".into()]
+    } else if action.target == "gamescope.upscaler_filter" {
+        vec!["Gamescope → Upscaler filter (-F) or in-game VSync".into()]
     } else if matches!(
         action.target.as_str(),
         "PROTON_USE_WINED3D"
             | "PROTON_VKD3D_LOWLATENCY"
+            | "DXVK_CONFIG"
             | "vm.max_map_count"
             | "kernel.split_lock_mitigate"
             | "RLIMIT_NOFILE"
@@ -329,6 +332,12 @@ pub(super) fn suggested_value(action: &advice::Action) -> String {
         (_, "RLIMIT_NOFILE", _) => "RLIMIT_NOFILE hard ≥ 524288".into(),
         (_, "system.filesystem", _) => "Linux filesystem (ext4 / btrfs / xfs)".into(),
         (_, "cpu.sched_ext", _) => "Use sched_ext without extra priority wrappers".into(),
+        (_, "gamescope.upscaler_filter", _) => {
+            "Disable in-game VSync or set Upscaler filter to Off".into()
+        }
+        (_, "DXVK_CONFIG", Some(value)) => {
+            super::super::cards::advice_literal(value).unwrap_or_else(|| advice_value(value))
+        }
         (_, "cs2.r_low_latency", Some(advice::Value::Integer(mode))) => declaration_value(
             "cs2.saved.setting.r_low_latency",
             &SettingValue::Integer(*mode),

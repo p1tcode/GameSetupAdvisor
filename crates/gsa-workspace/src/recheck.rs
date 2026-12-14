@@ -150,6 +150,7 @@ fn supported(name: &str) -> bool {
             "gamemoderun"
                 | "game-performance"
                 | "launcher.gamemode"
+                | "DXVK_CONFIG"
                 | "DXVK_FRAME_RATE"
                 | "WINEFSYNC"
                 | "WINEESYNC"
@@ -218,7 +219,22 @@ impl Recheck {
                 let value_matches = current.value == field.expected
                     || (field.name == "gamemoderun"
                         && field.expected.as_deref() == Some("gamemoderun")
-                        && current.value.as_deref() == Some("gamemode=1"));
+                        && current.value.as_deref() == Some("gamemode=1"))
+                    || (field.name == "DXVK_CONFIG"
+                        && field.expected.as_deref().zip(current.value.as_deref()).is_some_and(
+                            |(expected, actual)| {
+                                let actual_parts: Vec<&str> = actual
+                                    .split(';')
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .collect();
+                                expected
+                                    .split(';')
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .all(|req| actual_parts.contains(&req))
+                            },
+                        ));
                 let matches = !current.disabled && value_matches;
                 let result = match (&current.value, &field.expected) {
                     (Some(value), _) if current.disabled => format!(
@@ -461,6 +477,13 @@ fn read(r: &AutomaticReport, name: &str, removal: bool) -> Option<Reading> {
             return None;
         }
         return absent();
+    }
+    if name == "DXVK_CONFIG" {
+        let tokens = collection::pacing::active_dxvk_env_tokens(&r.configuration.pacing)?;
+        if tokens.is_empty() {
+            return absent();
+        }
+        return observed(tokens.join(";"), scope);
     }
     if matches!(name, "DXVK_FRAME_RATE" | "WINEFSYNC" | "WINEESYNC") {
         let env = &r.assessment.advice_context.as_ref()?.environment;

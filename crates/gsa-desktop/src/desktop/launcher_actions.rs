@@ -1,10 +1,11 @@
 //! Bulk offline Steam `localconfig.vdf` launcher-setup dialog & desktop actions.
-use super::{label, preferences_group, show_toast};
+use super::{label, preferences_group, safe_announce, show_toast};
 use crate::{
     launcher_setup::{SteamBulkOutcome, is_steam_running},
     workspace::SteamLauncherCandidate,
 };
 use adw::prelude::*;
+use gsa_launch::launch_profile::{display_compact_command, resolve_gsa_run_command};
 use gtk::{accessible::Property, glib};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
@@ -147,6 +148,50 @@ pub(super) fn build_steam_bulk_dialog(
     );
     content.append(&safety_note);
 
+    let manual_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let manual_cap = label(
+        "Or set up manually in Steam → Properties → General → Launch Options",
+        "caption",
+    );
+    manual_cap.add_css_class("dim-label");
+    manual_box.append(&manual_cap);
+    let steam_cmd = format!("{} %command%", resolve_gsa_run_command());
+    let steam_cmd_display = display_compact_command(&steam_cmd);
+    let copy_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    copy_row.add_css_class("gsa-code-block");
+    copy_row.add_css_class("gsa-inline-copy");
+    copy_row.set_hexpand(true);
+    copy_row.set_widget_name("steam-bulk-copy-box");
+    let cmd_lbl = label(&steam_cmd_display, "monospace");
+    cmd_lbl.set_widget_name("steam-bulk-setup-command");
+    cmd_lbl.set_selectable(true);
+    cmd_lbl.set_can_focus(false);
+    cmd_lbl.set_wrap(true);
+    cmd_lbl.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    cmd_lbl.set_hexpand(true);
+    cmd_lbl.set_valign(gtk::Align::Center);
+    copy_row.append(&cmd_lbl);
+    let copy_btn = gtk::Button::with_label("Copy");
+    copy_btn.set_widget_name("steam-bulk-copy-setup");
+    copy_btn.add_css_class("gsa-action-btn");
+    copy_btn.set_valign(gtk::Align::Center);
+    copy_btn.set_tooltip_text(Some(
+        "Copy gsa-run command to paste manually into Steam Launch Options",
+    ));
+    let copy_payload = steam_cmd;
+    copy_btn.connect_clicked(move |btn| {
+        btn.clipboard().set_text(&copy_payload);
+        show_toast(btn, "Copied gsa-run setup command");
+        safe_announce(
+            btn,
+            "Copied gsa-run setup command",
+            gtk::AccessibleAnnouncementPriority::Medium,
+        );
+    });
+    copy_row.append(&copy_btn);
+    manual_box.append(&copy_row);
+    content.append(&manual_box);
+
     let list_container = gtk::Box::new(gtk::Orientation::Vertical, 8);
     list_container.set_widget_name("steam-bulk-games-list");
     content.append(&list_container);
@@ -181,7 +226,9 @@ pub(super) fn build_steam_bulk_dialog(
     action_bar.append(&apply_btn);
     toolbar.add_bottom_bar(&action_bar);
 
-    dialog.set_child(Some(&toolbar));
+    let toast_overlay = adw::ToastOverlay::new();
+    toast_overlay.set_child(Some(&toolbar));
+    dialog.set_child(Some(&toast_overlay));
 
     let dlg_cancel_w = dialog.downgrade();
     cancel_btn.connect_clicked(move |_| {
@@ -542,6 +589,15 @@ mod tests {
                 !apply_btn.is_sensitive(),
                 "Must block apply while Steam runs"
             );
+            let manual_cmd = find_widget_by_name(&dlg, "steam-bulk-setup-command")
+                .and_downcast::<gtk::Label>()
+                .expect("steam-bulk-setup-command label");
+            assert!(manual_cmd.label().contains("%command%"));
+            assert!(manual_cmd.is_selectable());
+            let manual_copy = find_widget_by_name(&dlg, "steam-bulk-copy-setup")
+                .and_downcast::<gtk::Button>()
+                .expect("steam-bulk-copy-setup button");
+            assert_eq!(manual_copy.label().as_deref(), Some("Copy"));
 
             // Close Steam and click Re-check
             running_flag.store(false, Ordering::SeqCst);

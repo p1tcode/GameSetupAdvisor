@@ -617,7 +617,11 @@ impl GsaGamescopeConfig {
             args.push("-S".into());
             args.push(v.to_owned());
         }
-        if let Some(s) = self.sharpness.filter(|&v| (0..=20).contains(&v)) {
+        if matches!(
+            self.upscaler_filter,
+            Some(GamescopeFilter::Fsr | GamescopeFilter::Nis)
+        ) && let Some(s) = self.sharpness.filter(|&v| (0..=20).contains(&v))
+        {
             args.push("--fsr-sharpness".into());
             args.push(s.to_string());
         }
@@ -1159,5 +1163,41 @@ mod tests {
         assert_eq!(cfg.prefer_vk_device.as_deref(), Some("1002:744c"));
         assert_eq!(cfg.backend, Some(GamescopeBackend::Wayland));
         assert_eq!(cfg.framerate_limit, Some(120));
+    }
+
+    #[test]
+    fn gamescope_sharpness_emitted_only_for_fsr_or_nis() {
+        for filter in [
+            None,
+            Some(GamescopeFilter::Off),
+            Some(GamescopeFilter::Linear),
+            Some(GamescopeFilter::Nearest),
+            Some(GamescopeFilter::Pixel),
+            Some(GamescopeFilter::Sgsr),
+        ] {
+            let cfg = GsaGamescopeConfig {
+                upscaler_filter: filter,
+                sharpness: Some(2),
+                ..Default::default()
+            };
+            let argv = cfg.to_argv();
+            assert!(
+                !argv.iter().any(|a| a == "--fsr-sharpness"),
+                "filter {filter:?} should not emit --fsr-sharpness: {argv:?}"
+            );
+        }
+        for filter in [GamescopeFilter::Fsr, GamescopeFilter::Nis] {
+            let cfg = GsaGamescopeConfig {
+                upscaler_filter: Some(filter),
+                sharpness: Some(2),
+                ..Default::default()
+            };
+            let argv = cfg.to_argv();
+            assert!(
+                argv.windows(2)
+                    .any(|w| w[0] == "--fsr-sharpness" && w[1] == "2"),
+                "filter {filter:?} should emit --fsr-sharpness 2: {argv:?}"
+            );
+        }
     }
 }

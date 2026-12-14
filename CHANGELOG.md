@@ -6,22 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.2.2] - 2026-12-13
+## [0.2.2] - 2026-12-14
 
 ### Added
+- **NVIDIA Gamescope upscaler + VSync (`FIFO`) crash advice (`graphics.gamescope_nvidia_upscale_fifo`):** Medium-priority `assess` check that detects NVIDIA GPUs paired with Gamescope resolution scaling and non-default `-F` filters (`fsr`, `nis`, `nearest`, `pixel`, `sgsr`) without `--immediate-flips` or `DXVK_CONFIG` `dxgi.syncInterval=0`, offering `DXVK_CONFIG=dxgi.syncInterval=0` (merging cleanly with existing `DXVK_CONFIG` options, Quick Apply, Tweaks staging, Ignore, and Recheck) for DXVK-capable Windows titles and Gamescope / in-game VSync guidance for native Linux and strictly D3D12-only titles.
+- **Manual `gsa-run` copy boxes:** Added inline selectable copy boxes for manual `gsa-run` setup in the Advice inactive status banner, the Steam bulk setup dialog, and staged Apply dialogs.
 - **Discovery coverage modal:** Replaced the cramped bottom `Discovery coverage` expander with a full scrollable modal dialog opened from the sidebar **Coverage** button.
-- **Parser fuzz targets:** Added `binary_vdf`, `appinfo`, and `yaml` fuzz targets alongside `pe` in `fuzz/`.
-- **Snapshot retention primitive:** Added `Store::prune_keeping_newest` alongside graceful newest-N listing degradation and a racy-clean `statat` SHA-256 fast-path in `gsa-snapshots`.
+- **Parser fuzz targets & nightly CI fuzzing:** Added `binary_vdf`, `appinfo`, and `yaml` fuzz targets alongside `pe` in `fuzz/`, with bounded nightly fuzz runs in `deep-checks`.
+- **Safe snapshot retention & listing:** Added `Store::prune_keeping_newest` (protecting marked snapshots, per-game newest captures, tampered/unsafe files, and just-saved IDs), per-game byte-budgeted listing with `{entries, truncated, total}` JSON output, and a racy-clean `statat` SHA-256 fast-path in `gsa-snapshots`.
 
 ### Changed
 - **Desktop readability & layout polish:** Widened the default window to `1340×840` (4 game cards across on launch), fixed toast CSS specificity so toasts render at `9.5pt` instead of `14pt` bold, and redesigned the **Anti-Cheat Mod Conflict** and **Quarantined & Disabled Mods** cards with larger body/option text, wrapped filename chips, and structured **Quarantine (Recommended)** vs **Disable in place** guidance.
-- **Release & CI hardening:** Gated `release.yml` on workspace `clippy` and tests, removed `Swatinem/rust-cache` from attested release builds, pinned `mdbook@0.5.4` and scoped PR concurrency in `docs.yml`, and deduplicated Ubuntu desktop setup into a local composite action plus `scripts/annotate_test_failures.py`.
+- **Release & CI hardening:** Gated `release.yml` on workspace `clippy` and tests, removed `Swatinem/rust-cache` from attested release builds, pinned `mdbook@0.5.4` and scoped PR concurrency in `docs.yml`, distinguished CLI exit codes (`2` for argument/usage errors, `1` for runtime/I/O failures), and deduplicated Ubuntu desktop setup into a local composite action plus `scripts/annotate_test_failures.py`.
 
 ### Fixed
-- **Safe `gsa-run` upgrades & paths:** Prevented older AppImages from downgrading a newer `~/.local/bin/gsa-run`, skipped Cargo `target/` paths on `PATH` when writing launcher configs (and built `gsa-run` in `scripts/dev.sh`), and always wrote canonical `gsa-run` paths into launcher configs.
-- **Write-ahead quarantine manifest:** Persisted quarantine manifest entries before file moves with crash recovery in `inspect_remediation_state` and `restore_targets` so an interrupted batch never strands unrecoverable files.
+- **Gamescope `--fsr-sharpness` gating:** Only emit `--fsr-sharpness <N>` when the Gamescope upscaler filter is `fsr` or `nis`.
+- **Safe `gsa-run` upgrades, paths & isolation:** Prevented older AppImages from downgrading a newer `~/.local/bin/gsa-run`, skipped Cargo `target/` paths on `PATH` while still emitting clean `gsa-run` when reachable on persistent `PATH` (falling back to `~/.local/bin/gsa-run`), moved `ensure_persistent_gsa_run` off the UI thread with retry on failure, cleared and allowlisted the launch splash environment (preserving `GSA_CONFIG_DIR`) with proper child reaping, tried every launcher ID during auto-matching, and added single-lock compare-and-swap protection to profile applies.
+- **Steam, Lutris, Heroic & mod quarantine safety:** Unified single-app and bulk Steam `localconfig.vdf` patching with post-patch reader verification (including no-op checks and per-file bulk outcomes), rotated `.pre-restore.bak` backups before restoring, fixed Heroic per-game enable→disable round trips, and persisted write-ahead quarantine and restore manifests per entry so interrupted batches never strand files.
 - **Unified trusted binary resolution & Vulkan loader env:** Consolidated executable validation into `gsa-storage::exec` across `gsa-run`, `curl`, and `vulkaninfo`, and forwarded sanitized `HOME`, `XDG_DATA_*`, and `VK_*DRIVER*`/`VK_ICD_FILENAMES` variables to `vulkaninfo`.
-- **Service restart recovery & profile durability:** Automatically re-ran discovery after a `WorkspaceService` restart before resuming pending `Assess`/`Batch` intents, propagated `delete_game` index errors, skipped directory fsync on launch receipts while preserving full fsync durability on profile saves, removed redundant non-atomic `fchmod` after `atomic::publish`, and switched `global_profile_view` reload to `run_bg_result`.
+- **Desktop resilience & durability:** Made `run_bg_result` propagate worker panics so profile dialogs never stay locked, guarded `WorkspaceService` restarts with generation counters and automatic rediscovery, synchronized quit-time preference/ignored-rule flushes with `CoalescedSaver`, hardened `pkexec` drop-in rollback and exit-code reporting, preserved full directory fsync durability on profile saves while skipping dir fsync on launch receipts, and allowed lenient profile loading to strip newly denied env keys with a warning instead of dropping the whole layer.
 
 ## [0.2.1] - 2026-12-13
 

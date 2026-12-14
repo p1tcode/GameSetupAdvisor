@@ -193,11 +193,18 @@ pub(super) fn project(
                         .and_then(|v| collection::proton_config::literal_for(pkey, v))
                         .map(str::to_owned)
                 });
+            let dxvk_active_value = (target == "DXVK_CONFIG")
+                .then(|| {
+                    collection::pacing::active_dxvk_env_tokens(&report.configuration.pacing)
+                        .filter(|tokens| !tokens.is_empty())
+                        .map(|tokens| tokens.join(";"))
+                })
+                .flatten();
             let is_env_or_wrapper_target = collection::proton_config::Key::from_name(target)
                 .is_some()
                 || collection::graphics_config::Key::from_name(target).is_some()
                 || advice::is_key(target)
-                || matches!(target, "game-performance" | "gamemoderun");
+                || matches!(target, "game-performance" | "gamemoderun" | "DXVK_CONFIG");
             let current = if let Some(edit) = wrapper_edit {
                 edit.current()
             } else if finding.rule_id == "cyberpunk.frame_generation_gpu" {
@@ -354,6 +361,13 @@ pub(super) fn project(
                 "Vulkan ICD issue detected".into()
             } else if finding.rule_id == "graphics.nvapi_capability" {
                 "Conflicting NVAPI settings".into()
+            } else if finding.rule_id == "graphics.gamescope_nvidia_upscale_fifo"
+                && target == "gamescope.upscaler_filter"
+            {
+                advice::proactive::gamescope_nvidia_upscale_summary(report)
+                    .unwrap_or_else(|| "Gamescope upscaler filter enabled".into())
+            } else if let Some(val) = &dxvk_active_value {
+                val.clone()
             } else if cache_default
                 || (finding.rule_id == "graphics.vkd3d_descriptor_heap"
                     && graphics_setting.is_none())
@@ -589,6 +603,7 @@ pub(super) fn project(
                 declaration
                     .and_then(|d| super::cards::advice_literal(&d.value))
                     .or_else(|| proton_active_value.clone())
+                    .or_else(|| dxvk_active_value.clone())
                     .or_else(|| core_value.and_then(super::cards::scalar))
                     .or_else(|| {
                         report
@@ -611,6 +626,7 @@ pub(super) fn project(
                 if declaration.is_none()
                     && graphics_setting.is_none()
                     && core_key.is_none()
+                    && dxvk_active_value.is_none()
                     && control.value.is_some()
                 {
                     control.note = Some("Saved script declaration · runtime effect unverified");
@@ -1169,5 +1185,84 @@ mod tests {
             .find(|s| s.title == "Conflicting FPS limiters")
             .expect("pacing.conflicting_fps_caps card");
         assert_eq!(row.area, SetupArea::Graphics);
+    }
+
+    #[test]
+    fn gamescope_nvidia_upscale_fifo_projects_medium_card_profile_item_and_recheck() {
+        let mut r = gsa_advice::test_fixtures::defaults_clean();
+        // Use a non-D3D12-only App ID so DXVK_CONFIG applies (defaults_clean uses Space Marine 2).
+        r.assessment.advice_context.as_mut().unwrap().steam_app_id = Some(2272360);
+        r.system.gpus = vec![collection::Gpu {
+            vendor: gsa_core::model::GpuVendor::Nvidia,
+            pci_device: "2c02".into(),
+            name: None,
+            driver: Some("nvidia".into()),
+            driver_version: Some("620.85.02".into()),
+        }];
+        r.launch.chain.wrappers.push(collection::Wrapper::Gamescope);
+        r.launch.chain.gamescope.push(GamescopeInvocation {
+            wrapper_index: 0,
+            source: "gsa.game".into(),
+            limits: Vec::new(),
+            mangoapp_requested: false,
+            flags: vec![
+                "-W".into(),
+                "3840".into(),
+                "-H".into(),
+                "2160".into(),
+                "-w".into(),
+                "2560".into(),
+                "-h".into(),
+                "1440".into(),
+                "-F".into(),
+                "fsr".into(),
+            ],
+        });
+        r.assessment.advice = Some(advice::assess(&r, false).expect("assess"));
+        let view = ReportView::project(r.clone(), AttemptToken(1)).expect("project");
+        let row = view
+            .settings
+            .iter()
+            .find(|s| s.title == "Gamescope upscaler with VSync on NVIDIA")
+            .expect("gamescope nvidia upscale card");
+        assert_eq!(row.area, SetupArea::Graphics);
+        assert_eq!(row.priority, FindingPriority::Medium);
+        assert_eq!(row.current, "Unset in launch settings");
+        assert_eq!(row.suggested, "dxgi.syncInterval=0");
+        assert_eq!(row.control.as_ref().map(|c| c.name), Some("DXVK_CONFIG"));
+        let change = row.change(false).expect("change");
+        assert_eq!(change.set_value.as_deref(), Some("dxgi.syncInterval=0"));
+        assert_eq!(change.targets, vec!["DXVK_CONFIG"]);
+        assert!(view.can_recheck(&row.detail.id));
+
+        let launch = view.suggested_launch.as_ref().expect("suggested launch");
+        let item = launch
+            .profile_items
+            .iter()
+            .find(|it| it.name == "DXVK_CONFIG")
+            .expect("DXVK_CONFIG profile item");
+        assert_eq!(item.value.as_deref(), Some("dxgi.syncInterval=0"));
+        assert_eq!(item.scope, crate::ProfileScopeAdvice::PerGameOnly);
+
+        // Recheck confirms once DXVK_CONFIG=dxgi.syncInterval=0 is present.
+        let recheck = view.recheck_for(&row.detail.id).expect("recheck");
+        let mut after = r;
+        after.configuration.pacing.push(PacingLayer {
+            source: PacingSource::DxvkEnvironment,
+            origin: None,
+            preset: None,
+            selection: Selection::Configured,
+            declarations: vec![PacingDecl {
+                option: OptionKey::DxgiSyncInterval,
+                value: PacingVal::Integers(vec![0]),
+                section: 0,
+                scope: PacingScope::Global,
+            }],
+            issue: None,
+        });
+        after.assessment.advice = Some(advice::assess(&after, false).expect("assess after"));
+        let after_view = ReportView::project(after, AttemptToken(2)).expect("project after");
+        let (status, _msg) = recheck.verify(Some(&after_view));
+        assert_eq!(status, crate::RecheckStatus::Confirmed);
     }
 }

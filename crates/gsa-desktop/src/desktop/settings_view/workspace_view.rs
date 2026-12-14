@@ -1273,18 +1273,33 @@ fn build_gsa_status_strip(
         });
 
     let display_cmd = display_compact_command(&cmd);
+    let launcher_place = view
+        .suggested_launch
+        .as_ref()
+        .and_then(|l| l.gsa_setup_label.clone())
+        .unwrap_or_else(|| {
+            if launcher == "Steam" {
+                "Steam Launch Options".to_owned()
+            } else {
+                format!("{launcher} launch settings")
+            }
+        });
+    let copy_box = build_inline_gsa_copy_box(&display_cmd, cmd.clone(), &launcher_place);
     let launcher_target_present = launcher_target.is_some();
     let msg_lbl = if let Some(target) = launcher_target {
         let msg_lbl = label(
             &format!(
-                "Enable gsa-run automatically in {launcher} (with automatic backup) so tweaks take effect."
+                "Enable gsa-run automatically in {launcher} (with automatic backup), or paste the command below into {launcher_place}."
             ),
             "metadata",
         );
         text_col.append(&msg_lbl);
         strip.append(&text_col);
+        let actions_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        actions_row.set_hexpand(true);
         let enable_btn = gtk::Button::with_label(&format!("Enable in {launcher}…"));
         enable_btn.set_halign(gtk::Align::Start);
+        enable_btn.set_valign(gtk::Align::Center);
         enable_btn.set_widget_name("gsa-status-enable-launcher");
         enable_btn.add_css_class("gsa-notice-btn");
         let review_ctx = StagedReviewContext {
@@ -1329,14 +1344,11 @@ fn build_gsa_status_strip(
                 },
             );
         });
-        strip.append(&enable_btn);
+        actions_row.append(&enable_btn);
+        actions_row.append(&copy_box);
+        strip.append(&actions_row);
         msg_lbl
     } else {
-        let launcher_place = if launcher == "Steam" {
-            "Steam Launch Options".to_owned()
-        } else {
-            format!("{launcher} launch settings")
-        };
         let msg_lbl = label(
             &format!(
                 "Add {display_cmd} once in {launcher_place} so GSA profiles apply automatically."
@@ -1345,15 +1357,7 @@ fn build_gsa_status_strip(
         );
         text_col.append(&msg_lbl);
         strip.append(&text_col);
-        let copy_btn = gtk::Button::with_label("Copy setup");
-        copy_btn.set_halign(gtk::Align::Start);
-        copy_btn.set_widget_name("gsa-status-copy-setup");
-        copy_btn.add_css_class("gsa-notice-btn");
-        copy_btn.connect_clicked(move |btn| {
-            btn.clipboard().set_text(&cmd);
-            show_toast(btn, "Copied gsa-run setup command");
-        });
-        strip.append(&copy_btn);
+        strip.append(&copy_box);
         msg_lbl
     };
     let hydration = StatusStripHydration::Inactive {
@@ -1365,6 +1369,47 @@ fn build_gsa_status_strip(
         display_cmd,
     };
     (strip, Some(hydration))
+}
+
+fn build_inline_gsa_copy_box(display_cmd: &str, payload: String, launcher_place: &str) -> gtk::Box {
+    let copy_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    copy_box.add_css_class("gsa-code-block");
+    copy_box.add_css_class("gsa-inline-copy");
+    copy_box.set_hexpand(true);
+    copy_box.set_valign(gtk::Align::Center);
+    copy_box.set_widget_name("gsa-status-copy-box");
+
+    let cmd_lbl = label(display_cmd, "monospace");
+    cmd_lbl.set_widget_name("gsa-status-setup-command");
+    cmd_lbl.set_selectable(true);
+    cmd_lbl.set_can_focus(false);
+    cmd_lbl.set_wrap(true);
+    cmd_lbl.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    cmd_lbl.set_hexpand(true);
+    cmd_lbl.set_valign(gtk::Align::Center);
+    cmd_lbl.set_tooltip_text(Some(&format!(
+        "Manual gsa-run command for {launcher_place}"
+    )));
+    copy_box.append(&cmd_lbl);
+
+    let copy_btn = gtk::Button::with_label("Copy");
+    copy_btn.set_widget_name("gsa-status-copy-setup");
+    copy_btn.add_css_class("gsa-action-btn");
+    copy_btn.set_valign(gtk::Align::Center);
+    copy_btn.set_tooltip_text(Some(&format!(
+        "Copy gsa-run command to paste manually into {launcher_place}"
+    )));
+    copy_btn.connect_clicked(move |btn| {
+        btn.clipboard().set_text(&payload);
+        show_toast(btn, "Copied gsa-run setup command");
+        crate::desktop::safe_announce(
+            btn,
+            "Copied gsa-run setup command",
+            gtk::AccessibleAnnouncementPriority::Medium,
+        );
+    });
+    copy_box.append(&copy_btn);
+    copy_box
 }
 
 fn hydrate_gsa_status_strip(
@@ -1655,7 +1700,7 @@ fn hydrate_gsa_status_strip(
                     };
                     if launcher_target_present {
                         format!(
-                            "{covered_by_global} {rec_noun} already saved in your Global Profile. Enable gsa-run in {launcher} (with automatic backup) so they apply automatically."
+                            "{covered_by_global} {rec_noun} already saved in your Global Profile. Enable gsa-run in {launcher} (with automatic backup) or paste the command below manually so they apply automatically."
                         )
                     } else {
                         format!(
@@ -1670,7 +1715,7 @@ fn hydrate_gsa_status_strip(
                     };
                     if launcher_target_present {
                         format!(
-                            "You have {saved_game_overrides} saved GSA {noun} for this game. Enable gsa-run in {launcher} (with automatic backup) so recommendations update and tweaks take effect."
+                            "You have {saved_game_overrides} saved GSA {noun} for this game. Enable gsa-run in {launcher} (with automatic backup) or paste the command below manually so tweaks take effect."
                         )
                     } else {
                         format!(
@@ -3401,6 +3446,27 @@ mod tests {
                     .label()
                     .contains("3 recommendations are already saved in your Global Profile")
             );
+
+            // Inline manual copy box renders selectable command and Copy button.
+            let copy_box = build_inline_gsa_copy_box(
+                "~/.local/bin/gsa-run %command%",
+                "/home/test/.local/bin/gsa-run %command%".into(),
+                "Steam Launch Options",
+            );
+            assert_eq!(copy_box.widget_name(), "gsa-status-copy-box");
+            let cmd_lbl = descendants(&copy_box)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-status-setup-command")
+                .and_then(|w| w.downcast::<gtk::Label>().ok())
+                .expect("gsa-status-setup-command label");
+            assert_eq!(cmd_lbl.label().as_str(), "~/.local/bin/gsa-run %command%");
+            assert!(cmd_lbl.is_selectable());
+            let copy_btn = descendants(&copy_box)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-status-copy-setup")
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .expect("gsa-status-copy-setup button");
+            assert_eq!(copy_btn.label().as_deref(), Some("Copy"));
         });
     }
 }

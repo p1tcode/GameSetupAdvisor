@@ -19,9 +19,11 @@ mod graphics;
 mod proton;
 mod upscalers;
 use cpu::eval_power_wrapper;
+#[doc(hidden)]
+pub use graphics::gamescope_nvidia_upscale_summary;
 use graphics::{
-    eval_amd_vulkan_icd, eval_leftover_debug_flags, eval_nvidia_shader_cache_many,
-    eval_obsolete_dxvk_many, eval_shader_cache_size,
+    eval_amd_vulkan_icd, eval_gamescope_nvidia_upscale_fifo, eval_leftover_debug_flags,
+    eval_nvidia_shader_cache_many, eval_obsolete_dxvk_many, eval_shader_cache_size,
 };
 use proton::{
     eval_dxvk_d3d8, eval_hdr, eval_local_shader_cache, eval_ntsync, eval_nvapi_policy,
@@ -62,6 +64,7 @@ pub fn is_proactive_rule(rule_id: &str) -> bool {
             | "graphics.hybrid_prime_offload"
             | "graphics.obsolete_radv_perftest"
             | "graphics.nvapi_capability"
+            | "graphics.gamescope_nvidia_upscale_fifo"
             | "cpu.power_wrapper"
             | "cpu.windows_filesystem"
             | "cpu.vm_max_map_count"
@@ -330,6 +333,14 @@ pub fn rule_summary(
             "Remove AMDVLK ICD override",
             "Clears AMD_VULKAN_ICD=AMDVLK so Mesa RADV handles Vulkan translation.",
         ),
+        ("graphics.gamescope_nvidia_upscale_fifo", Operation::Set, "DXVK_CONFIG") => (
+            "Disable DXVK VSync for Gamescope upscaling on NVIDIA",
+            "Prevents a gamescope-wl crash on NVIDIA when resolution scaling uses a non-default -F filter while a game presents with VSync (FIFO).",
+        ),
+        ("graphics.gamescope_nvidia_upscale_fifo", _, _) => (
+            "Disable in-game VSync or Gamescope upscaler filter on NVIDIA",
+            "On NVIDIA, Gamescope scaling with a non-default -F filter crashes gamescope-wl if the game presents with VSync (FIFO); turn off in-game VSync or leave -F unset.",
+        ),
         ("cpu.power_wrapper", Operation::Set, "game-performance") => (
             "Add the game-performance CPU wrapper",
             "Automatically switches your system power profile to performance while playing for higher boost clocks and steadier frame times.",
@@ -401,6 +412,9 @@ pub fn rule_target_name(rule_id: &str) -> Option<(&'static str, &'static str)> {
         ),
         "graphics.obsolete_radv_perftest" => ("Outdated RADV_PERFTEST flags", "RADV_PERFTEST"),
         "graphics.nvapi_capability" => ("NVAPI and NVIDIA Reflex support", "DXVK_ENABLE_NVAPI"),
+        "graphics.gamescope_nvidia_upscale_fifo" => {
+            ("Gamescope upscaler with VSync on NVIDIA", "DXVK_CONFIG")
+        }
         "cpu.power_wrapper" => ("CPU power-profile wrapper", "game-performance"),
         "cpu.windows_filesystem" => ("Game/prefix filesystem check", "system.filesystem"),
         "cpu.vm_max_map_count" => ("Virtual memory map limit", "vm.max_map_count"),
@@ -928,6 +942,9 @@ fn evaluate_single(
         "proton.sdl_alias" => eval_sdl_alias(report, facts, finding),
         "proton.unsupported_flag" => eval_unsupported_flag(report, facts, finding),
         "graphics.leftover_debug_flags" => eval_leftover_debug_flags(report, facts, finding),
+        "graphics.gamescope_nvidia_upscale_fifo" => {
+            eval_gamescope_nvidia_upscale_fifo(report, context, facts, finding)
+        }
         "cpu.power_wrapper" => eval_power_wrapper(report, finding),
         _ => None,
     }
@@ -956,6 +973,7 @@ pub(super) fn has_handler(rule_id: &str) -> bool {
             | "proton.sdl_alias"
             | "proton.unsupported_flag"
             | "graphics.leftover_debug_flags"
+            | "graphics.gamescope_nvidia_upscale_fifo"
             | "cpu.power_wrapper"
     )
 }
@@ -1241,5 +1259,195 @@ mod tests {
                 f.basis
             );
         }
+    }
+
+    #[test]
+    fn gamescope_nvidia_upscale_fifo_fires_for_dxvk_and_merges_existing_tokens() {
+        use gsa_collect::collection::pacing::{
+            Declaration as PacingDecl, Layer as PacingLayer, OptionKey, Scope as PacingScope,
+            Source as PacingSource, Value as PacingVal,
+        };
+        use gsa_launch::gamescope_types::GamescopeInvocation;
+
+        let mut r = crate::test_fixtures::ReportBuilder::windows_steam(2272360)
+            .with_gpu(GpuVendor::Nvidia, "2c02", "nvidia")
+            .build();
+        r.launch.chain.wrappers.push(Wrapper::Gamescope);
+        r.launch.chain.gamescope.push(GamescopeInvocation {
+            wrapper_index: 0,
+            source: "gsa.game".into(),
+            limits: Vec::new(),
+            mangoapp_requested: false,
+            flags: vec![
+                "-W".into(),
+                "3840".into(),
+                "-H".into(),
+                "2160".into(),
+                "-w".into(),
+                "2560".into(),
+                "-h".into(),
+                "1440".into(),
+                "-F".into(),
+                "fsr".into(),
+            ],
+        });
+
+        // 1. Fresh Windows/DXVK game on NVIDIA with Gamescope -F fsr + scaling -> Set DXVK_CONFIG=dxgi.syncInterval=0.
+        let assessed = crate::advice::assess(&r, false).expect("assess");
+        let f = assessed
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
+            .expect("expected gamescope_nvidia_upscale_fifo finding");
+        let act = f.action.as_ref().expect("action");
+        assert_eq!(act.operation, Operation::Set);
+        assert_eq!(act.target, "DXVK_CONFIG");
+        assert_eq!(
+            act.value,
+            Some(Value::Tokens(vec!["dxgi.syncInterval=0".into()]))
+        );
+
+        // 2. Preserves existing DXVK_CONFIG tokens (e.g. dxgi.maxFrameRate=120).
+        let mut with_existing = r.clone();
+        with_existing.configuration.pacing.push(PacingLayer {
+            source: PacingSource::DxvkEnvironment,
+            origin: None,
+            preset: None,
+            selection: Selection::Configured,
+            declarations: vec![PacingDecl {
+                option: OptionKey::DxgiMaxFrameRate,
+                value: PacingVal::Rates(vec![120.0]),
+                section: 0,
+                scope: PacingScope::Global,
+            }],
+            issue: None,
+        });
+        let assessed_merged = crate::advice::assess(&with_existing, false).expect("assess");
+        let f_merged = assessed_merged
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
+            .expect("expected merged finding");
+        assert_eq!(
+            f_merged.action.as_ref().unwrap().value,
+            Some(Value::Tokens(vec![
+                "dxgi.maxFrameRate=120".into(),
+                "dxgi.syncInterval=0".into()
+            ]))
+        );
+
+        // 3. Also fires for -F pixel and -F nearest.
+        for filter in ["pixel", "nearest", "nis", "sgsr"] {
+            let mut variant = r.clone();
+            variant.launch.chain.gamescope[0].flags[9] = filter.into();
+            let a = crate::advice::assess(&variant, false).expect("assess");
+            assert!(
+                a.findings
+                    .iter()
+                    .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo"),
+                "expected rule to fire for -F {filter}"
+            );
+        }
+
+        // 4. Native Linux or strictly D3D12-only game emits gamescope.upscaler_filter advisory instead of DXVK_CONFIG.
+        let mut native = r.clone();
+        native.runner.execution.as_mut().unwrap().platform = LaunchPlatform::NativeLinux;
+        let a_native = crate::advice::assess(&native, false).expect("assess");
+        let f_native = a_native
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
+            .expect("expected native advisory");
+        assert_eq!(
+            f_native.action.as_ref().unwrap().target,
+            "gamescope.upscaler_filter"
+        );
+        assert!(f_native.action.as_ref().unwrap().value.is_none());
+
+        let mut d3d12_only = r.clone();
+        d3d12_only.launch.facts.features.graphics_api.value =
+            Some(gsa_core::model::GraphicsApi::D3d12);
+        let a_d3d12 = crate::advice::assess(&d3d12_only, false).expect("assess");
+        let f_d3d12 = a_d3d12
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
+            .expect("expected d3d12 advisory");
+        assert_eq!(
+            f_d3d12.action.as_ref().unwrap().target,
+            "gamescope.upscaler_filter"
+        );
+
+        // 5. Negative cases: must NOT fire when mitigated or conditions do not hold.
+        // 5a. DXVK_CONFIG already sets dxgi.syncInterval=0.
+        let mut sync_off = r.clone();
+        sync_off.configuration.pacing.push(PacingLayer {
+            source: PacingSource::DxvkEnvironment,
+            origin: None,
+            preset: None,
+            selection: Selection::Configured,
+            declarations: vec![PacingDecl {
+                option: OptionKey::DxgiSyncInterval,
+                value: PacingVal::Integers(vec![0]),
+                section: 0,
+                scope: PacingScope::Global,
+            }],
+            issue: None,
+        });
+        assert!(
+            !crate::advice::assess(&sync_off, false)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
+        );
+
+        // 5b. --immediate-flips is enabled.
+        let mut imm = r.clone();
+        imm.launch.chain.gamescope[0]
+            .flags
+            .push("--immediate-flips".into());
+        assert!(
+            !crate::advice::assess(&imm, false)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
+        );
+
+        // 5c. -F linear (default filter).
+        let mut linear = r.clone();
+        linear.launch.chain.gamescope[0].flags[9] = "linear".into();
+        assert!(
+            !crate::advice::assess(&linear, false)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
+        );
+
+        // 5d. nested == output (no scaling).
+        let mut no_scale = r.clone();
+        no_scale.launch.chain.gamescope[0].flags[5] = "3840".into();
+        no_scale.launch.chain.gamescope[0].flags[7] = "2160".into();
+        assert!(
+            !crate::advice::assess(&no_scale, false)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
+        );
+
+        // 5e. AMD-only host.
+        let mut amd = r;
+        amd.system.gpus[0].vendor = GpuVendor::Amd;
+        amd.system.gpus[0].driver = Some("amdgpu".into());
+        assert!(
+            !crate::advice::assess(&amd, false)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
+        );
     }
 }

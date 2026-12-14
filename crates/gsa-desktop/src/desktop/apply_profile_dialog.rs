@@ -664,16 +664,36 @@ pub(super) fn open_change_set_with_store(
             enable_launcher_row = Some(enable_row);
             content.append(&launcher_group);
 
-            if is_rec && let Some(cmd) = &change_set.setup_command {
+            if let Some(cmd) = &change_set.setup_command {
                 let manual_exp = expander("Or set up manually");
                 let manual_body = gtk::Box::new(gtk::Orientation::Vertical, 6);
                 manual_body.set_margin_top(6);
                 if let Some(note) = &change_set.setup_note {
                     manual_body.append(&label(note, "metadata"));
                 }
-                let copy_btn = gtk::Button::with_label(&format!("Copy `{cmd}`"));
-                copy_btn.set_widget_name("gsa-copy-setup-command");
-                copy_btn.set_halign(gtk::Align::Start);
+                let copy_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                copy_row.add_css_class("gsa-code-block");
+                copy_row.add_css_class("gsa-inline-copy");
+                copy_row.set_hexpand(true);
+                let cmd_lbl = label(
+                    &gsa_launch::launch_profile::display_compact_command(cmd),
+                    "monospace",
+                );
+                cmd_lbl.set_selectable(true);
+                cmd_lbl.set_can_focus(false);
+                cmd_lbl.set_wrap(true);
+                cmd_lbl.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                cmd_lbl.set_hexpand(true);
+                cmd_lbl.set_valign(gtk::Align::Center);
+                copy_row.append(&cmd_lbl);
+                let copy_btn = gtk::Button::with_label("Copy");
+                copy_btn.set_widget_name(if is_rec {
+                    "gsa-copy-setup-command"
+                } else {
+                    "gsa-dialog-copy-setup"
+                });
+                copy_btn.add_css_class("gsa-action-btn");
+                copy_btn.set_valign(gtk::Align::Center);
                 let payload = cmd.clone();
                 copy_btn.connect_clicked(move |btn| {
                     btn.clipboard().set_text(&payload);
@@ -684,7 +704,8 @@ pub(super) fn open_change_set_with_store(
                         gtk::AccessibleAnnouncementPriority::Medium,
                     );
                 });
-                manual_body.append(&copy_btn);
+                copy_row.append(&copy_btn);
+                manual_body.append(&copy_row);
                 manual_exp.set_child(Some(&manual_body));
                 content.append(&manual_exp);
             }
