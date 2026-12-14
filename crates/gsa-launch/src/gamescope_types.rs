@@ -53,14 +53,16 @@ pub enum GamescopeSource {
 impl GamescopeSource {
     pub fn parse(source: &str) -> Option<Self> {
         match source {
-            "steam.launch_options" => Some(Self::SteamLaunchOptions),
+            "steam.launch_options" | "steam.shortcuts_launch_options" => {
+                Some(Self::SteamLaunchOptions)
+            }
             "gsa.global" => Some(Self::GsaGlobal),
             "gsa.game" => Some(Self::GsaGame),
             "lutris.game" => Some(Self::LutrisGame),
             "lutris.system" => Some(Self::LutrisSystem),
             "lutris.runner" => Some(Self::LutrisRunner),
-            "heroic.game" => Some(Self::HeroicGame),
-            "heroic.global" => Some(Self::HeroicGlobal),
+            "heroic.game" | "heroic.game.gamescope" => Some(Self::HeroicGame),
+            "heroic.global" | "heroic.global.gamescope" => Some(Self::HeroicGlobal),
             "faugus.launch_arguments" => Some(Self::FaugusLaunchArguments),
             "faugus.game" => Some(Self::FaugusGame),
             "faugus.global" => Some(Self::FaugusGlobal),
@@ -189,6 +191,37 @@ impl GamescopeLimitKind {
             Self::RefreshDivisor => {
                 "This limiter uses divisors of the refresh rate. Its argument is not an exact FPS result; zero disables this limiter only."
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GamescopeSource;
+
+    #[test]
+    fn parses_all_collector_emitted_gamescope_sources() {
+        for source in [
+            "steam.launch_options",
+            "steam.shortcuts_launch_options",
+            "gsa.global",
+            "gsa.game",
+            "lutris.game",
+            "lutris.system",
+            "lutris.runner",
+            "heroic.game",
+            "heroic.global",
+            "heroic.game.gamescope",
+            "heroic.global.gamescope",
+            "faugus.launch_arguments",
+            "faugus.game",
+            "faugus.global",
+            "faugus.environment",
+        ] {
+            assert!(
+                GamescopeSource::parse(source).is_some(),
+                "GamescopeSource::parse must recognize collector source `{source}`"
+            );
         }
     }
 }

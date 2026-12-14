@@ -503,6 +503,44 @@ impl GlobalProfilePage {
                         let sum_done2 = sum_done.clone();
                         let assess_done2 = assess_done.clone();
                         let ignore_done2 = ignore_done.clone();
+                        if let Ok(ref outcome) = res
+                            && outcome.is_undo
+                        {
+                            let sw_u = sw_w.clone();
+                            let outcome_u = outcome.clone();
+                            glib::MainContext::default().spawn_local(async move {
+                                let saved_global = gtk::gio::spawn_blocking(|| {
+                                    GsaProfileStore::from_environment()
+                                        .and_then(|st| st.load_global())
+                                        .ok()
+                                        .flatten()
+                                })
+                                .await
+                                .ok()
+                                .flatten();
+                                let actual = saved_global.as_ref().is_none_or(|p| p.enabled);
+                                if !guard_cb.is_in_flight()
+                                    && let Some(s) = sw_u.upgrade()
+                                {
+                                    guard_cb.set_synced(&s, actual);
+                                }
+                                tw_done2.apply_loaded_profiles(saved_global.clone(), None);
+                                sync_done2(saved_global.as_ref());
+                                if let Some(card) = recs_done2.upgrade() {
+                                    let sum = sum_done2.borrow().clone();
+                                    render_global_recs_card(
+                                        &card,
+                                        &sum,
+                                        &tw_done2,
+                                        &assess_done2,
+                                        &ignore_done2,
+                                        saved_global.as_ref(),
+                                    );
+                                }
+                                cb_done2(outcome_u);
+                            });
+                            return;
+                        }
                         guard_done.finish_with_blocking_read(
                             sw_w.clone(),
                             res.map(|_| ()),
@@ -745,7 +783,7 @@ impl GlobalProfilePage {
                     glib::MainContext::default().spawn_local(async move {
                         let res = gtk::gio::spawn_blocking(|| {
                             let store = GsaProfileStore::from_environment()?;
-                            let backup = store.load_global()?;
+                            let backup = store.load_global().ok().flatten();
                             let deleted = store.delete_global()?;
                             let current = store.load_global().ok().flatten();
                             Ok::<_, String>((deleted, backup, current))

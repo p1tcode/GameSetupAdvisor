@@ -248,6 +248,7 @@ fn classify_command_output(
             }
         }
         Some(42) => {
+            let rolled_back = raw_stderr.contains("GSA_ROLLED_BACK");
             let cleaned = sanitize_stderr(
                 &raw_stderr
                     .replace("GSA_SCRIPT_STARTED", "")
@@ -260,10 +261,11 @@ fn classify_command_output(
                 } else {
                     cleaned
                 },
-                rolled_back: true,
+                rolled_back,
             }
         }
         Some(43) => {
+            let rolled_back = raw_stderr.contains("GSA_ROLLED_BACK");
             let cleaned = sanitize_stderr(
                 &raw_stderr
                     .replace("GSA_SCRIPT_STARTED", "")
@@ -276,7 +278,7 @@ fn classify_command_output(
                 } else {
                     cleaned
                 },
-                rolled_back: true,
+                rolled_back,
             }
         }
         other => {
@@ -518,6 +520,34 @@ mod tests {
                 step: "Applying sysctl",
                 detail: "sysctl: read-only fs".to_owned(),
                 rolled_back: true,
+            }
+        );
+
+        let no_rollback_42 = make_fake_pkexec(
+            "pkexec-no-rollback-42",
+            "echo 'GSA_SCRIPT_STARTED' >&2\necho 'mv backup failed' >&2\nexit 42",
+        );
+        env.pkexec_path = Some(no_rollback_42);
+        assert_eq!(
+            execute_apply(&plan, &env),
+            SystemFixOutcome::Failed {
+                step: "Applying sysctl",
+                detail: "mv backup failed".to_owned(),
+                rolled_back: false,
+            }
+        );
+
+        let no_rollback_43 = make_fake_pkexec(
+            "pkexec-no-rollback-43",
+            "echo 'GSA_SCRIPT_STARTED' >&2\necho 'systemd restore failed' >&2\nexit 43",
+        );
+        env.pkexec_path = Some(no_rollback_43);
+        assert_eq!(
+            execute_apply(&plan, &env),
+            SystemFixOutcome::Failed {
+                step: "Installing systemd drop-ins",
+                detail: "systemd restore failed".to_owned(),
+                rolled_back: false,
             }
         );
 

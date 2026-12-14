@@ -734,10 +734,10 @@ pub(super) fn collect_non_steam<H: Host>(
             .host
             .resolve_root(runner_root)
             .unwrap_or_else(|_| runner_root.to_path_buf());
-        seen_roots.insert(canonical);
+        seen_roots.insert(canonical.clone());
         if let Some(fix) = probe_tool_root_for(
             c,
-            runner_root,
+            &canonical,
             &tool_relatives,
             numeric_id,
             SOURCE_SELECTED_RUNNER,
@@ -757,12 +757,12 @@ pub(super) fn collect_non_steam<H: Host>(
             Err(CollectionIssue::Missing) => continue,
             Err(_) => umu_base.clone(),
         };
-        if !seen_roots.insert(resolved) {
+        if !seen_roots.insert(resolved.clone()) {
             continue;
         }
         if let Some(fix) = probe_tool_root_for(
             c,
-            &umu_base,
+            &resolved,
             &umu_relatives,
             numeric_id,
             SOURCE_INSTALLED_UMU,
@@ -795,7 +795,7 @@ pub(super) fn collect<H: Host>(
             .resolve_root(runner_root)
             .unwrap_or_else(|_| runner_root.to_path_buf());
         seen_roots.insert(canonical.clone());
-        if let Some(fix) = probe_tool_root(c, runner_root, steam_app_id, SOURCE_SELECTED_RUNNER) {
+        if let Some(fix) = probe_tool_root(c, &canonical, steam_app_id, SOURCE_SELECTED_RUNNER) {
             found.push(fix);
         }
     }
@@ -813,10 +813,10 @@ pub(super) fn collect<H: Host>(
             Err(CollectionIssue::Missing) => continue,
             Err(_) => umu_base.clone(),
         };
-        if !seen_roots.insert(resolved) {
+        if !seen_roots.insert(resolved.clone()) {
             continue;
         }
-        if let Some(fix) = probe_umu_root(c, &umu_base, steam_app_id) {
+        if let Some(fix) = probe_umu_root(c, &resolved, steam_app_id) {
             found.push(fix);
         }
     }

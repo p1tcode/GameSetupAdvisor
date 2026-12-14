@@ -1037,7 +1037,8 @@ fn collect_heroic<H: Host + ?Sized>(
         .filter(|s| !s.is_empty())
     {
         config.runner_selection = Some(RunnerSelection {
-            name: name.into(),
+            name: crate::collection::steam::sanitize_runner_display_name(name)
+                .unwrap_or_else(|| "Custom/other runner".into()),
             source: if game_values.contains_key("wineVersion") {
                 "heroic.game.wine_version".into()
             } else {

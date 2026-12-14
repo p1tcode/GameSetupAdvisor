@@ -128,6 +128,7 @@ def main():
                 "cargo", "test", "--locked", "--workspace", "--all-features", "--", "--ignored", "--test-threads=1",
             ], environment=gtk_env)
             run(["cargo", "build", "--locked", "--workspace", "--all-features", "--bins"])
+            run([sys.executable, "-I", "-B", str(ROOT / "scripts/generate_schemas.py"), "--check", "--skip-build"])
             code_python_tests = sorted(
                 path.relative_to(ROOT).as_posix()
                 for path in (ROOT / "tests").glob("test_*.py")

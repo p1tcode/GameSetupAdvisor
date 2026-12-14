@@ -379,7 +379,11 @@ fn probe_prefix_unreal<H: Host>(
     spec: &UnrealEngineSpec,
     config: &mut Configuration,
 ) {
-    let users_dir = prefix.join("drive_c/users");
+    let resolved_prefix = c
+        .host
+        .resolve_root(prefix)
+        .unwrap_or_else(|_| prefix.to_path_buf());
+    let users_dir = resolved_prefix.join("drive_c/users");
     let Ok(users) = c.host.list(&users_dir) else {
         return;
     };

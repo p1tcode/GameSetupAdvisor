@@ -163,10 +163,11 @@ def main():
     try:
         if not args.skip_build:
             subprocess.run(["cargo", "build", "--locked", "--release", "--workspace", "--all-features", "--bins"], cwd=ROOT, check=True)
-        host = next(line.split(": ", 1)[1] for line in subprocess.check_output(["rustc", "-vV"], text=True).splitlines() if line.startswith("host: "))
-        if "linux" not in host:
-            raise ValueError("Release packaging currently supports Linux hosts")
-        metadata = _COMMON.cargo_metadata_for_target(host)
+        arches = {_COMMON.read_elf_header(args.binary_dir / name) for name in BINARIES}
+        if len(arches) != 1:
+            raise ValueError("Release binaries have mismatched CPU architectures")
+        architecture = next(iter(arches))
+        metadata = _COMMON.cargo_metadata_for_arch(architecture)
         version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
         prefix, files = package_files(args.binary_dir, metadata, version)
         output = args.output_dir / f"{prefix}.tar.gz"

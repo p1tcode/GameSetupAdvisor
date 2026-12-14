@@ -251,6 +251,9 @@ fn parse_gsa_run_args(words: &[launch::Token], at: &mut usize) -> Option<GsaRunM
                 *at += 1;
                 break;
             }
+            "--strict" => {
+                *at += 1;
+            }
             "--global-only" => {
                 if global_only || profile_id.is_some() {
                     return None;
@@ -858,6 +861,20 @@ pub(crate) fn collect_faugus_arguments<H: Host + ?Sized>(
                     break;
                 }
             }
+            "flatpak" => {
+                let mut gsa_at = at + 1;
+                if consume_flatpak_gsa_run_bridge(&words, &mut gsa_at) {
+                    assignments_allowed = false;
+                    if parse_gsa_run_args(&words, &mut gsa_at).is_some() {
+                        at = gsa_at;
+                    } else {
+                        at = words.len();
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
             _ if is_gsa_run_command(word).is_some() => {
                 assignments_allowed = false;
                 let mut gsa_at = at + 1;
@@ -972,6 +989,19 @@ pub fn collect_prefix_wrappers<H: Host + ?Sized>(
                 let mut gs_at = at + 1;
                 if super::gamescope::parse(words, &mut gs_at).is_some() {
                     at = gs_at;
+                } else {
+                    return false;
+                }
+            }
+            "flatpak" => {
+                let mut gsa_at = at + 1;
+                if consume_flatpak_gsa_run_bridge(words, &mut gsa_at) {
+                    assignments_allowed = false;
+                    if parse_gsa_run_args(words, &mut gsa_at).is_some() {
+                        at = gsa_at;
+                    } else {
+                        return false;
+                    }
                 } else {
                     return false;
                 }
@@ -1163,7 +1193,10 @@ fn apply_parsed<H: Host + ?Sized>(
         ChainStatus::Supported
     };
     if !has_unknown_wrapper
-        && source == "steam.launch_options"
+        && matches!(
+            source,
+            "steam.launch_options" | "steam.shortcuts_launch_options"
+        )
         && let Some(text) = steam_text
     {
         config.chain.steam_wrapper_argument = SteamWrapperArgument::parse(text);
@@ -1586,9 +1619,13 @@ fn gsa_run_profile<H: Host + ?Sized>(
 ) -> Result<(), CollectionIssue> {
     use gsa_launch::launch_profile::{GsaWrapper, ProfileScope, parse_profile_bytes, resolve};
 
-    let Some(config_dir) = c.config_dir.clone() else {
+    let Some(raw_config_dir) = c.config_dir.clone() else {
         return Ok(());
     };
+    let config_dir = c
+        .host
+        .resolve_root(&raw_config_dir)
+        .unwrap_or(raw_config_dir);
     let launch_dir = config_dir.join(gsa_core::TOOL_ID).join("launch");
 
     let global = match c.optional_bytes(

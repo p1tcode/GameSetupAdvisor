@@ -2089,7 +2089,9 @@ impl StagedProfileDraft {
                     EffectiveRowState::PerGameUnset
                 } else if let Some(v) = p.env.get(key) {
                     EffectiveRowState::PerGameOverride(v.clone())
-                } else if let Some(v) = g.env.get(key) {
+                } else if g.enabled
+                    && let Some(v) = g.env.get(key)
+                {
                     EffectiveRowState::GlobalOnly(v.clone())
                 } else {
                     EffectiveRowState::NotSet
@@ -2100,7 +2102,7 @@ impl StagedProfileDraft {
                     EffectiveRowState::PerGameUnset
                 } else if p.wrappers.contains(&wrapper) {
                     EffectiveRowState::PerGameOverride("on".into())
-                } else if g.wrappers.contains(&wrapper) {
+                } else if g.enabled && g.wrappers.contains(&wrapper) {
                     EffectiveRowState::GlobalOnly("on".into())
                 } else {
                     EffectiveRowState::NotSet
@@ -2397,5 +2399,64 @@ mod tests {
         assert!(!cleared_p.custom_env.contains_key("PROTON_USE_NTSYNC"));
         assert!(!cleared_p.unset.contains("PROTON_USE_NTSYNC"));
         assert!(cleared_p.validate().is_ok());
+    }
+
+    #[test]
+    fn effective_row_state_ignores_paused_global_profile() {
+        let mut paused_global = GsaLaunchProfile::new_empty();
+        paused_global.enabled = false;
+        paused_global
+            .env
+            .insert("PROTON_USE_NTSYNC".into(), "1".into());
+        paused_global.wrappers.push(GsaWrapper::GamePerformance);
+
+        let draft = StagedProfileDraft::default();
+        assert_eq!(
+            draft.effective_row_state(
+                Some(&paused_global),
+                None,
+                TweakTarget::Env("PROTON_USE_NTSYNC"),
+            ),
+            EffectiveRowState::NotSet
+        );
+        assert_eq!(
+            draft.effective_row_state(
+                Some(&paused_global),
+                None,
+                TweakTarget::Wrapper(GsaWrapper::GamePerformance),
+            ),
+            EffectiveRowState::NotSet
+        );
+
+        let mut active_global = paused_global.clone();
+        active_global.enabled = true;
+        assert_eq!(
+            draft.effective_row_state(
+                Some(&active_global),
+                None,
+                TweakTarget::Env("PROTON_USE_NTSYNC"),
+            ),
+            EffectiveRowState::GlobalOnly("1".into())
+        );
+        assert_eq!(
+            draft.effective_row_state(
+                Some(&active_global),
+                None,
+                TweakTarget::Wrapper(GsaWrapper::GamePerformance),
+            ),
+            EffectiveRowState::GlobalOnly("on".into())
+        );
+
+        // Per-game overrides still apply even when global is paused.
+        let mut game = GsaLaunchProfile::new_empty();
+        game.env.insert("PROTON_USE_NTSYNC".into(), "1".into());
+        assert_eq!(
+            draft.effective_row_state(
+                Some(&paused_global),
+                Some(&game),
+                TweakTarget::Env("PROTON_USE_NTSYNC"),
+            ),
+            EffectiveRowState::PerGameOverride("1".into())
+        );
     }
 }

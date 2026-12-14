@@ -74,8 +74,11 @@ impl CoverSource {
 
     pub fn load<T>(&self, decode: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
         let host = ReadOnly::new(None);
+        let root = host
+            .resolve_root(&self.root)
+            .unwrap_or_else(|_| self.root.clone());
         let candidates = crate::providers::for_launcher(self.launcher)?
-            .artwork_candidates(&host, &self.root, &self.id);
+            .artwork_candidates(&host, &root, &self.id);
         candidates.iter().find_map(|path| {
             let data = host.read(path, 8 * 1024 * 1024).ok()?;
             decode(&data.bytes)

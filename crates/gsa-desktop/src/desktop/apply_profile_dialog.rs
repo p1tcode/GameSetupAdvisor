@@ -27,6 +27,7 @@ pub(super) struct ApplyDialogOutcome {
     pub profile: Option<GsaApplyOutcome>,
     pub launcher: Option<LauncherSetupOutcome>,
     pub launcher_reverted: bool,
+    pub is_undo: bool,
 }
 
 /// Snapshot captured before any transactional profile/launcher write so `"Undo"` in the
@@ -304,6 +305,7 @@ fn execute_transactional_apply(
             profile: profile_outcome,
             launcher: launcher_outcome,
             launcher_reverted: false,
+            is_undo: false,
         },
         undo: Box::new(UndoSnapshot {
             store,
@@ -349,6 +351,7 @@ fn emit_apply_undo_toast(
                         profile: None,
                         launcher: None,
                         launcher_reverted,
+                        is_undo: true,
                     });
                     if let Some(w) = feedback_target {
                         show_toast(&w, "Restored previous settings");
@@ -1265,6 +1268,9 @@ pub(super) fn open_change_set_with_store(
 
             applying_rc.set(true);
             seq_rc.set(seq_rc.get().wrapping_add(1));
+            if let Some(d) = dlg_w.upgrade() {
+                d.set_can_close(false);
+            }
             btn.set_sensitive(false);
             if let Some(c) = cancel_w.upgrade() {
                 c.set_sensitive(false);
@@ -1308,6 +1314,9 @@ pub(super) fn open_change_set_with_store(
                 });
 
                 applying_c.set(false);
+                if let Some(d) = dlg_c.upgrade() {
+                    d.set_can_close(true);
+                }
                 if let Some(body) = content_c.upgrade() {
                     body.set_sensitive(true);
                 }
@@ -1333,6 +1342,7 @@ pub(super) fn open_change_set_with_store(
                                 profile,
                                 launcher: None,
                                 launcher_reverted: false,
+                                is_undo: false,
                             });
                         }
                         if let Some(err_lbl) = err_c.upgrade() {
@@ -1434,6 +1444,7 @@ struct ManagerCtx {
     generation: Rc<Cell<u64>>,
     mutating: Rc<Cell<bool>>,
     body_w: glib::WeakRef<gtk::Box>,
+    dialog_w: glib::WeakRef<adw::Dialog>,
 }
 
 impl ManagerCtx {
@@ -1442,6 +1453,9 @@ impl ManagerCtx {
             return false;
         }
         self.mutating.set(true);
+        if let Some(d) = self.dialog_w.upgrade() {
+            d.set_can_close(false);
+        }
         if let Some(b) = self.body_w.upgrade() {
             b.set_sensitive(false);
         }
@@ -1450,6 +1464,9 @@ impl ManagerCtx {
 
     fn finish_mutation(&self) {
         self.mutating.set(false);
+        if let Some(d) = self.dialog_w.upgrade() {
+            d.set_can_close(true);
+        }
         if let Some(b) = self.body_w.upgrade() {
             b.set_sensitive(true);
         }
@@ -1537,6 +1554,7 @@ pub(super) fn open_manager_with_store_and_titles(
         generation: Rc::new(Cell::new(0)),
         mutating: Rc::new(Cell::new(false)),
         body_w: body.downgrade(),
+        dialog_w: dialog.downgrade(),
     };
 
     spawn_rebuild_manager_body(&body, &ctx);
@@ -2607,7 +2625,13 @@ mod tests {
 
             let mgr = open_manager_with_store(store.clone(), Some(game_id), Some("SM2"), || {});
             mgr.present(Some(&window));
-            until(|| mgr.is_mapped());
+            until(|| {
+                mgr.is_mapped()
+                    && mgr.can_close()
+                    && descendants(&mgr)
+                        .into_iter()
+                        .any(|w| w.widget_name() == format!("gsa-manage-game-{game_id}"))
+            });
             settle();
 
             let exp = descendants(&mgr)
@@ -2635,24 +2659,43 @@ mod tests {
                 .find(|r| r.title() == "Profile enabled")
                 .expect("Profile enabled SwitchRow");
             enabled_sw.set_active(false);
-            settle();
-            let sub2 = exp.subtitle().to_string();
-            assert!(
-                sub2.contains("Disabled") && sub2.contains("Gamescope"),
-                "subtitle after toggle={sub2:?}"
-            );
+            until(|| {
+                mgr.can_close()
+                    && descendants(&mgr)
+                        .into_iter()
+                        .find(|w| w.widget_name() == format!("gsa-manage-game-{game_id}"))
+                        .and_then(|w| w.downcast::<adw::ExpanderRow>().ok())
+                        .is_some_and(|r| {
+                            let s = r.subtitle();
+                            s.contains("Disabled") && s.contains("Gamescope")
+                        })
+            });
 
             // Toggle back ON, then click trash button on Gamescope row -> profile file deleted cleanly
+            let enabled_sw = descendants(&mgr)
+                .into_iter()
+                .filter_map(|w| w.downcast::<adw::SwitchRow>().ok())
+                .find(|r| r.title() == "Profile enabled")
+                .expect("Profile enabled SwitchRow after rebuild");
             enabled_sw.set_active(true);
-            settle();
-            let gs_rm = descendants(&exp)
+            until(|| {
+                mgr.can_close()
+                    && descendants(&mgr)
+                        .into_iter()
+                        .find(|w| w.widget_name() == format!("gsa-manage-game-{game_id}"))
+                        .and_then(|w| w.downcast::<adw::ExpanderRow>().ok())
+                        .is_some_and(|r| {
+                            let s = r.subtitle();
+                            s.contains("Enabled") && s.contains("Gamescope")
+                        })
+            });
+            let gs_rm = descendants(&mgr)
                 .into_iter()
                 .filter_map(|w| w.downcast::<gtk::Button>().ok())
                 .find(|b| b.tooltip_text().as_deref() == Some("Remove Gamescope override"))
                 .expect("Gamescope trash button");
             gs_rm.emit_clicked();
-            settle();
-            assert!(store.load_game(game_id).unwrap().is_none());
+            until(|| mgr.can_close() && store.load_game(game_id).unwrap().is_none());
 
             mgr.close();
             until(|| !mgr.is_mapped());
@@ -2827,7 +2870,13 @@ mod tests {
                 move |out| outcomes_c.borrow_mut().push(out),
             );
             staged_dlg.present(Some(&window));
-            until(|| staged_dlg.is_mapped());
+            until(|| {
+                staged_dlg.is_mapped()
+                    && descendants(&staged_dlg)
+                        .into_iter()
+                        .find(|w| w.widget_name() == "gsa-staged-confirm")
+                        .is_some_and(|w| w.is_sensitive())
+            });
             settle();
 
             let confirm = descendants(&staged_dlg)
@@ -2931,7 +2980,9 @@ mod tests {
                 .and_then(|w| w.downcast::<gtk::Button>().ok())
                 .expect("delete game profile button");
             del_game.emit_clicked();
-            until(|| changes.get() >= 2 && store.load_game(game_id).unwrap().is_none());
+            until(|| {
+                changes.get() >= 2 && mgr.can_close() && store.load_game(game_id).unwrap().is_none()
+            });
 
             // Also verify ManagerCtx::begin_mutation serializes concurrent mutations and disables body.
             let mut extra = GsaLaunchProfile::new_empty();
@@ -2964,7 +3015,9 @@ mod tests {
             // and a programmatic toggle must be ignored rather than racing disk state.
             assert!(!sw2.is_sensitive());
             sw2.set_active(false);
-            until(|| store.load_game(game_id).unwrap().is_none() && sw2.is_active());
+            until(|| {
+                mgr2.can_close() && store.load_game(game_id).unwrap().is_none() && sw2.is_active()
+            });
             assert!(store.load_global().unwrap().is_some_and(|g| g.enabled));
 
             mgr2.close();
@@ -3036,7 +3089,13 @@ mod tests {
                 },
             );
             dlg.present(Some(&window));
-            until(|| dlg.is_mapped());
+            until(|| {
+                dlg.is_mapped()
+                    && descendants(&dlg)
+                        .into_iter()
+                        .find(|w| w.widget_name() == "gsa-staged-confirm")
+                        .is_some_and(|w| w.is_sensitive())
+            });
             settle();
 
             let confirm = descendants(&dlg)

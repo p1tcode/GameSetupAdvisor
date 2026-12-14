@@ -174,6 +174,30 @@ pub(super) fn project(
             let core_value = core_key
                 .and_then(|k| report.launch.facts.environment.get(&k))
                 .and_then(|f| f.value.as_ref());
+            let proton_active_value =
+                collection::proton_config::Key::from_name(target).and_then(|pkey| {
+                    report
+                        .configuration
+                        .proton
+                        .iter()
+                        .rev()
+                        .find(|d| {
+                            d.key == pkey
+                                && !matches!(
+                                    d.selection,
+                                    collection::pacing::Selection::Disabled
+                                        | collection::pacing::Selection::Bypassed
+                                )
+                        })
+                        .and_then(|d| d.value.as_deref())
+                        .and_then(|v| collection::proton_config::literal_for(pkey, v))
+                        .map(str::to_owned)
+                });
+            let is_env_or_wrapper_target = collection::proton_config::Key::from_name(target)
+                .is_some()
+                || collection::graphics_config::Key::from_name(target).is_some()
+                || advice::is_key(target)
+                || matches!(target, "game-performance" | "gamemoderun");
             let current = if let Some(edit) = wrapper_edit {
                 edit.current()
             } else if finding.rule_id == "cyberpunk.frame_generation_gpu" {
@@ -303,13 +327,40 @@ pub(super) fn project(
                         || "Windows filesystem".into(),
                         |fs| format!("{fs} partition"),
                     )
+            } else if target == "goverlay.GOVERLAY_OPTISCALER"
+                && report
+                    .configuration
+                    .tools
+                    .get("goverlay.GOVERLAY_OPTISCALER")
+                    == Some(&SettingValue::Boolean(true))
+            {
+                "GOVERLAY_OPTISCALER=1 (GOverlay)".into()
             } else if finding.rule_id == "cpu.sched_ext_conflict" {
                 "sched_ext active with GameMode / ananicy".into()
+            } else if finding.rule_id == "pacing.conflicting_fps_caps" {
+                "Multiple FPS limiters active".into()
+            } else if finding.rule_id == "proton.local_protonfix_overlap" {
+                "Overlaps local Protonfix".into()
+            } else if finding.rule_id == "proton.outdated_runner" {
+                match &report.launch.facts.runner.version {
+                    gsa_core::versions::VersionLabel::Parsed(v) => format!("Proton {}", v.raw),
+                    gsa_core::versions::VersionLabel::Unparsed => "Older Proton release".into(),
+                }
+            } else if finding.rule_id == "proton.stale_prefix_version" {
+                "Older Wine prefix version".into()
+            } else if finding.rule_id == "proton.missing_wrapper" {
+                "Wrapper missing on host".into()
+            } else if finding.rule_id == "graphics.vulkan_icd_health" {
+                "Vulkan ICD issue detected".into()
+            } else if finding.rule_id == "graphics.nvapi_capability" {
+                "Conflicting NVAPI settings".into()
             } else if cache_default
                 || (finding.rule_id == "graphics.vkd3d_descriptor_heap"
                     && graphics_setting.is_none())
                 || (advice::proactive::is_proactive_rule(&finding.rule_id)
+                    && is_env_or_wrapper_target
                     && graphics_setting.is_none()
+                    && proton_active_value.is_none()
                     && !report
                         .assessment
                         .advice_context
@@ -366,6 +417,8 @@ pub(super) fn project(
                 }
             } else if let Some(value) = report.configuration.game_declarations.get(target) {
                 declaration_value(target, value)
+            } else if let Some(val) = &proton_active_value {
+                val.clone()
             } else {
                 report
                     .assessment
@@ -535,6 +588,7 @@ pub(super) fn project(
                 target,
                 declaration
                     .and_then(|d| super::cards::advice_literal(&d.value))
+                    .or_else(|| proton_active_value.clone())
                     .or_else(|| core_value.and_then(super::cards::scalar))
                     .or_else(|| {
                         report
@@ -676,7 +730,7 @@ pub(super) fn project(
                                 )
                         })
                         .and_then(|d| d.value.as_deref())
-                        .and_then(collection::proton_config::literal)
+                        .and_then(|v| collection::proton_config::literal_for(pkey, v))
                         .map(str::to_owned);
                     let recommended = action.map(|act| match act.operation {
                         advice::Operation::Set => act

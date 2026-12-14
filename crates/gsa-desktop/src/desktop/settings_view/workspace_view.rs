@@ -13,7 +13,7 @@ use crate::desktop::{
         AdminApplyAvailability, HostSystemEnv, SystemFixKind, build_plan, present_apply_dialog,
     },
     tweaks_view::{
-        AdviceOverlay, TweaksContext, TweaksView, discovered_gpus_from_report,
+        AdviceOverlay, TweaksContext, TweaksView, WeakTweaksView, discovered_gpus_from_report,
         relevance_from_report,
     },
 };
@@ -475,6 +475,7 @@ pub(super) fn build(
             on_profile_saved,
             Some(quick_apply_modes),
             discovered_titles,
+            Some(tweaks.downgrade()),
         );
         advice_col.append(&qa_card);
         qa_hydration
@@ -656,7 +657,7 @@ pub(super) fn build(
                 return;
             };
             let mut covered_by_global = 0usize;
-            if !wrapper_active && saved_global.is_some() {
+            if !wrapper_active && saved_global.as_ref().is_some_and(|p| p.enabled) {
                 for h in &global_card_hydrations {
                     if crate::desktop::tweaks_view::is_global_item_satisfied(
                         &h.item,
@@ -1620,7 +1621,7 @@ fn hydrate_gsa_status_strip(
             if strip.upgrade().is_none() {
                 return;
             }
-            let saved_game_overrides = saved_game.map_or(0, |p| {
+            let saved_game_overrides = saved_game.filter(|p| p.enabled).map_or(0, |p| {
                 p.env.len()
                     + p.custom_env.len()
                     + p.unset.len()
@@ -2409,6 +2410,7 @@ pub(super) fn suggested_launch_card(launch: &SuggestedLaunch, launcher: &str) ->
         None,
         None,
         BTreeMap::new(),
+        None,
     )
     .0
 }
@@ -2425,6 +2427,7 @@ fn quick_apply_card(
     on_profile_saved: Option<ProfileSavedCallback>,
     saved_modes: Option<super::QuickApplyModes>,
     discovered_titles: BTreeMap<String, String>,
+    tweaks: Option<WeakTweaksView>,
 ) -> (gtk::Box, Option<QuickApplyHydration>) {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
     card.set_widget_name("suggested-launch-options");
@@ -2621,9 +2624,11 @@ fn quick_apply_card(
         let lookup_apply = lookup;
         let launcher_target_apply = launcher_target;
         let saved_apply = on_profile_saved.clone();
+        let tweaks_apply = tweaks.clone();
         apply_btn.connect_clicked(move |btn| {
             let reassess_cb = reassess_apply.clone();
             let saved_cb = saved_apply.clone();
+            let tweaks_cb = tweaks_apply.clone();
             let saved_key = key_owned.clone();
             super::super::apply_profile_dialog::present(
                 btn,
@@ -2639,6 +2644,9 @@ fn quick_apply_card(
                 items_for_click.borrow().clone(),
                 move |outcome| {
                     let launcher_state = launcher_state_for_outcome(&outcome);
+                    if let Some(tw) = tweaks_cb.as_ref().and_then(WeakTweaksView::upgrade) {
+                        tw.reload_from_store();
+                    }
                     if let Some(cb) = &saved_cb {
                         cb(Some(saved_key.clone()), launcher_state);
                     }
@@ -2688,10 +2696,12 @@ fn quick_apply_card(
         let title_mgr = game_title.to_owned();
         let reassess_mgr = on_reassess;
         let saved_mgr = on_profile_saved;
+        let tweaks_mgr = tweaks;
         manage_btn.connect_clicked(move |btn| {
             let host = btn.clone();
             let reassess_cb = reassess_mgr.clone();
             let saved_cb = saved_mgr.clone();
+            let tweaks_cb = tweaks_mgr.clone();
             let titles_cb = discovered_titles.clone();
             super::super::apply_profile_dialog::present_manager_with_titles(
                 btn,
@@ -2700,6 +2710,9 @@ fn quick_apply_card(
                 titles_cb,
                 move || {
                     show_toast(&host, "Updated GSA launch profiles");
+                    if let Some(tw) = tweaks_cb.as_ref().and_then(WeakTweaksView::upgrade) {
+                        tw.reload_from_store();
+                    }
                     if let Some(cb) = &saved_cb {
                         cb(None, None);
                     }

@@ -52,15 +52,23 @@ pub(super) fn collect_steam_bulk_state(
 pub(super) fn present_steam_bulk_dialog(
     parent: &adw::ApplicationWindow,
     toast_anchor: Option<&gtk::Widget>,
+    trigger: Option<&gtk::Widget>,
     load_state: impl Fn() -> SteamBulkState + Send + Sync + 'static,
     apply_keys: impl Fn(Vec<String>) -> Result<SteamBulkOutcome, String> + Send + Sync + 'static,
     on_applied: impl Fn() + 'static,
 ) {
+    if let Some(t) = trigger {
+        if !t.is_sensitive() {
+            return;
+        }
+        t.set_sensitive(false);
+    }
     let load_arc = std::sync::Arc::new(load_state);
     let apply_arc = std::sync::Arc::new(apply_keys);
     let on_applied = Rc::new(on_applied);
     let parent_w = parent.downgrade();
     let anchor_w = toast_anchor.map(gtk::Widget::downgrade);
+    let trigger_w = trigger.map(gtk::Widget::downgrade);
 
     let load_bg = load_arc.clone();
     glib::MainContext::default().spawn_local(async move {
@@ -71,11 +79,20 @@ pub(super) fn present_steam_bulk_dialog(
                 entries: Vec::new(),
             });
         let Some(win) = parent_w.upgrade() else {
+            if let Some(t) = trigger_w.as_ref().and_then(glib::WeakRef::upgrade) {
+                t.set_sensitive(true);
+            }
             return;
         };
         let anchor = anchor_w.as_ref().and_then(glib::WeakRef::upgrade);
         let dlg =
             build_steam_bulk_dialog(anchor.as_ref(), initial, load_arc, apply_arc, on_applied);
+        let trigger_done = trigger_w;
+        dlg.connect_closed(move |_| {
+            if let Some(t) = trigger_done.as_ref().and_then(glib::WeakRef::upgrade) {
+                t.set_sensitive(true);
+            }
+        });
         dlg.present(Some(&win));
     });
 }
@@ -293,11 +310,17 @@ pub(super) fn build_steam_bulk_dialog(
 
     render_state(initial);
 
+    let applying = Rc::new(std::cell::Cell::new(false));
+
     {
         let load_bg = load_state.clone();
         let render_c = render_state.clone();
         let err_w = error_label.downgrade();
+        let applying_c = applying.clone();
         recheck_btn.connect_clicked(move |btn| {
+            if applying_c.get() {
+                return;
+            }
             btn.set_sensitive(false);
             if let Some(e) = err_w.upgrade() {
                 e.set_visible(false);
@@ -305,6 +328,7 @@ pub(super) fn build_steam_bulk_dialog(
             let loader = load_bg.clone();
             let render_cb = render_c.clone();
             let btn_w = btn.downgrade();
+            let applying_done = applying_c.clone();
             glib::MainContext::default().spawn_local(async move {
                 let next = gtk::gio::spawn_blocking(move || loader())
                     .await
@@ -312,6 +336,9 @@ pub(super) fn build_steam_bulk_dialog(
                         steam_running: Err("Background Steam check failed.".into()),
                         entries: Vec::new(),
                     });
+                if applying_done.get() {
+                    return;
+                }
                 render_cb(next);
                 if let Some(b) = btn_w.upgrade() {
                     b.set_sensitive(true);
@@ -331,8 +358,12 @@ pub(super) fn build_steam_bulk_dialog(
         let recheck_w = recheck_btn.downgrade();
         let anchor_w = toast_anchor.map(gtk::Widget::downgrade);
         let on_applied = on_applied.clone();
+        let applying_c = applying;
 
         apply_btn.connect_clicked(move |btn| {
+            if applying_c.get() {
+                return;
+            }
             let selected: Vec<String> = state_slot
                 .borrow()
                 .bindings
@@ -343,7 +374,11 @@ pub(super) fn build_steam_bulk_dialog(
             if selected.is_empty() {
                 return;
             }
+            applying_c.set(true);
             btn.set_sensitive(false);
+            if let Some(d) = dlg_w.upgrade() {
+                d.set_can_close(false);
+            }
             if let Some(c) = cancel_w.upgrade() {
                 c.set_sensitive(false);
             }
@@ -358,27 +393,21 @@ pub(super) fn build_steam_bulk_dialog(
             let loader = load_bg.clone();
             let render_cb = render_c.clone();
             let err_c = err_w.clone();
-            let btn_w = btn.downgrade();
             let cancel_c = cancel_w.clone();
             let recheck_c = recheck_w.clone();
             let dlg_c = dlg_w.clone();
             let anchor_c = anchor_w.clone();
             let on_applied_c = on_applied.clone();
+            let applying_done = applying_c.clone();
 
             glib::MainContext::default().spawn_local(async move {
                 let result = gtk::gio::spawn_blocking(move || apply_runner(selected))
                     .await
                     .unwrap_or_else(|_| Err("Steam setup background task failed.".into()));
 
-                if let Some(c) = cancel_c.upgrade() {
-                    c.set_sensitive(true);
-                }
-                if let Some(r) = recheck_c.upgrade() {
-                    r.set_sensitive(true);
-                }
-
                 match result {
                     Ok(outcome) => {
+                        applying_done.set(false);
                         on_applied_c();
                         if let Some(anchor) = anchor_c.as_ref().and_then(glib::WeakRef::upgrade) {
                             let msg = if outcome.failed_files.is_empty() {
@@ -396,6 +425,7 @@ pub(super) fn build_steam_bulk_dialog(
                             show_toast(&anchor, &msg);
                         }
                         if let Some(d) = dlg_c.upgrade() {
+                            d.set_can_close(true);
                             d.close();
                         }
                     }
@@ -404,15 +434,22 @@ pub(super) fn build_steam_bulk_dialog(
                             e.set_label(&err);
                             e.set_visible(true);
                         }
-                        if let Some(b) = btn_w.upgrade() {
-                            b.set_sensitive(true);
-                        }
                         let refreshed = gtk::gio::spawn_blocking(move || loader())
                             .await
                             .unwrap_or_else(|_| SteamBulkState {
                                 steam_running: Err(err.clone()),
                                 entries: Vec::new(),
                             });
+                        applying_done.set(false);
+                        if let Some(d) = dlg_c.upgrade() {
+                            d.set_can_close(true);
+                        }
+                        if let Some(c) = cancel_c.upgrade() {
+                            c.set_sensitive(true);
+                        }
+                        if let Some(r) = recheck_c.upgrade() {
+                            r.set_sensitive(true);
+                        }
                         render_cb(refreshed);
                     }
                 }

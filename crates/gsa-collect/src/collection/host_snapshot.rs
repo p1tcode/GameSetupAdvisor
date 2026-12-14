@@ -9,7 +9,7 @@ use super::adapters::{
     parse_localconfig_launch_options,
 };
 use super::appinfo;
-use super::controllers::{self, Controllers};
+use super::controllers::{self, CachedControllerIndices, Controllers};
 use super::discovery::Paths;
 use super::formats;
 use super::io::{Host, Kind, MAX_CONFIG, ReadOnly};
@@ -43,6 +43,7 @@ pub struct HostSnapshot {
     pub(crate) controllers_base: Controllers,
     pub(crate) controllers_observations: Vec<Observation>,
     pub(crate) controllers_gaps: Vec<Gap>,
+    pub(crate) controllers_indices: Option<CachedControllerIndices>,
     pub(crate) steam_roots: BTreeMap<PathBuf, SteamRootSnapshot>,
     runner_binaries: Mutex<BTreeMap<RunnerBinaryKey, CachedRunnerBinaries>>,
 }
@@ -75,13 +76,19 @@ impl HostSnapshot {
         let system_observations = sys_collector.observations;
         let system_gaps = sys_collector.gaps;
 
-        let (controllers_base, controllers_observations, controllers_gaps) =
+        let (controllers_base, controllers_observations, controllers_gaps, controllers_indices) =
             if cancel.is_cancelled() {
-                (Controllers::default(), Vec::new(), Vec::new())
+                (Controllers::default(), Vec::new(), Vec::new(), None)
             } else {
                 let mut ctrl_collector = Collector::with_paths(host, paths, "host_snapshot");
                 let base = controllers::collect(&mut ctrl_collector, paths);
-                (base, ctrl_collector.observations, ctrl_collector.gaps)
+                let indices = controllers::collect_host_indices(&mut ctrl_collector, paths, &base);
+                (
+                    base,
+                    ctrl_collector.observations,
+                    ctrl_collector.gaps,
+                    Some(indices),
+                )
             };
 
         let mut steam_roots = BTreeMap::new();
@@ -101,6 +108,7 @@ impl HostSnapshot {
             controllers_base,
             controllers_observations,
             controllers_gaps,
+            controllers_indices,
             steam_roots,
             runner_binaries: Mutex::new(BTreeMap::new()),
         }

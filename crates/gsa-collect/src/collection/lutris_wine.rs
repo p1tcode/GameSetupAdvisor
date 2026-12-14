@@ -226,7 +226,7 @@ fn extra_libraries(
                     continue;
                 }
                 entry.get("path").and_then(Value::as_str)
-            } else if keys.len() > 1 && key.starts_with("BaseInstallFolder_") {
+            } else if keys.len() > 1 && key.starts_with("baseinstallfolder_") {
                 entry.as_str()
             } else {
                 continue;
@@ -367,7 +367,12 @@ fn named(
         }
         return Err(CollectionIssue::Missing);
     }
-    let root = wine.join(name);
+    let candidate = wine.join(name);
+    let root = match host.resolve_root(&candidate) {
+        Ok(resolved) => resolved,
+        Err(CollectionIssue::Missing) => return Err(CollectionIssue::Missing),
+        Err(e) => return Err(e),
+    };
     if file(host, &root.join("bin/wine"))? {
         return Ok((Layout::Wine, Some(root)));
     }

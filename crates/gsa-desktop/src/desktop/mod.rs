@@ -458,11 +458,15 @@ fn appearance(
     let scheme_heading = label("Appearance mode", "gsa-theme-section");
     content.append(&scheme_heading);
     let system = gtk::CheckButton::with_label("System");
-    system.set_active(true);
     let light = gtk::CheckButton::with_label("Light");
     let dark = gtk::CheckButton::with_label("Dark");
     light.set_group(Some(&system));
     dark.set_group(Some(&system));
+    match manager.color_scheme() {
+        adw::ColorScheme::ForceLight | adw::ColorScheme::PreferLight => light.set_active(true),
+        adw::ColorScheme::ForceDark | adw::ColorScheme::PreferDark => dark.set_active(true),
+        _ => system.set_active(true),
+    }
     for (choice, scheme) in [
         (&system, adw::ColorScheme::Default),
         (&light, adw::ColorScheme::ForceLight),
@@ -485,7 +489,7 @@ fn appearance(
         "System preference unavailable\nSystem is using the light fallback. Choose Light or Dark to override it.",
         "body",
     );
-    fallback.set_visible(!manager.system_supports_color_schemes());
+    fallback.set_visible(system.is_active() && !manager.system_supports_color_schemes());
     let weak = fallback.downgrade();
     let system_choice = system.downgrade();
     manager.connect_system_supports_color_schemes_notify(move |manager| {
@@ -960,13 +964,14 @@ impl DesktopController {
         more_profile_active_row.append(&more_pa_lbl);
         more_profile_active_row.append(&more_pa_switch);
 
+        let more_profile_sep = gtk::Separator::new(gtk::Orientation::Horizontal);
         let more_content = gtk::Box::new(gtk::Orientation::Vertical, 4);
         more_content.set_margin_top(8);
         more_content.set_margin_bottom(8);
         more_content.set_margin_start(8);
         more_content.set_margin_end(8);
         more_content.append(&more_profile_active_row);
-        more_content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        more_content.append(&more_profile_sep);
         more_content.append(&launch_game);
         more_content.append(&open_folder);
         more_content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -1150,6 +1155,16 @@ impl DesktopController {
                 }
             },
         );
+        workspace_rail
+            .profile_active_row()
+            .bind_property("visible", &more_profile_active_row, "visible")
+            .sync_create()
+            .build();
+        workspace_rail
+            .profile_active_row()
+            .bind_property("visible", &more_profile_sep, "visible")
+            .sync_create()
+            .build();
         workspace_rail
             .profile_active_switch()
             .bind_property("active", &more_pa_switch, "active")
@@ -1386,6 +1401,9 @@ impl DesktopController {
                     .and_then(std::rc::Weak::upgrade)
                 {
                     c.refresh_global_profile_badge();
+                    if !c.settings.has_unsaved_edits() {
+                        c.rendered.borrow_mut().take();
+                    }
                 }
             },
             move || {
@@ -1544,6 +1562,7 @@ impl DesktopController {
                     launcher_actions::present_steam_bulk_dialog(
                         &c.window,
                         Some(c.library.root.upcast_ref()),
+                        Some(c.library.steam_bulk_setup.upcast_ref()),
                         move || {
                             let candidates = executor_for_load
                                 .as_ref()
@@ -1845,6 +1864,7 @@ impl DesktopController {
         let weak = Rc::downgrade(&controller);
         nav_back.connect_activate(move |_, _| {
             if let Some(c) = weak.upgrade()
+                && !c.has_modal_dialog()
                 && c.nav.navigation_stack().n_items() > 1
             {
                 c.request_pop_page();
@@ -2757,6 +2777,14 @@ impl DesktopController {
                 .refresh_gamescope_state(&installation.key);
             return;
         }
+        let same_game = self
+            .rendered
+            .borrow()
+            .as_ref()
+            .is_some_and(|(k, _)| k == &installation.key);
+        let saved_draft = same_game
+            .then(|| self.settings.staged_draft_snapshot())
+            .flatten();
         self.rendered.replace(next);
         self.selected_item.take();
         clear(&self.detail.root);
@@ -2847,6 +2875,9 @@ impl DesktopController {
             rail_lookup,
             rail_target,
         );
+        if let Some(draft) = saved_draft {
+            self.settings.restore_staged_draft(draft);
+        }
     }
     fn launch_selected_game(&self) {
         let Some(app_id) = self
@@ -3192,6 +3223,9 @@ impl DesktopController {
         self.render_library();
         self.refresh_global_recommendations_bar(None);
     }
+    fn has_modal_dialog(&self) -> bool {
+        self.window.visible_dialog().is_some()
+    }
     fn visible_page_tag(&self) -> Option<String> {
         self.nav
             .visible_page()
@@ -3199,6 +3233,9 @@ impl DesktopController {
             .map(|t| t.to_string())
     }
     fn shortcut_focus_search(&self) {
+        if self.has_modal_dialog() {
+            return;
+        }
         match self.visible_page_tag().as_deref() {
             Some("global-profile") => {
                 self.global_profile.tweaks.focus_search();
@@ -3217,6 +3254,9 @@ impl DesktopController {
         }
     }
     fn shortcut_refresh_or_assess(self: &Rc<Self>) {
+        if self.has_modal_dialog() {
+            return;
+        }
         match self.visible_page_tag().as_deref() {
             Some("workspace") => {
                 if self.assess.is_sensitive() {
@@ -3224,7 +3264,9 @@ impl DesktopController {
                 }
             }
             Some("global-profile") => {
+                let gp_draft = self.global_profile.tweaks.draft_snapshot();
                 self.refresh_global_profile_page();
+                self.global_profile.tweaks.restore_draft(gp_draft);
                 self.refresh_global_profile_badge();
             }
             _ => {
@@ -3235,6 +3277,9 @@ impl DesktopController {
         }
     }
     fn shortcut_save_or_apply(&self) {
+        if self.has_modal_dialog() {
+            return;
+        }
         match self.visible_page_tag().as_deref() {
             Some("global-profile") => {
                 if let Some(btn) = find_widget_by_name(
@@ -3262,6 +3307,9 @@ impl DesktopController {
         }
     }
     fn shortcut_switch_tab(&self, idx: u8) {
+        if self.has_modal_dialog() {
+            return;
+        }
         match self.visible_page_tag().as_deref() {
             Some("global-profile") => match idx {
                 1 => self
@@ -3283,7 +3331,7 @@ impl DesktopController {
         }
     }
     fn show_preferences(self: &Rc<Self>) {
-        if self.prefs_dialog.borrow().is_some() {
+        if self.prefs_dialog.borrow().is_some() || self.has_modal_dialog() {
             return;
         }
         let dialog = adw::PreferencesDialog::builder()
@@ -3646,7 +3694,7 @@ impl DesktopController {
         dialog.present(Some(&self.window));
     }
     fn show_shortcuts(self: &Rc<Self>) {
-        if self.shortcuts_dialog.borrow().is_some() {
+        if self.shortcuts_dialog.borrow().is_some() || self.has_modal_dialog() {
             return;
         }
         let dialog = adw::Dialog::builder()

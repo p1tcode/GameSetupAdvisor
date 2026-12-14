@@ -25,8 +25,8 @@ use graphics::{
 };
 use proton::{
     eval_dxvk_d3d8, eval_hdr, eval_local_shader_cache, eval_ntsync, eval_nvapi_policy,
-    eval_optiscaler_anticheat, eval_pipewire, eval_sdl_alias, eval_unsupported_flag, eval_wayland,
-    eval_wow64_and_laa_many,
+    eval_optiscaler_anticheat_many, eval_pipewire, eval_sdl_alias, eval_unsupported_flag,
+    eval_wayland, eval_wow64_and_laa_many,
 };
 use upscalers::{eval_dlss_upgrade, eval_fsr4_upgrade, eval_xess_upgrade};
 
@@ -174,6 +174,10 @@ pub fn rule_summary(
             "Keep WoW64 enabled for this 32-bit game",
             "Your Proton build supports WoW64 for this 32-bit Windows title.",
         ),
+        ("proton.wow64_and_laa", Operation::RemoveDeclaration, "PROTON_USE_WOW64") => (
+            "Remove PROTON_USE_WOW64 on anti-cheat game",
+            "WoW64 mode can trigger compatibility or integrity issues with 32-bit anti-cheat modules.",
+        ),
         ("proton.wow64_and_laa", Operation::RemoveDeclaration, _) => (
             "Remove unused 32-bit Large Address Aware flag",
             "Every inspected executable in this game is 64-bit, so PROTON_FORCE_LARGE_ADDRESS_AWARE has no effect.",
@@ -209,6 +213,14 @@ pub fn rule_summary(
         ("proton.nvapi_policy", Operation::RemoveDeclaration, _) => (
             "Remove incompatible or unused PROTON_NVIDIA_LIBS",
             "PROTON_NVIDIA_LIBS applies only to NVIDIA GPUs and conflicts with PROTON_USE_WOW64=1.",
+        ),
+        (
+            "proton.optiscaler_anticheat",
+            Operation::RemoveDeclaration,
+            "goverlay.GOVERLAY_OPTISCALER",
+        ) => (
+            "Disable GOverlay OptiScaler on anti-cheat game",
+            "GOverlay OptiScaler injects upscaler DLLs that can trigger anti-cheat integrity failures or kicks.",
         ),
         ("proton.optiscaler_anticheat", Operation::RemoveDeclaration, _) => (
             "Remove PROTON_USE_OPTISCALER on anti-cheat game",
@@ -866,6 +878,9 @@ pub(super) fn evaluate_many(
             }
         }
         "proton.wow64_and_laa" => eval_wow64_and_laa_many(report, context, facts, rule, catalog),
+        "proton.optiscaler_anticheat" => {
+            eval_optiscaler_anticheat_many(report, context, facts, rule, catalog)
+        }
         "proton.pipewire" => {
             let mut finding = super::finding_base(rule, report, context, catalog);
             let act = eval_pipewire(report, facts, &mut finding);
@@ -910,13 +925,39 @@ fn evaluate_single(
         "proton.local_shader_cache" => eval_local_shader_cache(report, facts, finding),
         "proton.dxvk_d3d8" => eval_dxvk_d3d8(report, facts, finding),
         "proton.nvapi_policy" => eval_nvapi_policy(report, facts, finding),
-        "proton.optiscaler_anticheat" => eval_optiscaler_anticheat(report, facts, finding),
         "proton.sdl_alias" => eval_sdl_alias(report, facts, finding),
         "proton.unsupported_flag" => eval_unsupported_flag(report, facts, finding),
         "graphics.leftover_debug_flags" => eval_leftover_debug_flags(report, facts, finding),
         "cpu.power_wrapper" => eval_power_wrapper(report, finding),
         _ => None,
     }
+}
+
+/// Returns true if `rule_id` is handled by a proactive evaluator in this module.
+pub(super) fn has_handler(rule_id: &str) -> bool {
+    matches!(
+        rule_id,
+        "graphics.nvidia_shader_cache"
+            | "graphics.obsolete_dxvk"
+            | "graphics.shader_cache_size"
+            | "graphics.amd_vulkan_icd"
+            | "proton.wow64_and_laa"
+            | "proton.optiscaler_anticheat"
+            | "proton.pipewire"
+            | "proton.ntsync"
+            | "proton.wayland"
+            | "proton.hdr_prerequisites"
+            | "proton.dlss_upgrade"
+            | "proton.fsr4_upgrade"
+            | "proton.xess_upgrade"
+            | "proton.local_shader_cache"
+            | "proton.dxvk_d3d8"
+            | "proton.nvapi_policy"
+            | "proton.sdl_alias"
+            | "proton.unsupported_flag"
+            | "graphics.leftover_debug_flags"
+            | "cpu.power_wrapper"
+    )
 }
 
 #[cfg(test)]

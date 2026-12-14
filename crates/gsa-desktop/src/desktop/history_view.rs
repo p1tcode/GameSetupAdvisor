@@ -225,13 +225,10 @@ impl HistoryView {
                 if let Some(v) = weak.upgrade() {
                     let was_busy = v
                         .service
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(history::Service::busy);
+                        .borrow_mut()
+                        .take()
+                        .is_some_and(|svc| svc.busy());
                     if was_busy {
-                        if let Some(svc) = v.service.borrow_mut().as_mut() {
-                            svc.acknowledge_event();
-                        }
                         v.handle_event(history::Event {
                             token: 0,
                             key: String::new(),
@@ -239,6 +236,8 @@ impl HistoryView {
                                 "Local assessment history is unavailable. Reopen the application and retry.",
                             ),
                         });
+                    } else {
+                        v.changed();
                     }
                 }
             });

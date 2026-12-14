@@ -584,7 +584,7 @@ fn collect_steam_shortcut<H: Host + ?Sized>(
 
     if let Some(tool) = explicit_tool {
         config.runner_selection = Some(RunnerSelection {
-            name: tool.to_owned(),
+            name: crate::collection::steam::label(tool),
             source: "steam.per_game_mapping".into(),
             installation_found: false,
         });

@@ -505,65 +505,97 @@ impl<'a> FactView<'a> {
     }
 
     fn detect_conflicting_fps_caps(report: &AutomaticReport) -> Option<String> {
-        let mut active: Vec<(String, i64)> = Vec::new();
+        // Resolve the last value per distinct pacing OptionKey first so a sibling 0
+        // (e.g. dxgi.maxFrameRate=60 + d3d9.maxFrameRate=0) does not clear an active DXVK cap.
+        let mut by_key: BTreeMap<pacing::OptionKey, Option<i64>> = BTreeMap::new();
         for layer in &report.configuration.pacing {
-            if layer.selection != pacing::Selection::Configured {
+            if layer.selection != pacing::Selection::Configured || layer.issue.is_some() {
                 continue;
             }
             for decl in &layer.declarations {
-                match decl.option {
-                    pacing::OptionKey::MangoFpsLimit | pacing::OptionKey::MangoFpsEnvironment => {
-                        if let pacing::Value::Rates(rates) = &decl.value
-                            && let Some(first) = rates.iter().copied().find(|r| *r > 0.0)
-                        {
-                            active.push(("MangoHud".into(), first.round() as i64));
-                        }
-                    }
-                    pacing::OptionKey::DxgiMaxFrameRate
-                    | pacing::OptionKey::D3d9MaxFrameRate
-                    | pacing::OptionKey::DxvkMaxFrameRate
-                    | pacing::OptionKey::DxvkFpsEnvironment => {
-                        if let pacing::Value::Rates(rates) = &decl.value
-                            && let Some(first) = rates.iter().copied().find(|r| *r > 0.0)
-                        {
-                            active.push(("DXVK".into(), first.round() as i64));
-                        }
-                    }
-                    pacing::OptionKey::Vkd3dFpsEnvironment => {
-                        if let pacing::Value::Rates(rates) = &decl.value
-                            && let Some(first) = rates.iter().copied().find(|r| *r > 0.0)
-                        {
-                            active.push(("VKD3D".into(), first.round() as i64));
-                        }
-                    }
-                    _ => {}
+                if matches!(
+                    decl.scope,
+                    pacing::Scope::OtherExecutable | pacing::Scope::UnknownExecutable
+                ) {
+                    continue;
+                }
+                if matches!(
+                    decl.option,
+                    pacing::OptionKey::MangoFpsLimit
+                        | pacing::OptionKey::MangoFpsEnvironment
+                        | pacing::OptionKey::DxgiMaxFrameRate
+                        | pacing::OptionKey::D3d9MaxFrameRate
+                        | pacing::OptionKey::DxvkMaxFrameRate
+                        | pacing::OptionKey::DxvkFpsEnvironment
+                        | pacing::OptionKey::Vkd3dFpsEnvironment
+                ) && let pacing::Value::Rates(rates) = &decl.value
+                    && let Some(&first) = rates.first()
+                {
+                    let resolved = (first > 0.0).then_some(first.round() as i64);
+                    by_key.insert(decl.option, resolved);
                 }
             }
         }
+
+        let mut unique_sources: Vec<(String, i64)> = Vec::new();
+        // MangoHud: MANGOHUD_CONFIG/env overrides file fps_limit when present.
+        if let Some(cap) = by_key
+            .get(&pacing::OptionKey::MangoFpsEnvironment)
+            .copied()
+            .unwrap_or_else(|| {
+                by_key
+                    .get(&pacing::OptionKey::MangoFpsLimit)
+                    .copied()
+                    .flatten()
+            })
+        {
+            unique_sources.push(("MangoHud".into(), cap));
+        }
+        // DXVK: DXVK_FRAME_RATE overrides dxvk.conf; otherwise any active positive per-API cap counts.
+        let dxvk_cap = match by_key.get(&pacing::OptionKey::DxvkFpsEnvironment).copied() {
+            Some(explicit) => explicit,
+            None => [
+                pacing::OptionKey::DxvkMaxFrameRate,
+                pacing::OptionKey::DxgiMaxFrameRate,
+                pacing::OptionKey::D3d9MaxFrameRate,
+            ]
+            .into_iter()
+            .find_map(|k| by_key.get(&k).copied().flatten()),
+        };
+        if let Some(cap) = dxvk_cap {
+            unique_sources.push(("DXVK".into(), cap));
+        }
+        if let Some(cap) = by_key
+            .get(&pacing::OptionKey::Vkd3dFpsEnvironment)
+            .copied()
+            .flatten()
+        {
+            unique_sources.push(("VKD3D".into(), cap));
+        }
+
+        // Gamescope: later -r 0 clears an earlier -r <N>.
+        let mut gamescope_cap: Option<i64> = None;
         for gs in &report.launch.chain.gamescope {
             for lim in &gs.limits {
-                if lim.kind == GamescopeLimitKind::Foreground && lim.value > 0 {
-                    active.push(("Gamescope (-r)".into(), i64::from(lim.value)));
+                if lim.kind == GamescopeLimitKind::Foreground {
+                    gamescope_cap = (lim.value > 0).then_some(i64::from(lim.value));
                 }
             }
         }
+        if let Some(cap) = gamescope_cap {
+            unique_sources.push(("Gamescope (-r)".into(), cap));
+        }
+        let mut ue_cap: Option<i64> = None;
         for (k, v) in &report.configuration.game_declarations {
             if k.ends_with(".FrameRateLimit")
                 && let SettingValue::Integer(fps) = v
                 && *fps > 0
             {
-                active.push(("Unreal Engine config".into(), i64::from(*fps)));
+                ue_cap = Some(i64::from(*fps));
             }
         }
-
-        // Deduplicate by layer name keeping latest, then check >= 2 layers active.
-        let mut unique_sources: Vec<(String, i64)> = Vec::new();
-        for (src, val) in active {
-            if let Some(existing) = unique_sources.iter_mut().find(|(s, _)| s == &src) {
-                existing.1 = val;
-            } else {
-                unique_sources.push((src, val));
-            }
+        if let Some(cap) = ue_cap {
+            unique_sources.push(("Unreal Engine config".into(), cap));
         }
         if unique_sources.len() < 2 {
             return None;

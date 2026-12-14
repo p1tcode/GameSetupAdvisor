@@ -342,6 +342,22 @@ impl WorkspaceRail {
                         let ctx_active = ctx_done.clone();
                         let key_bg = saved_key.clone();
                         let key_check = saved_key.clone();
+                        if res.as_ref().is_ok_and(|o| o.is_undo) {
+                            let cur_key =
+                                ctx_done2.borrow().as_ref().map(|cur| cur.game_key.clone());
+                            if let (Some(cur), Some(s)) = (cur_key.as_deref(), sw_w.upgrade()) {
+                                spawn_refresh_profile_state(
+                                    s.downgrade(),
+                                    guard_cb,
+                                    seq_cb,
+                                    ctx_done2,
+                                    cur,
+                                );
+                            }
+                            let still_same = cur_key.as_deref() == Some(key_check.as_str());
+                            cb_done2(still_same.then_some(key_check.as_str()));
+                            return;
+                        }
                         guard_done.finish_with_blocking_read_for(
                             flight_id,
                             sw_w.clone(),
@@ -443,15 +459,13 @@ impl WorkspaceRail {
                             .load_global()
                             .ok()
                             .flatten()
+                            .filter(|p| p.enabled)
                             .and_then(|p| p.gamescope)
                             .is_some_and(|g| g.enabled == Some(true));
-                        let next = store
-                            .load_game(&key_bg)
-                            .ok()
-                            .flatten()
-                            .and_then(|p| p.gamescope)
-                            .unwrap_or_default();
-                        Ok::<_, String>((store, g_enabled, next))
+                        let game_profile = store.load_game(&key_bg).ok().flatten();
+                        let game_paused = game_profile.as_ref().is_some_and(|p| !p.enabled);
+                        let next = game_profile.and_then(|p| p.gamescope).unwrap_or_default();
+                        Ok::<_, String>((store, g_enabled, game_paused, next))
                     })
                     .await
                     .unwrap_or_else(|_| Err("Background profile read failed.".to_owned()));
@@ -473,7 +487,7 @@ impl WorkspaceRail {
                         return;
                     }
                     let sw = sw_opt.expect("checked above");
-                    let (store, g_enabled, mut next) = match loaded {
+                    let (store, g_enabled, game_paused, mut next) = match loaded {
                         Ok(v) => v,
                         Err(_) => {
                             guard_done.end_flight_id(
@@ -486,6 +500,15 @@ impl WorkspaceRail {
                             return;
                         }
                     };
+                    if game_paused {
+                        guard_done.end_flight_id(flight_id, Some(saved_key.as_str()), Some(&sw));
+                        guard_done.set_synced(&sw, g_enabled);
+                        show_toast(
+                            &sw,
+                            "Resume Profile active for this game before changing Gamescope",
+                        );
+                        return;
+                    }
 
                     if active {
                         next.enabled = if g_enabled { None } else { Some(true) };
@@ -524,6 +547,25 @@ impl WorkspaceRail {
                             let ctx_active = ctx_done.clone();
                             let key_bg = saved_key.clone();
                             let key_check = saved_key.clone();
+                            if res.as_ref().is_ok_and(|o| o.is_undo) {
+                                let cur_key =
+                                    ctx_done2.borrow().as_ref().map(|cur| cur.game_key.clone());
+                                if let (Some(cur), Some(s)) = (cur_key.as_deref(), sw_w.upgrade()) {
+                                    spawn_refresh_gamescope_state(
+                                        s.downgrade(),
+                                        wrap_done2,
+                                        guard_cb,
+                                        seq_cb,
+                                        ctx_done2,
+                                        cur,
+                                    );
+                                }
+                                let still_same = cur_key.as_deref() == Some(key_check.as_str());
+                                cb_done2(
+                                    still_same.then_some((key_check.as_str(), was_wrapper_active)),
+                                );
+                                return;
+                            }
                             guard_done.finish_with_blocking_read_for(
                                 flight_id,
                                 sw_w.clone(),
@@ -693,10 +735,11 @@ impl WorkspaceRail {
 
         self.profile_active_row.set_visible(editable_native);
         self.gamescope_row.set_visible(editable_native);
-        self.profile_active_switch
-            .set_sensitive(!self.active_guard.is_in_flight_for(&installation.key));
+        self.profile_active_switch.set_sensitive(
+            editable_native && !self.active_guard.is_in_flight_for(&installation.key),
+        );
         self.gamescope_switch
-            .set_sensitive(!self.gs_guard.is_in_flight_for(&installation.key));
+            .set_sensitive(editable_native && !self.gs_guard.is_in_flight_for(&installation.key));
         self.refresh_profile_state(&installation.key);
         self.refresh_gamescope_state(&installation.key);
     }
@@ -722,6 +765,10 @@ impl WorkspaceRail {
             self.gsa_dot.add_css_class("gsa-rail-muted-dot");
             self.gsa_status_lbl.set_label("gsa-run not active");
         }
+    }
+
+    pub fn profile_active_row(&self) -> &gtk::Box {
+        &self.profile_active_row
     }
 
     pub fn profile_active_switch(&self) -> &gtk::Switch {

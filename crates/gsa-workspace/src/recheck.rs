@@ -159,6 +159,7 @@ fn supported(name: &str) -> bool {
                 | "cs2.r_low_latency"
                 | "FrameGeneration"
                 | "DLSS_MultiFrameGeneration"
+                | "goverlay.GOVERLAY_OPTISCALER"
         )
 }
 
@@ -511,6 +512,21 @@ fn read(r: &AutomaticReport, name: &str, removal: bool) -> Option<Reading> {
             return None;
         };
         return observed(n.to_string(), source.label());
+    }
+    if name == "goverlay.GOVERLAY_OPTISCALER" {
+        if r.configuration.tools.get("goverlay.GOVERLAY_OPTISCALER")
+            == Some(&SettingValue::Boolean(true))
+        {
+            return observed("1".into(), "GOverlay profile");
+        }
+        if r.evidence
+            .coverage
+            .iter()
+            .any(|g| g.source.starts_with("goverlay."))
+        {
+            return None;
+        }
+        return absent();
     }
     if let Some(key) = graphics_config::Key::from_name(name) {
         if r.configuration.graphics.iter().any(|d| d.issue.is_some()) {

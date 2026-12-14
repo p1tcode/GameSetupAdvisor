@@ -265,7 +265,13 @@ fn gsa_profile_quick_apply_dialog_and_manager_save_cascading_profiles() {
             },
         );
         dialog.present(Some(&window));
-        crate::desktop::tests::until(|| dialog.is_mapped());
+        crate::desktop::tests::until(|| {
+            dialog.is_mapped()
+                && descendants(&dialog)
+                    .into_iter()
+                    .find(|w| w.widget_name() == "gsa-apply-confirm")
+                    .is_some_and(|w| w.is_sensitive())
+        });
         settle();
 
         // Setup banner must be visible when gsa-run is not yet active.
@@ -306,13 +312,13 @@ fn gsa_profile_quick_apply_dialog_and_manager_save_cascading_profiles() {
 
         // Clicking None deselects everything and disables Apply.
         select_none.emit_clicked();
-        settle();
+        crate::desktop::tests::until(|| !confirm.is_sensitive());
         assert!(item_toggles.iter().all(|row| !row.is_active()));
         assert!(!confirm.is_sensitive());
 
         // Clicking All restores everything.
         select_all.emit_clicked();
-        settle();
+        crate::desktop::tests::until(|| confirm.is_sensitive());
         assert!(item_toggles.iter().all(adw::SwitchRow::is_active));
         assert!(confirm.is_sensitive());
 
@@ -327,6 +333,14 @@ fn gsa_profile_quick_apply_dialog_and_manager_save_cascading_profiles() {
             .find(|r| r.title().contains("PROTON_DXVK_D3D8"))
             .unwrap()
             .set_active(false);
+        crate::desktop::tests::until(|| {
+            let txt = preview.text();
+            txt.contains("PROTON_USE_NTSYNC=1")
+                && txt.contains("VKD3D_CONFIG=descriptor_heap")
+                && !txt.contains("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP")
+                && !txt.contains("PROTON_DXVK_D3D8")
+                && confirm.is_sensitive()
+        });
         settle();
 
         assert!(preview.text().contains("PROTON_USE_NTSYNC=1"));
@@ -386,7 +400,13 @@ fn gsa_profile_quick_apply_dialog_and_manager_save_cascading_profiles() {
             move || mgr_flag.set(true),
         );
         mgr.present(Some(&window));
-        crate::desktop::tests::until(|| mgr.is_mapped());
+        crate::desktop::tests::until(|| {
+            mgr.is_mapped()
+                && mgr.can_close()
+                && descendants(&mgr)
+                    .into_iter()
+                    .any(|w| w.widget_name() == "gsa-delete-global-profile")
+        });
         settle();
         let del_global = descendants(&mgr)
             .into_iter()
@@ -394,7 +414,9 @@ fn gsa_profile_quick_apply_dialog_and_manager_save_cascading_profiles() {
             .and_then(|w| w.downcast::<gtk::Button>().ok())
             .expect("delete global profile button");
         del_global.emit_clicked();
-        settle();
+        crate::desktop::tests::until(|| {
+            mgr_changed.get() && mgr.can_close() && store.load_global().unwrap().is_none()
+        });
         assert!(mgr_changed.get());
         assert!(store.load_global().unwrap().is_none());
         mgr.close();
@@ -441,7 +463,13 @@ fn gsa_profile_quick_apply_dialog_and_manager_save_cascading_profiles() {
             },
         );
         lutris_dlg.present(Some(&window));
-        crate::desktop::tests::until(|| lutris_dlg.is_mapped());
+        crate::desktop::tests::until(|| {
+            lutris_dlg.is_mapped()
+                && descendants(&lutris_dlg)
+                    .into_iter()
+                    .find(|w| w.widget_name() == "gsa-apply-confirm")
+                    .is_some_and(|w| w.is_sensitive())
+        });
         settle();
         let enable_l = descendants(&lutris_dlg)
             .into_iter()
@@ -650,7 +678,11 @@ fn categorized_tweaks_catalog_staging_relevance_folding_and_titles_manager() {
             || {},
         );
         mgr.present(Some(&window));
-        crate::desktop::tests::until(|| mgr.is_mapped());
+        crate::desktop::tests::until(|| {
+            mgr.is_mapped()
+                && mgr.can_close()
+                && all_labels(&mgr).iter().any(|t| t == "Cyberpunk 2077")
+        });
         settle();
         assert!(
             all_labels(&mgr).iter().any(|t| t == "Cyberpunk 2077"),

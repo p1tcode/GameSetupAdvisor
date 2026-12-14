@@ -652,19 +652,25 @@ fn analyze_guarded_with_snapshot_and_log(
                     imported_log = session_log::collect(&mut c, game, path);
                 }
                 if guard.reason().is_none() {
-                    controllers = Some(if let Some(snap) = snapshot {
-                        controllers::collect_game_from_base_with_index(
-                            &mut c,
-                            paths,
-                            &selected,
-                            &snap.controllers_base,
-                            &snap.controllers_observations,
-                            &snap.controllers_gaps,
-                            &game_tree,
-                        )
-                    } else {
-                        controllers::collect_game_with_index(&mut c, paths, &selected, &game_tree)
-                    });
+                    controllers = Some(
+                        if let Some(snap) = snapshot
+                            && let Some(indices) = snap.controllers_indices.as_ref()
+                        {
+                            controllers::collect_game_from_base_with_index(
+                                &mut c,
+                                &selected,
+                                &snap.controllers_base,
+                                &snap.controllers_observations,
+                                &snap.controllers_gaps,
+                                indices,
+                                &game_tree,
+                            )
+                        } else {
+                            controllers::collect_game_with_index(
+                                &mut c, paths, &selected, &game_tree,
+                            )
+                        },
+                    );
                 }
             }
         }

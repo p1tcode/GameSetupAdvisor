@@ -521,7 +521,7 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 #### `proton.outdated_runner` — Consider a newer Proton release for better compatibility
 
 - **Metadata:** Version: `v1` · Target: `proton.runner_version` · Priority: `70` · Reviewed: `2026-12-11` by Teamwork S3-M2 maintainer
-- **Rationale:** Your selected runner ({actual}) is from an older Proton generation and misses newer DXVK, VKD3D-Proton, Wayland, and NTSync improvements.
+- **Rationale:** Your selected runner is from an older Proton generation and misses newer DXVK, VKD3D-Proton, Wayland, and NTSync improvements.
 - **Sources:** [`K003`](https://github.com/CachyOS/proton-cachyos/blob/26827b131c93a1ef9e29f27e0260f1051fccbff5/proton), [`K040`](https://github.com/Open-Wine-Components/umu-protonfixes)
 - **Limitations & conditions:**
   - Keep an older Proton release only if this specific game is known to regress on newer Proton builds.
@@ -555,7 +555,7 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 #### `cpu.vm_max_map_count` — Raise vm.max_map_count for memory-heavy games
 
 - **Metadata:** Version: `v1` · Target: `vm.max_map_count` · Priority: `80` · Reviewed: `2026-12-11` by Teamwork S3-M2 maintainer
-- **Rationale:** Your current vm.max_map_count limit ({actual}) is below 1048576, which can make large DirectX 12 games crash during loading or gameplay.
+- **Rationale:** Your current vm.max_map_count limit is below 1048576, which can make large DirectX 12 games crash during loading or gameplay.
 - **Sources:** [`K038`](https://www.kernel.org/doc/html/latest/admin-guide/sysctl/vm.html)
 - **Limitations & conditions:**
   - Increasing vm.max_map_count raises virtual memory area limits globally for the OS session and requires sysctl configuration.
@@ -571,7 +571,7 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 #### `cpu.rlimit_nofile` — Raise open file descriptor limit for Proton ESync
 
 - **Metadata:** Version: `v1` · Target: `RLIMIT_NOFILE` · Priority: `70` · Reviewed: `2026-12-11` by Teamwork S3-M2 maintainer
-- **Rationale:** Your current open-file hard limit ({actual}) is below 524288, so Proton cannot raise its file descriptor limit for ESync and may fail under high handle counts.
+- **Rationale:** Your current open-file hard limit is below 524288, so Proton cannot raise its file descriptor limit for ESync and may fail under high handle counts.
 - **Sources:** [`K039`](https://github.com/ValveSoftware/Proton/wiki/Using-a-NTFS-disk-with-Linux-and-Windows)
 - **Limitations & conditions:**
   - Requires updating systemd DefaultLimitNOFILE (needs a reboot) or PAM limits.d (needs re-login).

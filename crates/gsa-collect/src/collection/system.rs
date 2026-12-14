@@ -434,14 +434,21 @@ pub(crate) fn collect_with_telemetry<H: Host>(
                 if !gsa_storage::physical_syntax(&path) {
                     continue;
                 }
-                if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                    icd_files.insert(path);
-                } else if let Ok(entries) = c.host.list(&path) {
+                let resolved = c.host.resolve_root(&path).unwrap_or(path);
+                if resolved.extension().and_then(|e| e.to_str()) == Some("json") {
+                    icd_files.insert(resolved);
+                } else if let Ok(entries) = c.host.list(&resolved) {
                     for entry in entries.into_iter().take(64) {
-                        if entry.kind == Kind::File
-                            && entry.name.to_string_lossy().ends_with(".json")
+                        if !entry.name.to_string_lossy().ends_with(".json") {
+                            continue;
+                        }
+                        let candidate = resolved.join(entry.name);
+                        if entry.kind == Kind::File {
+                            icd_files.insert(candidate);
+                        } else if entry.kind == Kind::Symlink
+                            && let Ok(real) = c.host.resolve_root(&candidate)
                         {
-                            icd_files.insert(path.join(entry.name));
+                            icd_files.insert(real);
                         }
                     }
                 }

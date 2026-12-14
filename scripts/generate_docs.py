@@ -232,7 +232,10 @@ def render_rules_md(data: dict) -> str:
                     f"Reviewed: `{review.get('date', '—')}` by {md_escape(review.get('reviewer', '—'))}"
                 )
             lines.append("- **Metadata:** " + " · ".join(meta_parts) + "\n")
-            lines.append(f"- **Rationale:** {md_escape(r.get('rationale', ''))}\n")
+            raw_rationale = r.get("rationale", "")
+            # Strip runtime DSL template placeholders like " ({actual})" from static reference prose.
+            doc_rationale = raw_rationale.replace(" ({actual})", "").replace("{actual}", "the detected value")
+            lines.append(f"- **Rationale:** {md_escape(doc_rationale)}\n")
             srcs = r.get("sources", [])
             if srcs:
                 src_links = []

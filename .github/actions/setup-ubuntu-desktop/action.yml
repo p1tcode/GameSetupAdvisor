@@ -16,7 +16,11 @@ runs:
   steps:
     - name: Install Ubuntu desktop prerequisites
       shell: bash
+      env:
+        INCLUDE_ATSPI: ${{ inputs.include-atspi }}
+        EXTRA_PACKAGES: ${{ inputs.extra-packages }}
       run: |
+        set -euo pipefail
         pkgs=(
           pkg-config
           libgtk-4-dev
@@ -29,7 +33,7 @@ runs:
           xvfb
           xauth
         )
-        if [ "${{ inputs.include-atspi }}" = "true" ]; then
+        if [ "${INCLUDE_ATSPI}" = "true" ]; then
           pkgs+=(
             dbus-x11
             at-spi2-core
@@ -38,9 +42,11 @@ runs:
             gir1.2-gtk-4.0
           )
         fi
-        if [ -n "${{ inputs.extra-packages }}" ]; then
-          # shellcheck disable=SC2206
-          pkgs+=(${{ inputs.extra-packages }})
+        if [ -n "${EXTRA_PACKAGES}" ]; then
+          set -f
+          read -r -a extra <<< "${EXTRA_PACKAGES}"
+          set +f
+          pkgs+=("${extra[@]}")
         fi
         sudo apt-get update
         sudo apt-get install -y "${pkgs[@]}"

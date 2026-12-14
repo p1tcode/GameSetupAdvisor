@@ -54,6 +54,18 @@ impl StatStamp {
         }
     }
 
+    fn from_metadata(m: &std::fs::Metadata) -> Self {
+        Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            size: m.len(),
+            mtime_sec: m.mtime(),
+            mtime_nsec: u64::try_from(m.mtime_nsec()).unwrap_or(0),
+            ctime_sec: m.ctime(),
+            ctime_nsec: u64::try_from(m.ctime_nsec()).unwrap_or(0),
+        }
+    }
+
     fn is_racy_clean(self, now_sec: i64) -> bool {
         now_sec.saturating_sub(self.mtime_sec) >= RACY_STAT_WINDOW_SECS
             && now_sec.saturating_sub(self.ctime_sec) >= RACY_STAT_WINDOW_SECS
@@ -65,6 +77,7 @@ struct CachedStatMeta {
     stamp: StatStamp,
     sha256: [u8; 32],
     game_id: Option<String>,
+    verified: bool,
 }
 
 type StatShaCache = BTreeMap<(PathBuf, Id), CachedStatMeta>;
@@ -79,7 +92,7 @@ fn lookup_stat_meta(
     id: &Id,
     stamp: StatStamp,
     now_sec: i64,
-) -> Option<([u8; 32], Option<String>)> {
+) -> Option<([u8; 32], Option<String>, bool)> {
     if !stamp.is_racy_clean(now_sec) {
         return None;
     }
@@ -89,7 +102,7 @@ fn lookup_stat_meta(
     guard
         .get(&(root.to_path_buf(), id.clone()))
         .filter(|cached| cached.stamp == stamp)
-        .map(|cached| (cached.sha256, cached.game_id.clone()))
+        .map(|cached| (cached.sha256, cached.game_id.clone(), cached.verified))
 }
 
 fn record_stat_meta(
@@ -98,19 +111,32 @@ fn record_stat_meta(
     stamp: StatStamp,
     sha256: [u8; 32],
     game_id: Option<String>,
+    verified: bool,
 ) {
     let mut guard = stat_sha_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = (root.to_path_buf(), id.clone());
+    let preserved_game_id = if let Some(existing) = guard.get(&key)
+        && existing.stamp == stamp
+    {
+        if !verified && existing.verified {
+            return;
+        }
+        game_id.or_else(|| existing.game_id.clone())
+    } else {
+        game_id
+    };
     if guard.len() >= MAX_STAT_CACHE_ENTRIES {
         guard.clear();
     }
     guard.insert(
-        (root.to_path_buf(), id.clone()),
+        key,
         CachedStatMeta {
             stamp,
             sha256,
-            game_id,
+            game_id: preserved_game_id,
+            verified,
         },
     );
 }
@@ -408,20 +434,36 @@ impl Store {
             None
         };
         let now_sec = now_unix_secs();
+        let target_game_str = game.map(ToString::to_string);
         let mut bytes_read = 0usize;
+        let mut scanned_bytes = 0usize;
+        const MAX_SCANNED_BYTES: usize = MAX_LIST_BYTES * 4;
         let mut entries = Vec::new();
         for (idx, (id, stamp, is_regular)) in candidates.iter().enumerate() {
             // Fast path: if stat fingerprint is racy-clean and already verified in our
-            // stat->sha256 memo, probe the caller cache without reading or hashing the file.
+            // stat->sha256 memo, skip non-matching games or probe the caller cache without disk I/O.
             let mut cached_entry_meta = None;
+            let mut cached_mismatch = false;
             if use_cache
                 && *is_regular
                 && let Some(st) = *stamp
                 && st.size <= MAX_SNAPSHOT
-                && let Some((cached_sha, _)) = lookup_stat_meta(&self.data, id, st, now_sec)
-                && let Some(meta) = visit(SnapshotLookup::Probe(id, cached_sha))
+                && let Some((cached_sha, cached_game, cached_verified)) =
+                    lookup_stat_meta(&self.data, id, st, now_sec)
             {
-                cached_entry_meta = Some(meta);
+                if let (Some(target), Some(gid)) =
+                    (target_game_str.as_deref(), cached_game.as_deref())
+                    && gid != target
+                {
+                    cached_mismatch = true;
+                } else if cached_verified
+                    && let Some(meta) = visit(SnapshotLookup::Probe(id, cached_sha))
+                {
+                    cached_entry_meta = Some(meta);
+                }
+            }
+            if cached_mismatch {
+                continue;
             }
 
             let entry_meta = if let Some(meta) = cached_entry_meta {
@@ -429,13 +471,36 @@ impl Store {
             } else {
                 // If a snapshot was removed or pruned concurrently between readdir and open,
                 // skip it cleanly; tampered, symlinked, or unreadable files still fail closed.
-                let Some(bytes) = read(&directory, &format!("{id}.json"), MAX_SNAPSHOT)? else {
+                let Some((bytes, fd_stamp)) =
+                    read_with_stamp(&directory, &format!("{id}.json"), MAX_SNAPSHOT)?
+                else {
                     continue;
                 };
+                scanned_bytes = scanned_bytes.saturating_add(bytes.len());
                 if let Some(target_game) = game
                     && let Ok(header) = serde_json::from_slice::<SnapshotGameHeader>(&bytes)
                     && &header.capture.key.game != target_game
                 {
+                    if use_cache {
+                        let file_sha256: [u8; 32] = Sha256::digest(&bytes).into();
+                        record_stat_meta(
+                            &self.data,
+                            id,
+                            fd_stamp,
+                            file_sha256,
+                            Some(header.capture.key.game.to_string()),
+                            false,
+                        );
+                    }
+                    if scanned_bytes > MAX_SCANNED_BYTES {
+                        warn!(
+                            scanned_bytes,
+                            limit = MAX_SCANNED_BYTES,
+                            skipped = candidates.len().saturating_sub(idx),
+                            "snapshot scan byte limit reached; stopping per-game scan"
+                        );
+                        break;
+                    }
                     continue;
                 }
                 bytes_read = bytes_read.saturating_add(bytes.len());
@@ -456,23 +521,19 @@ impl Store {
                 if use_cache
                     && let Some(cached_meta) = visit(SnapshotLookup::Probe(id, file_sha256))
                 {
-                    if *is_regular && let Some(st) = *stamp {
-                        let gid = cached_meta.as_ref().map(|(k, _, _)| k.game.to_string());
-                        record_stat_meta(&self.data, id, st, file_sha256, gid);
-                    }
+                    let gid = cached_meta.as_ref().map(|(k, _, _)| k.game.to_string());
+                    record_stat_meta(&self.data, id, fd_stamp, file_sha256, gid, true);
                     cached_meta
                 } else {
                     let snapshot = decode(&bytes, id)?;
-                    if use_cache
-                        && *is_regular
-                        && let Some(st) = *stamp
-                    {
+                    if use_cache {
                         record_stat_meta(
                             &self.data,
                             id,
-                            st,
+                            fd_stamp,
                             file_sha256,
                             Some(snapshot.capture.key.game.to_string()),
+                            true,
                         );
                     }
                     if game.is_some_and(|g| g != &snapshot.capture.key.game) {
@@ -612,23 +673,29 @@ impl Store {
                 warn!("preserving unsafe non-private or non-regular snapshot file during prune");
                 continue;
             }
-            let cached_game = stamp
+            // Only skip decode in prune if the file was previously fully verified (never trust
+            // unverified header-only cache entries, and always verify even when min_per_game == 0;
+            // when min_per_game > 0 we also require a cached game_id so per-game retention holds).
+            let verified_cached = stamp
                 .filter(|st| st.size <= MAX_SNAPSHOT)
                 .and_then(|st| lookup_stat_meta(&self.data, &id, st, now_sec))
-                .and_then(|(_, gid)| gid);
-            let game_id = if min_per_game == 0 {
-                None
-            } else if let Some(gid) = cached_game {
-                Some(gid)
+                .filter(|(_, gid, verified)| *verified && (min_per_game == 0 || gid.is_some()));
+            let game_id = if let Some((_, gid, _)) = verified_cached {
+                gid
             } else {
-                match read(&directory, &file_name, MAX_SNAPSHOT) {
-                    Ok(Some(bytes)) => match decode(&bytes, &id) {
+                match read_with_stamp(&directory, &file_name, MAX_SNAPSHOT) {
+                    Ok(Some((bytes, fd_stamp))) => match decode(&bytes, &id) {
                         Ok(snap) => {
                             let gid = snap.capture.key.game.to_string();
-                            if let Some(st) = stamp {
-                                let sha: [u8; 32] = Sha256::digest(&bytes).into();
-                                record_stat_meta(&self.data, &id, st, sha, Some(gid.clone()));
-                            }
+                            let sha: [u8; 32] = Sha256::digest(&bytes).into();
+                            record_stat_meta(
+                                &self.data,
+                                &id,
+                                fd_stamp,
+                                sha,
+                                Some(gid.clone()),
+                                true,
+                            );
                             Some(gid)
                         }
                         Err(err) => {
@@ -756,6 +823,14 @@ fn directory(base: &Path, child: &str, create: bool) -> Result<OwnedFd, Errno> {
     Ok(dir_fd)
 }
 fn read(directory: &OwnedFd, name: &str, limit: u64) -> Result<Option<Vec<u8>>, &'static str> {
+    Ok(read_with_stamp(directory, name, limit)?.map(|(bytes, _)| bytes))
+}
+
+fn read_with_stamp(
+    directory: &OwnedFd,
+    name: &str,
+    limit: u64,
+) -> Result<Option<(Vec<u8>, StatStamp)>, &'static str> {
     let fd = match openat(
         directory,
         name,
@@ -791,7 +866,7 @@ fn read(directory: &OwnedFd, name: &str, limit: u64) -> Result<Option<Vec<u8>>, 
     {
         return Err("history file changed during reading");
     }
-    Ok(Some(bytes))
+    Ok(Some((bytes, StatStamp::from_metadata(&after))))
 }
 fn random_id() -> Result<Id, &'static str> {
     Id::try_from(random_name()?)

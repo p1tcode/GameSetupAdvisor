@@ -359,6 +359,7 @@ fn mod_restore_card_renders_when_conflicts_cleared_and_displays_all_anticheat_la
             .filter_map(|w| w.downcast::<adw::AlertDialog>().ok())
             .find(|d| d.heading().as_deref() == Some("Restore quarantined or disabled mods?"))
             .expect("Restore confirmation AlertDialog");
+        settle();
         button_by_label(&alert, "Restore").emit_clicked();
         until(|| !calls.borrow().is_empty() && reassessed.get());
         settle();
@@ -511,6 +512,40 @@ fn ignored_rules_preserve_staged_tweaks_on_workspace_and_global_profile() {
             Some(&initial_draft)
         );
 
+        // Re-assessing the same game via Ctrl+R / F5 must preserve staged edits.
+        let before_token = controller.rendered.borrow().as_ref().and_then(|(_, t)| *t);
+        controller.shortcut_refresh_or_assess();
+        until(|| {
+            controller.session.borrow().active().is_none()
+                && controller.rendered.borrow().as_ref().and_then(|(_, t)| *t) != before_token
+        });
+        settle();
+        assert!(controller.settings.has_unsaved_edits());
+        assert_eq!(
+            controller.settings.staged_draft_snapshot().as_ref(),
+            Some(&initial_draft)
+        );
+
+        // Modal dialogs block application-level shortcuts (e.g. Preferences / Shortcuts stacking).
+        controller.show_shortcuts();
+        until(|| {
+            controller.has_modal_dialog()
+                && controller
+                    .shortcuts_dialog
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|d| d.is_mapped())
+        });
+        settle();
+        controller.show_preferences();
+        settle();
+        assert!(controller.prefs_dialog.borrow().is_none());
+        let dlg = controller.shortcuts_dialog.borrow().clone();
+        if let Some(dlg) = dlg {
+            dlg.close();
+        }
+        until(|| !controller.has_modal_dialog() && controller.shortcuts_dialog.borrow().is_none());
+
         // Discard workspace edits, open Global Profile, stage a tweak, ignore a global rec -> draft survives!
         controller.settings.discard_unsaved_edits();
         settle();
@@ -537,6 +572,11 @@ fn ignored_rules_preserve_staged_tweaks_on_workspace_and_global_profile() {
             settle();
             assert_eq!(controller.global_profile.tweaks.draft_snapshot(), gp_draft);
         }
+
+        // Ctrl+R / F5 on Global Profile refreshes from disk without discarding staged edits.
+        controller.shortcut_refresh_or_assess();
+        settle();
+        assert_eq!(controller.global_profile.tweaks.draft_snapshot(), gp_draft);
 
         crate::desktop::settings_view::discard_pending_bar(
             &controller.global_profile.tweaks.pending_bar,

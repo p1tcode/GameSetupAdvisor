@@ -438,11 +438,11 @@ pub(super) fn eval_fsr4_upgrade(
         ));
     }
 
-    if use_fsr4
-        && !use_rdna3
-        && !target_amd_gens.is_empty()
-        && target_amd_gens.iter().all(|g| *g == AmdGeneration::Rdna3)
-    {
+    let has_rdna3_amd = target_amd_gens.contains(&AmdGeneration::Rdna3);
+    let has_rdna4_amd = target_amd_gens.contains(&AmdGeneration::Rdna4);
+    let has_unknown_amd = target_amd_gens.contains(&AmdGeneration::Unknown);
+
+    if use_fsr4 && has_rdna3_amd && !has_rdna4_amd && !has_unknown_amd {
         finding.basis.push(
             "PROTON_FSR4_UPGRADE is enabled on an AMD RDNA 3 GPU, which lacks native FP8 WMMA and requires PROTON_FSR4_RDNA3_UPGRADE=1 instead."
                 .into(),
@@ -453,6 +453,21 @@ pub(super) fn eval_fsr4_upgrade(
             "RDNA 3 GPUs require PROTON_FSR4_RDNA3_UPGRADE=1 rather than PROTON_FSR4_UPGRADE=1.",
             &[
                 "Set PROTON_FSR4_RDNA3_UPGRADE=1 instead if your Proton runner supports RDNA 3 FSR 4 emulation.",
+            ],
+        ));
+    }
+
+    if use_rdna3 && has_rdna4_amd && !has_rdna3_amd && !has_unknown_amd {
+        finding.basis.push(
+            "PROTON_FSR4_RDNA3_UPGRADE is enabled on an AMD RDNA 4 GPU, which supports native FP8 WMMA via PROTON_FSR4_UPGRADE=1 instead."
+                .into(),
+        );
+        return Some(remove_env_action(
+            "PROTON_FSR4_RDNA3_UPGRADE",
+            location,
+            "RDNA 4 GPUs use native FSR 4 via PROTON_FSR4_UPGRADE=1 rather than RDNA 3 emulation (PROTON_FSR4_RDNA3_UPGRADE=1).",
+            &[
+                "Remove PROTON_FSR4_RDNA3_UPGRADE and use PROTON_FSR4_UPGRADE=1 for native RDNA 4 FSR 4 upscaling.",
             ],
         ));
     }

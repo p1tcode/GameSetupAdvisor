@@ -25,6 +25,7 @@ pub(super) struct GamescopeSectionArgs {
     pub game_cfg: GsaGamescopeConfig,
     pub external_steam_cfg: Option<GsaGamescopeConfig>,
     pub host_gamescope_installed: Option<bool>,
+    pub profile_paused: bool,
     pub adv_expanded: Rc<Cell<Option<bool>>>,
     pub on_update: Rc<dyn Fn(Option<GsaGamescopeConfig>)>,
 }
@@ -35,6 +36,7 @@ pub(super) struct GamescopeUpdateArgs {
     pub game_cfg: GsaGamescopeConfig,
     pub external_steam_cfg: Option<GsaGamescopeConfig>,
     pub host_gamescope_installed: Option<bool>,
+    pub profile_paused: bool,
 }
 
 type FieldUpdater = Rc<dyn Fn(&GamescopeState)>;
@@ -886,6 +888,7 @@ impl GamescopeSection {
             game_cfg: args.game_cfg,
             external_steam_cfg: args.external_steam_cfg,
             host_gamescope_installed: args.host_gamescope_installed,
+            profile_paused: args.profile_paused,
         });
         handle
     }
@@ -990,7 +993,8 @@ fn build_import_banner(
         let slot = ext_cfg_slot.clone();
         let on_upd = ctx.on_update.clone();
         btn.connect_clicked(move |b| {
-            if let Some(ext_cfg) = slot.borrow().clone() {
+            let ext_cfg = slot.borrow().clone();
+            if let Some(ext_cfg) = ext_cfg {
                 on_upd(Some(ext_cfg));
                 show_toast(
                     b,
@@ -1020,16 +1024,29 @@ impl GamescopeSection {
             st.global_cfg.merge_with(&st.game_cfg)
         };
         let is_enabled = effective.enabled == Some(true);
+        let runtime_active = if args.profile_paused {
+            !st.is_global_page && st.global_cfg.enabled == Some(true)
+        } else {
+            is_enabled
+        };
         let has_per_game = !st.is_global_page && !st.game_cfg.is_empty();
         let has_global_defaults = !st.global_cfg.is_empty();
 
-        if is_enabled {
+        if runtime_active {
             self.section.add_css_class("gsa-gamescope-active");
         } else {
             self.section.remove_css_class("gsa-gamescope-active");
         }
 
-        let (status_text, status_cls) = if st.is_global_page {
+        let (status_text, status_cls) = if args.profile_paused {
+            if st.is_global_page {
+                ("Paused · Global profile off", "gsa-medium")
+            } else if st.global_cfg.enabled == Some(true) {
+                ("Paused · Inheriting Global", "gsa-medium")
+            } else {
+                ("Paused · Profile off", "gsa-medium")
+            }
+        } else if st.is_global_page {
             if is_enabled {
                 ("Enabled globally", "gsa-good")
             } else if has_global_defaults {
@@ -1062,12 +1079,20 @@ impl GamescopeSection {
         if let (Some(m_row), Some(m_sub), Some(sw)) =
             (&self.master_row, &self.master_sub, &self.master_sw)
         {
-            if is_enabled {
+            if runtime_active {
                 m_row.add_css_class("gsa-gamescope-master-on");
             } else {
                 m_row.remove_css_class("gsa-gamescope-master-on");
             }
-            let master_subtitle = if st.is_global_page {
+            let master_subtitle = if args.profile_paused {
+                if st.is_global_page {
+                    "Global Profile is paused — gsa-run will ignore these Gamescope settings until Profile active is turned back on."
+                } else if st.global_cfg.enabled == Some(true) {
+                    "This game's profile is paused — Global Gamescope still applies until you resume Profile active."
+                } else {
+                    "This game's profile is paused — gsa-run will ignore these Gamescope settings until Profile active is turned back on."
+                }
+            } else if st.is_global_page {
                 if is_enabled {
                     "Every game launched through gsa-run will start inside Gamescope unless turned off per game."
                 } else {
@@ -2856,6 +2881,7 @@ mod tests {
                 game_cfg: GsaGamescopeConfig::default(),
                 external_steam_cfg: None,
                 host_gamescope_installed: Some(true),
+                profile_paused: false,
                 adv_expanded: adv_expanded.clone(),
                 on_update: Rc::new(|_| {}),
             });
@@ -2897,6 +2923,7 @@ mod tests {
                 },
                 external_steam_cfg: None,
                 host_gamescope_installed: Some(true),
+                profile_paused: false,
             });
             settle();
             assert!(
@@ -2916,6 +2943,7 @@ mod tests {
                 game_cfg: GsaGamescopeConfig::default(),
                 external_steam_cfg: None,
                 host_gamescope_installed: Some(true),
+                profile_paused: false,
             });
             settle();
             assert!(sharpness_scale.is_visible());

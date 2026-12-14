@@ -56,7 +56,9 @@ vocabulary!(Origin, "PacingOrigin" {
     LutrisSystem,
     LutrisRunner,
     HeroicGame,
-    HeroicGlobal
+    HeroicGlobal,
+    BottlesEnvironment,
+    BottlesBottle
 });
 vocabulary!(Scope, "PacingScope" {
     Global,

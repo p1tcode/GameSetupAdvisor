@@ -493,10 +493,64 @@ fn is_gsa_run_token(token: &str) -> bool {
             && Path::new(token).file_name().and_then(|n| n.to_str()) == Some("gsa-run"))
 }
 
+fn is_flatpak_token(token: &str) -> bool {
+    token == "flatpak"
+        || (token.starts_with('/')
+            && Path::new(token).file_name().and_then(|n| n.to_str()) == Some("flatpak"))
+}
+
+/// Match `flatpak run --command=gsa-run <app_id>` (or `--command gsa-run <app_id>`),
+/// returning the number of tokens consumed by the Flatpak bridge prefix.
+fn flatpak_gsa_run_bridge_len(words: &[&str]) -> Option<usize> {
+    if words.len() < 4 || !is_flatpak_token(words[0]) || words[1] != "run" {
+        return None;
+    }
+    let mut cursor = 2usize;
+    let mut has_command = false;
+    while let Some(&tok) = words.get(cursor) {
+        if tok == "%command%" || tok == "--" {
+            return None;
+        }
+        if tok == "--command=gsa-run" {
+            has_command = true;
+            cursor += 1;
+        } else if tok == "--command" {
+            if words.get(cursor + 1).copied() == Some("gsa-run") {
+                has_command = true;
+                cursor += 2;
+            } else {
+                return None;
+            }
+        } else if tok.starts_with('-') {
+            return None;
+        } else if tok.contains('.')
+            && tok
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        {
+            return has_command.then_some(cursor + 1);
+        } else {
+            return None;
+        }
+    }
+    None
+}
+
+fn gsa_run_invocation_len(words: &[&str]) -> Option<usize> {
+    let first = *words.first()?;
+    if is_gsa_run_token(first) {
+        Some(1)
+    } else {
+        flatpak_gsa_run_bridge_len(words)
+    }
+}
+
 fn has_gsa_run_in_command(text: &str) -> bool {
-    launch::tokens_detail(text)
-        .map(|tokens| tokens.iter().any(|t| is_gsa_run_token(&t.text)))
-        .unwrap_or_else(|| text.split_whitespace().any(is_gsa_run_token))
+    let owned: Vec<String> = launch::tokens_detail(text)
+        .map(|tokens| tokens.into_iter().map(|t| t.text).collect())
+        .unwrap_or_else(|| text.split_whitespace().map(str::to_owned).collect());
+    let words: Vec<&str> = owned.iter().map(String::as_str).collect();
+    (0..words.len()).any(|i| gsa_run_invocation_len(&words[i..]).is_some())
 }
 
 fn split_shell_token_spans(text: &str) -> Option<Vec<(&str, String)>> {
@@ -554,14 +608,15 @@ fn split_shell_token_spans(text: &str) -> Option<Vec<(&str, String)>> {
 }
 
 fn remove_gsa_from_spans(spans: &[(&str, String)]) -> Option<String> {
+    let words: Vec<&str> = spans.iter().map(|(_, w)| w.as_str()).collect();
     let mut removed = false;
     let mut kept = Vec::with_capacity(spans.len());
     let mut i = 0usize;
     while i < spans.len() {
-        let (raw, ref word) = spans[i];
-        if is_gsa_run_token(word) {
+        let (raw, _) = spans[i];
+        if let Some(consumed) = gsa_run_invocation_len(&words[i..]) {
             removed = true;
-            i += 1;
+            i += consumed;
             while i < spans.len() {
                 let opt = spans[i].1.as_str();
                 if matches!(
@@ -1393,13 +1448,43 @@ fn unpatch_lutris_prefix_command(text: &str) -> Result<(String, bool), String> {
     Ok((out, true))
 }
 
+fn heroic_wrapper_entry(gsa_cmd: &str) -> Value {
+    let trimmed = gsa_cmd.trim();
+    if let Some((exe, args)) = trimmed.split_once(char::is_whitespace) {
+        json!({ "exe": exe, "args": args.trim_start() })
+    } else {
+        json!({ "exe": trimmed, "args": "" })
+    }
+}
+
+fn heroic_wrapper_item_is_gsa(item: &Value) -> bool {
+    let Some(exe) = item
+        .get("exe")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    let args = item
+        .get("args")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let combined = if args.is_empty() {
+        exe.to_owned()
+    } else {
+        format!("{exe} {args}")
+    };
+    let owned: Vec<String> = launch::tokens_detail(&combined)
+        .map(|tokens| tokens.into_iter().map(|t| t.text).collect())
+        .unwrap_or_else(|| combined.split_whitespace().map(str::to_owned).collect());
+    let words: Vec<&str> = owned.iter().map(String::as_str).collect();
+    gsa_run_invocation_len(&words).is_some()
+}
+
 fn heroic_wrapper_list_has_gsa(list: &[Value]) -> bool {
-    list.iter().any(|item| {
-        item.get("exe")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .is_some_and(is_gsa_run_token)
-    })
+    list.iter().any(heroic_wrapper_item_is_gsa)
 }
 
 fn read_heroic_global_wrappers(global_json: &Path) -> Vec<Value> {
@@ -1457,7 +1542,7 @@ fn enable_heroic_game(
         if heroic_wrapper_list_has_gsa(wrappers) {
             return Ok(None);
         }
-        wrappers.push(json!({ "exe": gsa_cmd, "args": "" }));
+        wrappers.push(heroic_wrapper_entry(gsa_cmd));
         let mut serialized = serde_json::to_string_pretty(&root)
             .map_err(|e| format!("Could not encode Heroic game config: {e}"))?;
         serialized.push('\n');
@@ -1496,7 +1581,7 @@ fn enable_heroic_global(
         if heroic_wrapper_list_has_gsa(wrappers) {
             return Ok(None);
         }
-        wrappers.push(json!({ "exe": gsa_cmd, "args": "" }));
+        wrappers.push(heroic_wrapper_entry(gsa_cmd));
         let mut serialized = serde_json::to_string_pretty(&root)
             .map_err(|e| format!("Could not encode Heroic config.json: {e}"))?;
         serialized.push('\n');
@@ -1516,13 +1601,7 @@ fn enable_heroic_global(
 
 fn strip_heroic_gsa_wrappers(wrappers: &mut Vec<Value>) -> bool {
     let before = wrappers.len();
-    wrappers.retain(|item| {
-        !item
-            .get("exe")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .is_some_and(is_gsa_run_token)
-    });
+    wrappers.retain(|item| !heroic_wrapper_item_is_gsa(item));
     wrappers.len() != before
 }
 

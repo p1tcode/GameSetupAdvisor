@@ -153,9 +153,156 @@ fn string(value: &str) -> Option<&str> {
         && !value.chars().any(char::is_control))
     .then_some(value)
 }
+#[derive(Clone, Debug)]
 struct Profile {
     performance: Option<bool>,
     sources: Vec<ProfileSource>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CachedFalcondIndex {
+    base: FalcondSetup,
+    profiles: BTreeMap<String, Profile>,
+}
+
+pub(super) fn collect_host_index(
+    c: &mut Collector<'_, impl Host>,
+    paths: &Paths,
+) -> Option<CachedFalcondIndex> {
+    let mut result = FalcondSetup::default();
+    let bytes = match c.optional_bytes(
+        &paths.etc.join("falcond/config.conf"),
+        Area::System,
+        "controllers.falcond.config",
+    ) {
+        Ok(None) => return None,
+        Ok(Some(bytes)) => bytes,
+        Err(issue) => {
+            result.config_issue = Some(issue);
+            return Some(CachedFalcondIndex {
+                base: result,
+                profiles: BTreeMap::new(),
+            });
+        }
+    };
+    let parsed = (|| {
+        let values = literals(&bytes)?;
+        let enabled = boolean(&values, "enable_performance_mode")?;
+        let mode = values
+            .get("profile_mode")
+            .map(|v| match string(v) {
+                Some("none") => Ok(ProfileMode::None),
+                Some("handheld") => Ok(ProfileMode::Handheld),
+                Some("htpc") => Ok(ProfileMode::Htpc),
+                _ => Err(CollectionIssue::UnsupportedFormat),
+            })
+            .transpose()?;
+        Ok::<_, CollectionIssue>((enabled, mode))
+    })();
+    match parsed {
+        Ok((enabled, mode)) => {
+            result.enable_performance_mode = enabled;
+            result.profile_mode = mode;
+        }
+        Err(issue) => {
+            result.config_issue = Some(issue);
+            return Some(CachedFalcondIndex {
+                base: result,
+                profiles: BTreeMap::new(),
+            });
+        }
+    }
+    let Some(mode) = result.profile_mode else {
+        result.profiles_issue = Some(CollectionIssue::NotCollected);
+        return Some(CachedFalcondIndex {
+            base: result,
+            profiles: BTreeMap::new(),
+        });
+    };
+    let root = paths.share.join("falcond/profiles");
+    let selected = if mode == ProfileMode::None {
+        root.clone()
+    } else {
+        root.join(mode.name())
+    };
+    let mut found = match profiles(c, &selected, false, &mut result) {
+        Ok(profiles) => profiles,
+        Err(issue) => {
+            result.profiles_issue = Some(issue);
+            return Some(CachedFalcondIndex {
+                base: result,
+                profiles: BTreeMap::new(),
+            });
+        }
+    };
+    let overrides = match profiles(c, &root.join("user"), true, &mut result) {
+        Ok(profiles) => profiles,
+        Err(issue) => {
+            result.profiles_issue = Some(issue);
+            return Some(CachedFalcondIndex {
+                base: result,
+                profiles: BTreeMap::new(),
+            });
+        }
+    };
+    for (name, mut profile) in overrides {
+        if let Some(base) = found.get_mut(&name) {
+            if profile.performance.is_some() {
+                base.performance = profile.performance;
+            }
+            base.sources.append(&mut profile.sources);
+        } else {
+            found.insert(name, profile);
+        }
+    }
+    if found.len() > 64 {
+        result.profiles_issue = Some(CollectionIssue::SelectionLimit);
+        return Some(CachedFalcondIndex {
+            base: result,
+            profiles: BTreeMap::new(),
+        });
+    }
+    result.proton_fallback = found.remove("proton").and_then(|p| p.performance);
+    Some(CachedFalcondIndex {
+        base: result,
+        profiles: found,
+    })
+}
+
+pub(super) fn match_from_host_index(
+    game: &Game,
+    cached: Option<&CachedFalcondIndex>,
+    game_tree: &super::super::game_tree::GameTreeIndex,
+) -> Option<FalcondSetup> {
+    let cached = cached?;
+    let mut result = cached.base.clone();
+    if cached.profiles.is_empty() {
+        return Some(result);
+    }
+    result.game_scan_issue = game_tree.first_issue;
+    let names: BTreeSet<_> = game_tree
+        .files
+        .iter()
+        .filter_map(|p| p.file_name()?.to_str().map(str::to_ascii_lowercase))
+        .collect();
+    let selected_name = game
+        .executable
+        .as_ref()
+        .filter(|p| game_tree.files.contains(p))
+        .and_then(|p| p.file_name()?.to_str())
+        .map(str::to_ascii_lowercase);
+    for (name, profile) in &cached.profiles {
+        if !names.contains(name) {
+            continue;
+        }
+        result.matches.push(ProfileMatch {
+            slot: (result.matches.len() + 1) as u16,
+            selected_executable: selected_name.as_ref() == Some(name),
+            performance_mode: profile.performance,
+            sources: profile.sources.clone(),
+        });
+    }
+    Some(result)
 }
 
 fn profiles(

@@ -1993,7 +1993,9 @@
         "lutris_system",
         "lutris_runner",
         "heroic_game",
-        "heroic_global"
+        "heroic_global",
+        "bottles_environment",
+        "bottles_bottle"
       ]
     },
     "PacingSelection": {

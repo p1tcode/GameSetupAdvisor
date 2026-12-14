@@ -18,14 +18,29 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --binary-dir)
+      if [[ $# -lt 2 ]]; then
+        echo "Missing argument for $1" >&2
+        usage >&2
+        exit 2
+      fi
       BINARY_DIR="$2"
       shift 2
       ;;
     --output-dir)
+      if [[ $# -lt 2 ]]; then
+        echo "Missing argument for $1" >&2
+        usage >&2
+        exit 2
+      fi
       OUTPUT_DIR="$2"
       shift 2
       ;;
     --version)
+      if [[ $# -lt 2 ]]; then
+        echo "Missing argument for $1" >&2
+        usage >&2
+        exit 2
+      fi
       VERSION="$2"
       shift 2
       ;;
@@ -50,21 +65,28 @@ if ! command -v dpkg-deb >/dev/null 2>&1; then
   exit 1
 fi
 
-ARCH="$(dpkg --print-architecture 2>/dev/null || true)"
-if [[ -z "${ARCH}" ]]; then
-  case "$(uname -m)" in
-    x86_64) ARCH="amd64" ;;
-    aarch64) ARCH="arm64" ;;
-    *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
-  esac
-fi
-
 for bin in gsadvisor-desktop gsadvisor gsa-run; do
   if [[ ! -x "${BINARY_DIR}/${bin}" ]]; then
     echo "Missing executable release binary: ${BINARY_DIR}/${bin}" >&2
     exit 1
   fi
 done
+
+ARCH="$(python3 -I -B -c '
+import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location("package_common", pathlib.Path(sys.argv[1]) / "scripts/package_common.py")
+common = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(common)
+bin_dir = pathlib.Path(sys.argv[2])
+arches = {common.read_elf_header(bin_dir / name) for name in common.BINARIES}
+if len(arches) != 1:
+    raise SystemExit(f"Release binaries have mismatched CPU architectures: {sorted(arches)}")
+elf_arch = next(iter(arches))
+deb_arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(elf_arch)
+if not deb_arch:
+    raise SystemExit(f"Unsupported ELF architecture for .deb: {elf_arch}")
+print(deb_arch)
+' "${ROOT}" "${BINARY_DIR}")"
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "${STAGE}"' EXIT

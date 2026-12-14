@@ -396,12 +396,20 @@ pub fn collect<H: Host>(
             Source::MangoExplicit,
         ) && game.instance.installation == InstallationKind::Native
         {
+            let config_root = c
+                .host
+                .resolve_root(&paths.config)
+                .unwrap_or_else(|_| paths.config.clone());
+            let etc_root = c
+                .host
+                .resolve_root(&paths.etc)
+                .unwrap_or_else(|_| paths.etc.clone());
             for (path, source) in [
                 (
-                    paths.config.join("MangoHud/MangoHud.conf"),
+                    config_root.join("MangoHud/MangoHud.conf"),
                     Source::MangoGlobal,
                 ),
-                (paths.etc.join("MangoHud.conf"), Source::MangoSystem),
+                (etc_root.join("MangoHud.conf"), Source::MangoSystem),
             ] {
                 file(
                     c,
@@ -445,7 +453,7 @@ pub fn collect<H: Host>(
                         file(
                             c,
                             &mut config.pacing,
-                            &paths.config.join("MangoHud").join(format!("{name}.conf")),
+                            &config_root.join("MangoHud").join(format!("{name}.conf")),
                             Source::MangoApplication,
                             Selection::Candidate,
                             None,

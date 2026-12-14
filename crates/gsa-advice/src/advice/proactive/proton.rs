@@ -730,13 +730,15 @@ pub(super) fn eval_nvapi_policy(
     None
 }
 
-pub(super) fn eval_optiscaler_anticheat(
+pub(super) fn eval_optiscaler_anticheat_many(
     report: &AutomaticReport,
+    context: &Context,
     facts: &FactView<'_>,
-    finding: &mut Finding,
-) -> Option<Action> {
+    rule: &super::super::catalog::Rule,
+    catalog: &super::super::catalog::Catalog,
+) -> Vec<(Finding, Option<Action>)> {
     if !is_windows(report) || !facts.has_anti_cheat {
-        return None;
+        return Vec::new();
     }
     let proton_on = proton_enabled(facts, PKey::UseOptiscaler);
     let goverlay_on = report
@@ -745,36 +747,43 @@ pub(super) fn eval_optiscaler_anticheat(
         .get("goverlay.GOVERLAY_OPTISCALER")
         == Some(&gsa_core::model::SettingValue::Boolean(true));
     if !proton_on && !goverlay_on {
-        return None;
+        return Vec::new();
     }
     let ac = facts.anti_cheat_label();
-    if !proton_on && goverlay_on {
+    let mut results = Vec::new();
+    if proton_on && let Some(location) = edit_location(report) {
+        let mut finding = super::super::finding_base(rule, report, context, catalog);
+        finding.basis.push(format!(
+            "PROTON_USE_OPTISCALER is enabled, and {ac} files were detected in the game installation."
+        ));
+        let act = remove_env_action(
+            "PROTON_USE_OPTISCALER",
+            location,
+            "OptiScaler injects modified upscaler DLLs that can trigger anti-cheat integrity failures or kicks.",
+            &[
+                "Keep PROTON_USE_OPTISCALER only if you confirmed this title runs offline without active anti-cheat enforcement.",
+            ],
+        );
+        results.push((finding, Some(act)));
+    }
+    if goverlay_on {
+        let mut finding = super::super::finding_base(rule, report, context, catalog);
         finding.basis.push(format!(
             "GOVERLAY_OPTISCALER=1 is enabled in GOverlay, and {ac} files were detected in the game installation."
         ));
-        return Some(action(
+        let act = action(
             Operation::RemoveDeclaration,
-            "PROTON_USE_OPTISCALER",
+            "goverlay.GOVERLAY_OPTISCALER",
             None,
             "OptiScaler injects modified upscaler DLLs that can trigger anti-cheat integrity failures or kicks. Turn off OptiScaler (GOVERLAY_OPTISCALER=0) in your GOverlay profile.",
             &[
                 "Keep OptiScaler only if you confirmed this title runs offline without active anti-cheat enforcement.",
             ],
             Some("Re-enable OptiScaler in GOverlay to undo this change."),
-        ));
+        );
+        results.push((finding, Some(act)));
     }
-    let location = edit_location(report)?;
-    finding.basis.push(format!(
-        "PROTON_USE_OPTISCALER is enabled, and {ac} files were detected in the game installation."
-    ));
-    Some(remove_env_action(
-        "PROTON_USE_OPTISCALER",
-        location,
-        "OptiScaler injects modified upscaler DLLs that can trigger anti-cheat integrity failures or kicks.",
-        &[
-            "Keep PROTON_USE_OPTISCALER only if you confirmed this title runs offline without active anti-cheat enforcement.",
-        ],
-    ))
+    results
 }
 
 pub(super) fn eval_sdl_alias(

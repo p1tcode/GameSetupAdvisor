@@ -198,12 +198,12 @@ def _dpkg_packages_for_paths(host_paths):
             env=env,
         )
         for line in proc.stdout.splitlines():
-            if ": " not in line:
+            if ": " not in line or line.startswith(("diversion by ", "local diversion ")):
                 continue
             pkgs_part, matched_path = line.rsplit(": ", 1)
             matched_path = matched_path.strip()
             pkg = pkgs_part.split(",", 1)[0].split(":", 1)[0].strip()
-            if not pkg:
+            if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]+", pkg):
                 continue
             for lib_name in candidate_to_libs.get(matched_path, ()):
                 mapping.setdefault(lib_name, pkg)

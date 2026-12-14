@@ -252,6 +252,8 @@ pub(super) fn change_summary(
         vec!["Cyberpunk 2077 → Settings → Graphics → Frame Generation".into()]
     } else if action.target == "cs2.r_low_latency" {
         vec!["Advanced Video → Low Latency".into()]
+    } else if action.target == "goverlay.GOVERLAY_OPTISCALER" {
+        vec!["GOverlay → OptiScaler (GOVERLAY_OPTISCALER=0)".into()]
     } else if matches!(
         action.target.as_str(),
         "PROTON_USE_WINED3D"
@@ -343,12 +345,19 @@ pub(super) fn advice_value(value: &advice::Value) -> String {
         advice::Value::Boolean(value) => value.to_string(),
         advice::Value::Integer(n) => n.to_string(),
         advice::Value::Tokens(tokens)
-            if tokens.iter().all(|s| {
-                collection::graphics_config::is_vkd3d_token(s)
-                    || advice::is_key(s)
-                    || collection::proton_config::Key::from_name(s).is_some()
-                    || matches!(s.as_str(), "12G" | "RADV")
-            }) =>
+            if tokens.is_empty()
+                || super::super::cards::advice_literal(value).is_some()
+                || tokens.iter().all(|s| {
+                    collection::graphics_config::is_vkd3d_token(s)
+                        || advice::is_key(s)
+                        || collection::proton_config::Key::from_name(s).is_some()
+                        || matches!(s.as_str(), "12G" | "RADV" | "12884901888")
+                        || collection::graphics_config::literal(
+                            collection::graphics_config::Key::RadvPerftest,
+                            s,
+                        )
+                        .is_some()
+                }) =>
         {
             if tokens.is_empty() {
                 "No tokens".into()

@@ -5,7 +5,7 @@ impl Origin {
     #[doc(hidden)]
     pub fn parse(source: &str) -> Option<Self> {
         Some(match source {
-            "steam.launch_options" => Self::SteamLaunchOptions,
+            "steam.launch_options" | "steam.shortcuts_launch_options" => Self::SteamLaunchOptions,
             "goverlay.selected_config" => Self::GoverlayConfig,
             "gsa.global" => Self::GsaGlobal,
             "gsa.game" => Self::GsaGame,
@@ -18,6 +18,8 @@ impl Origin {
             "lutris.runner" => Self::LutrisRunner,
             "heroic.game" => Self::HeroicGame,
             "heroic.global" => Self::HeroicGlobal,
+            "bottles.environment" => Self::BottlesEnvironment,
+            "bottles.bottle" => Self::BottlesBottle,
             _ => return None,
         })
     }
@@ -36,6 +38,8 @@ impl Origin {
             Self::LutrisRunner => "lutris.runner",
             Self::HeroicGame => "heroic.game",
             Self::HeroicGlobal => "heroic.global",
+            Self::BottlesEnvironment => "bottles.environment",
+            Self::BottlesBottle => "bottles.bottle",
         }
     }
     pub fn label(self) -> &'static str {
@@ -53,6 +57,8 @@ impl Origin {
             Self::LutrisRunner => "Lutris runner config",
             Self::HeroicGame => "Heroic game config",
             Self::HeroicGlobal => "Heroic global config",
+            Self::BottlesEnvironment => "Bottles environment variables",
+            Self::BottlesBottle => "Bottles bottle settings",
         }
     }
 }

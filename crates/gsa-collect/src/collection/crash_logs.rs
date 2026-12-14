@@ -45,11 +45,14 @@ fn scan_prefix<H: Host>(
     prefix: &Path,
     guard: Option<&Guard>,
 ) -> Option<D3d12CrashEvidence> {
-    let direct_users = prefix.join("drive_c").join("users");
+    let resolved_prefix = host
+        .resolve_root(prefix)
+        .unwrap_or_else(|_| prefix.to_path_buf());
+    let direct_users = resolved_prefix.join("drive_c").join("users");
     let users_dir = if host.list(&direct_users).is_ok() {
         direct_users
     } else {
-        let nested_users = prefix.join("pfx").join("drive_c").join("users");
+        let nested_users = resolved_prefix.join("pfx").join("drive_c").join("users");
         if host.list(&nested_users).is_ok() {
             nested_users
         } else {

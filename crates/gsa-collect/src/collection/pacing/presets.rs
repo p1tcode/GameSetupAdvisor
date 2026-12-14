@@ -153,7 +153,11 @@ pub(super) fn collect<H: Host>(
         if let Some(issue) = config.path_issues.get(KEY) {
             return Err(*issue);
         }
-        let default_path = paths.config.join("MangoHud/presets.conf");
+        let config_root = c
+            .host
+            .resolve_root(&paths.config)
+            .unwrap_or_else(|_| paths.config.clone());
+        let default_path = config_root.join("MangoHud/presets.conf");
         if explicit && !config.tool_paths.contains_key(KEY) {
             return Err(CollectionIssue::UnsupportedFormat);
         }

@@ -40,7 +40,11 @@ pub fn inspect(
             "Paths must not contain '.', '..' or NUL. Quote paths containing spaces. See inspect --help."
         ));
     }
-    let root = registration.installation.for_guard();
+    let raw_root = registration.installation.for_guard();
+    let canonical_root = std::fs::canonicalize(raw_root)
+        .ok()
+        .filter(|p| p != std::path::Path::new("/"));
+    let root = canonical_root.as_deref().unwrap_or(raw_root);
     let guard = Guard::start(root);
     let mut reports = Vec::new();
     for (index, path) in selections.iter().enumerate() {

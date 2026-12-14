@@ -114,151 +114,7 @@ fn hex(text: &str, digits: usize) -> bool {
 
 /// Reused at the display/evaluation boundary so crafted snapshots cannot expose strings.
 pub fn literal(key: Key, raw: &str) -> Option<String> {
-    if key == Key::Vkd3dConfig {
-        return config_tokens(raw).map(|tokens| tokens.join(","));
-    }
-    if matches!(
-        key,
-        Key::VulkanFiles | Key::VulkanLegacyFiles | Key::VulkanAddFiles
-    ) {
-        return (!raw.is_empty() && raw.len() <= 4096 && !raw.chars().any(char::is_control))
-            .then(|| "<private path list>".into());
-    }
-    if matches!(key, Key::VulkanDisable | Key::VulkanSelect) {
-        return driver_filter(raw);
-    }
-    if key == Key::Vkd3dCache {
-        return (!raw.is_empty() && raw.len() <= 4096 && !raw.chars().any(char::is_control))
-            .then(|| if raw == "0" { "0" } else { "<private path>" }.into());
-    }
-    if key == Key::MesaCacheMaxSize {
-        if raw.is_empty() || raw.len() > 8 {
-            return None;
-        }
-        let upper = raw.to_ascii_uppercase();
-        let digits = upper.strip_suffix(['K', 'M', 'G'])?;
-        return (!digits.is_empty()
-            && digits.len() <= 4
-            && digits.bytes().all(|b| b.is_ascii_digit())
-            && digits.parse::<u32>().is_ok_and(|n| n > 0))
-        .then_some(upper);
-    }
-    if key == Key::NvidiaCacheSize {
-        return (!raw.is_empty()
-            && raw.len() <= 15
-            && raw.bytes().all(|b| b.is_ascii_digit())
-            && raw.parse::<u64>().is_ok_and(|n| n >= 1024))
-        .then(|| raw.to_owned());
-    }
-    if raw.len() > 32 {
-        return None;
-    }
-    if matches!(key, Key::MesaCache | Key::Software) {
-        return match raw.to_ascii_lowercase().as_str() {
-            "1" | "true" | "yes" => Some("true".into()),
-            "0" | "false" | "no" => Some("false".into()),
-            _ => None,
-        };
-    }
-    let index = |text: &str| {
-        !text.is_empty()
-            && text.bytes().all(|b| b.is_ascii_digit())
-            && text.parse::<u16>().is_ok_and(|n| n <= 255)
-    };
-    let device = |text: &str| {
-        text.split_once(':')
-            .is_some_and(|(v, d)| hex(v, 4) && hex(d, 4))
-    };
-    let value = raw.strip_suffix('!').unwrap_or(raw);
-    let valid = match key {
-        Key::Vkd3dCache | Key::Vkd3dConfig | Key::MesaCacheMaxSize | Key::NvidiaCacheSize => {
-            unreachable!("handled before scalar validation")
-        }
-        Key::MesaCache | Key::Software => unreachable!("handled above"),
-        Key::MesaOnly
-        | Key::NvidiaOffload
-        | Key::NvidiaCacheSkipCleanup
-        | Key::DxvkAsync
-        | Key::DxvkStateCache
-        | Key::DxvkHdr => matches!(raw, "0" | "1"),
-        Key::AmdVulkanIcd => matches!(raw, "RADV" | "AMDVLK"),
-        Key::RadvPerftest => {
-            !raw.is_empty()
-                && raw.split(',').all(|t| {
-                    matches!(
-                        t,
-                        "gpl"
-                            | "nggc"
-                            | "sam"
-                            | "rt"
-                            | "emulate_rt"
-                            | "video_decode"
-                            | "video_encode"
-                            | "transfer_queue"
-                            | "hic"
-                            | "aco"
-                    )
-                })
-        }
-        Key::RadvDebug => {
-            !raw.is_empty()
-                && raw.split(',').all(|t| {
-                    matches!(
-                        t,
-                        "nocache"
-                            | "nodcc"
-                            | "nohiz"
-                            | "nodynamicbounds"
-                            | "novrsflatshading"
-                            | "syncshaders"
-                            | "zerovram"
-                            | "llvm"
-                            | "forcecompress"
-                    )
-                })
-        }
-        Key::DxvkHud => {
-            !raw.is_empty()
-                && raw.split(',').all(|t| {
-                    matches!(
-                        t,
-                        "0" | "1"
-                            | "full"
-                            | "fps"
-                            | "frametimes"
-                            | "devinfo"
-                            | "memory"
-                            | "gpuload"
-                            | "version"
-                            | "api"
-                            | "compiler"
-                            | "pipelines"
-                    )
-                })
-        }
-        Key::NvidiaOrder => matches!(raw, "NVIDIA_only" | "non_NVIDIA_only"),
-        Key::GlxVendor => matches!(raw, "nvidia" | "mesa"),
-        Key::Vkd3dDevice => index(raw),
-        Key::VulkanDisable
-        | Key::VulkanSelect
-        | Key::VulkanFiles
-        | Key::VulkanLegacyFiles
-        | Key::VulkanAddFiles => unreachable!("handled above"),
-        Key::MesaDevice => raw == "list" || device(value),
-        Key::DriPrime => {
-            index(value)
-                || device(value)
-                || value.strip_prefix("pci-").is_some_and(|s| {
-                    let parts: Vec<_> = s.split('_').collect();
-                    matches!(parts.as_slice(), [domain, bus, slot, function]
-                if hex(domain, 4) && hex(bus, 2) && hex(slot, 2)
-                && u8::from_str_radix(slot, 16).is_ok_and(|n| n <= 31)
-                && function.len() == 1 && function.as_bytes()[0].is_ascii_digit()
-                && function.as_bytes()[0] <= b'7')
-                })
-        }
-    };
-    valid.then(|| raw.to_owned())
+    gsa_launch::env_registry::graphics_literal(key.name(), raw)
 }
 
 /// Documented upstream VKD3D-Proton `VKD3D_CONFIG` token allowlist.
@@ -280,23 +136,6 @@ pub const VKD3D_CONFIG_TOKENS: &[&str] = &[
 
 pub fn is_vkd3d_token(token: &str) -> bool {
     VKD3D_CONFIG_TOKENS.contains(&token)
-}
-
-/// Supported independent flags only; unknown tokens remain present without raw text.
-pub(crate) fn config_tokens(raw: &str) -> Option<Vec<&str>> {
-    if raw.len() > 256 || raw.split(',').count() > 16 {
-        return None;
-    }
-    if raw.is_empty() {
-        return Some(Vec::new());
-    }
-    let mut tokens: Vec<_> = raw.split(',').collect();
-    if !tokens.iter().all(|v| is_vkd3d_token(v)) {
-        return None;
-    }
-    tokens.sort_unstable();
-    tokens.dedup();
-    Some(tokens)
 }
 
 pub fn config_description(value: Option<&str>) -> &'static str {
@@ -324,38 +163,6 @@ pub fn config_description(value: Option<&str>) -> &'static str {
         }
         _ => Key::Vkd3dConfig.description(),
     }
-}
-
-// A closed vocabulary preserves useful common filters without exporting arbitrary
-// manifest filenames. Unknown filters still remain present and withhold advice.
-fn driver_filter(raw: &str) -> Option<String> {
-    if raw.len() > 256 || raw.split(',').count() > 16 {
-        return None;
-    }
-    let safe = raw.is_empty()
-        || raw.split(',').all(|part| {
-            matches!(
-                part.to_ascii_lowercase().as_str(),
-                "*" | "*.json"
-                    | "*nvidia*"
-                    | "*radeon*"
-                    | "*intel*"
-                    | "*amd*"
-                    | "*lvp*"
-                    | "*nouveau*"
-                    | "*virtio*"
-                    | "nvidia_icd.json"
-                    | "radeon_icd.x86_64.json"
-                    | "radeon_icd.i686.json"
-                    | "intel_icd.x86_64.json"
-                    | "intel_icd.i686.json"
-                    | "intel_hasvk_icd.x86_64.json"
-                    | "intel_hasvk_icd.i686.json"
-                    | "lvp_icd.x86_64.json"
-                    | "lvp_icd.i686.json"
-            )
-        });
-    safe.then(|| raw.to_owned())
 }
 
 #[doc(hidden)]

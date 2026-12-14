@@ -77,12 +77,13 @@ jobs:
             python3 -I -B scripts/annotate_test_failures.py /tmp/e2e-smoke.log --mode unittest
           fi
           exit "$rc"
-      - name: Validate AppStream metainfo, docs, PE fixtures, and rustdoc
+      - name: Validate AppStream metainfo, docs, schemas, PE fixtures, and rustdoc
         run: |
           appstreamcli validate --pedantic --no-net --strict data/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml
           RUSTDOCFLAGS="-D warnings" cargo doc-check
           python3 -I -B scripts/generate_pe_fixtures.py --check
           python3 -I -B scripts/generate_docs.py --check
+          python3 -I -B scripts/generate_schemas.py --check --skip-build
       - name: Fast Python contract tests
         run: |
           for test_file in \
@@ -223,7 +224,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
-          tool: cargo-llvm-cov,cargo-fuzz
+          tool: cargo-llvm-cov@0.9.4,cargo-fuzz@0.13.2
       - name: Fuzz targets compile smoke check
         run: cargo check --locked --manifest-path fuzz/Cargo.toml --all-targets
       - name: Headless workspace coverage summary (llvm-cov)
@@ -231,9 +232,16 @@ jobs:
       - name: Bounded fuzzing run (pe, binary_vdf, appinfo, yaml)
         run: |
           rustup toolchain install nightly --profile minimal
+          PE_CORPUS="$(mktemp -d)"
+          trap 'rm -rf "${PE_CORPUS}"' EXIT
+          cp tests/fixtures/pe/*.bin "${PE_CORPUS}/"
           for target in pe binary_vdf appinfo yaml; do
             echo "::group::Fuzzing ${target}"
-            cargo +nightly fuzz run "${target}" -- -max_total_time=60 -rss_limit_mb=2048
+            if [ "${target}" = "pe" ]; then
+              cargo +nightly fuzz run "${target}" "${PE_CORPUS}" -- -max_total_time=60 -timeout=5 -max_len=65536 -rss_limit_mb=2048
+            else
+              cargo +nightly fuzz run "${target}" -- -max_total_time=60 -timeout=5 -max_len=65536 -rss_limit_mb=2048
+            fi
             echo "::endgroup::"
           done
       - name: Upload fuzz crash artifacts on failure

@@ -152,7 +152,7 @@ pub fn selected_steam_files_read(report: &AutomaticReport) -> bool {
             }) && !report.evidence.coverage.iter().any(|g| g.source == source)
         };
     report.integration.launcher == Launcher::Steam
-        && read("steam.launch_options")
+        && (read("steam.launch_options") || read("steam.shortcuts"))
         && !report.evidence.coverage.iter().any(|g| {
             matches!(
                 g.source.as_str(),
@@ -570,7 +570,11 @@ pub fn overlaps(report: &AutomaticReport) -> Vec<Overlap> {
             && report
                 .launch.setting_sources
                 .get(&key)
-                .is_some_and(|s| s == source.id()))
+                .is_some_and(|s| {
+                    s == source.id()
+                        || (source == Source::SteamLaunchOptions
+                            && s == "steam.shortcuts_launch_options")
+                }))
         .then(|| format!("{} · {}", assignment(key, last), source.label()));
         let guidance = if configured.is_none() {
             "Compare the saved declarations; their precedence could not be established.".into()

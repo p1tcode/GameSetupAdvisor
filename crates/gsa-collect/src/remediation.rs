@@ -22,7 +22,7 @@ use std::{
     fmt,
     fs::File,
     io::Read,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -401,6 +401,42 @@ struct ActiveGuard {
     policy: GuardPolicy,
 }
 
+fn canonicalize_game_root(game_root: &Path) -> Result<PathBuf, RemediationError> {
+    if !physical_syntax(game_root) || game_root == Path::new("/") {
+        return Err(RemediationError::InvalidTarget(
+            "Invalid game installation directory.".into(),
+        ));
+    }
+    let canonical = std::fs::canonicalize(game_root).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            RemediationError::InvalidTarget("Game installation directory not found.".into())
+        } else {
+            RemediationError::Io(format!("Could not resolve game directory: {err}"))
+        }
+    })?;
+    if canonical == Path::new("/") {
+        return Err(RemediationError::InvalidTarget(
+            "Invalid game installation directory.".into(),
+        ));
+    }
+    Ok(canonical)
+}
+
+fn canonicalize_executable(
+    raw_root: &Path,
+    canonical_root: &Path,
+    executable: Option<&Path>,
+) -> Option<PathBuf> {
+    let exe = executable?;
+    if let Ok(rel) = exe.strip_prefix(raw_root) {
+        Some(canonical_root.join(rel))
+    } else {
+        std::fs::canonicalize(exe)
+            .ok()
+            .or_else(|| Some(exe.to_path_buf()))
+    }
+}
+
 impl ActiveGuard {
     fn start(game_root: &Path, policy: GuardPolicy) -> Result<Self, RemediationError> {
         let guard = match policy {
@@ -610,7 +646,13 @@ pub fn remediate_game(
     files: Option<&[String]>,
     dry_run: bool,
 ) -> Result<RemediationOutcome, RemediationError> {
-    let guard = ActiveGuard::start(&game.installation, GuardPolicy::Strict)?;
+    let canonical_root = canonicalize_game_root(&game.installation)?;
+    let canonical_exe = canonicalize_executable(
+        &game.installation,
+        &canonical_root,
+        game.executable.as_deref(),
+    );
+    let guard = ActiveGuard::start(&canonical_root, GuardPolicy::Strict)?;
     let indicator = if files.is_none() && action != RemediationAction::Restore {
         crate::collection::launcher_mod_indicator_for_game(game)
     } else {
@@ -618,8 +660,8 @@ pub fn remediate_game(
     };
     remediate_with_active_guard(
         guard,
-        &game.installation,
-        game.executable.as_deref(),
+        &canonical_root,
+        canonical_exe.as_deref(),
         indicator,
         action,
         files,
@@ -655,11 +697,13 @@ fn remediate_internal(
     dry_run: bool,
     policy: GuardPolicy,
 ) -> Result<RemediationOutcome, RemediationError> {
-    let guard = ActiveGuard::start(game_root, policy)?;
+    let canonical_root = canonicalize_game_root(game_root)?;
+    let canonical_exe = canonicalize_executable(game_root, &canonical_root, executable);
+    let guard = ActiveGuard::start(&canonical_root, policy)?;
     remediate_with_active_guard(
         guard,
-        game_root,
-        executable,
+        &canonical_root,
+        canonical_exe.as_deref(),
         launcher_mod_indicator,
         action,
         files,

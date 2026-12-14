@@ -262,21 +262,30 @@ fn collect_bottle_program<H: Host + ?Sized>(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let runner_root = game
-            .launcher_root
-            .parent()
-            .map(|base| base.join("runners").join(runner_name))
+        let safe_segment = !matches!(runner_name, "." | "..")
+            && !runner_name
+                .chars()
+                .any(|ch| ch.is_control() || matches!(ch, '/' | '\\' | '\0'));
+        let runner_root = safe_segment
+            .then(|| {
+                game.launcher_root
+                    .parent()
+                    .map(|base| base.join("runners").join(runner_name))
+            })
+            .flatten()
             .filter(|p| gsa_storage::physical_syntax(p));
         let found = runner_root
             .as_deref()
             .and_then(|p| c.host.resolve_root(p).ok());
+        let display_name = crate::collection::steam::sanitize_runner_display_name(runner_name)
+            .unwrap_or_else(|| "Custom/other runner".into());
         config.runner_selection = Some(RunnerSelection {
-            name: runner_name.to_owned(),
+            name: display_name,
             source: "bottles.bottle.runner".into(),
             installation_found: found.is_some(),
         });
         if let Some(root) = found {
-            adapters::runner_metadata(c, &root, config);
+            config.runner = Some(root);
         }
     }
 

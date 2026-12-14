@@ -86,9 +86,10 @@ impl LauncherProvider for LutrisProvider {
                     continue;
                 }
                 instance.detected = true;
-                if let Err(issue) =
-                    discover_root(host, &instance, &root, &data.join("lutris"), games, gaps)
-                {
+                let data_root = host
+                    .resolve_root(&data.join("lutris"))
+                    .unwrap_or_else(|_| data.join("lutris"));
+                if let Err(issue) = discover_root(host, &instance, &root, &data_root, games, gaps) {
                     gap(gaps, Area::Discovery, &instance.id, issue);
                 }
                 break;

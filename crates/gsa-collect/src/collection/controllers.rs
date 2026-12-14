@@ -117,20 +117,36 @@ pub(super) fn collect_game_with_index<H: Host>(
     result
 }
 
-pub(super) fn collect_game_from_base_with_index<H: Host>(
+#[derive(Clone, Debug)]
+pub(crate) struct CachedControllerIndices {
+    ananicy: rules::CachedAnanicyIndex,
+    falcond: Option<falcond::CachedFalcondIndex>,
+}
+
+pub(super) fn collect_host_indices<H: Host>(
     c: &mut Collector<'_, H>,
     paths: &Paths,
+    base: &Controllers,
+) -> CachedControllerIndices {
+    let ananicy = rules::collect_host_index(c.host, paths, base);
+    let falcond = falcond::collect_host_index(c, paths);
+    CachedControllerIndices { ananicy, falcond }
+}
+
+pub(super) fn collect_game_from_base_with_index<H: Host>(
+    c: &mut Collector<'_, H>,
     game: &Game,
     base: &Controllers,
     base_observations: &[Observation],
     base_gaps: &[Gap],
+    indices: &CachedControllerIndices,
     game_tree: &super::game_tree::GameTreeIndex,
 ) -> Controllers {
     c.observations.extend(base_observations.iter().cloned());
     c.gaps.extend(base_gaps.iter().cloned());
     let mut result = base.clone();
-    result.game_rules = rules::collect_with_index(c, paths, game, &result, Some(game_tree));
-    result.falcond = falcond::collect_with_index(c, paths, game, Some(game_tree));
+    result.game_rules = rules::match_from_host_index(c, game, &result, &indices.ananicy, game_tree);
+    result.falcond = falcond::match_from_host_index(game, indices.falcond.as_ref(), game_tree);
     result
 }
 

@@ -55,7 +55,7 @@ pub(crate) fn sanitize_runner_display_name(raw: &str) -> Option<String> {
     .then(|| trimmed.to_owned())
 }
 
-fn label(name: &str) -> String {
+pub(crate) fn label(name: &str) -> String {
     match name.to_ascii_lowercase().as_str() {
         "proton-cachyos-slr" => "Proton-CachyOS SLR".into(),
         "proton-cachyos" => "Proton-CachyOS".into(),
