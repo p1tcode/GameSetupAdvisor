@@ -79,4 +79,4 @@ Sources (review status is shown per rule):
     Options; Reflex API Requirements; Status & Limitations; checked 2026-10-31
 
 Knowledge: 0.2.2 | sha256: 431588df6ad58874b814861ea567a023fc4dcb67fd337834a547bc557816eeaf
-Schema: v1 | tool: 0.2.3
+Schema: v1 | tool: 0.2.4

@@ -2,7 +2,7 @@
 # GameSetupAdvisor-$pkgver-linux-x86_64.tar.gz.sha256 digest before publishing to AUR.
 # Maintainer: GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues>
 pkgname=gamesetupadvisor-bin
-pkgver=0.2.3
+pkgver=0.2.4
 pkgrel=1
 pkgdesc="Read-only, per-game Linux setup advisor with reversible gsa-run launch profiles (prebuilt binary)"
 arch=('x86_64')

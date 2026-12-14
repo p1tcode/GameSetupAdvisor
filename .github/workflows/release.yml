@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     outputs:
@@ -68,7 +68,7 @@ jobs:
         run: |
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" python3 scripts/package_release.py
 
-      - name: Package portable Linux x86_64 AppImage
+      - name: Package portable Linux x86_64 AppImage (Arch Linux / quick-sharun)
         run: |
           QUICK_SHARUN_COMMIT="78f0d741867e04f0241abf052b4802bcdff35cb5"
           QUICK_SHARUN_SHA256="df955ea266e8a040d59683b3d0fe5efccb25065281e2deb45743b9ddcdfe3a06"
@@ -77,9 +77,36 @@ jobs:
             -o "${RUNNER_TEMP}/quick-sharun"
           echo "${QUICK_SHARUN_SHA256}  ${RUNNER_TEMP}/quick-sharun" | sha256sum -c -
           chmod +x "${RUNNER_TEMP}/quick-sharun"
-          python3 scripts/package_appimage.py \
-            --skip-build \
-            --quick-sharun "${RUNNER_TEMP}/quick-sharun"
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/work:ro" \
+            -v "${GITHUB_WORKSPACE}/target/dist:/out" \
+            -v "${RUNNER_TEMP}/quick-sharun:/quick-sharun:ro" \
+            -w /work \
+            -e CARGO_TARGET_DIR=/tmp/arch-target \
+            archlinux:latest \
+            bash -euo pipefail -c '
+              pacman -Syu --noconfirm --needed \
+                ca-certificates curl gcc binutils pkgconf python patchelf \
+                squashfs-tools file desktop-file-utils gtk4 libadwaita librsvg \
+                shared-mime-info hicolor-icon-theme adwaita-icon-theme licenses
+              RUSTUP_BASE="https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu"
+              curl --proto "=https" --tlsv1.2 -fsSL "${RUSTUP_BASE}/rustup-init" -o /tmp/rustup-init
+              curl --proto "=https" --tlsv1.2 -fsSL "${RUSTUP_BASE}/rustup-init.sha256" -o /tmp/rustup-init.sha256
+              (cd /tmp && sha256sum -c rustup-init.sha256)
+              chmod +x /tmp/rustup-init
+              /tmp/rustup-init -y --profile minimal --default-toolchain 1.99.1
+              export PATH="/root/.cargo/bin:${PATH}"
+              cargo build --locked --release --workspace --all-features \
+                --bin gsadvisor-desktop --bin gsadvisor
+              # Keep the Ubuntu 24.04-built standalone gsa-run so ~/.local/bin/gsa-run
+              # remains compatible with older host glibc versions too.
+              cp /work/target/release/gsa-run /tmp/arch-target/release/gsa-run
+              python3 -I -B /work/scripts/package_appimage.py \
+                --skip-build \
+                --binary-dir /tmp/arch-target/release \
+                --output-dir /out \
+                --quick-sharun /quick-sharun
+            '
 
       - name: Verify release artifacts and metadata
         run: |
@@ -110,20 +137,28 @@ jobs:
           test -f "${APPDIR}/usr/share/icons/hicolor/128x128/apps/io.github.p1tcode.GameSetupAdvisor.png"
           test -f "${APPDIR}/usr/share/icons/hicolor/256x256/apps/io.github.p1tcode.GameSetupAdvisor.png"
           test -f "${APPDIR}/usr/share/icons/hicolor/512x512/apps/io.github.p1tcode.GameSetupAdvisor.png"
-          test -f "${APPDIR}/bin/10-gsa-renderer.hook"
           test -f "${APPDIR}/LICENSE"
           test -f "${APPDIR}/usr/share/doc/gamesetupadvisor/LICENSE"
           test -f "${APPDIR}/usr/share/doc/gamesetupadvisor/THIRD-PARTY-NOTICES.txt"
           test -d "${APPDIR}/usr/share/doc/gamesetupadvisor/LICENSES/cargo"
           test -d "${APPDIR}/usr/share/doc/gamesetupadvisor/LICENSES/system"
 
-          # Launch the AppImage GUI under Xvfb without external renderer overrides so CI
-          # proves the bundled 10-gsa-renderer.hook starts cleanly without host GPU drivers.
+          # Launch the AppImage GUI on Ubuntu 24.04 under Xvfb without external renderer overrides.
           bash scripts/smoke_test_appimage.sh "${GITHUB_WORKSPACE}/${APPIMAGE}"
 
-      - name: Smoke-test AppImage on rolling Arch Linux (glibc/Mesa mismatch guard)
+      - name: Smoke-test AppImage on Fedora 41 and rolling Arch Linux
         run: |
           APPIMAGE_NAME="$(basename target/dist/GameSetupAdvisor-*-linux-x86_64.AppImage)"
+          docker run --rm \
+            -e "APPIMAGE_NAME=${APPIMAGE_NAME}" \
+            -v "${GITHUB_WORKSPACE}/target/dist:/dist:ro" \
+            -v "${GITHUB_WORKSPACE}/scripts/smoke_test_appimage.sh:/smoke.sh:ro" \
+            fedora:41 \
+            bash -euo pipefail -c '
+              dnf -y install xorg-x11-server-Xvfb xorg-x11-xauth mesa-dri-drivers mesa-libEGL libwayland-client dejavu-sans-fonts util-linux shadow-utils
+              useradd -m tester
+              su -s /bin/bash tester -c "bash /smoke.sh \"/dist/${APPIMAGE_NAME}\""
+            '
           docker run --rm \
             -e "APPIMAGE_NAME=${APPIMAGE_NAME}" \
             -v "${GITHUB_WORKSPACE}/target/dist:/dist:ro" \

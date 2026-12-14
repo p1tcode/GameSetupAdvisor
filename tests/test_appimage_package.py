@@ -91,11 +91,6 @@ class AppImagePackage(unittest.TestCase):
             f'RECORD="{record}"\n'
             'if [ "${1:-}" = "--make-appimage" ]; then\n'
             '  test -x "AppDir/share/gamesetupadvisor/gsa-run"\n'
-            '  test -f "AppDir/bin/10-gsa-renderer.hook"\n'
-            '  grep -q "GSK_RENDERER=cairo" "AppDir/bin/10-gsa-renderer.hook"\n'
-            '  grep -q "GDK_DEBUG=gl-disable,vulkan-disable" "AppDir/bin/10-gsa-renderer.hook"\n'
-            '  grep -q "GDK_DISABLE=gl,vulkan" "AppDir/bin/10-gsa-renderer.hook"\n'
-            '  test ! -e "AppDir/lib/sharun-preload/cross-libc-dlopen.so"\n'
             '  test -f "AppDir/usr/share/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml"\n'
             '  test -f "AppDir/usr/share/icons/hicolor/scalable/apps/io.github.p1tcode.GameSetupAdvisor.svg"\n'
             '  test -f "AppDir/usr/share/icons/hicolor/symbolic/apps/io.github.p1tcode.GameSetupAdvisor-symbolic.svg"\n'
@@ -116,12 +111,10 @@ class AppImagePackage(unittest.TestCase):
             '  printf "fake-appimage" > "$OUTPATH/GameSetupAdvisor-anylinux-x86_64.AppImage"\n'
             '  chmod +x "$OUTPATH/GameSetupAdvisor-anylinux-x86_64.AppImage"\n'
             'else\n'
-            '  mkdir -p AppDir/bin AppDir/shared/lib AppDir/lib/sharun-preload\n'
-            '  printf "\\177ELF" > AppDir/lib/sharun-preload/cross-libc-dlopen.so\n'
-            '  printf "CROSS_LIBC_DLOPEN_ROOT=x\\n" > AppDir/.env\n'
+            '  mkdir -p AppDir/bin AppDir/shared/lib\n'
             '  printf "\\177ELF" > AppDir/shared/lib/libgtk-4.so.1\n'
             '  printf "\\177ELF" > AppDir/shared/lib/libadwaita-1.so.0\n'
-            '  printf "%s|%s|%s|%s|%s|%s\\n" "$DEPLOY_GTK" "$GTK_DIR" "$USE_HOST_DRIVERS" "$DEPLOY_OPENGL" "$DEPLOY_VULKAN" "$MAIN_BIN" > "$RECORD"\n'
+            '  printf "%s|%s|%s|%s|%s\\n" "$DEPLOY_GTK" "$GTK_DIR" "$USE_HOST_DRIVERS" "$STRACE_MODE" "$MAIN_BIN" > "$RECORD"\n'
             'fi\n',
             encoding="utf-8",
         )
@@ -158,7 +151,7 @@ class AppImagePackage(unittest.TestCase):
         self.assertTrue(out_path.is_file())
         self.assertTrue(os.access(out_path, os.X_OK))
         self.assertEqual(checksum_path.read_text(encoding="utf-8"), f"{digest}  {out_path.name}\n")
-        self.assertEqual(record.read_text(encoding="utf-8").strip(), "1|gtk-4.0|0|0|0|gsadvisor-desktop")
+        self.assertEqual(record.read_text(encoding="utf-8").strip(), "1|gtk-4.0|1|0|gsadvisor-desktop")
 
     def test_bundled_shared_libraries_require_system_notices(self):
         empty_root = self.root / "empty-sys"

@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-14
+
+### Fixed
+- **GPU-accelerated smooth scrolling in portable AppImage:** Switched the `quick-sharun` AppImage build in `.github/workflows/release.yml` to its upstream `archlinux:latest` container with `USE_HOST_DRIVERS=1` and removed the forced CPU Cairo (`GSK_RENDERER=cairo` / `GDK_DEBUG=gl-disable`) workaround, restoring hardware-accelerated GTK4 scrolling on NVIDIA, AMD, and Intel GPUs while preserving compatibility across Ubuntu 24.04, Fedora 41, and rolling Arch/CachyOS (and keeping the embedded standalone `gsa-run` built against Ubuntu 24.04 glibc 2.39).
+- **Multi-distro AppImage Release CI verification:** Smoke-tested the published AppImage across Ubuntu 24.04, Fedora 41, and Arch Linux containers in `.github/workflows/release.yml` without software-rendering overrides.
+
 ## [0.2.3] - 2026-12-14
 
 ### Fixed

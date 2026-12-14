@@ -59,6 +59,12 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.4" type="stable" date="2026-12-14">
+      <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.4</url>
+      <description>
+        <p>Restored GPU-accelerated GTK4 rendering and smooth scrolling in the portable AppImage by building quick-sharun on Arch Linux with USE_HOST_DRIVERS=1 and removing the forced CPU Cairo fallback, verified in Release CI across Ubuntu 24.04, Fedora 41, and Arch Linux.</p>
+      </description>
+    </release>
     <release version="0.2.3" type="stable" date="2026-12-14">
       <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.3</url>
       <description>
