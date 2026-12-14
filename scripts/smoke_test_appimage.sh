@@ -28,7 +28,7 @@ GUI_LOG="${SMOKE_DIR}/gui-smoke.log"
 
 # Launch without external GSK_RENDERER / GDK_DISABLE overrides so the bundled
 # 10-gsa-renderer.hook is exercised end-to-end.
-env -u GSK_RENDERER -u GDK_DISABLE -u WAYLAND_DISPLAY \
+env -u GSK_RENDERER -u GDK_DISABLE -u GDK_DEBUG -u WAYLAND_DISPLAY \
   HOME="${SMOKE_DIR}/home" \
   XDG_CONFIG_HOME="${SMOKE_DIR}/config" \
   XDG_DATA_HOME="${SMOKE_DIR}/data" \

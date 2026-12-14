@@ -594,18 +594,41 @@ def build_appimage(
         shutil.copyfile(binaries["gsa-run"], bundled_gsa_run)
         bundled_gsa_run.chmod(0o755)
 
+        # Remove cross-libc-dlopen preload when USE_HOST_DRIVERS=0 so quick-sharun
+        # never bridges newer host Mesa/Wayland libraries into bundled Ubuntu ld.so.
+        cross_libc = appdir / "lib/sharun-preload/cross-libc-dlopen.so"
+        if cross_libc.exists() or cross_libc.is_symlink():
+            cross_libc.unlink()
+        appdir_env = appdir / ".env"
+        if appdir_env.is_file():
+            kept_env_lines = [
+                line
+                for line in appdir_env.read_text(encoding="utf-8").splitlines()
+                if not line.startswith("CROSS_LIBC_DLOPEN_")
+            ]
+            appdir_env.write_text(
+                ("\n".join(kept_env_lines) + "\n") if kept_env_lines else "",
+                encoding="utf-8",
+            )
+
         renderer_hook = appdir / "bin/10-gsa-renderer.hook"
         renderer_hook.parent.mkdir(parents=True, exist_ok=True)
         renderer_hook.write_text(
             "# Default to GTK4's Cairo renderer and disable GDK GL/Vulkan probing\n"
             "# inside the portable AppImage so newer host Mesa/NVIDIA/Wayland drivers\n"
-            "# never collide with bundled GTK/glibc via cross-libc-dlopen.\n"
-            "# Users can override by setting GSK_RENDERER or GDK_DISABLE explicitly.\n"
+            "# never collide with bundled GTK/glibc.\n"
+            "# GTK 4.14 reads GDK_DEBUG=gl-disable,vulkan-disable; GTK 4.16+ reads\n"
+            "# GDK_DISABLE=gl,vulkan. Users can override GSK_RENDERER explicitly.\n"
             'if [ -z "${GSK_RENDERER:-}" ]; then\n'
             "        export GSK_RENDERER=cairo\n"
             "fi\n"
-            'if [ -z "${GDK_DISABLE:-}" ] && [ "${GSK_RENDERER:-}" = "cairo" ]; then\n'
-            "        export GDK_DISABLE=gl,vulkan\n"
+            'if [ "${GSK_RENDERER:-}" = "cairo" ]; then\n'
+            '        if [ -z "${GDK_DEBUG:-}" ]; then\n'
+            "                export GDK_DEBUG=gl-disable,vulkan-disable\n"
+            "        fi\n"
+            '        if [ -z "${GDK_DISABLE:-}" ]; then\n'
+            "                export GDK_DISABLE=gl,vulkan\n"
+            "        fi\n"
             "fi\n",
             encoding="utf-8",
         )
