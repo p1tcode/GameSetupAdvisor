@@ -229,6 +229,13 @@ impl Catalog {
                     || r.sources.iter().any(|s| !sources.contains(s))
                     || (r.evaluator == Evaluator::Dsl
                         && (r.branches.is_empty() || r.custom_evaluator.is_some()))
+                    || (r.evaluator == Evaluator::ProtonDefault
+                        && super::defaults::Check::from_rule(&r.id).is_none())
+                    || (r.evaluator == Evaluator::SteamWrapper
+                        && !matches!(
+                            r.id.as_str(),
+                            super::steam_wrappers::PLACEMENT | super::steam_wrappers::OVERLAY
+                        ))
                     || r.review.as_ref().is_some_and(|v| {
                         v.reviewer.is_empty()
                             || v.date.is_empty()

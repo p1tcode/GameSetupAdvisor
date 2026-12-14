@@ -542,6 +542,7 @@ fn spawn_launch_splash(receipt_key: &str) {
         "XDG_CACHE_HOME",
         "XDG_CURRENT_DESKTOP",
         "XDG_SESSION_TYPE",
+        "GSA_CONFIG_DIR",
         "HOME",
         "USER",
         "LANG",

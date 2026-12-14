@@ -1178,3 +1178,30 @@ fn vdf_cursor_decodes_escaped_multibyte_utf8_and_windows_paths() {
     let mut unterminated = VdfCursor::new(r#""abc\"#, 0);
     assert!(unterminated.next_token().is_err());
 }
+
+#[test]
+fn steam_bulk_patch_handles_shared_line_closing_braces_and_verifies_reader() {
+    // Shared-line closing braces (`"100" { "Cloud" "1" } }`) must keep app-level
+    // LaunchOptions insertion and sibling app block insertion at strictly distinct offsets.
+    let shared_line = "\"UserLocalConfigStore\"\n{\n\t\"Software\"\n\t{\n\t\t\"Valve\"\n\t\t{\n\t\t\t\"Steam\"\n\t\t\t{\n\t\t\t\t\"apps\"\n\t\t\t\t{\n\t\t\t\t\t\"100\" { \"Cloud\" \"1\" } }\n\t\t\t}\n\t\t}\n\t}\n}\n";
+    let (patched_opt, updated, skipped) =
+        patch_steam_localconfig_apps_bulk(shared_line, &["100", "200"], "gsa-run").unwrap();
+    assert_eq!(updated, 2);
+    assert_eq!(skipped, 0);
+    let patched = patched_opt.unwrap();
+    let parsed = adapters::parse_localconfig_launch_options(patched.as_bytes())
+        .unwrap()
+        .unwrap();
+    assert!(has_gsa_run_in_command(
+        parsed.get("100").unwrap().as_deref().unwrap()
+    ));
+    assert!(has_gsa_run_in_command(
+        parsed.get("200").unwrap().as_deref().unwrap()
+    ));
+
+    // Duplicate LaunchOptions where the second key wins in the reader must fail verification
+    // rather than silently succeeding when only the first duplicate was patched.
+    let duplicate_vdf = "\"UserLocalConfigStore\"\n{\n\t\"Software\"\n\t{\n\t\t\"Valve\"\n\t\t{\n\t\t\t\"Steam\"\n\t\t\t{\n\t\t\t\t\"apps\"\n\t\t\t\t{\n\t\t\t\t\t\"100\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"%command%\"\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"MANGOHUD=1 %command%\"\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n";
+    let err = patch_steam_localconfig_apps_bulk(duplicate_vdf, &["100"], "gsa-run").unwrap_err();
+    assert!(err.contains("did not enable gsa-run"));
+}

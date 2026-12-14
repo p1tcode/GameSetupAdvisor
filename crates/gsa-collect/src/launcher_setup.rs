@@ -392,7 +392,13 @@ fn restore_launcher_backup_with_suffix(
                 .map_err(|e| {
                     format!("Could not read current launcher config before restore: {e}")
                 })?;
-            if live_bytes.len() as u64 <= max_bytes && live_bytes != bak_bytes {
+            if live_bytes.len() as u64 > max_bytes {
+                return Err(
+                    "Current launcher config exceeds safety size limit; refusing to overwrite without backup."
+                        .into(),
+                );
+            }
+            if live_bytes != bak_bytes {
                 let pre_restore_name = format!("{name}.pre-restore.bak");
                 match statat(&dir_fd, &pre_restore_name, AtFlags::SYMLINK_NOFOLLOW) {
                     Ok(ps) if FileType::from_raw_mode(ps.st_mode) != FileType::RegularFile => {
@@ -402,6 +408,7 @@ fn restore_launcher_backup_with_suffix(
                         );
                     }
                     Ok(_) | Err(Errno::NOENT) => {
+                        rotate_backup_ring(&dir_fd, &pre_restore_name)?;
                         atomic::publish(&dir_fd, &pre_restore_name, &live_bytes, true)
                             .map_err(str::to_owned)?;
                     }
@@ -2231,16 +2238,66 @@ fn insert_lines_before_brace(
     }
 }
 
-fn validate_steam_localconfig_vdf(text: &str) -> Result<(), String> {
+fn validate_steam_localconfig_vdf(text: &str) -> Result<BTreeMap<String, Option<String>>, String> {
     formats::vdf(text.as_bytes()).map_err(|_| {
         "Refusing to write localconfig.vdf: patched VDF failed validation.".to_owned()
     })?;
     let parsed_apps = adapters::parse_localconfig_launch_options(text.as_bytes())
         .map_err(|_| "Refusing to write localconfig.vdf: failed to validate apps table.")?;
-    if parsed_apps.is_none() {
+    let Some(apps) = parsed_apps else {
         return Err("Refusing to write localconfig.vdf: apps section is invalid.".into());
+    };
+    Ok(apps)
+}
+
+fn verify_steam_apps_effective_state(
+    text: &str,
+    app_ids: &[&str],
+    expect_gsa_present: bool,
+) -> Result<(), String> {
+    let apps = validate_steam_localconfig_vdf(text)?;
+    for &app_id in app_ids {
+        let effective_has_gsa = apps
+            .get(app_id)
+            .and_then(|o| o.as_deref())
+            .is_some_and(has_gsa_run_in_command);
+        if effective_has_gsa != expect_gsa_present {
+            return Err(format!(
+                "Refusing to write localconfig.vdf: patched LaunchOptions for app {app_id} did not {} gsa-run as read by the VDF parser (duplicate key or conditional block).",
+                if expect_gsa_present {
+                    "enable"
+                } else {
+                    "disable"
+                }
+            ));
+        }
     }
     Ok(())
+}
+
+/// Compute a non-colliding insertion edit before `close_brace`.
+/// Uses `close_line_start` only when `close_brace` is the first non-whitespace character on its line;
+/// otherwise inserts directly at `close_brace` so shared-line closing braces (`} }`) never share offsets.
+fn brace_insertion_edit(
+    body: &str,
+    open_brace: usize,
+    close_brace: usize,
+    block_text: &str,
+    eol: &str,
+) -> (usize, usize, String) {
+    let (close_line_start, close_indent) = line_start_and_indent(body, close_brace);
+    let prefix_only_ws = body[close_line_start..close_brace]
+        .bytes()
+        .all(|b| b == b' ' || b == b'\t');
+    if close_line_start > open_brace && prefix_only_ws {
+        (close_line_start, close_line_start, block_text.to_owned())
+    } else {
+        (
+            close_brace,
+            close_brace,
+            format!("{eol}{block_text}{close_indent}"),
+        )
+    }
 }
 
 fn patch_steam_localconfig_app_text_raw(
@@ -2357,6 +2414,7 @@ fn enable_steam(
             else {
                 return Ok(None);
             };
+            verify_steam_apps_effective_state(&updated, &[app_id], true)?;
             Ok(Some(updated.into_bytes()))
         },
     )
@@ -2393,6 +2451,7 @@ fn disable_steam(
             else {
                 return Ok(None);
             };
+            verify_steam_apps_effective_state(&updated, &[app_id], false)?;
             Ok(Some(updated.into_bytes()))
         },
     )
@@ -2599,18 +2658,9 @@ fn patch_steam_localconfig_apps_bulk(
                         let field_indent = detect_child_indent(body, app_open, app_close);
                         let quoted = escape_vdf_quoted(&new_val);
                         let insertion = format!("{field_indent}\"LaunchOptions\"\t\t{quoted}{eol}");
-                        let (close_line_start, close_indent) =
-                            line_start_and_indent(body, app_close);
-                        if close_line_start <= app_open && !body[app_open..app_close].contains('\n')
-                        {
-                            edits.push((
-                                app_close,
-                                app_close,
-                                format!("{eol}{insertion}{close_indent}"),
-                            ));
-                        } else {
-                            edits.push((close_line_start, close_line_start, insertion));
-                        }
+                        edits.push(brace_insertion_edit(
+                            body, app_open, app_close, &insertion, eol,
+                        ));
                         updated += 1;
                     } else {
                         skipped += 1;
@@ -2630,16 +2680,13 @@ fn patch_steam_localconfig_apps_bulk(
                 return Ok((None, 0, skipped));
             }
             if !missing_app_blocks.is_empty() {
-                let (close_line_start, close_indent) = line_start_and_indent(body, apps_close);
-                if close_line_start <= apps_open && !body[apps_open..apps_close].contains('\n') {
-                    edits.push((
-                        apps_close,
-                        apps_close,
-                        format!("{eol}{missing_app_blocks}{close_indent}"),
-                    ));
-                } else {
-                    edits.push((close_line_start, close_line_start, missing_app_blocks));
-                }
+                edits.push(brace_insertion_edit(
+                    body,
+                    apps_open,
+                    apps_close,
+                    &missing_app_blocks,
+                    eol,
+                ));
             }
 
             // Apply edits from back to front so earlier byte offsets remain valid.
@@ -2654,7 +2701,7 @@ fn patch_steam_localconfig_apps_bulk(
     if has_bom {
         patched.insert(0, '\u{FEFF}');
     }
-    validate_steam_localconfig_vdf(&patched)?;
+    verify_steam_apps_effective_state(&patched, app_ids, true)?;
     Ok((Some(patched), updated, skipped))
 }
 

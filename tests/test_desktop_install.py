@@ -265,12 +265,19 @@ class DesktopInstall(unittest.TestCase):
         self.assertFalse(backup.exists())
 
         # Case 3: When install_desktop.py did NOT install gsa-run, uninstall preserves an
-        # existing unmanaged gsa-run binary.
+        # existing unmanaged gsa-run binary; reinstalling WITH gsa-run backs it up and
+        # restores it on uninstall instead of silently clobbering it.
         sibling_wrapper.unlink()
         installer.install(self.source, self.binary, self.entry)
+        sibling_wrapper.write_bytes(b"\x7fELF" + b"\x00" * 60 + b"new-native-gsa-run")
+        sibling_wrapper.chmod(0o755)
+        installer.install(self.source, self.binary, self.entry)
+        self.assertTrue(backup.is_file())
+        self.assertEqual(backup.read_text(), "#!/bin/sh\necho custom\n")
         installer.uninstall(self.binary, self.entry)
         self.assertTrue(installed_wrapper.is_file())
         self.assertEqual(installed_wrapper.read_text(), "#!/bin/sh\necho custom\n")
+        self.assertFalse(backup.exists())
 
     @mock.patch.object(installer, "refresh_menu")
     def test_upgrade_accepts_subset_receipt_and_rejects_unknown_keys(self, _refresh):

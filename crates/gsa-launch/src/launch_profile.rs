@@ -433,7 +433,8 @@ pub fn is_hard_denied_env_key(key: &str) -> bool {
     if upper.starts_with("LD_")
         || upper.starts_with("BASH_FUNC_")
         || upper.starts_with("PYTHON")
-        || upper.starts_with("GST_")
+        || upper.starts_with("GST_PLUGIN_")
+        || upper.starts_with("GST_REGISTRY")
         || upper.starts_with("__EGL_")
         || upper.starts_with("PRESSURE_VESSEL_")
         || upper.ends_with("_PLUGIN_PATH")
@@ -506,6 +507,7 @@ pub fn is_hard_denied_env_key(key: &str) -> bool {
             | "WINEPREFIX"
             | "WINEDLLPATH"
             | "WINELOADER"
+            | "WINESERVER"
             | "PROTONPATH"
             | "STEAM_COMPAT_DATA_PATH"
             | "STEAM_COMPAT_CLIENT_INSTALL_PATH"
@@ -754,6 +756,31 @@ pub fn parse_profile_bytes_lenient(
     retain_known_fields(obj, KNOWN_PROFILE_FIELDS, "profile", &mut warnings);
     if let Some(serde_json::Value::Object(gs_obj)) = obj.get_mut("gamescope") {
         retain_known_fields(gs_obj, KNOWN_GAMESCOPE_FIELDS, "gamescope", &mut warnings);
+    }
+    // Strip newly hard-denied keys from Tier 2 `custom_env` / `unset` with warnings
+    // so an upgrade that widens the deny list never drops an entire existing profile layer
+    // (wrappers, gamescope, and valid env vars stay intact). Strict callers still fail closed.
+    if let Some(serde_json::Value::Object(custom_obj)) = obj.get_mut("custom_env") {
+        let denied: Vec<String> = custom_obj
+            .keys()
+            .filter(|k| is_hard_denied_env_key(k))
+            .cloned()
+            .collect();
+        for key in denied {
+            custom_obj.remove(&key);
+            warnings.push(format!("ignoring denied custom_env key '{key}'"));
+        }
+    }
+    if let Some(serde_json::Value::Array(unset_arr)) = obj.get_mut("unset") {
+        unset_arr.retain(|v| {
+            if let Some(k) = v.as_str()
+                && is_hard_denied_env_key(k)
+            {
+                warnings.push(format!("ignoring denied unset key '{k}'"));
+                return false;
+            }
+            true
+        });
     }
     let profile: GsaLaunchProfile = serde_json::from_value(val)
         .map_err(|err| format!("Malformed GSA launch profile JSON: {err}"))?;
@@ -3855,6 +3882,7 @@ mod tests {
         for denied in [
             "WINEDLLPATH",
             "WINELOADER",
+            "WINESERVER",
             "XDG_DATA_DIRS",
             "XDG_CONFIG_DIRS",
             "__EGL_VENDOR_LIBRARY_FILENAMES",
@@ -3863,6 +3891,7 @@ mod tests {
             "VDPAU_DRIVER_PATH",
             "GST_PLUGIN_PATH",
             "GST_PLUGIN_SYSTEM_PATH",
+            "GST_REGISTRY",
             "GIO_MODULE_DIR",
             "SPA_PLUGIN_DIR",
             "QT_QPA_PLATFORM_PLUGIN_PATH",
@@ -3877,12 +3906,42 @@ mod tests {
             );
             assert!(!is_allowed_custom_env_key(denied));
         }
-        for allowed in ["DXVK_ASYNC", "PROTON_LOG", "MY_CUSTOM_GAME_FLAG"] {
+        for allowed in [
+            "DXVK_ASYNC",
+            "PROTON_LOG",
+            "GST_DEBUG",
+            "MY_CUSTOM_GAME_FLAG",
+        ] {
             assert!(
                 is_allowed_custom_env_key(allowed),
                 "expected {allowed} to remain allowed"
             );
         }
+
+        // Lenient loader strips newly denied custom_env/unset keys with a warning while
+        // preserving valid env vars and wrappers in the same profile.
+        let legacy = br#"{
+            "schema_version": 1,
+            "enabled": true,
+            "env": { "PROTON_USE_NTSYNC": "1" },
+            "custom_env": { "XDG_DATA_DIRS": "/tmp/x", "GST_DEBUG": "0" },
+            "unset": ["WINESERVER", "DXVK_HUD"]
+        }"#;
+        assert!(parse_profile_bytes(legacy).is_err());
+        let (parsed, warnings) = parse_profile_bytes_lenient(legacy).unwrap();
+        assert_eq!(
+            parsed.env.get("PROTON_USE_NTSYNC").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            parsed.custom_env.get("GST_DEBUG").map(String::as_str),
+            Some("0")
+        );
+        assert!(!parsed.custom_env.contains_key("XDG_DATA_DIRS"));
+        assert!(!parsed.unset.contains("WINESERVER"));
+        assert!(parsed.unset.contains("DXVK_HUD"));
+        assert!(warnings.iter().any(|w| w.contains("XDG_DATA_DIRS")));
+        assert!(warnings.iter().any(|w| w.contains("WINESERVER")));
     }
 
     #[test]

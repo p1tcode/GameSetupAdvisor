@@ -688,10 +688,14 @@ pub struct DesktopController {
     prefs_path: Option<PathBuf>,
     prefs_save_in_flight: Cell<bool>,
     prefs_save_dirty: Cell<bool>,
+    prefs_save_seq: Cell<u64>,
+    prefs_save_lock: std::sync::Arc<std::sync::Mutex<u64>>,
     ignored_rules: Rc<RefCell<ignored_rules::IgnoredRules>>,
     ignored_rules_path: Option<PathBuf>,
     ignored_save_in_flight: Cell<bool>,
     ignored_save_dirty: Cell<bool>,
+    ignored_save_seq: Cell<u64>,
+    ignored_save_lock: std::sync::Arc<std::sync::Mutex<u64>>,
     prefs_dialog: RefCell<Option<adw::PreferencesDialog>>,
     shortcuts_dialog: RefCell<Option<adw::Dialog>>,
     source: RefCell<Option<glib::SourceId>>,
@@ -701,6 +705,7 @@ pub struct DesktopController {
     popping_workspace: Cell<bool>,
     pending_workspace_push: Cell<bool>,
     pending_after_restart: RefCell<Option<PendingAfterRestart>>,
+    service_generation: Cell<u64>,
 }
 
 enum PendingAfterRestart {
@@ -1444,10 +1449,14 @@ impl DesktopController {
             prefs_path,
             prefs_save_in_flight: Cell::new(false),
             prefs_save_dirty: Cell::new(false),
+            prefs_save_seq: Cell::new(0),
+            prefs_save_lock: std::sync::Arc::new(std::sync::Mutex::new(0)),
             ignored_rules: ignored_rules.clone(),
             ignored_rules_path,
             ignored_save_in_flight: Cell::new(false),
             ignored_save_dirty: Cell::new(false),
+            ignored_save_seq: Cell::new(0),
+            ignored_save_lock: std::sync::Arc::new(std::sync::Mutex::new(0)),
             prefs_dialog: RefCell::new(None),
             shortcuts_dialog: RefCell::new(None),
             source: RefCell::new(None),
@@ -1457,6 +1466,7 @@ impl DesktopController {
             popping_workspace: Cell::new(false),
             pending_workspace_push: Cell::new(false),
             pending_after_restart: RefCell::new(None),
+            service_generation: Cell::new(0),
         });
         controller_slot.replace(Some(Rc::downgrade(&controller)));
         {
@@ -2334,7 +2344,9 @@ impl DesktopController {
             .ok_or(ServiceError::Failed)
             .and_then(|s| s.try_submit(request.clone()));
         if let Err(error) = result {
-            self.service.take();
+            if matches!(error, ServiceError::Failed) {
+                self.service.take();
+            }
             self.pending_after_restart.take();
             self.session.borrow_mut().fail_active(error);
         } else {
@@ -2399,7 +2411,9 @@ impl DesktopController {
             .ok_or(ServiceError::Failed)
             .and_then(|s| s.try_submit(request));
         if let Err(error) = result {
-            self.service.take();
+            if matches!(error, ServiceError::Failed) {
+                self.service.take();
+            }
             self.session.borrow_mut().fail_active(error);
             if let Some(mut batch) = self.batch.take() {
                 let summary = batch.abort_on_service_error();
@@ -2445,18 +2459,25 @@ impl DesktopController {
         else {
             return;
         };
+        let generation = self.service_generation.get().wrapping_add(1);
+        self.service_generation.set(generation);
         let weak_ev = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             while let Ok(event) = events_rx.recv().await {
                 let Some(c) = weak_ev.upgrade() else {
                     break;
                 };
+                if c.service_generation.get() != generation {
+                    break;
+                }
                 if let Some(svc) = c.service.borrow_mut().as_mut() {
                     svc.acknowledge_event(&event);
                 }
                 c.handle_job_event(event);
             }
-            if let Some(c) = weak_ev.upgrade() {
+            if let Some(c) = weak_ev.upgrade()
+                && c.service_generation.get() == generation
+            {
                 // Always clear the dead service even when idle so the next action respawns it.
                 c.service.take();
                 if c.session.borrow().busy() {
@@ -2470,6 +2491,9 @@ impl DesktopController {
                 let Some(c) = weak_pr.upgrade() else {
                     break;
                 };
+                if c.service_generation.get() != generation {
+                    break;
+                }
                 if c.session.borrow_mut().apply_progress(progress) {
                     c.render_attempts();
                     if c.batch.borrow().is_some() {
@@ -3018,12 +3042,34 @@ impl DesktopController {
         if (self.prefs_save_dirty.replace(false) || self.prefs_save_in_flight.get())
             && let Some(path) = self.prefs_path.as_ref()
         {
-            let _ = self.prefs.borrow().save_to(path);
+            let seq = self.prefs_save_seq.get().wrapping_add(1);
+            self.prefs_save_seq.set(seq);
+            let mut last = self
+                .prefs_save_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if seq > *last {
+                *last = seq;
+                if let Err(err) = self.prefs.borrow().save_to(path) {
+                    tracing::warn!(%err, "failed to flush desktop preferences on quit");
+                }
+            }
         }
         if (self.ignored_save_dirty.replace(false) || self.ignored_save_in_flight.get())
             && let Some(path) = self.ignored_rules_path.as_ref()
         {
-            let _ = self.ignored_rules.borrow().save_to(path);
+            let seq = self.ignored_save_seq.get().wrapping_add(1);
+            self.ignored_save_seq.set(seq);
+            let mut last = self
+                .ignored_save_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if seq > *last {
+                *last = seq;
+                if let Err(err) = self.ignored_rules.borrow().save_to(path) {
+                    tracing::warn!(%err, "failed to flush ignored rules on quit");
+                }
+            }
         }
     }
     fn save_preferences(self: &Rc<Self>) {
@@ -3036,10 +3082,23 @@ impl DesktopController {
         }
         self.prefs_save_in_flight.set(true);
         self.prefs_save_dirty.set(false);
+        let seq = self.prefs_save_seq.get().wrapping_add(1);
+        self.prefs_save_seq.set(seq);
+        let lock = self.prefs_save_lock.clone();
         let prefs = self.prefs.borrow().clone();
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
-            let save_res = gtk::gio::spawn_blocking(move || prefs.save_to(&path)).await;
+            let save_res = gtk::gio::spawn_blocking(move || {
+                let mut last = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if seq <= *last {
+                    return Ok(());
+                }
+                *last = seq;
+                prefs.save_to(&path)
+            })
+            .await;
             if let Some(c) = weak.upgrade() {
                 c.prefs_save_in_flight.set(false);
                 let failed = match save_res {
@@ -3065,10 +3124,23 @@ impl DesktopController {
         }
         self.ignored_save_in_flight.set(true);
         self.ignored_save_dirty.set(false);
+        let seq = self.ignored_save_seq.get().wrapping_add(1);
+        self.ignored_save_seq.set(seq);
+        let lock = self.ignored_save_lock.clone();
         let rules = self.ignored_rules.borrow().clone();
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
-            let save_res = gtk::gio::spawn_blocking(move || rules.save_to(&path)).await;
+            let save_res = gtk::gio::spawn_blocking(move || {
+                let mut last = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if seq <= *last {
+                    return Ok(());
+                }
+                *last = seq;
+                rules.save_to(&path)
+            })
+            .await;
             if let Some(c) = weak.upgrade() {
                 c.ignored_save_in_flight.set(false);
                 let failed = match save_res {

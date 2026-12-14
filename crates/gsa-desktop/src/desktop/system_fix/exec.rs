@@ -32,7 +32,8 @@ umask 022
 mkdir -p /etc/sysctl.d
 tmp=$(mktemp /etc/sysctl.d/.99-gamesetupadvisor.XXXXXX)
 bak=""
-trap 'rm -f "$tmp" "$bak"' EXIT
+keep_bak=0
+trap 'rm -f "$tmp"; if [ "$keep_bak" -eq 0 ] && [ -n "$bak" ]; then rm -f "$bak"; fi' EXIT
 if [ -f "$1" ]; then
     bak=$(mktemp /etc/sysctl.d/.99-gamesetupadvisor.bak.XXXXXX)
     cp -p "$1" "$bak"
@@ -42,11 +43,17 @@ chmod 0644 "$tmp"
 mv -f "$tmp" "$1"
 if ! sysctl -p "$1"; then
     if [ -n "$bak" ] && [ -f "$bak" ]; then
-        mv -f "$bak" "$1"
+        keep_bak=1
+        if mv -f "$bak" "$1"; then
+            keep_bak=0
+            bak=""
+            sysctl -p "$1" >/dev/null 2>&1 || true
+            echo "GSA_ROLLED_BACK" >&2
+        fi
     else
         rm -f "$1"
+        echo "GSA_ROLLED_BACK" >&2
     fi
-    echo "GSA_ROLLED_BACK" >&2
     exit 42
 fi"#;
 
@@ -62,7 +69,8 @@ mkdir -p /etc/systemd/system.conf.d /etc/systemd/user.conf.d
 t1=$(mktemp /etc/systemd/system.conf.d/.99-gamesetupadvisor.XXXXXX)
 t2=$(mktemp /etc/systemd/user.conf.d/.99-gamesetupadvisor.XXXXXX)
 b1=""
-trap 'rm -f "$t1" "$t2" "$b1"' EXIT
+keep_bak=0
+trap 'rm -f "$t1" "$t2"; if [ "$keep_bak" -eq 0 ] && [ -n "$b1" ]; then rm -f "$b1"; fi' EXIT
 if [ -f "$1" ]; then
     b1=$(mktemp /etc/systemd/system.conf.d/.99-gamesetupadvisor.bak.XXXXXX)
     cp -p "$1" "$b1"
@@ -73,11 +81,16 @@ chmod 0644 "$t1" "$t2"
 mv -f "$t1" "$1"
 if ! mv -f "$t2" "$2"; then
     if [ -n "$b1" ] && [ -f "$b1" ]; then
-        mv -f "$b1" "$1"
+        keep_bak=1
+        if mv -f "$b1" "$1"; then
+            keep_bak=0
+            b1=""
+            echo "GSA_ROLLED_BACK" >&2
+        fi
     else
         rm -f "$1"
+        echo "GSA_ROLLED_BACK" >&2
     fi
-    echo "GSA_ROLLED_BACK" >&2
     exit 43
 fi"#;
 
@@ -208,7 +221,7 @@ fn classify_command_output(
                 rolled_back: false,
             },
         },
-        Some(126) => SystemFixOutcome::Cancelled,
+        Some(126) if !raw_stderr.contains("GSA_SCRIPT_STARTED") => SystemFixOutcome::Cancelled,
         Some(127) if !raw_stderr.contains("GSA_SCRIPT_STARTED") => {
             let cleaned = sanitize_stderr(raw_stderr);
             let mut detail = "Polkit authentication failed or no Polkit authentication agent is running. You can copy the command and run it in a terminal instead.".to_owned();

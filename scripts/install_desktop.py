@@ -461,8 +461,9 @@ def install(
         if cli_source is not None:
             updates[cli] = (cli_source, 0o755)
         if wrapper_source is not None:
+            previously_managed = bool(prev_receipt.get("wrapper_managed", False))
             wrapper_managed = True
-            if wrapper.exists() and not entry.exists() and not is_gsa_run_binary(wrapper, wrapper_source):
+            if wrapper.exists() and not previously_managed and not is_gsa_run_binary(wrapper, wrapper_source):
                 wrapper_backup = wrapper.with_name(f"{wrapper.name}.bak")
                 if wrapper_backup.is_symlink() or (wrapper_backup.exists() and not wrapper_backup.is_file()):
                     raise ValueError(f"Refusing to overwrite non-regular backup file: {wrapper_backup}")

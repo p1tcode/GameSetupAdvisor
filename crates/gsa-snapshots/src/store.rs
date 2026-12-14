@@ -193,8 +193,13 @@ impl Store {
             return Err("existing snapshot differs; immutable snapshots are never overwritten");
         }
         // Keep history automatically bounded to MAX_LIST_SNAPSHOTS so long-lived installs
-        // never accumulate unbounded snapshot directories or hit listing truncation.
-        let _ = self.prune_keeping_newest(MAX_LIST_SNAPSHOTS);
+        // never accumulate unbounded snapshot directories, while protecting the just-saved
+        // snapshot (even if deduped), user-marked snapshots, and each game's latest capture.
+        if let Err(err) =
+            self.prune_keeping_newest_protected(MAX_LIST_SNAPSHOTS, Some(&snapshot.id), 1)
+        {
+            warn!(%err, "failed to prune old snapshots after save");
+        }
         Ok(snapshot)
     }
     pub fn load(&self, id: &Id) -> Result<Snapshot, &'static str> {
@@ -394,8 +399,11 @@ impl Store {
             let entry_meta = if let Some(meta) = cached_entry_meta {
                 meta
             } else {
-                let bytes = read(&directory, &format!("{id}.json"), MAX_SNAPSHOT)?
-                    .ok_or("snapshot changed during listing")?;
+                // If a snapshot was removed or pruned concurrently between readdir and open,
+                // skip it cleanly; tampered, symlinked, or unreadable files still fail closed.
+                let Some(bytes) = read(&directory, &format!("{id}.json"), MAX_SNAPSHOT)? else {
+                    continue;
+                };
                 bytes_read = bytes_read.saturating_add(bytes.len());
                 if bytes_read > MAX_LIST_BYTES {
                     warn!(
@@ -467,9 +475,18 @@ impl Store {
         }
         Ok(entries)
     }
-    /// Remove the oldest snapshots beyond `max_keep` (along with their user marks)
-    /// and return how many snapshots were pruned.
+    /// Remove the oldest unmarked snapshots beyond `max_keep` while preserving user-marked
+    /// snapshots and at least one newest capture per game. Returns how many were pruned.
     pub fn prune_keeping_newest(&self, max_keep: usize) -> Result<usize, &'static str> {
+        self.prune_keeping_newest_protected(max_keep, None, 1)
+    }
+
+    fn prune_keeping_newest_protected(
+        &self,
+        max_keep: usize,
+        protect_id: Option<&Id>,
+        min_per_game: usize,
+    ) -> Result<usize, &'static str> {
         let directory = match self.directory(false, false) {
             Ok(v) => v,
             Err(Errno::NOENT) => return Ok(0),
@@ -507,15 +524,38 @@ impl Store {
             return Ok(0);
         }
         items.sort_by(|(a_id, a_k), (b_id, b_k)| b_k.cmp(a_k).then_with(|| b_id.cmp(a_id)));
+
+        let mut per_game_kept: BTreeMap<String, usize> = BTreeMap::new();
+        let mut total_kept = 0usize;
         let mut pruned = 0usize;
-        for (id, _) in items.into_iter().skip(max_keep) {
+        for (id, _) in items {
             let file_name = format!("{id}.json");
+            let is_protected = protect_id.is_some_and(|p| p == &id);
+            let is_marked = marks_dir
+                .as_ref()
+                .is_some_and(|mdir| statat(mdir, &file_name, AtFlags::SYMLINK_NOFOLLOW).is_ok());
+            let game_id = if min_per_game > 0 {
+                read(&directory, &file_name, MAX_SNAPSHOT)
+                    .ok()
+                    .flatten()
+                    .and_then(|bytes| serde_json::from_slice::<SnapshotGameHeader>(&bytes).ok())
+                    .map(|h| h.capture.key.game.to_string())
+            } else {
+                None
+            };
+            let needed_for_game = game_id
+                .as_ref()
+                .is_some_and(|g| per_game_kept.get(g).copied().unwrap_or(0) < min_per_game);
+            if is_protected || is_marked || needed_for_game || total_kept < max_keep {
+                total_kept += 1;
+                if let Some(g) = game_id {
+                    *per_game_kept.entry(g).or_default() += 1;
+                }
+                continue;
+            }
             match unlinkat(&directory, &file_name, AtFlags::empty()) {
                 Ok(()) => {
                     pruned += 1;
-                    if let Some(mdir) = &marks_dir {
-                        let _ = unlinkat(mdir, &file_name, AtFlags::empty());
-                    }
                 }
                 Err(Errno::NOENT) => {}
                 Err(_) => return Err("cannot prune old snapshot"),
@@ -523,9 +563,6 @@ impl Store {
         }
         if pruned > 0 {
             sync_directory(&directory)?;
-            if let Some(mdir) = &marks_dir {
-                let _ = sync_directory(mdir);
-            }
         }
         Ok(pruned)
     }

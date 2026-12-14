@@ -541,7 +541,9 @@ pub fn inspect_remediation_state(
     if let Some(qfd) = open_rel_dir(&root_fd, &[QUARANTINE_DIR.to_owned()], false)? {
         let manifest = read_manifest(&qfd)?;
         for entry in manifest.entries {
-            if entry.pending && !quarantined_entry_exists(&qfd, &entry) {
+            if !quarantined_entry_exists(&qfd, &entry)
+                && (entry.pending || original_entry_matches(&root_fd, &entry))
+            {
                 continue;
             }
             if validate_rel_path(&entry.original_relative_path, false).is_ok() {

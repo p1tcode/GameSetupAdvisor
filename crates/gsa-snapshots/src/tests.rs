@@ -630,10 +630,14 @@ fn listing_limits_degrade_gracefully_and_orphaned_temporary_files_are_ignored() 
     let listed = store.list(None).unwrap();
     assert_eq!(listed.len(), 1024);
 
-    // Pruning keeps only the requested newest snapshots.
+    // Mark the oldest snapshot and verify prune preserves marked snapshots even beyond max_keep.
+    store.mark(&first.id, UserMark::WorkedWell).unwrap();
+    // Pruning keeps requested newest snapshots plus any user-marked snapshots.
     let pruned = store.prune_keeping_newest(10).unwrap();
-    assert_eq!(pruned, 1016);
-    assert_eq!(store.list(None).unwrap().len(), 10);
+    assert_eq!(pruned, 1015);
+    let remaining = store.list(None).unwrap();
+    assert_eq!(remaining.len(), 11);
+    assert!(remaining.iter().any(|e| e.id == first.id));
 }
 
 #[test]
