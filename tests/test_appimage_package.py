@@ -93,6 +93,7 @@ class AppImagePackage(unittest.TestCase):
             '  test -x "AppDir/share/gamesetupadvisor/gsa-run"\n'
             '  test -f "AppDir/bin/10-gsa-renderer.hook"\n'
             '  grep -q "GSK_RENDERER=cairo" "AppDir/bin/10-gsa-renderer.hook"\n'
+            '  grep -q "GDK_DISABLE=gl,vulkan" "AppDir/bin/10-gsa-renderer.hook"\n'
             '  test -f "AppDir/usr/share/metainfo/io.github.p1tcode.GameSetupAdvisor.metainfo.xml"\n'
             '  test -f "AppDir/usr/share/icons/hicolor/scalable/apps/io.github.p1tcode.GameSetupAdvisor.svg"\n'
             '  test -f "AppDir/usr/share/icons/hicolor/symbolic/apps/io.github.p1tcode.GameSetupAdvisor-symbolic.svg"\n'

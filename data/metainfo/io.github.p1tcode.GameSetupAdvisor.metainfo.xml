@@ -59,6 +59,12 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.3" type="stable" date="2026-12-14">
+      <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.3</url>
+      <description>
+        <p>Fixed portable AppImage startup on Arch/CachyOS and other rolling-release Mesa/Wayland distributions by exporting GDK_DISABLE=gl,vulkan alongside GSK_RENDERER=cairo in the AppImage launcher hook, and added a rolling Arch Linux container AppImage smoke test to Release CI.</p>
+      </description>
+    </release>
     <release version="0.2.2" type="stable" date="2026-12-14">
       <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.2</url>
       <description>

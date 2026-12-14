@@ -597,11 +597,15 @@ def build_appimage(
         renderer_hook = appdir / "bin/10-gsa-renderer.hook"
         renderer_hook.parent.mkdir(parents=True, exist_ok=True)
         renderer_hook.write_text(
-            "# Default to GTK4's Cairo renderer inside the portable AppImage so host\n"
-            "# Mesa/NVIDIA/Wayland drivers never collide with bundled GTK/glibc.\n"
-            "# Users can override by setting GSK_RENDERER explicitly.\n"
+            "# Default to GTK4's Cairo renderer and disable GDK GL/Vulkan probing\n"
+            "# inside the portable AppImage so newer host Mesa/NVIDIA/Wayland drivers\n"
+            "# never collide with bundled GTK/glibc via cross-libc-dlopen.\n"
+            "# Users can override by setting GSK_RENDERER or GDK_DISABLE explicitly.\n"
             'if [ -z "${GSK_RENDERER:-}" ]; then\n'
             "        export GSK_RENDERER=cairo\n"
+            "fi\n"
+            'if [ -z "${GDK_DISABLE:-}" ] && [ "${GSK_RENDERER:-}" = "cairo" ]; then\n'
+            "        export GDK_DISABLE=gl,vulkan\n"
             "fi\n",
             encoding="utf-8",
         )

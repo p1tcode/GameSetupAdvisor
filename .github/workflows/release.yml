@@ -119,43 +119,21 @@ jobs:
 
           # Launch the AppImage GUI under Xvfb without external renderer overrides so CI
           # proves the bundled 10-gsa-renderer.hook starts cleanly without host GPU drivers.
-          mkdir -p "${SMOKE_DIR}/home" "${SMOKE_DIR}/config" "${SMOKE_DIR}/data" "${SMOKE_DIR}/state" "${SMOKE_DIR}/cache" "${SMOKE_DIR}/runtime"
-          chmod 700 "${SMOKE_DIR}/runtime"
-          GUI_LOG="${SMOKE_DIR}/gui-smoke.log"
-          HOME="${SMOKE_DIR}/home" \
-          XDG_CONFIG_HOME="${SMOKE_DIR}/config" \
-          XDG_DATA_HOME="${SMOKE_DIR}/data" \
-          XDG_STATE_HOME="${SMOKE_DIR}/state" \
-          XDG_CACHE_HOME="${SMOKE_DIR}/cache" \
-          XDG_RUNTIME_DIR="${SMOKE_DIR}/runtime" \
-          xvfb-run -a -s "-screen 0 1280x900x24 +extension RANDR -nolisten tcp" bash -euo pipefail -c '
-            "${1}" > "${2}" 2>&1 &
-            APP_PID=$!
-            READY=0
-            for _ in $(seq 1 30); do
-              if ! kill -0 "${APP_PID}" 2>/dev/null; then
-                break
-              fi
-              if grep -q "GSA_DISPLAY_BACKEND=x11" "${2}"; then
-                READY=1
-                sleep 1
-                break
-              fi
-              sleep 0.5
-            done
-            if [ "${READY}" -ne 1 ] || ! kill -0 "${APP_PID}" 2>/dev/null; then
-              cat "${2}"
-              kill -TERM "${APP_PID}" 2>/dev/null || true
-              wait "${APP_PID}" 2>/dev/null || true
-              exit 1
-            fi
-            kill -TERM "${APP_PID}" 2>/dev/null || true
-            wait "${APP_PID}" 2>/dev/null || true
-          ' _ "${APPDIR}/AppRun" "${GUI_LOG}"
-          if grep -Eq "Gtk-CRITICAL|Adwaita-CRITICAL|GLib-GObject-CRITICAL|GLib-CRITICAL|Gdk-CRITICAL|Pango-CRITICAL|Desktop panic" "${GUI_LOG}"; then
-            cat "${GUI_LOG}"
-            exit 1
-          fi
+          bash scripts/smoke_test_appimage.sh "${GITHUB_WORKSPACE}/${APPIMAGE}"
+
+      - name: Smoke-test AppImage on rolling Arch Linux (glibc/Mesa mismatch guard)
+        run: |
+          APPIMAGE_NAME="$(basename target/dist/GameSetupAdvisor-*-linux-x86_64.AppImage)"
+          docker run --rm \
+            -e "APPIMAGE_NAME=${APPIMAGE_NAME}" \
+            -v "${GITHUB_WORKSPACE}/target/dist:/dist:ro" \
+            -v "${GITHUB_WORKSPACE}/scripts/smoke_test_appimage.sh:/smoke.sh:ro" \
+            archlinux:latest \
+            bash -euo pipefail -c '
+              pacman -Syu --noconfirm --needed xorg-server-xvfb xorg-xauth mesa wayland ttf-dejavu
+              useradd -m tester
+              su -s /bin/bash tester -c "bash /smoke.sh \"/dist/${APPIMAGE_NAME}\""
+            '
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

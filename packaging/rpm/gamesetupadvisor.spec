@@ -3,7 +3,7 @@
 # vendored crates tarball (`cargo vendor`) and `.cargo/config.toml` pointing
 # crates.io to the vendor directory before running `cargo build --locked --offline`.
 Name:           gamesetupadvisor
-Version:        0.2.2
+Version:        0.2.3
 Release:        1%{?dist}
 Summary:        Read-only Linux game setup advisor and launch profile manager
 
@@ -84,6 +84,9 @@ appstreamcli validate --no-net %{buildroot}%{_metainfodir}/io.github.p1tcode.Gam
 %{_datadir}/icons/hicolor/512x512/apps/io.github.p1tcode.GameSetupAdvisor.png
 
 %changelog
+* Mon Dec 14 2026 GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues> - 0.2.3-1
+- Release 0.2.3: Fix portable AppImage startup on Arch/CachyOS (export GDK_DISABLE=gl,vulkan alongside GSK_RENDERER=cairo) and add rolling Arch Linux container smoke test in Release CI
+
 * Sun Dec 13 2026 GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues> - 0.2.2-1
 - Release 0.2.2: Harden gsa-run upgrades, write-ahead mod quarantine, snapshot caching, and release CI; polish desktop readability, mod conflict guidance, and Discovery coverage modal
 

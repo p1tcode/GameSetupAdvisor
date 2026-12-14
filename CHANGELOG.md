@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-14
+
+### Fixed
+- **Portable AppImage startup on Arch/CachyOS & rolling Mesa/Wayland distros:** Exported `GDK_DISABLE=gl,vulkan` alongside `GSK_RENDERER=cairo` in `AppDir/bin/10-gsa-renderer.hook` so GTK 4.14 skips EGL/GL/Vulkan probing during `gdk_display_open()` instead of loading newer host `libEGL_mesa.so` into the bundled Ubuntu 24.04 `ld.so` (`dl-lookup.c: 106` / `wl_fixes_interface`).
+- **Cross-distro AppImage Release CI guard:** Added `scripts/smoke_test_appimage.sh` and a rolling `archlinux:latest` Docker container AppImage GUI smoke test (with Arch `mesa`, `wayland`, and `xorg-server-xvfb`) to `.github/workflows/release.yml` so cross-distro glibc/Mesa collisions fail Release CI before publishing.
+
 ## [0.2.2] - 2026-12-14
 
 ### Added
