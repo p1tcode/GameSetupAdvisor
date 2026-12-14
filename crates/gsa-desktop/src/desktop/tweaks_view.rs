@@ -502,7 +502,7 @@ impl TweaksView {
             let v_w = view.weak();
             view.search_entry.connect_search_changed(move |_| {
                 if let Some(v) = v_w.upgrade() {
-                    v.sync_in_place();
+                    v.sync_tweaks_in_place();
                 }
             });
         }
@@ -1170,7 +1170,8 @@ impl TweaksInner {
                 } else {
                     v_gs.gamescope_error_label.set_visible(false);
                 }
-                v_gs.sync_in_place();
+                v_gs.refresh_chrome();
+                v_gs.sync_gamescope_in_place();
             }),
         });
         self.gamescope_host.append(&gs_section.root);

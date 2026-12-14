@@ -706,6 +706,8 @@ pub struct DesktopController {
     pending_workspace_push: Cell<bool>,
     pending_after_restart: RefCell<Option<PendingAfterRestart>>,
     service_generation: Cell<u64>,
+    badge_refresh_seq: Cell<u64>,
+    recs_refresh_seq: Cell<u64>,
 }
 
 enum PendingAfterRestart {
@@ -1467,6 +1469,8 @@ impl DesktopController {
             pending_workspace_push: Cell::new(false),
             pending_after_restart: RefCell::new(None),
             service_generation: Cell::new(0),
+            badge_refresh_seq: Cell::new(0),
+            recs_refresh_seq: Cell::new(0),
         });
         controller_slot.replace(Some(Rc::downgrade(&controller)));
         {
@@ -3701,6 +3705,8 @@ impl DesktopController {
         dialog.present(Some(&self.window));
     }
     fn refresh_global_profile_badge(self: &Rc<Self>) {
+        let seq = self.badge_refresh_seq.get().wrapping_add(1);
+        self.badge_refresh_seq.set(seq);
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             let snapshot = gtk::gio::spawn_blocking(|| {
@@ -3741,12 +3747,15 @@ impl DesktopController {
             let Some(c) = weak.upgrade() else {
                 return;
             };
+            if c.badge_refresh_seq.get() != seq {
+                return;
+            }
             let (global, has_any_game_profile, badges) = snapshot;
             let global_active = global.as_ref().is_some_and(|p| p.enabled);
             let count = if global_active {
                 global
                     .as_ref()
-                    .map_or(0, |p| p.env.len() + p.wrappers.len())
+                    .map_or(0, |p| p.env.len() + p.custom_env.len() + p.wrappers.len())
             } else {
                 0
             };
@@ -3830,6 +3839,8 @@ impl DesktopController {
         self: &Rc<Self>,
         saved_global: Option<&gsa_launch::launch_profile::GsaLaunchProfile>,
     ) {
+        let seq = self.recs_refresh_seq.get().wrapping_add(1);
+        self.recs_refresh_seq.set(seq);
         let (_, _, _, _, advice) = self.collect_global_advice();
         if let Some(g) = saved_global {
             let unapplied = advice.unapplied_items(Some(g));
@@ -3851,6 +3862,9 @@ impl DesktopController {
             let Some(c) = weak.upgrade() else {
                 return;
             };
+            if c.recs_refresh_seq.get() != seq {
+                return;
+            }
             let (_, _, _, _, fresh_advice) = c.collect_global_advice();
             let unapplied = fresh_advice.unapplied_items(loaded.as_ref());
             let names: Vec<String> = unapplied.iter().map(|a| a.item.name.clone()).collect();

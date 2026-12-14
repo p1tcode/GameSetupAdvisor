@@ -529,8 +529,9 @@ pub(super) fn project(
                 .advice_context
                 .as_ref()
                 .and_then(|c| c.environment.get(target));
-            let mut control = super::cards::environment(
+            let mut control = super::cards::environment_with(
                 report,
+                &graphics,
                 target,
                 declaration
                     .and_then(|d| super::cards::advice_literal(&d.value))
@@ -758,8 +759,9 @@ pub(super) fn project(
                             finding.rule_id.as_str(),
                             "proton.dlss_upgrade"
                                 | "proton.fsr4_upgrade"
+                                | "proton.xess_upgrade"
                                 | "proton.optiscaler_anticheat"
-                        ) && !report.inspection.anti_cheat_hints.is_empty()
+                        ) && crate::launch_builder::has_any_anti_cheat(report)
                             && act.operation == advice::Operation::RemoveDeclaration)
                             || (finding.rule_id == "proton.ntsync"
                                 && act.operation == advice::Operation::RemoveDeclaration

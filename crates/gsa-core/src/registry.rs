@@ -134,12 +134,22 @@ impl Registry {
             }
             let name = entry.file_name();
             if let Some(name) = name.to_str().ok().and_then(|s| s.strip_suffix(".json")) {
-                let (game, profile) = name
-                    .split_once('.')
-                    .ok_or("invalid registration filename")?;
+                let Some((game, profile)) = name.split_once('.') else {
+                    tracing::warn!(
+                        "ignoring non-registration json file in registrations directory"
+                    );
+                    continue;
+                };
+                let (Ok(game_id), Ok(profile_id)) = (
+                    GameId::try_from(game.to_owned()),
+                    GameId::try_from(profile.to_owned()),
+                ) else {
+                    tracing::warn!("ignoring registration json file with invalid identifier");
+                    continue;
+                };
                 ids.push(RegistrationKey {
-                    game_id: GameId::try_from(game.to_owned())?,
-                    profile_id: GameId::try_from(profile.to_owned())?,
+                    game_id,
+                    profile_id,
                 });
             }
         }

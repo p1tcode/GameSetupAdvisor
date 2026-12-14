@@ -1794,6 +1794,7 @@ pub struct SteamBulkOutcome {
     pub backup_files: Vec<PathBuf>,
     pub updated_apps: usize,
     pub skipped_already_enabled: usize,
+    pub failed_files: Vec<(PathBuf, String)>,
 }
 
 fn valid_steam_app_id(app_id: &str) -> bool {
@@ -2412,6 +2413,10 @@ fn enable_steam(
                 insert_gsa_into_steam_launch_options(cur.unwrap_or(""), gsa_cmd)
             })?
             else {
+                // Even on a no-op, verify the VDF reader agrees gsa-run is effectively enabled
+                // (catches duplicate LaunchOptions or [$COND] blocks where the first key has
+                // gsa-run but a later duplicate overrides it).
+                verify_steam_apps_effective_state(text, &[app_id], true)?;
                 return Ok(None);
             };
             verify_steam_apps_effective_state(&updated, &[app_id], true)?;
@@ -2449,6 +2454,8 @@ fn disable_steam(
                 cur.and_then(remove_gsa_from_steam_launch_options)
             })?
             else {
+                // Verify the VDF reader agrees gsa-run is actually absent.
+                verify_steam_apps_effective_state(text, &[app_id], false)?;
                 return Ok(None);
             };
             verify_steam_apps_effective_state(&updated, &[app_id], false)?;
@@ -2605,6 +2612,7 @@ fn patch_steam_localconfig_apps_bulk(
     let eol = detect_eol(body);
     let step = if body.contains('\t') { "\t" } else { "    " };
 
+    let mut edited_ids: Vec<&str> = Vec::new();
     let mut updated = 0usize;
     let mut skipped = 0usize;
     let mut patched = match apps_span {
@@ -2619,6 +2627,7 @@ fn patch_steam_localconfig_apps_bulk(
                     blocks.push_str(&format!(
                         "{app_indent}\"{app_id}\"{eol}{app_indent}{{{eol}{field_indent}\"LaunchOptions\"\t\t{quoted}{eol}{app_indent}}}{eol}"
                     ));
+                    edited_ids.push(app_id);
                     updated += 1;
                 } else {
                     skipped += 1;
@@ -2649,6 +2658,7 @@ fn patch_steam_localconfig_apps_bulk(
                             insert_gsa_into_steam_launch_options(&existing, gsa_cmd)
                         {
                             edits.push((val_start, val_end, escape_vdf_quoted(&new_val)));
+                            edited_ids.push(app_id);
                             updated += 1;
                         } else {
                             skipped += 1;
@@ -2661,6 +2671,7 @@ fn patch_steam_localconfig_apps_bulk(
                         edits.push(brace_insertion_edit(
                             body, app_open, app_close, &insertion, eol,
                         ));
+                        edited_ids.push(app_id);
                         updated += 1;
                     } else {
                         skipped += 1;
@@ -2670,6 +2681,7 @@ fn patch_steam_localconfig_apps_bulk(
                     missing_app_blocks.push_str(&format!(
                         "{app_indent}\"{app_id}\"{eol}{app_indent}{{{eol}{new_app_field_indent}\"LaunchOptions\"\t\t{quoted}{eol}{app_indent}}}{eol}"
                     ));
+                    edited_ids.push(app_id);
                     updated += 1;
                 } else {
                     skipped += 1;
@@ -2701,7 +2713,9 @@ fn patch_steam_localconfig_apps_bulk(
     if has_bom {
         patched.insert(0, '\u{FEFF}');
     }
-    verify_steam_apps_effective_state(&patched, app_ids, true)?;
+    // Verify only the apps that were actually edited so an unrelated skipped app cannot
+    // block valid edits in the same localconfig.vdf.
+    verify_steam_apps_effective_state(&patched, &edited_ids, true)?;
     Ok((Some(patched), updated, skipped))
 }
 
@@ -2731,11 +2745,12 @@ pub(crate) fn enable_steam_bulk_with_command(
         backup_files: Vec::new(),
         updated_apps: 0,
         skipped_already_enabled: 0,
+        failed_files: Vec::new(),
     };
     for (path, app_ids) in by_file {
         let mut updated_here = 0usize;
         let mut skipped_here = 0usize;
-        let (already, backup) = update_file_pinned_with_limit(
+        match update_file_pinned_with_limit(
             &dummy,
             path,
             false,
@@ -2750,15 +2765,27 @@ pub(crate) fn enable_steam_bulk_with_command(
                 skipped_here = skipped;
                 Ok(patched.map(String::into_bytes))
             },
-        )?;
-        outcome.updated_apps += updated_here;
-        outcome.skipped_already_enabled += skipped_here;
-        if !already {
-            outcome.modified_files.push(path.to_owned());
+        ) {
+            Ok((already, backup)) => {
+                outcome.updated_apps += updated_here;
+                outcome.skipped_already_enabled += skipped_here;
+                if !already {
+                    outcome.modified_files.push(path.to_owned());
+                }
+                if let Some(bak) = backup {
+                    outcome.backup_files.push(bak);
+                }
+            }
+            Err(err) => {
+                outcome.failed_files.push((path.to_owned(), err));
+            }
         }
-        if let Some(bak) = backup {
-            outcome.backup_files.push(bak);
-        }
+    }
+    if outcome.modified_files.is_empty()
+        && outcome.skipped_already_enabled == 0
+        && let Some((_, err)) = outcome.failed_files.first()
+    {
+        return Err(err.clone());
     }
     Ok(outcome)
 }

@@ -159,29 +159,54 @@ def _dpkg_packages_for_paths(host_paths):
     if not dpkg or not host_paths:
         return {}
     mapping = {}
+    env = {**os.environ, "LC_ALL": "C"}
+
+    # Build ordered candidate lists per library (original path, resolved symlink, /lib <-> /usr/lib).
+    candidates_by_lib = {}
+    max_rounds = 0
     for lib_name, host_path in host_paths.items():
         candidates = [str(host_path)]
         resolved_str = str(host_path.resolve())
         if resolved_str not in candidates:
             candidates.append(resolved_str)
         for item in list(candidates):
-            if item.startswith("/lib/"):
-                candidates.append("/usr" + item)
-            elif item.startswith("/usr/lib/"):
-                candidates.append(item[4:])
-        for candidate in candidates:
-            proc = subprocess.run(
-                [dpkg, "-S", candidate],
-                check=False,
-                capture_output=True,
-                text=True,
-                env={**os.environ, "LC_ALL": "C"},
-            )
-            if proc.returncode == 0 and ":" in proc.stdout:
-                pkg = proc.stdout.splitlines()[0].split(":", 1)[0].strip()
-                if pkg:
-                    mapping[lib_name] = pkg
-                    break
+            alt = "/usr" + item if item.startswith("/lib/") else (item[4:] if item.startswith("/usr/lib/") else None)
+            if alt and alt not in candidates:
+                candidates.append(alt)
+        candidates_by_lib[lib_name] = candidates
+        max_rounds = max(max_rounds, len(candidates))
+
+    # Query in batched passes (usually 1 subprocess total) instead of one dpkg -S per library.
+    for round_idx in range(max_rounds):
+        candidate_to_libs = {}
+        batch = []
+        for lib_name, candidates in candidates_by_lib.items():
+            if lib_name in mapping or round_idx >= len(candidates):
+                continue
+            cand = candidates[round_idx]
+            if cand not in candidate_to_libs:
+                candidate_to_libs[cand] = []
+                batch.append(cand)
+            candidate_to_libs[cand].append(lib_name)
+        if not batch:
+            break
+        proc = subprocess.run(
+            [dpkg, "-S", *batch],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        for line in proc.stdout.splitlines():
+            if ": " not in line:
+                continue
+            pkgs_part, matched_path = line.rsplit(": ", 1)
+            matched_path = matched_path.strip()
+            pkg = pkgs_part.split(",", 1)[0].split(":", 1)[0].strip()
+            if not pkg:
+                continue
+            for lib_name in candidate_to_libs.get(matched_path, ()):
+                mapping.setdefault(lib_name, pkg)
     return mapping
 
 
@@ -190,20 +215,45 @@ def _pacman_packages_for_paths(host_paths):
     if not pacman or not host_paths:
         return {}
     mapping = {}
+    env = {**os.environ, "LC_ALL": "C"}
+    candidates_by_lib = {}
     for lib_name, host_path in host_paths.items():
-        for candidate in (host_path, host_path.resolve()):
-            proc = subprocess.run(
-                [pacman, "-Qo", str(candidate)],
-                check=False,
-                capture_output=True,
-                text=True,
-                env={**os.environ, "LC_ALL": "C"},
-            )
-            if proc.returncode == 0 and " is owned by " in proc.stdout:
-                pkg = proc.stdout.split(" is owned by ", 1)[1].strip().split(" ", 1)[0]
-                if pkg:
-                    mapping[lib_name] = pkg
-                    break
+        candidates = [str(host_path)]
+        resolved_str = str(host_path.resolve())
+        if resolved_str not in candidates:
+            candidates.append(resolved_str)
+        candidates_by_lib[lib_name] = candidates
+
+    for round_idx in range(2):
+        candidate_to_libs = {}
+        batch = []
+        for lib_name, candidates in candidates_by_lib.items():
+            if lib_name in mapping or round_idx >= len(candidates):
+                continue
+            cand = candidates[round_idx]
+            if cand not in candidate_to_libs:
+                candidate_to_libs[cand] = []
+                batch.append(cand)
+            candidate_to_libs[cand].append(lib_name)
+        if not batch:
+            break
+        proc = subprocess.run(
+            [pacman, "-Qo", *batch],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        for line in proc.stdout.splitlines():
+            if " is owned by " not in line:
+                continue
+            matched_path, owner = line.split(" is owned by ", 1)
+            matched_path = matched_path.strip()
+            pkg = owner.strip().split(" ", 1)[0]
+            if not pkg:
+                continue
+            for lib_name in candidate_to_libs.get(matched_path, ()):
+                mapping.setdefault(lib_name, pkg)
     return mapping
 
 
@@ -211,14 +261,27 @@ def _rpm_packages_for_paths(host_paths):
     rpm = shutil.which("rpm")
     if not rpm or not host_paths:
         return {}
+    env = {**os.environ, "LC_ALL": "C"}
+    items = list(host_paths.items())
+    batch_proc = subprocess.run(
+        [rpm, "-qf", "--qf", "%{NAME}\n", *(str(p) for _, p in items)],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    if batch_proc.returncode == 0:
+        lines = [line.strip() for line in batch_proc.stdout.splitlines() if line.strip()]
+        if len(lines) == len(items):
+            return {lib_name: pkg for (lib_name, _), pkg in zip(items, lines)}
     mapping = {}
-    for lib_name, host_path in host_paths.items():
+    for lib_name, host_path in items:
         proc = subprocess.run(
             [rpm, "-qf", "--qf", "%{NAME}\n", str(host_path)],
             check=False,
             capture_output=True,
             text=True,
-            env={**os.environ, "LC_ALL": "C"},
+            env=env,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             mapping[lib_name] = proc.stdout.splitlines()[0].strip()

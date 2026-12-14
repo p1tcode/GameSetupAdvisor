@@ -432,15 +432,40 @@ pub(super) fn build(
     let recheck_action = recheck.as_ref().map(|(action, _)| action.clone());
     let assess_btn_ref = recheck.as_ref().map(|(_, btn)| *btn);
 
+    // Compute non-ignored profile items once so Quick Apply and "Stage all" both honor ignored rules.
+    let active_profile_items: Vec<ProfileItem> = view
+        .suggested_launch
+        .as_ref()
+        .map(|launch| {
+            let ignored_ref = ignored_rules.borrow();
+            launch
+                .profile_items
+                .iter()
+                .filter(|item| {
+                    !ignored_ref.is_ignored(
+                        &view.installation.key,
+                        &rule_key_for_profile_item_name(&item.name),
+                    )
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+
     // Quick Apply card at the top of the advice list (below alerts & gsa-run status strip)
     // so one-click apply / copy-ready launch options are immediately reachable without scrolling.
     let has_actionable = !recommended.is_empty() || !overlaps.is_empty();
     let quick_apply_hydration = if let Some(launch) = &view.suggested_launch
         && (!wrapper_active || !editable_native)
         && (has_actionable || !editable_native)
+        && (!active_profile_items.is_empty()
+            || (!editable_native
+                && (launch.launcher_command.is_some() || launch.steam_command.is_some())))
     {
+        let mut filtered_launch = launch.clone();
+        filtered_launch.profile_items = active_profile_items.clone();
         let (qa_card, qa_hydration) = quick_apply_card(
-            launch,
+            &filtered_launch,
             view.installation.launcher,
             &view.installation.title,
             &view.installation.key,
@@ -468,25 +493,6 @@ pub(super) fn build(
         header.set_hexpand(true);
         header.set_valign(gtk::Align::Center);
         header_row.append(&header);
-
-        let active_profile_items: Vec<ProfileItem> = view
-            .suggested_launch
-            .as_ref()
-            .map(|launch| {
-                let ignored_ref = ignored_rules.borrow();
-                launch
-                    .profile_items
-                    .iter()
-                    .filter(|item| {
-                        !ignored_ref.is_ignored(
-                            &view.installation.key,
-                            &rule_key_for_profile_item_name(&item.name),
-                        )
-                    })
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
 
         if editable_native && !active_profile_items.is_empty() {
             let stage_all_btn = gtk::Button::with_label("Stage all");

@@ -39,12 +39,7 @@ Use --dry-run to preview the resolved environment, wrappers, and command without
 Use --strict to abort on config/index/schema errors instead of failing open.
 Set GSA_DISABLE=1 to bypass GSA profile loading and launch <command> directly.";
 
-const HOST_BIN_FALLBACK_DIRS: &[&str] = &[
-    "/usr/bin",
-    "/usr/local/bin",
-    "/run/current-system/sw/bin",
-    "/home/linuxbrew/.linuxbrew/bin",
-];
+use gsa_storage::exec::STANDARD_FALLBACK_BIN_DIRS as HOST_BIN_FALLBACK_DIRS;
 
 #[derive(Debug, PartialEq, Eq)]
 enum ProfileMode {

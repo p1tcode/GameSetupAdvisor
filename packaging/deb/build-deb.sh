@@ -167,11 +167,20 @@ if versions:
 DEPENDS="$(derive_depends)"
 
 INSTALLED_SIZE="$(du -sk "${PKG_ROOT}/usr" | awk '{print $1}')"
-sed -e "s|@VERSION@|${VERSION}|g" \
-    -e "s|@ARCH@|${ARCH}|g" \
-    -e "s|@DEPENDS@|${DEPENDS}|g" \
-    -e "s|@INSTALLED_SIZE@|${INSTALLED_SIZE}|g" \
-    "${ROOT}/packaging/deb/control.in" > "${PKG_ROOT}/DEBIAN/control"
+python3 -I -B -c '
+import pathlib, sys
+src, dst, version, arch, depends, installed_size = sys.argv[1:7]
+text = pathlib.Path(src).read_text(encoding="utf-8")
+for key, value in (
+    ("@VERSION@", version),
+    ("@ARCH@", arch),
+    ("@DEPENDS@", depends),
+    ("@INSTALLED_SIZE@", installed_size),
+):
+    text = text.replace(key, value)
+pathlib.Path(dst).write_text(text, encoding="utf-8")
+' "${ROOT}/packaging/deb/control.in" "${PKG_ROOT}/DEBIAN/control" \
+  "${VERSION}" "${ARCH}" "${DEPENDS}" "${INSTALLED_SIZE}"
 
 mkdir -p "${OUTPUT_DIR}"
 OUT_DEB="${OUTPUT_DIR}/gamesetupadvisor_${VERSION}_${ARCH}.deb"

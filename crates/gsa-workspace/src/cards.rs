@@ -334,13 +334,21 @@ pub(super) fn advice_literal(value: &gsa_advice::advice::Value) -> Option<String
     match value {
         gsa_advice::advice::Value::Boolean(value) => Some(value.to_string()),
         gsa_advice::advice::Value::Integer(n) => Some(n.to_string()),
-        gsa_advice::advice::Value::Tokens(tokens)
+        gsa_advice::advice::Value::Tokens(tokens) if !tokens.is_empty() => {
+            let joined = tokens.join(",");
             if tokens.iter().all(|s| {
                 collection::graphics_config::is_vkd3d_token(s)
                     || matches!(s.as_str(), "12G" | "RADV" | "12884901888")
-            }) =>
-        {
-            Some(tokens.join(","))
+            }) || collection::graphics_config::literal(
+                collection::graphics_config::Key::RadvPerftest,
+                &joined,
+            )
+            .is_some()
+            {
+                Some(joined)
+            } else {
+                None
+            }
         }
         _ => None,
     }
@@ -352,10 +360,19 @@ pub(super) fn environment(
     value: Option<String>,
     source: Option<&str>,
 ) -> Option<ControlView> {
+    let graphics = collection::graphics_config::settings(report);
+    environment_with(report, &graphics, name, value, source)
+}
+
+pub(super) fn environment_with(
+    report: &AutomaticReport,
+    graphics: &[collection::graphics_config::Setting],
+    name: &str,
+    value: Option<String>,
+    source: Option<&str>,
+) -> Option<ControlView> {
     if let Some(key) = collection::graphics_config::Key::from_name(name)
-        && let Some(setting) = collection::graphics_config::settings(report)
-            .into_iter()
-            .find(|s| s.key == key)
+        && let Some(setting) = graphics.iter().find(|s| s.key == key)
     {
         let description = if key == collection::graphics_config::Key::Vkd3dConfig {
             collection::graphics_config::config_description(setting.value.as_deref())
@@ -375,7 +392,9 @@ pub(super) fn environment(
                         .map(|target| target.label)
                 })
                 .flatten(),
-            value: finalizable(report).then_some(setting.value).flatten(),
+            value: finalizable(report)
+                .then_some(setting.value.clone())
+                .flatten(),
             description,
             location: setting.origin.map(collection::pacing::Origin::label),
             note: Some(if finalizable(report) {

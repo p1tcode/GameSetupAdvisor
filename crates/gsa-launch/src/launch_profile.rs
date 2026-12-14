@@ -1170,11 +1170,9 @@ pub fn ensure_persistent_gsa_run() -> Result<Option<PathBuf>, String> {
 fn ensure_persistent_gsa_run_with(appdir: &Path, home: &Path) -> Result<Option<PathBuf>, String> {
     use sha2::{Digest, Sha256};
     use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::os::unix::fs::PermissionsExt;
 
     const MAX_GSA_RUN_BYTES: u64 = 64 * 1024 * 1024;
-    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
     let candidates = [
         appdir.join("share/gamesetupadvisor/gsa-run"),
@@ -1193,27 +1191,19 @@ fn ensure_persistent_gsa_run_with(appdir: &Path, home: &Path) -> Result<Option<P
     if !physical_syntax(home) {
         return Err("Refusing unsafe HOME path for persistent gsa-run install".into());
     }
-    let local_dir = home.join(".local");
-    let bin_dir = local_dir.join("bin");
-    for ancestor in [&local_dir, &bin_dir] {
-        if let Ok(meta) = std::fs::symlink_metadata(ancestor)
-            && !meta.file_type().is_dir()
-        {
-            return Err(format!(
-                "Refusing non-directory path while installing gsa-run: {}",
-                display_compact_path(ancestor)
-            ));
-        }
-    }
+    let bin_dir = home.join(".local/bin");
     let dest = bin_dir.join("gsa-run");
-    if let Ok(meta) = std::fs::symlink_metadata(&dest)
-        && !meta.file_type().is_file()
-    {
-        return Err(format!(
-            "Refusing to replace non-regular file: {}",
-            display_compact_path(&dest)
-        ));
-    }
+
+    // Pin ~/.local/bin with O_NOFOLLOW on the app-managed tail and hold an exclusive flock
+    // across inspection, probe, and atomic renameat to eliminate TOCTOU / startup races.
+    let bin_dir_fd = open_user_dir_pinned(home, &[".local", "bin"], true).map_err(|err| {
+        format!(
+            "Refusing or unable to open persistent gsa-run directory {}: {err}",
+            display_compact_path(&bin_dir)
+        )
+    })?;
+    flock(&bin_dir_fd, FlockOperation::LockExclusive)
+        .map_err(|e| format!("Could not lock persistent gsa-run directory: {e}"))?;
 
     let source_bytes = std::fs::read(&source)
         .map_err(|e| format!("Could not read bundled gsa-run binary: {e}"))?;
@@ -1222,63 +1212,83 @@ fn ensure_persistent_gsa_run_with(appdir: &Path, home: &Path) -> Result<Option<P
     }
     let source_hash = Sha256::digest(&source_bytes);
 
-    if let Ok(meta) = std::fs::symlink_metadata(&dest)
-        && meta.file_type().is_file()
-        && (meta.permissions().mode() & 0o111 != 0)
-    {
-        if meta.len() == source_bytes.len() as u64
-            && let Ok(existing) = std::fs::read(&dest)
-            && Sha256::digest(&existing) == source_hash
-        {
-            return Ok(Some(dest));
+    match statat(&bin_dir_fd, "gsa-run", AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile => {
+            return Err(format!(
+                "Refusing to replace non-regular file: {}",
+                display_compact_path(&dest)
+            ));
         }
-        // Never downgrade a newer installed `gsa-run` binary when launching an older AppImage,
-        // and fail safe ("keep existing") if the existing binary's `--version` probe fails or
-        // times out so a slow probe or custom wrapper cannot be overwritten accidentally.
-        match probe_gsa_run_semver(&dest) {
-            Some(existing_ver) => {
-                let bundled_ver = probe_gsa_run_semver(&source)
-                    .or_else(|| parse_gsa_run_semver(env!("CARGO_PKG_VERSION")));
-                if let Some(bundled_ver) = bundled_ver
-                    && existing_ver > bundled_ver
+        Ok(st) if (st.st_mode & 0o111) != 0 => {
+            if u64::try_from(st.st_size).ok() == Some(source_bytes.len() as u64)
+                && let Ok(fd) = openat(
+                    &bin_dir_fd,
+                    "gsa-run",
+                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+            {
+                let mut existing = Vec::new();
+                if File::from(fd)
+                    .take(MAX_GSA_RUN_BYTES + 1)
+                    .read_to_end(&mut existing)
+                    .is_ok()
+                    && Sha256::digest(&existing) == source_hash
                 {
                     return Ok(Some(dest));
                 }
             }
-            None => {
-                return Ok(Some(dest));
+            // Never downgrade a newer installed `gsa-run` binary when launching an older AppImage,
+            // and fail safe ("keep existing") if the existing binary's `--version` probe fails or
+            // times out so a slow probe or custom wrapper cannot be overwritten accidentally.
+            match probe_gsa_run_semver(&dest) {
+                Some(existing_ver) => {
+                    let bundled_ver = probe_gsa_run_semver(&source)
+                        .or_else(|| parse_gsa_run_semver(env!("CARGO_PKG_VERSION")));
+                    if let Some(bundled_ver) = bundled_ver
+                        && existing_ver > bundled_ver
+                    {
+                        return Ok(Some(dest));
+                    }
+                }
+                None => {
+                    return Ok(Some(dest));
+                }
             }
+        }
+        Ok(_) | Err(Errno::NOENT) => {}
+        Err(err) => {
+            return Err(format!("Could not inspect existing gsa-run binary: {err}"));
         }
     }
 
-    std::fs::create_dir_all(&bin_dir)
-        .map_err(|e| format!("Could not create ~/.local/bin for gsa-run: {e}"))?;
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = bin_dir.join(format!(".gsa-run.tmp.{}.{seq}", std::process::id()));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o755)
-        .open(&tmp)
-        .map_err(|e| format!("Could not stage persistent gsa-run binary: {e}"))?;
-    let write_res = file
-        .write_all(&source_bytes)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| file.set_permissions(std::fs::Permissions::from_mode(0o755)));
-    drop(file);
-    if let Err(err) = write_res {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("Could not write persistent gsa-run binary: {err}"));
+    let rand = atomic::random_name().map_err(str::to_owned)?;
+    let tmp_name = format!(".gsa-run.tmp.{rand}");
+    let exec_mode = Mode::from_raw_mode(0o755);
+    let tmp_fd = openat(
+        &bin_dir_fd,
+        &tmp_name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        exec_mode,
+    )
+    .map_err(|e| format!("Could not stage persistent gsa-run binary: {e}"))?;
+    let publish_res: Result<(), String> = (|| {
+        rustix::fs::fchmod(&tmp_fd, exec_mode)
+            .map_err(|e| format!("Could not set permissions on persistent gsa-run binary: {e}"))?;
+        let mut file = File::from(tmp_fd);
+        file.write_all(&source_bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| format!("Could not write persistent gsa-run binary: {e}"))?;
+        drop(file);
+        rustix::fs::renameat(&bin_dir_fd, &tmp_name, &bin_dir_fd, "gsa-run")
+            .map_err(|e| format!("Could not install persistent gsa-run binary: {e}"))?;
+        atomic::sync_directory(&bin_dir_fd).map_err(str::to_owned)?;
+        Ok(())
+    })();
+    if publish_res.is_err() {
+        let _ = rustix::fs::unlinkat(&bin_dir_fd, &tmp_name, AtFlags::empty());
     }
-    if let Err(err) = std::fs::rename(&tmp, &dest) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!(
-            "Could not install persistent gsa-run binary: {err}"
-        ));
-    }
-    if let Ok(dir_fd) = open_user_dir_pinned(&bin_dir, &[], false) {
-        let _ = atomic::sync_directory(&dir_fd);
-    }
+    publish_res?;
     Ok(Some(dest))
 }
 
@@ -1996,12 +2006,15 @@ pub fn apply_plan_with_lookup(
         }
     }
     if !written_files.is_empty() {
-        // Sync AppImage-bundled gsa-run at most once per process so repeated applies don't
-        // re-run version probes or 64 MiB binary reads on every profile edit.
-        static PERSISTENT_SYNC: std::sync::Once = std::sync::Once::new();
-        PERSISTENT_SYNC.call_once(|| {
-            let _ = ensure_persistent_gsa_run();
-        });
+        // Sync AppImage-bundled gsa-run once per process after succeeding; retry on failure.
+        static PERSISTENT_SYNCED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if !PERSISTENT_SYNCED.load(std::sync::atomic::Ordering::Acquire) {
+            match ensure_persistent_gsa_run() {
+                Ok(_) => PERSISTENT_SYNCED.store(true, std::sync::atomic::Ordering::Release),
+                Err(err) => eprintln!("gsa: warning: could not sync persistent gsa-run: {err}"),
+            }
+        }
     }
     Ok(GsaApplyOutcome {
         written_files,

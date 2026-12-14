@@ -409,10 +409,21 @@ pub(crate) fn collect_with_telemetry<H: Host>(
         PathBuf::from("/run/opengl-driver-32/share/vulkan/icd.d"),
     ];
     for dir in &icd_dirs {
-        if let Ok(entries) = c.host.list(dir) {
+        // Resolve symlinked distro base directories (e.g. NixOS `/run/opengl-driver`,
+        // Fedora Silverblue/Bazzite `/usr/local -> /var/usrlocal`) before NO_SYMLINKS listing.
+        let resolved_dir = c.host.resolve_root(dir).unwrap_or_else(|_| dir.clone());
+        if let Ok(entries) = c.host.list(&resolved_dir) {
             for entry in entries.into_iter().take(64) {
-                if entry.kind == Kind::File && entry.name.to_string_lossy().ends_with(".json") {
-                    icd_files.insert(dir.join(entry.name));
+                if !entry.name.to_string_lossy().ends_with(".json") {
+                    continue;
+                }
+                let candidate = resolved_dir.join(entry.name);
+                if entry.kind == Kind::File {
+                    icd_files.insert(candidate);
+                } else if entry.kind == Kind::Symlink
+                    && let Ok(real) = c.host.resolve_root(&candidate)
+                {
+                    icd_files.insert(real);
                 }
             }
         }

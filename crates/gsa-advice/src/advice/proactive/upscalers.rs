@@ -166,13 +166,6 @@ fn selected_amd_gpu<'a>(
     report: &'a AutomaticReport,
     facts: &FactView<'_>,
 ) -> Option<&'a gsa_collect::collection::Gpu> {
-    if only_vendor(report, GpuVendor::Amd) {
-        return report
-            .system
-            .gpus
-            .iter()
-            .find(|g| g.vendor == GpuVendor::Amd);
-    }
     if let Some((GpuVendor::Amd, pci)) = selected_pci_selector(facts) {
         let matches: Vec<_> = report
             .system
@@ -183,6 +176,16 @@ fn selected_amd_gpu<'a>(
         if let [only] = matches.as_slice() {
             return Some(*only);
         }
+        return None;
+    }
+    // Only fall back to implicit GPU selection when there is a single GPU on the host
+    // so dual-AMD systems (e.g. RDNA 2 iGPU + RX 7000/9000 dGPU) are never misclassified.
+    if report.system.gpus.len() == 1 && only_vendor(report, GpuVendor::Amd) {
+        return report
+            .system
+            .gpus
+            .iter()
+            .find(|g| g.vendor == GpuVendor::Amd);
     }
     None
 }

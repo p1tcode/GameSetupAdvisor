@@ -30,12 +30,7 @@ const SAFE_VULKAN_LOADER_ENV_VARS: &[&str] = &[
     "VK_ICD_FILENAMES",
     "VK_ADD_DRIVER_FILES",
 ];
-const FALLBACK_BIN_DIRS: &[&str] = &[
-    "/usr/bin",
-    "/usr/local/bin",
-    "/run/current-system/sw/bin",
-    "/home/linuxbrew/.linuxbrew/bin",
-];
+use gsa_storage::exec::STANDARD_FALLBACK_BIN_DIRS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
@@ -418,7 +413,7 @@ fn find_vulkaninfo() -> Option<PathBuf> {
 }
 
 fn find_vulkaninfo_with(path_env: Option<&OsStr>) -> Option<PathBuf> {
-    gsa_storage::exec::resolve_host_binary("vulkaninfo", path_env, FALLBACK_BIN_DIRS)
+    gsa_storage::exec::resolve_host_binary("vulkaninfo", path_env, STANDARD_FALLBACK_BIN_DIRS)
 }
 
 fn sanitize_vulkan_loader_env(raw: &OsStr) -> Option<&OsStr> {

@@ -1530,6 +1530,7 @@ fn build_enum_row<T: Copy + Eq + 'static>(
 
     let sup = ctx.suppress.clone();
     let shell_c = shell.clone();
+    let last_labels: RefCell<Vec<String>> = RefCell::new(Vec::new());
     let sync: FieldUpdater = Rc::new(move |st| {
         let global_val = getter(&st.global_cfg);
         let layer_val = getter(st.layer());
@@ -1575,8 +1576,11 @@ fn build_enum_row<T: Copy + Eq + 'static>(
                     labels.push(label_fn(v).to_owned());
                 }
             }
-            let str_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-            dd.set_model(Some(&gtk::StringList::new(&str_refs)));
+            if *last_labels.borrow() != labels {
+                let str_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                dd.set_model(Some(&gtk::StringList::new(&str_refs)));
+                *last_labels.borrow_mut() = labels;
+            }
             let selected_idx = layer_val
                 .and_then(|lv| variants.iter().position(|v| *v == lv))
                 .map_or(0, |i| (i + 1) as u32);

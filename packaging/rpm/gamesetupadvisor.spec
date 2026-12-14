@@ -1,3 +1,7 @@
+# Template spec for Fedora / COPR builds.
+# Offline mock/COPR builds without network access must additionally supply a
+# vendored crates tarball (`cargo vendor`) and `.cargo/config.toml` pointing
+# crates.io to the vendor directory before running `cargo build --locked --offline`.
 Name:           gamesetupadvisor
 Version:        0.2.2
 Release:        1%{?dist}
@@ -11,6 +15,7 @@ ExclusiveArch:  x86_64 aarch64
 
 BuildRequires:  cargo >= 1.92
 BuildRequires:  rust >= 1.92
+BuildRequires:  python3
 BuildRequires:  pkgconfig(gtk4) >= 4.14
 BuildRequires:  pkgconfig(libadwaita-1) >= 1.5
 BuildRequires:  desktop-file-utils
@@ -55,6 +60,8 @@ for size in 64 128 256 512; do
   install -Dm644 "data/icons/${size}x${size}/io.github.p1tcode.GameSetupAdvisor.png" \
     "%{buildroot}%{_datadir}/icons/hicolor/${size}x${size}/apps/io.github.p1tcode.GameSetupAdvisor.png"
 done
+python3 -I -B scripts/package_common.py \
+  --write-licenses "%{buildroot}%{_licensedir}/%{name}/cargo"
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.p1tcode.GameSetupAdvisor.desktop
@@ -62,6 +69,7 @@ appstreamcli validate --no-net %{buildroot}%{_metainfodir}/io.github.p1tcode.Gam
 
 %files
 %license LICENSE
+%{_licensedir}/%{name}/cargo
 %doc README.md
 %{_bindir}/gsadvisor-desktop
 %{_bindir}/gsadvisor

@@ -381,13 +381,19 @@ pub(super) fn build_steam_bulk_dialog(
                     Ok(outcome) => {
                         on_applied_c();
                         if let Some(anchor) = anchor_c.as_ref().and_then(glib::WeakRef::upgrade) {
-                            show_toast(
-                                &anchor,
-                                &format!(
+                            let msg = if outcome.failed_files.is_empty() {
+                                format!(
                                     "Enabled gsa-run for {} Steam game(s) (backup saved as localconfig.vdf.gsa-orig.bak)",
                                     outcome.updated_apps
-                                ),
-                            );
+                                )
+                            } else {
+                                format!(
+                                    "Enabled gsa-run for {} Steam game(s); {} config file(s) failed",
+                                    outcome.updated_apps,
+                                    outcome.failed_files.len()
+                                )
+                            };
+                            show_toast(&anchor, &msg);
                         }
                         if let Some(d) = dlg_c.upgrade() {
                             d.close();
@@ -484,6 +490,7 @@ mod tests {
                         backup_files: vec![PathBuf::from("/tmp/localconfig.vdf.bak")],
                         updated_apps: keys.len(),
                         skipped_already_enabled: 0,
+                        failed_files: Vec::new(),
                     })
                 }),
                 Rc::new(|| {}),

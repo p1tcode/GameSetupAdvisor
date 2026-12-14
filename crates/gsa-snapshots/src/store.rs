@@ -1,17 +1,20 @@
 use super::*;
 use gsa_collect::collection::AutomaticReport;
 use gsa_core::model::{AnalysisStatus, GameId};
-use gsa_storage::atomic::{publish, random_name, sync_directory};
+use gsa_storage::{
+    atomic::{publish, random_name, sync_directory},
+    open_user_dir_pinned, physical_syntax,
+};
 use rustix::{
     fd::OwnedFd,
-    fs::{AtFlags, Dir, FileType, Mode, OFlags, mkdirat, open, openat, statat, unlinkat},
+    fs::{AtFlags, Dir, FileType, Mode, OFlags, openat, statat, unlinkat},
     io::Errno,
 };
 use std::{
     collections::BTreeMap,
-    fs::{DirBuilder, File},
+    fs::File,
     io::Read,
-    os::unix::fs::{DirBuilderExt, MetadataExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
@@ -57,14 +60,26 @@ impl StatStamp {
     }
 }
 
-type StatShaCache = BTreeMap<(PathBuf, Id), (StatStamp, [u8; 32])>;
+#[derive(Clone)]
+struct CachedStatMeta {
+    stamp: StatStamp,
+    sha256: [u8; 32],
+    game_id: Option<String>,
+}
+
+type StatShaCache = BTreeMap<(PathBuf, Id), CachedStatMeta>;
 
 fn stat_sha_cache() -> &'static Mutex<StatShaCache> {
     static CACHE: OnceLock<Mutex<StatShaCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-fn lookup_stat_sha(root: &Path, id: &Id, stamp: StatStamp, now_sec: i64) -> Option<[u8; 32]> {
+fn lookup_stat_meta(
+    root: &Path,
+    id: &Id,
+    stamp: StatStamp,
+    now_sec: i64,
+) -> Option<([u8; 32], Option<String>)> {
     if !stamp.is_racy_clean(now_sec) {
         return None;
     }
@@ -73,18 +88,31 @@ fn lookup_stat_sha(root: &Path, id: &Id, stamp: StatStamp, now_sec: i64) -> Opti
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     guard
         .get(&(root.to_path_buf(), id.clone()))
-        .filter(|(cached, _)| *cached == stamp)
-        .map(|(_, sha)| *sha)
+        .filter(|cached| cached.stamp == stamp)
+        .map(|cached| (cached.sha256, cached.game_id.clone()))
 }
 
-fn record_stat_sha(root: &Path, id: &Id, stamp: StatStamp, sha: [u8; 32]) {
+fn record_stat_meta(
+    root: &Path,
+    id: &Id,
+    stamp: StatStamp,
+    sha256: [u8; 32],
+    game_id: Option<String>,
+) {
     let mut guard = stat_sha_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.len() >= MAX_STAT_CACHE_ENTRIES {
         guard.clear();
     }
-    guard.insert((root.to_path_buf(), id.clone()), (stamp, sha));
+    guard.insert(
+        (root.to_path_buf(), id.clone()),
+        CachedStatMeta {
+            stamp,
+            sha256,
+            game_id,
+        },
+    );
 }
 
 fn now_unix_secs() -> i64 {
@@ -122,7 +150,7 @@ impl Store {
                 )
                 .join(fallback),
             };
-            if !path.is_absolute() {
+            if !physical_syntax(&path) {
                 return Err("XDG history directories must be absolute");
             }
             Ok(path)
@@ -390,7 +418,7 @@ impl Store {
                 && *is_regular
                 && let Some(st) = *stamp
                 && st.size <= MAX_SNAPSHOT
-                && let Some(cached_sha) = lookup_stat_sha(&self.data, id, st, now_sec)
+                && let Some((cached_sha, _)) = lookup_stat_meta(&self.data, id, st, now_sec)
                 && let Some(meta) = visit(SnapshotLookup::Probe(id, cached_sha))
             {
                 cached_entry_meta = Some(meta);
@@ -404,6 +432,12 @@ impl Store {
                 let Some(bytes) = read(&directory, &format!("{id}.json"), MAX_SNAPSHOT)? else {
                     continue;
                 };
+                if let Some(target_game) = game
+                    && let Ok(header) = serde_json::from_slice::<SnapshotGameHeader>(&bytes)
+                    && &header.capture.key.game != target_game
+                {
+                    continue;
+                }
                 bytes_read = bytes_read.saturating_add(bytes.len());
                 if bytes_read > MAX_LIST_BYTES {
                     warn!(
@@ -414,27 +448,33 @@ impl Store {
                     );
                     break;
                 }
-                if let Some(target_game) = game
-                    && let Ok(header) = serde_json::from_slice::<SnapshotGameHeader>(&bytes)
-                    && &header.capture.key.game != target_game
-                {
-                    continue;
-                }
                 let file_sha256: [u8; 32] = if use_cache {
-                    let sha: [u8; 32] = Sha256::digest(&bytes).into();
-                    if *is_regular && let Some(st) = *stamp {
-                        record_stat_sha(&self.data, id, st, sha);
-                    }
-                    sha
+                    Sha256::digest(&bytes).into()
                 } else {
                     [0; 32]
                 };
                 if use_cache
                     && let Some(cached_meta) = visit(SnapshotLookup::Probe(id, file_sha256))
                 {
+                    if *is_regular && let Some(st) = *stamp {
+                        let gid = cached_meta.as_ref().map(|(k, _, _)| k.game.to_string());
+                        record_stat_meta(&self.data, id, st, file_sha256, gid);
+                    }
                     cached_meta
                 } else {
                     let snapshot = decode(&bytes, id)?;
+                    if use_cache
+                        && *is_regular
+                        && let Some(st) = *stamp
+                    {
+                        record_stat_meta(
+                            &self.data,
+                            id,
+                            st,
+                            file_sha256,
+                            Some(snapshot.capture.key.game.to_string()),
+                        );
+                    }
                     if game.is_some_and(|g| g != &snapshot.capture.key.game) {
                         continue;
                     }
@@ -497,8 +537,18 @@ impl Store {
             Err(Errno::NOENT) => None,
             Err(_) => return Err("snapshot mark storage unavailable or unsafe"),
         };
-        let mut items: Vec<(Id, (i64, u64))> = Vec::new();
-        for entry in Dir::read_from(&directory).map_err(|_| "cannot list snapshots")? {
+        let mut items: Vec<(Id, Option<StatStamp>, bool)> = Vec::new();
+        for (count, entry) in Dir::read_from(&directory)
+            .map_err(|_| "cannot list snapshots")?
+            .enumerate()
+        {
+            if count >= MAX_DIR_ENTRIES {
+                warn!(
+                    limit = MAX_DIR_ENTRIES,
+                    "snapshot prune reached directory entry cap"
+                );
+                break;
+            }
             let entry = entry.map_err(|_| "cannot list snapshots")?;
             let Some(name) = entry
                 .file_name()
@@ -514,34 +564,84 @@ impl Store {
             if let Some(id_str) = name.strip_suffix(".json")
                 && let Ok(id) = Id::try_from(id_str.to_owned())
             {
-                let key = statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW)
-                    .map(|st| (st.st_mtime, st.st_mtime_nsec))
-                    .unwrap_or((i64::MIN, 0));
-                items.push((id, key));
+                let (stamp, is_safe_regular) =
+                    match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+                        Ok(st) => (
+                            Some(StatStamp::from_stat(&st)),
+                            FileType::from_raw_mode(st.st_mode) == FileType::RegularFile
+                                && (st.st_mode & 0o077) == 0
+                                && st.st_nlink == 1,
+                        ),
+                        Err(_) => (None, false),
+                    };
+                items.push((id, stamp, is_safe_regular));
             }
         }
         if items.len() <= max_keep {
             return Ok(0);
         }
-        items.sort_by(|(a_id, a_k), (b_id, b_k)| b_k.cmp(a_k).then_with(|| b_id.cmp(a_id)));
+        items.sort_by(|(a_id, a_st, _), (b_id, b_st, _)| {
+            let a_k = a_st.map_or((i64::MIN, 0u64), |s| (s.mtime_sec, s.mtime_nsec));
+            let b_k = b_st.map_or((i64::MIN, 0u64), |s| (s.mtime_sec, s.mtime_nsec));
+            b_k.cmp(&a_k).then_with(|| b_id.cmp(a_id))
+        });
 
+        let now_sec = now_unix_secs();
         let mut per_game_kept: BTreeMap<String, usize> = BTreeMap::new();
         let mut total_kept = 0usize;
         let mut pruned = 0usize;
-        for (id, _) in items {
+        for (id, stamp, is_safe_regular) in items {
             let file_name = format!("{id}.json");
             let is_protected = protect_id.is_some_and(|p| p == &id);
-            let is_marked = marks_dir
-                .as_ref()
-                .is_some_and(|mdir| statat(mdir, &file_name, AtFlags::SYMLINK_NOFOLLOW).is_ok());
-            let game_id = if min_per_game > 0 {
-                read(&directory, &file_name, MAX_SNAPSHOT)
-                    .ok()
-                    .flatten()
-                    .and_then(|bytes| serde_json::from_slice::<SnapshotGameHeader>(&bytes).ok())
-                    .map(|h| h.capture.key.game.to_string())
-            } else {
+            // Only protect actively marked snapshots (`WorkedWell`), not `Unmarked` files;
+            // if the mark file itself is unreadable/corrupt, fail closed and preserve it.
+            let is_marked = match &marks_dir {
+                Some(mdir) => match read_mark_in_dir(mdir, &id) {
+                    Ok(Some(mark)) => mark.value != UserMark::Unmarked,
+                    Ok(None) => false,
+                    Err(err) => {
+                        warn!(%err, "preserving snapshot with unreadable mark file during prune");
+                        true
+                    }
+                },
+                None => false,
+            };
+            // Never silently delete unsafe/unreadable/tampered snapshot files during auto-prune;
+            // preserve them so fail-closed listing/integrity checks still surface tampering.
+            if !is_safe_regular {
+                warn!("preserving unsafe non-private or non-regular snapshot file during prune");
+                continue;
+            }
+            let cached_game = stamp
+                .filter(|st| st.size <= MAX_SNAPSHOT)
+                .and_then(|st| lookup_stat_meta(&self.data, &id, st, now_sec))
+                .and_then(|(_, gid)| gid);
+            let game_id = if min_per_game == 0 {
                 None
+            } else if let Some(gid) = cached_game {
+                Some(gid)
+            } else {
+                match read(&directory, &file_name, MAX_SNAPSHOT) {
+                    Ok(Some(bytes)) => match decode(&bytes, &id) {
+                        Ok(snap) => {
+                            let gid = snap.capture.key.game.to_string();
+                            if let Some(st) = stamp {
+                                let sha: [u8; 32] = Sha256::digest(&bytes).into();
+                                record_stat_meta(&self.data, &id, st, sha, Some(gid.clone()));
+                            }
+                            Some(gid)
+                        }
+                        Err(err) => {
+                            warn!(%err, "preserving tampered or corrupt snapshot during prune");
+                            continue;
+                        }
+                    },
+                    Ok(None) => continue,
+                    Err(err) => {
+                        warn!(%err, "preserving unreadable or unsafe snapshot during prune");
+                        continue;
+                    }
+                }
             };
             let needed_for_game = game_id
                 .as_ref()
@@ -556,6 +656,10 @@ impl Store {
             match unlinkat(&directory, &file_name, AtFlags::empty()) {
                 Ok(()) => {
                     pruned += 1;
+                    // Also remove stale `Unmarked` mark file if one existed.
+                    if let Some(mdir) = &marks_dir {
+                        let _ = unlinkat(mdir, &file_name, AtFlags::empty());
+                    }
                 }
                 Err(Errno::NOENT) => {}
                 Err(_) => return Err("cannot prune old snapshot"),
@@ -563,6 +667,9 @@ impl Store {
         }
         if pruned > 0 {
             sync_directory(&directory)?;
+            if let Some(mdir) = &marks_dir {
+                let _ = sync_directory(mdir);
+            }
         }
         Ok(pruned)
     }
@@ -639,39 +746,14 @@ pub(super) fn decode(bytes: &[u8], expected: &Id) -> Result<Snapshot, &'static s
     Ok(snapshot)
 }
 fn directory(base: &Path, child: &str, create: bool) -> Result<OwnedFd, Errno> {
-    if create {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(base)
-            .map_err(|_| Errno::IO)?;
+    let dir_fd = open_user_dir_pinned(base, &[gsa_core::TOOL_ID, child], create)?;
+    let metadata = File::from(dir_fd.try_clone().map_err(|_| Errno::IO)?)
+        .metadata()
+        .map_err(|_| Errno::IO)?;
+    if metadata.mode() & 0o077 != 0 || metadata.uid() != rustix::process::getuid().as_raw() {
+        return Err(Errno::ACCESS);
     }
-    let mut directory = open(
-        base,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
-    for name in [gsa_core::TOOL_ID, child] {
-        if create
-            && let Err(e) = mkdirat(&directory, name, Mode::RWXU)
-            && e != Errno::EXIST
-        {
-            return Err(e);
-        }
-        directory = openat(
-            &directory,
-            name,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::empty(),
-        )?;
-        let metadata = File::from(directory.try_clone().map_err(|_| Errno::IO)?)
-            .metadata()
-            .map_err(|_| Errno::IO)?;
-        if metadata.mode() & 0o077 != 0 || metadata.uid() != rustix::process::getuid().as_raw() {
-            return Err(Errno::ACCESS);
-        }
-    }
-    Ok(directory)
+    Ok(dir_fd)
 }
 fn read(directory: &OwnedFd, name: &str, limit: u64) -> Result<Option<Vec<u8>>, &'static str> {
     let fd = match openat(

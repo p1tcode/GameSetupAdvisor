@@ -213,7 +213,7 @@ jobs:
   deep-checks:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
@@ -223,11 +223,27 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
-          tool: cargo-llvm-cov
+          tool: cargo-llvm-cov,cargo-fuzz
       - name: Fuzz targets compile smoke check
         run: cargo check --locked --manifest-path fuzz/Cargo.toml --all-targets
       - name: Headless workspace coverage summary (llvm-cov)
         run: cargo llvm-cov --locked --workspace --no-default-features --summary-only
+      - name: Bounded fuzzing run (pe, binary_vdf, appinfo, yaml)
+        run: |
+          rustup toolchain install nightly --profile minimal
+          for target in pe binary_vdf appinfo yaml; do
+            echo "::group::Fuzzing ${target}"
+            cargo +nightly fuzz run "${target}" -- -max_total_time=60 -rss_limit_mb=2048
+            echo "::endgroup::"
+          done
+      - name: Upload fuzz crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crash-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
 
   desktop-e2e:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

@@ -115,10 +115,18 @@ def main():
             run(["cargo", "check-all"])
             run(["cargo", "lint"])
             run(["cargo", "test-all"])
+            gtk_env = {k: v for k, v in os.environ.items() if k != "WAYLAND_DISPLAY"}
+            gtk_env.update(
+                {
+                    "GTK_A11Y": "none",
+                    "GSK_RENDERER": "cairo",
+                    "LIBGL_ALWAYS_SOFTWARE": "1",
+                }
+            )
             run([
-                "xvfb-run", "-a", "-s", "-screen 0 1280x900x24 -nolisten tcp",
+                "xvfb-run", "-a", "-s", "-screen 0 1280x900x24 +extension RANDR -nolisten tcp",
                 "cargo", "test", "--locked", "--workspace", "--all-features", "--", "--ignored", "--test-threads=1",
-            ], environment={**os.environ, "GTK_A11Y": "none"})
+            ], environment=gtk_env)
             run(["cargo", "build", "--locked", "--workspace", "--all-features", "--bins"])
             code_python_tests = sorted(
                 path.relative_to(ROOT).as_posix()

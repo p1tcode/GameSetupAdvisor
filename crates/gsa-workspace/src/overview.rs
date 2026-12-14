@@ -262,12 +262,16 @@ pub(super) fn diagnostics(
     }
     let components: Vec<_> = component_set.into_iter().collect();
 
-    let anti_cheat_hints: Vec<_> = report
-        .inspection
-        .anti_cheat_hints
-        .iter()
-        .map(collection::AntiCheatHint::label)
-        .collect();
+    let mut anti_cheat_set = BTreeSet::new();
+    for hint in &report.inspection.anti_cheat_hints {
+        anti_cheat_set.insert(hint.label());
+    }
+    if let Some(hygiene) = &report.inspection.mod_hygiene {
+        for engine in &hygiene.anti_cheat_engines {
+            anti_cheat_set.insert(engine.label());
+        }
+    }
+    let anti_cheat_hints: Vec<_> = anti_cheat_set.into_iter().collect();
 
     let binary_scan_complete = !usable_game_binaries.is_empty()
         && !report.evidence.coverage.iter().any(|g| {

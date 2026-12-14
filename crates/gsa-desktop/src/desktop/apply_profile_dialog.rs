@@ -1750,6 +1750,9 @@ fn format_profile_summary(profile: &GsaLaunchProfile) -> String {
     if !profile.env.is_empty() {
         parts.push(format!("{} env", profile.env.len()));
     }
+    if !profile.custom_env.is_empty() {
+        parts.push(format!("{} custom env", profile.custom_env.len()));
+    }
     if !profile.unset.is_empty() {
         parts.push(format!("{} unset", profile.unset.len()));
     }
@@ -1884,6 +1887,25 @@ fn populate_profile_group(
                 let key_rm = key_to_rm.clone();
                 spawn_mutate_and_rebuild(btn, &ctx_c, &b, id_c.clone(), move |p| {
                     p.env.remove(&key_rm);
+                });
+            }
+        });
+        row.add_suffix(&rm);
+        group.add(&row);
+    }
+
+    for (k, v) in &profile.custom_env {
+        let row = super::action_row(&format!("{k}={v}"), Some("Custom environment variable"));
+        let rm = delete_button("Remove custom entry");
+        let ctx_c = ctx.clone();
+        let key_to_rm = k.clone();
+        let id_c = game_id.map(str::to_owned);
+        let body_w = body.downgrade();
+        rm.connect_clicked(move |btn| {
+            if let Some(b) = body_w.upgrade() {
+                let key_rm = key_to_rm.clone();
+                spawn_mutate_and_rebuild(btn, &ctx_c, &b, id_c.clone(), move |p| {
+                    p.custom_env.remove(&key_rm);
                 });
             }
         });
@@ -2151,6 +2173,25 @@ fn populate_profile_expander(
                 let key_rm = key_to_rm.clone();
                 spawn_mutate_and_rebuild(btn, &ctx_c, &b, Some(id_c.clone()), move |p| {
                     p.env.remove(&key_rm);
+                });
+            }
+        });
+        row.add_suffix(&rm);
+        exp.add_row(&row);
+    }
+
+    for (k, v) in &profile.custom_env {
+        let row = super::action_row(&format!("{k}={v}"), Some("Custom environment override"));
+        let rm = delete_button("Remove custom entry");
+        let ctx_c = ctx.clone();
+        let key_to_rm = k.clone();
+        let id_c = game_id.to_owned();
+        let body_w = body.downgrade();
+        rm.connect_clicked(move |btn| {
+            if let Some(b) = body_w.upgrade() {
+                let key_rm = key_to_rm.clone();
+                spawn_mutate_and_rebuild(btn, &ctx_c, &b, Some(id_c.clone()), move |p| {
+                    p.custom_env.remove(&key_rm);
                 });
             }
         });

@@ -131,12 +131,21 @@ pub struct SuggestedLaunch {
 /// Programmatically decide whether an item belongs in GSA's Global profile (recommended for
 /// most games on this system, overridden or unset per game on exceptions) or in this game's
 /// Per-Game profile.
+pub(crate) fn has_any_anti_cheat(report: &AutomaticReport) -> bool {
+    !report.inspection.anti_cheat_hints.is_empty()
+        || report
+            .inspection
+            .mod_hygiene
+            .as_ref()
+            .is_some_and(|h| !h.anti_cheat_engines.is_empty())
+}
+
 pub fn classify_profile_scope(
     name: &str,
     action: ProfileAction,
     report: &AutomaticReport,
 ) -> (ProfileScopeAdvice, &'static str) {
-    let has_anticheat = !report.inspection.anti_cheat_hints.is_empty();
+    let has_anticheat = has_any_anti_cheat(report);
     if action == ProfileAction::Disable {
         if has_anticheat
             && matches!(
@@ -385,6 +394,10 @@ fn format_action_value(target: &str, value: &Value) -> Option<String> {
             if target == "VKD3D_CONFIG" && tokens.iter().all(|t| graphics_config::is_vkd3d_token(t))
             {
                 Some(tokens.join(","))
+            } else if target == "RADV_PERFTEST" {
+                let joined = tokens.join(",");
+                graphics_config::literal(graphics_config::Key::RadvPerftest, &joined)
+                    .map(|_| joined)
             } else if tokens.len() == 1
                 && ((target == "MESA_SHADER_CACHE_MAX_SIZE"
                     && graphics_config::literal(

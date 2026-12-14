@@ -137,6 +137,10 @@ pub(super) fn collect_game_from_base_with_index<H: Host>(
 #[doc(hidden)]
 pub fn collect<H: Host>(c: &mut Collector<'_, H>, paths: &Paths) -> Controllers {
     let mut result = Controllers::default();
+    let resolved_user_config = c
+        .host
+        .resolve_root(&paths.config)
+        .unwrap_or_else(|_| paths.config.clone());
     let mut power = power::PowerSetup::default();
     for (source, path, id) in [
         (
@@ -151,7 +155,7 @@ pub fn collect<H: Host>(c: &mut Collector<'_, H>, paths: &Paths) -> Controllers 
         ),
         (
             ConfigSource::User,
-            paths.config.join("gamemode.ini"),
+            resolved_user_config.join("gamemode.ini"),
             "controllers.gamemode_user",
         ),
     ] {
