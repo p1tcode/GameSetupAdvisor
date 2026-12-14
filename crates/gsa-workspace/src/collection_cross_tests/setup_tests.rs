@@ -673,3 +673,32 @@ fn named_cgroup_candidates_reach_late_pids_without_trusting_membership() {
             .any(|p| p.to_string_lossy().contains("SECRET"))
     );
 }
+
+#[test]
+fn vanished_pid_during_proc_scan_does_not_mark_scan_incomplete() {
+    let mut host = Memory::default();
+    host.put("/fixture/proc/10/comm", "other\n");
+    // Simulate a short-lived PID listed in `/proc` whose `comm` disappeared before read.
+    host.put("/fixture/proc/20/status", "Name:\tshortlived\n");
+    let mut c = Collector::new(&host);
+    let result = controllers::collect(&mut c, &paths());
+    assert_eq!(result.scan_issue, None);
+    assert!(
+        !c.gaps
+            .iter()
+            .any(|g| g.source == "controllers.process_scan"),
+        "vanished PID should not create a process_scan gap"
+    );
+
+    // Missing `/proc` itself must still record a scan_issue.
+    let empty_host = Memory::default();
+    let mut c_missing = Collector::new(&empty_host);
+    let missing = controllers::collect(&mut c_missing, &paths());
+    assert_eq!(missing.scan_issue, Some(CollectionIssue::Missing));
+    assert!(
+        c_missing
+            .gaps
+            .iter()
+            .any(|g| g.source == "controllers.process_scan")
+    );
+}

@@ -79,12 +79,26 @@ fn tier1_f12_schema_all_seven_flags_compile_and_match_repo() {
         let mut args = vec!["schema"];
         args.extend_from_slice(flags);
         let out = sb.run(BIN_MAIN, &args);
-        assert_eq!(out.status.code(), Some(0), "schema {file_stem} failed");
-        assert!(out.stderr.is_empty());
-        let emitted = parse_json(&out);
-        let checked = load_schema(file_stem);
-        assert_eq!(emitted, checked, "schema mismatch for {file_stem}");
-        jsonschema::validator_for(&emitted).expect("schema must compile as valid JSON Schema");
+        if cfg!(feature = "schema") {
+            assert_eq!(out.status.code(), Some(0), "schema {file_stem} failed");
+            assert!(out.stderr.is_empty());
+            let emitted = parse_json(&out);
+            let checked = load_schema(file_stem);
+            assert_eq!(emitted, checked, "schema mismatch for {file_stem}");
+            jsonschema::validator_for(&emitted).expect("schema must compile as valid JSON Schema");
+        } else {
+            assert_eq!(
+                out.status.code(),
+                Some(2),
+                "schema {file_stem} should fail without schema feature"
+            );
+            assert!(out.stdout.is_empty());
+            assert!(
+                stderr_str(&out).contains("'schema' feature"),
+                "unexpected stderr: {}",
+                stderr_str(&out)
+            );
+        }
     }
 }
 

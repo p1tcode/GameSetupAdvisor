@@ -114,7 +114,7 @@ class AppImagePackage(unittest.TestCase):
             '  mkdir -p AppDir/bin AppDir/shared/lib\n'
             '  printf "\\177ELF" > AppDir/shared/lib/libgtk-4.so.1\n'
             '  printf "\\177ELF" > AppDir/shared/lib/libadwaita-1.so.0\n'
-            '  printf "%s|%s|%s|%s|%s\\n" "$DEPLOY_GTK" "$GTK_DIR" "$USE_HOST_DRIVERS" "$STRACE_MODE" "$MAIN_BIN" > "$RECORD"\n'
+            '  printf "%s|%s|%s|%s|%s|%s|%s\\n" "$DEPLOY_GTK" "$GTK_DIR" "$GTK_FIX_NONSENSE" "$USE_HOST_DRIVERS" "$STRACE_MODE" "$STRACE_BINARY" "$MAIN_BIN" > "$RECORD"\n'
             'fi\n',
             encoding="utf-8",
         )
@@ -151,7 +151,10 @@ class AppImagePackage(unittest.TestCase):
         self.assertTrue(out_path.is_file())
         self.assertTrue(os.access(out_path, os.X_OK))
         self.assertEqual(checksum_path.read_text(encoding="utf-8"), f"{digest}  {out_path.name}\n")
-        self.assertEqual(record.read_text(encoding="utf-8").strip(), "1|gtk-4.0|1|0|gsadvisor-desktop")
+        self.assertEqual(
+            record.read_text(encoding="utf-8").strip(),
+            "1|gtk-4.0|1|1|1|gsadvisor-desktop|gsadvisor-desktop",
+        )
 
     def test_bundled_shared_libraries_require_system_notices(self):
         empty_root = self.root / "empty-sys"

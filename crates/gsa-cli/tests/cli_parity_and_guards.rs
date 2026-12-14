@@ -245,6 +245,7 @@ fn ported_check_unprivileged_no_elevation_and_xdg_confinement() {
     let marker_str = marker.to_str().unwrap();
     let before = fingerprint_tree(sb.root());
 
+    let schema_exit = if cfg!(feature = "schema") { 0 } else { 2 };
     for binary in BINARIES {
         let cases: &[(&[&str], i32)] = &[
             (&["--help"], 0),
@@ -252,13 +253,13 @@ fn ported_check_unprivileged_no_elevation_and_xdg_confinement() {
             (&["-V"], 0),
             (&[], 2),
             (&["list", "--json"], 0),
-            (&["schema"], 0),
+            (&["schema"], schema_exit),
             (&["check", "missing", "--json"], 2),
             (&["snapshot", "list", "--json"], 0),
             (&["snapshot", "show", "invalid"], 2),
-            (&["schema", "--snapshot"], 0),
-            (&["schema", "--comparison"], 0),
-            (&["schema", "--reassessment"], 0),
+            (&["schema", "--snapshot"], schema_exit),
+            (&["schema", "--comparison"], schema_exit),
+            (&["schema", "--reassessment"], schema_exit),
             (&["profile", "list", "--json"], 0),
         ];
         for (args, expected) in cases {
@@ -381,6 +382,9 @@ fn ported_check_unprivileged_no_elevation_and_xdg_confinement() {
     for entry in fs::read_dir(sb.root()).unwrap().flatten() {
         let name = entry.file_name();
         let name = name.to_str().unwrap();
+        if name.ends_with(".profraw") {
+            continue;
+        }
         assert!(
             matches!(
                 name,

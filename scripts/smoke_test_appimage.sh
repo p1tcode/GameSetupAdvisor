@@ -26,8 +26,8 @@ chmod 700 "${SMOKE_DIR}/runtime"
 
 GUI_LOG="${SMOKE_DIR}/gui-smoke.log"
 
-# Launch without external GSK_RENDERER / GDK_DISABLE overrides so the bundled
-# 10-gsa-renderer.hook is exercised end-to-end.
+# Launch without external GSK_RENDERER / GDK_DISABLE overrides so the default
+# GPU/EGL/GLES host-driver path (via cross-libc-dlopen) is exercised end-to-end.
 env -u GSK_RENDERER -u GDK_DISABLE -u GDK_DEBUG -u WAYLAND_DISPLAY \
   HOME="${SMOKE_DIR}/home" \
   XDG_CONFIG_HOME="${SMOKE_DIR}/config" \
@@ -35,7 +35,7 @@ env -u GSK_RENDERER -u GDK_DISABLE -u GDK_DEBUG -u WAYLAND_DISPLAY \
   XDG_STATE_HOME="${SMOKE_DIR}/state" \
   XDG_CACHE_HOME="${SMOKE_DIR}/cache" \
   XDG_RUNTIME_DIR="${SMOKE_DIR}/runtime" \
-  xvfb-run -a -s "-screen 0 1280x900x24 +extension RANDR -nolisten tcp" \
+  xvfb-run -a -s "-screen 0 1280x900x24 +extension GLX +extension RANDR +render -nolisten tcp" \
   bash -euo pipefail -c '
     "$1" > "$2" 2>&1 &
     APP_PID=$!
@@ -55,6 +55,8 @@ env -u GSK_RENDERER -u GDK_DISABLE -u GDK_DEBUG -u WAYLAND_DISPLAY \
       cat "$2" >&2
       kill -TERM "${APP_PID}" 2>/dev/null || true
       wait "${APP_PID}" 2>/dev/null || true
+      echo "--- Retrying with CROSS_LIBC_DLOPEN_DEBUG=1 for diagnostics ---" >&2
+      timeout -k 2 5 env CROSS_LIBC_DLOPEN_DEBUG=1 "$1" >&2 || true
       exit 1
     fi
     kill -TERM "${APP_PID}" 2>/dev/null || true

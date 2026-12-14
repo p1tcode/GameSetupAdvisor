@@ -79,6 +79,9 @@ impl Sandbox {
             .env("XDG_STATE_HOME", self.state_home())
             .env("PATH", "")
             .current_dir(self.root());
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            cmd.env("LLVM_PROFILE_FILE", profile);
+        }
         for (k, v) in extra_env {
             cmd.env(k, v);
         }
@@ -88,6 +91,9 @@ impl Sandbox {
     pub fn run_raw_env(&self, binary: &str, args: &[&str], env_vars: &[(&str, &str)]) -> Output {
         let mut cmd = Command::new(binary);
         cmd.args(args).env_clear().current_dir(self.root());
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            cmd.env("LLVM_PROFILE_FILE", profile);
+        }
         for (k, v) in env_vars {
             cmd.env(k, v);
         }
@@ -220,6 +226,10 @@ pub fn fingerprint_tree(root: &Path) -> BTreeMap<PathBuf, (u64, String)> {
     out
 }
 
+fn is_llvm_profraw(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("profraw")
+}
+
 pub fn fingerprint_tree_with_mtimes(root: &Path) -> BTreeMap<PathBuf, (bool, u64, i128, String)> {
     use std::os::unix::fs::MetadataExt;
     fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, (bool, u64, i128, String)>) {
@@ -228,6 +238,9 @@ pub fn fingerprint_tree_with_mtimes(root: &Path) -> BTreeMap<PathBuf, (bool, u64
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            if is_llvm_profraw(&path) {
+                continue;
+            }
             let rel = path.strip_prefix(base).unwrap().to_path_buf();
             let meta = fs::symlink_metadata(&path).unwrap();
             let mtime_ns = i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec());
@@ -251,6 +264,9 @@ fn collect_fingerprint(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, (u64
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        if is_llvm_profraw(&path) {
+            continue;
+        }
         let rel = path.strip_prefix(base).unwrap().to_path_buf();
         let meta = fs::symlink_metadata(&path).unwrap();
         if meta.is_dir() {

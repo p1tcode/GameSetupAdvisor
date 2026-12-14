@@ -88,7 +88,11 @@ jobs:
               pacman -Syu --noconfirm --needed \
                 ca-certificates curl gcc binutils pkgconf python patchelf \
                 squashfs-tools file desktop-file-utils gtk4 libadwaita librsvg \
-                shared-mime-info hicolor-icon-theme adwaita-icon-theme licenses
+                shared-mime-info hicolor-icon-theme adwaita-icon-theme licenses \
+                xorg-server-xvfb xorg-xauth mesa
+              if [ ! -s /etc/machine-id ]; then
+                tr -d "-" < /proc/sys/kernel/random/uuid > /etc/machine-id
+              fi
               RUSTUP_BASE="https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu"
               curl --proto "=https" --tlsv1.2 -fsSL "${RUSTUP_BASE}/rustup-init" -o /tmp/rustup-init
               curl --proto "=https" --tlsv1.2 -fsSL "${RUSTUP_BASE}/rustup-init.sha256" -o /tmp/rustup-init.sha256
@@ -143,6 +147,10 @@ jobs:
           test -d "${APPDIR}/usr/share/doc/gamesetupadvisor/LICENSES/cargo"
           test -d "${APPDIR}/usr/share/doc/gamesetupadvisor/LICENSES/system"
 
+          # Verify USE_HOST_DRIVERS + STRACE_MODE bundled GLES/GL dispatchers without Mesa drivers.
+          test -e "${APPDIR}/lib/libGLESv2.so.2"
+          ! find "${APPDIR}/lib" -maxdepth 2 \( -name 'libEGL_mesa*' -o -name 'libGLX_mesa*' -o -name 'libgallium*' \) | grep -q .
+
           # Launch the AppImage GUI on Ubuntu 24.04 under Xvfb without external renderer overrides.
           bash scripts/smoke_test_appimage.sh "${GITHUB_WORKSPACE}/${APPIMAGE}"
 
@@ -156,6 +164,9 @@ jobs:
             fedora:41 \
             bash -euo pipefail -c '
               dnf -y install xorg-x11-server-Xvfb xorg-x11-xauth mesa-dri-drivers mesa-libEGL libwayland-client dejavu-sans-fonts util-linux shadow-utils
+              if [ ! -s /etc/machine-id ]; then
+                tr -d "-" < /proc/sys/kernel/random/uuid > /etc/machine-id
+              fi
               useradd -m tester
               su -s /bin/bash tester -c "bash /smoke.sh \"/dist/${APPIMAGE_NAME}\""
             '
@@ -166,6 +177,9 @@ jobs:
             archlinux:latest \
             bash -euo pipefail -c '
               pacman -Syu --noconfirm --needed xorg-server-xvfb xorg-xauth mesa wayland ttf-dejavu
+              if [ ! -s /etc/machine-id ]; then
+                tr -d "-" < /proc/sys/kernel/random/uuid > /etc/machine-id
+              fi
               useradd -m tester
               su -s /bin/bash tester -c "bash /smoke.sh \"/dist/${APPIMAGE_NAME}\""
             '

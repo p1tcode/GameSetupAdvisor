@@ -286,7 +286,13 @@ fn observe(
     process: &Path,
     result: &mut Controllers,
 ) -> Result<(), CollectionIssue> {
-    let data = host.read(&process.join("comm"), 64)?;
+    let data = match host.read(&process.join("comm"), 64) {
+        Ok(data) => data,
+        // A PID vanishing between `/proc` readdir and opening `comm` is normal
+        // for short-lived processes and does not mean the scan was incomplete.
+        Err(CollectionIssue::Missing) => return Ok(()),
+        Err(issue) => return Err(issue),
+    };
     let name = std::str::from_utf8(&data.bytes).ok().map(str::trim);
     let Some(controller) = [
         Controller::GameMode,

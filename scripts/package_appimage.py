@@ -569,8 +569,10 @@ def build_appimage(
             "MAIN_BIN": "gsadvisor-desktop",
             "DEPLOY_GTK": "1",
             "GTK_DIR": "gtk-4.0",
+            "GTK_FIX_NONSENSE": "1",
             "USE_HOST_DRIVERS": "1",
-            "STRACE_MODE": "0",
+            "STRACE_MODE": "1",
+            "STRACE_BINARY": "gsadvisor-desktop",
             "OUTPATH": str(staged_out),
             "OUTNAME": out_name,
         }
