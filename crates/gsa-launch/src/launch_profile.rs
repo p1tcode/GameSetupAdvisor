@@ -426,10 +426,20 @@ pub fn is_allowed_env_key(key: &str) -> bool {
 }
 
 /// Hard-denied environment variables that must NEVER be set even in Tier 2 `custom_env`
-/// (dynamic loader injection, shell startup/IFS/PATH hijacking, interpreter hooks, and runtime roots).
+/// (dynamic loader injection, shell startup/IFS/PATH hijacking, interpreter hooks,
+/// plugin/driver search paths, and runtime roots).
 pub fn is_hard_denied_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
-    if upper.starts_with("LD_") || upper.starts_with("BASH_FUNC_") || upper.starts_with("PYTHON") {
+    if upper.starts_with("LD_")
+        || upper.starts_with("BASH_FUNC_")
+        || upper.starts_with("PYTHON")
+        || upper.starts_with("GST_")
+        || upper.starts_with("__EGL_")
+        || upper.starts_with("PRESSURE_VESSEL_")
+        || upper.ends_with("_PLUGIN_PATH")
+        || upper.ends_with("_DRIVERS_PATH")
+        || upper.ends_with("_MODULE_DIR")
+    {
         return true;
     }
     matches!(
@@ -482,13 +492,20 @@ pub fn is_hard_denied_env_key(key: &str) -> bool {
             | "GTK_PATH"
             | "GTK3_MODULES"
             | "GIO_EXTRA_MODULES"
+            | "GIO_MODULE_DIR"
+            | "SPA_PLUGIN_DIR"
             | "GDK_PIXBUF_MODULE_FILE"
             | "QT_PLUGIN_PATH"
+            | "QT_QPA_PLATFORM_PLUGIN_PATH"
             | "XDG_CONFIG_HOME"
             | "XDG_DATA_HOME"
             | "XDG_STATE_HOME"
             | "XDG_RUNTIME_DIR"
+            | "XDG_DATA_DIRS"
+            | "XDG_CONFIG_DIRS"
             | "WINEPREFIX"
+            | "WINEDLLPATH"
+            | "WINELOADER"
             | "PROTONPATH"
             | "STEAM_COMPAT_DATA_PATH"
             | "STEAM_COMPAT_CLIENT_INSTALL_PATH"
@@ -500,6 +517,8 @@ pub fn is_hard_denied_env_key(key: &str) -> bool {
             | "VK_ADD_DRIVER_FILES"
             | "LIBGL_DRIVERS_PATH"
             | "EGL_DRIVERS_PATH"
+            | "LIBVA_DRIVERS_PATH"
+            | "VDPAU_DRIVER_PATH"
             | "GBM_BACKENDS_PATH"
             | "GSA_CONFIG_DIR"
             | "GSA_DISABLE"
@@ -1186,13 +1205,20 @@ fn ensure_persistent_gsa_run_with(appdir: &Path, home: &Path) -> Result<Option<P
         {
             return Ok(Some(dest));
         }
-        // Never downgrade a newer installed `gsa-run` binary when launching an older AppImage.
-        if let Some(existing_ver) = probe_gsa_run_semver(&dest) {
-            let bundled_ver = probe_gsa_run_semver(&source)
-                .or_else(|| parse_gsa_run_semver(env!("CARGO_PKG_VERSION")));
-            if let Some(bundled_ver) = bundled_ver
-                && existing_ver > bundled_ver
-            {
+        // Never downgrade a newer installed `gsa-run` binary when launching an older AppImage,
+        // and fail safe ("keep existing") if the existing binary's `--version` probe fails or
+        // times out so a slow probe or custom wrapper cannot be overwritten accidentally.
+        match probe_gsa_run_semver(&dest) {
+            Some(existing_ver) => {
+                let bundled_ver = probe_gsa_run_semver(&source)
+                    .or_else(|| parse_gsa_run_semver(env!("CARGO_PKG_VERSION")));
+                if let Some(bundled_ver) = bundled_ver
+                    && existing_ver > bundled_ver
+                {
+                    return Ok(Some(dest));
+                }
+            }
+            None => {
                 return Ok(Some(dest));
             }
         }
@@ -1943,7 +1969,12 @@ pub fn apply_plan_with_lookup(
         }
     }
     if !written_files.is_empty() {
-        let _ = ensure_persistent_gsa_run();
+        // Sync AppImage-bundled gsa-run at most once per process so repeated applies don't
+        // re-run version probes or 64 MiB binary reads on every profile edit.
+        static PERSISTENT_SYNC: std::sync::Once = std::sync::Once::new();
+        PERSISTENT_SYNC.call_once(|| {
+            let _ = ensure_persistent_gsa_run();
+        });
     }
     Ok(GsaApplyOutcome {
         written_files,
@@ -2136,29 +2167,23 @@ pub fn resolve_game_id(index: &GsaProfileIndex, ctx: &GsaLaunchContext) -> Looku
         return LookupResolution::NotFound;
     }
 
-    let launcher_hint = if ctx.steam_app_id.is_some() {
-        Some("steam")
-    } else if ctx.heroic_app_name.is_some() {
+    // Prefer most-specific child launcher hints over Steam, since Heroic/Faugus/Lutris
+    // launched via Steam non-Steam shortcuts inherit a parent SteamAppId.
+    let launcher_hint = if ctx.heroic_app_name.is_some() {
         Some("heroic")
-    } else if ctx.lutris_active {
-        Some("lutris")
     } else if ctx.faugus_game_id.is_some() {
         Some("faugus")
+    } else if ctx.lutris_active {
+        Some("lutris")
+    } else if ctx.steam_app_id.is_some() {
+        Some("steam")
     } else {
         None
     };
 
-    // Tier 1: Exact launcher-specific game ID.
-    if let Some(app_id) = &ctx.steam_app_id {
-        let matches: Vec<_> = index
-            .entries
-            .iter()
-            .filter(|(_, e)| e.launcher == "steam" && e.local_id == *app_id)
-            .collect();
-        if let Some(res) = finish_tier(matches, Some("steam")) {
-            return res;
-        }
-    } else if let Some(app_name) = &ctx.heroic_app_name {
+    // Tier 1: Exact launcher-specific game ID. Try every present ID (most-specific first)
+    // rather than short-circuiting on an inherited SteamAppId.
+    if let Some(app_name) = &ctx.heroic_app_name {
         let matches: Vec<_> = index
             .entries
             .iter()
@@ -2167,13 +2192,24 @@ pub fn resolve_game_id(index: &GsaProfileIndex, ctx: &GsaLaunchContext) -> Looku
         if let Some(res) = finish_tier(matches, Some("heroic")) {
             return res;
         }
-    } else if let Some(gid) = &ctx.faugus_game_id {
+    }
+    if let Some(gid) = &ctx.faugus_game_id {
         let matches: Vec<_> = index
             .entries
             .iter()
             .filter(|(_, e)| e.launcher == "faugus" && e.local_id == *gid)
             .collect();
         if let Some(res) = finish_tier(matches, Some("faugus")) {
+            return res;
+        }
+    }
+    if let Some(app_id) = &ctx.steam_app_id {
+        let matches: Vec<_> = index
+            .entries
+            .iter()
+            .filter(|(_, e)| e.launcher == "steam" && e.local_id == *app_id)
+            .collect();
+        if let Some(res) = finish_tier(matches, Some("steam")) {
             return res;
         }
     }
@@ -3171,7 +3207,7 @@ mod tests {
         std::fs::create_dir_all(&app_bin).unwrap();
 
         let bundled = bundled_dir.join("gsa-run");
-        std::fs::write(&bundled, b"#!/bin/sh\necho v1\n").unwrap();
+        std::fs::write(&bundled, b"#!/bin/sh\necho 'gsa-run 0.1.0'\n").unwrap();
         std::fs::set_permissions(&bundled, std::fs::Permissions::from_mode(0o755)).unwrap();
         let app_bin_gsa = app_bin.join("gsa-run");
         std::fs::write(&app_bin_gsa, b"#!/bin/sh\necho wrapper\n").unwrap();
@@ -3192,7 +3228,10 @@ mod tests {
             .unwrap()
             .expect("should install persistent gsa-run");
         assert_eq!(installed, home.join(".local/bin/gsa-run"));
-        assert_eq!(std::fs::read(&installed).unwrap(), b"#!/bin/sh\necho v1\n");
+        assert_eq!(
+            std::fs::read(&installed).unwrap(),
+            b"#!/bin/sh\necho 'gsa-run 0.1.0'\n"
+        );
         let mode = std::fs::symlink_metadata(&installed)
             .unwrap()
             .permissions()
@@ -3200,9 +3239,12 @@ mod tests {
         assert_ne!(mode & 0o111, 0);
 
         // 3. Updating bundled binary updates ~/.local/bin/gsa-run.
-        std::fs::write(&bundled, b"#!/bin/sh\necho v2\n").unwrap();
+        std::fs::write(&bundled, b"#!/bin/sh\necho 'gsa-run 0.2.0'\n").unwrap();
         ensure_persistent_gsa_run_with(&appdir, &home).unwrap();
-        assert_eq!(std::fs::read(&installed).unwrap(), b"#!/bin/sh\necho v2\n");
+        assert_eq!(
+            std::fs::read(&installed).unwrap(),
+            b"#!/bin/sh\necho 'gsa-run 0.2.0'\n"
+        );
 
         // 4. Refuses symlink destination at ~/.local/bin/gsa-run.
         let decoy = tmp.path().join("decoy");
@@ -3795,6 +3837,75 @@ mod tests {
         assert!(
             std::fs::read_to_string(&dest).unwrap().contains("0.4.0"),
             "newer AppImage must upgrade older gsa-run"
+        );
+
+        // Unparseable / failing version probe on existing binary must fail safe (keep existing).
+        std::fs::write(&dest, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_persistent_gsa_run_with(&appdir, &home).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&dest).unwrap(),
+            "#!/bin/sh\nexit 1\n",
+            "failed version probe must keep existing gsa-run binary"
+        );
+    }
+
+    #[test]
+    fn hard_denied_env_keys_block_loader_plugin_and_driver_paths() {
+        for denied in [
+            "WINEDLLPATH",
+            "WINELOADER",
+            "XDG_DATA_DIRS",
+            "XDG_CONFIG_DIRS",
+            "__EGL_VENDOR_LIBRARY_FILENAMES",
+            "__EGL_VENDOR_LIBRARY_DIRS",
+            "LIBVA_DRIVERS_PATH",
+            "VDPAU_DRIVER_PATH",
+            "GST_PLUGIN_PATH",
+            "GST_PLUGIN_SYSTEM_PATH",
+            "GIO_MODULE_DIR",
+            "SPA_PLUGIN_DIR",
+            "QT_QPA_PLATFORM_PLUGIN_PATH",
+            "PRESSURE_VESSEL_FILESYSTEMS_RW",
+            "CUSTOM_PLUGIN_PATH",
+            "CUSTOM_DRIVERS_PATH",
+            "CUSTOM_MODULE_DIR",
+        ] {
+            assert!(
+                is_hard_denied_env_key(denied),
+                "expected {denied} to be hard-denied"
+            );
+            assert!(!is_allowed_custom_env_key(denied));
+        }
+        for allowed in ["DXVK_ASYNC", "PROTON_LOG", "MY_CUSTOM_GAME_FLAG"] {
+            assert!(
+                is_allowed_custom_env_key(allowed),
+                "expected {allowed} to remain allowed"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_lookup_prefers_heroic_id_when_steam_app_id_is_inherited() {
+        let mut index = GsaProfileIndex::default();
+        index.entries.insert(
+            "heroic-native-cyber-abcd".into(),
+            GsaLookupEntry {
+                launcher: "heroic".into(),
+                local_id: "cyber-epic".into(),
+                install_dir: "/games/cyber".into(),
+                executable: None,
+                prefix_dir: None,
+            },
+        );
+        let ctx = GsaLaunchContext {
+            steam_app_id: Some("0".into()),
+            heroic_app_name: Some("cyber-epic".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_game_id(&index, &ctx),
+            LookupResolution::Matched("heroic-native-cyber-abcd".into())
         );
     }
 

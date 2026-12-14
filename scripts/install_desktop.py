@@ -222,6 +222,39 @@ def is_safe_relative_asset(name):
     return not path.is_absolute() and ".." not in path.parts and "." not in path.parts
 
 
+RECEIPT_REQUIRED_KEYS = {"schema", "app_id", "files"}
+RECEIPT_ALLOWED_KEYS = RECEIPT_REQUIRED_KEYS | {"wrapper_managed", "wrapper_backup_sha256"}
+
+
+def read_receipt_document(entry):
+    receipt = asset_receipt(entry)
+    if not receipt.exists():
+        return None
+    if receipt.is_symlink() or not receipt.is_file():
+        raise ValueError(f"Refusing a non-regular install asset: {receipt}")
+    if receipt.stat().st_size > 16384:
+        raise ValueError("Install receipt is too large")
+    try:
+        document = json.loads(receipt.read_text())
+    except json.JSONDecodeError as error:
+        raise ValueError("Unrecognized install receipt; existing assets were preserved") from error
+    if (not isinstance(document, dict)
+            or not RECEIPT_REQUIRED_KEYS.issubset(document)
+            or not set(document).issubset(RECEIPT_ALLOWED_KEYS)
+            or document["schema"] != 1 or document["app_id"] != APP_ID
+            or not isinstance(document["files"], dict)
+            or not all(is_safe_relative_asset(k) and isinstance(v, str) for k, v in document["files"].items())
+            or not set(document["files"]).issubset(ASSETS)):
+        raise ValueError("Unrecognized install receipt; existing assets were preserved")
+    if "wrapper_managed" in document and not isinstance(document["wrapper_managed"], bool):
+        raise ValueError("Unrecognized install receipt; existing assets were preserved")
+    if ("wrapper_backup_sha256" in document
+            and document["wrapper_backup_sha256"] is not None
+            and not isinstance(document["wrapper_backup_sha256"], str)):
+        raise ValueError("Unrecognized install receipt; existing assets were preserved")
+    return document
+
+
 def check_assets(entry):
     """Only known assets recorded in our receipt can be replaced or removed."""
     data = entry.parent.parent
@@ -229,21 +262,8 @@ def check_assets(entry):
     for path in [receipt, *(data / name for name in ASSETS)]:
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError(f"Refusing a non-regular install asset: {path}")
-    saved = {}
-    if receipt.exists():
-        if receipt.stat().st_size > 16384:
-            raise ValueError("Install receipt is too large")
-        try:
-            document = json.loads(receipt.read_text())
-        except json.JSONDecodeError as error:
-            raise ValueError("Unrecognized install receipt; existing assets were preserved") from error
-        if (not isinstance(document, dict) or set(document) != {"schema", "app_id", "files"}
-                or document["schema"] != 1 or document["app_id"] != APP_ID
-                or not isinstance(document["files"], dict)
-                or not all(is_safe_relative_asset(k) and isinstance(v, str) for k, v in document["files"].items())
-                or not set(document["files"]).issubset(ASSETS)):
-            raise ValueError("Unrecognized install receipt; existing assets were preserved")
-        saved = document["files"]
+    document = read_receipt_document(entry)
+    saved = document["files"] if document is not None else {}
     for name in ASSETS:
         path = data / name
         if path.exists() and (name not in saved or saved[name] != digest(path)):
@@ -425,8 +445,11 @@ def install(
     check_owned(binary, entry, wrapper, cli, allow_existing_wrapper=True)
     check_owned_env_dropin(env_dropin)
     check_assets(entry)
+    prev_receipt = read_receipt_document(entry) or {}
     install_plasma_env = env_dropin is not None and is_plasma_present(env_dropin)
     wrapper_backup = None
+    wrapper_backup_sha256 = prev_receipt.get("wrapper_backup_sha256")
+    wrapper_managed = bool(prev_receipt.get("wrapper_managed", False))
     with tempfile.TemporaryDirectory(prefix="gsa-desktop-") as staging:
         staged_entry = Path(staging) / entry.name
         staged_entry.write_text(desktop_entry(binary))
@@ -434,21 +457,30 @@ def install(
         if validator:
             subprocess.run([validator, str(staged_entry)], check=True)
         files = {name: digest(path) for name, path in ASSETS.items()}
-        staged_receipt = Path(staging) / "install.json"
-        staged_receipt.write_text(json.dumps({"schema": 1, "app_id": APP_ID, "files": files},
-                                             sort_keys=True, indent=2) + "\n")
         updates = {binary: (source, 0o755)}
         if cli_source is not None:
             updates[cli] = (cli_source, 0o755)
         if wrapper_source is not None:
+            wrapper_managed = True
             if wrapper.exists() and not entry.exists() and not is_gsa_run_binary(wrapper, wrapper_source):
                 wrapper_backup = wrapper.with_name(f"{wrapper.name}.bak")
                 if wrapper_backup.is_symlink() or (wrapper_backup.exists() and not wrapper_backup.is_file()):
                     raise ValueError(f"Refusing to overwrite non-regular backup file: {wrapper_backup}")
                 staged_backup = Path(staging) / f"{wrapper.name}.bak"
                 shutil.copyfile(wrapper, staged_backup)
+                wrapper_backup_sha256 = digest(staged_backup)
                 updates[wrapper_backup] = (staged_backup, wrapper.stat().st_mode & 0o777)
             updates[wrapper] = (wrapper_source, 0o755)
+        receipt_doc = {
+            "schema": 1,
+            "app_id": APP_ID,
+            "files": files,
+            "wrapper_managed": wrapper_managed,
+        }
+        if wrapper_backup_sha256 is not None:
+            receipt_doc["wrapper_backup_sha256"] = wrapper_backup_sha256
+        staged_receipt = Path(staging) / "install.json"
+        staged_receipt.write_text(json.dumps(receipt_doc, sort_keys=True, indent=2) + "\n")
         updates.update({entry.parent.parent / name: (path, 0o644) for name, path in ASSETS.items()})
         updates[entry] = (staged_entry, 0o644)
         updates[asset_receipt(entry)] = (staged_receipt, 0o644)
@@ -496,22 +528,50 @@ def uninstall(binary, entry, env_dropin=None):
     cli = cli_destination(binary)
     check_owned(binary, entry, wrapper, cli)
     check_owned_env_dropin(env_dropin)
+    receipt_doc = read_receipt_document(entry) or {}
     owned_assets = check_assets(entry)
+    wrapper_managed = receipt_doc.get("wrapper_managed")
+    # Never delete a gsa-run binary this script did not install. For legacy receipts
+    # without `wrapper_managed`, only remove if it looks like a gsa-run binary.
+    remove_wrapper = (
+        wrapper_managed is True
+        or (wrapper_managed is None and is_gsa_run_binary(wrapper))
+    )
+    wrapper_backup = wrapper.with_name(f"{wrapper.name}.bak")
+    backup_sha = receipt_doc.get("wrapper_backup_sha256")
+    restore_backup = (
+        remove_wrapper
+        and isinstance(backup_sha, str)
+        and not wrapper_backup.is_symlink()
+        and wrapper_backup.is_file()
+        and digest(wrapper_backup) == backup_sha
+    )
     removals = [
         binary,
-        wrapper,
         cli,
         entry,
         *(entry.parent.parent / name for name in owned_assets),
         asset_receipt(entry),
     ]
+    if restore_backup:
+        removals.append(wrapper_backup)
+    elif remove_wrapper:
+        removals.append(wrapper)
     stop_dirs = {binary.parent.parent, entry.parent.parent}
     if env_dropin is not None:
         removals.extend([env_dropin, plasma_env_destination(env_dropin)])
         stop_dirs.add(env_dropin.parent.parent)
-    transaction({}, removals)
+    with tempfile.TemporaryDirectory(prefix="gsa-desktop-uninstall-") as staging:
+        updates = {}
+        if restore_backup:
+            staged_restore = Path(staging) / wrapper.name
+            shutil.copyfile(wrapper_backup, staged_restore)
+            updates[wrapper] = (staged_restore, wrapper_backup.stat().st_mode & 0o777)
+        transaction(updates, removals)
     prune_empty_parents(removals, stop_dirs)
     refresh_menu(entry)
+    if restore_backup:
+        print(f"Restored previous gsa-run from: {wrapper_backup}")
     print("Removed the local desktop install. Saved app data is unchanged.")
 
 

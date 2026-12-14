@@ -192,6 +192,9 @@ impl Store {
         {
             return Err("existing snapshot differs; immutable snapshots are never overwritten");
         }
+        // Keep history automatically bounded to MAX_LIST_SNAPSHOTS so long-lived installs
+        // never accumulate unbounded snapshot directories or hit listing truncation.
+        let _ = self.prune_keeping_newest(MAX_LIST_SNAPSHOTS);
         Ok(snapshot)
     }
     pub fn load(&self, id: &Id) -> Result<Snapshot, &'static str> {
@@ -321,7 +324,10 @@ impl Store {
                 continue;
             }
             if let Some(id_str) = name.strip_suffix(".json") {
-                let id = Id::try_from(id_str.to_owned())?;
+                let Ok(id) = Id::try_from(id_str.to_owned()) else {
+                    warn!("ignoring non-snapshot json file in snapshot directory");
+                    continue;
+                };
                 let (stamp, is_regular) = match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW)
                 {
                     Ok(st) => (
@@ -348,7 +354,10 @@ impl Store {
             let b_key = b_st.map_or((i64::MIN, 0u64), |s| (s.mtime_sec, s.mtime_nsec));
             b_key.cmp(&a_key).then_with(|| b_id.cmp(a_id))
         });
-        if candidates.len() > MAX_LIST_SNAPSHOTS {
+        // Only cap before scanning when listing across all games; when filtering for one
+        // game, scan newest-first and cap matched entries so other games' newer snapshots
+        // cannot hide the target game's history.
+        if game.is_none() && candidates.len() > MAX_LIST_SNAPSHOTS {
             warn!(
                 total = candidates.len(),
                 kept = MAX_LIST_SNAPSHOTS,
@@ -444,6 +453,13 @@ impl Store {
                     finished_unix_ms,
                     status,
                 });
+                if entries.len() >= MAX_LIST_SNAPSHOTS {
+                    warn!(
+                        kept = MAX_LIST_SNAPSHOTS,
+                        "per-game snapshot listing limit reached; showing newest snapshots only"
+                    );
+                    break;
+                }
             }
         }
         if collect_entries {

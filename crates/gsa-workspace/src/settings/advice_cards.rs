@@ -13,12 +13,10 @@ pub(super) fn project(
 ) {
     let graphics = collection::graphics_config::settings(report);
     if let Some(advice) = &report.assessment.advice {
-        let preview = finalizable(report)
-            .then(|| advice::review_preview(report))
-            .flatten();
-        let (sources, public_prose) = advice::display_metadata(report);
+        let (preview, sources, public_prose) =
+            advice::projection_metadata(report, finalizable(report));
         let display_text = |value: &str| {
-            if public_prose.iter().any(|known| known == value) {
+            if public_prose.contains(value) {
                 value.to_owned()
             } else {
                 public_text(value)

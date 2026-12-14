@@ -527,16 +527,47 @@ fn spawn_launch_splash(receipt_key: &str) {
     if !meta.file_type().is_file() || access(&desktop, Access::EXEC_OK).is_err() {
         return;
     }
-    // Strip Steam's LD_PRELOAD / LD_LIBRARY_PATH so host GTK4 never loads steam-runtime libs.
-    let mut cmd = Command::new(&desktop);
-    cmd.arg("--launch-splash")
+    // Launch detached through `/bin/sh ... &` and immediately reap the short-lived shell so
+    // the game process never inherits an unreaped zombie child across `execvp`, and pass
+    // only a tight GUI environment allowlist so Steam-runtime vars never reach host GTK4.
+    const SPLASH_ENV_ALLOWLIST: &[&str] = &[
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_RUNTIME_DIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_TYPE",
+        "HOME",
+        "USER",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "GSK_RENDERER",
+        "PATH",
+    ];
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg(r#""$1" --launch-splash "$2" </dev/null >/dev/null 2>&1 &"#)
+        .arg("gsa-splash")
+        .arg(&desktop)
         .arg(receipt_key)
-        .env_remove("LD_PRELOAD")
-        .env_remove("LD_LIBRARY_PATH")
+        .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let _ = cmd.spawn();
+    for key in SPLASH_ENV_ALLOWLIST {
+        if let Some(val) = std::env::var_os(key)
+            && !val.is_empty()
+        {
+            cmd.env(key, val);
+        }
+    }
+    let _ = cmd.status();
 }
 
 fn print_dry_run(mode_label: &str, eff: &EffectiveGsaProfile, exec_argv: &[OsString]) {

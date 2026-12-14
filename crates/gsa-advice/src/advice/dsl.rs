@@ -191,10 +191,37 @@ fn render_template(raw: &str, rule: &Rule, facts: &FactView<'_>, dynamic_target:
     let location = facts.edit_location().unwrap_or("your launcher settings");
     let details = dynamic_details(rule.id.as_str(), facts);
     let actual = dynamic_actual(rule.id.as_str(), facts);
-    raw.replace("{location}", location)
-        .replace("{target}", dynamic_target)
-        .replace("{details}", &details)
-        .replace("{actual}", &actual)
+    // Single-pass placeholder substitution so placeholders inside dynamic values
+    // (e.g. a target or path containing `{actual}`) are never recursively expanded.
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open..];
+        let replacement = if let Some(tail) = after_open.strip_prefix("{location}") {
+            rest = tail;
+            Some(location)
+        } else if let Some(tail) = after_open.strip_prefix("{target}") {
+            rest = tail;
+            Some(dynamic_target)
+        } else if let Some(tail) = after_open.strip_prefix("{details}") {
+            rest = tail;
+            Some(details.as_str())
+        } else if let Some(tail) = after_open.strip_prefix("{actual}") {
+            rest = tail;
+            Some(actual.as_str())
+        } else {
+            None
+        };
+        if let Some(val) = replacement {
+            out.push_str(val);
+        } else {
+            out.push('{');
+            rest = &after_open[1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn dynamic_actual(rule_id: &str, facts: &FactView<'_>) -> String {

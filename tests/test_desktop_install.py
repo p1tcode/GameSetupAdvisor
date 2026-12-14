@@ -249,7 +249,8 @@ class DesktopInstall(unittest.TestCase):
         self.assertFalse(installed_wrapper.with_name("gsa-run.bak").exists())
         installer.uninstall(self.binary, self.entry)
 
-        # Case 2: Unrecognized regular file at gsa-run is safely backed up before overwriting.
+        # Case 2: Unrecognized regular file at gsa-run is safely backed up before overwriting,
+        # and uninstalling restores the backed-up gsa-run and cleans up gsa-run.bak.
         installed_wrapper.parent.mkdir(parents=True, exist_ok=True)
         installed_wrapper.write_text("#!/bin/sh\necho custom\n")
         installed_wrapper.chmod(0o755)
@@ -258,6 +259,18 @@ class DesktopInstall(unittest.TestCase):
         backup = installed_wrapper.with_name("gsa-run.bak")
         self.assertTrue(backup.is_file())
         self.assertEqual(backup.read_text(), "#!/bin/sh\necho custom\n")
+        installer.uninstall(self.binary, self.entry)
+        self.assertTrue(installed_wrapper.is_file())
+        self.assertEqual(installed_wrapper.read_text(), "#!/bin/sh\necho custom\n")
+        self.assertFalse(backup.exists())
+
+        # Case 3: When install_desktop.py did NOT install gsa-run, uninstall preserves an
+        # existing unmanaged gsa-run binary.
+        sibling_wrapper.unlink()
+        installer.install(self.source, self.binary, self.entry)
+        installer.uninstall(self.binary, self.entry)
+        self.assertTrue(installed_wrapper.is_file())
+        self.assertEqual(installed_wrapper.read_text(), "#!/bin/sh\necho custom\n")
 
     @mock.patch.object(installer, "refresh_menu")
     def test_upgrade_accepts_subset_receipt_and_rejects_unknown_keys(self, _refresh):

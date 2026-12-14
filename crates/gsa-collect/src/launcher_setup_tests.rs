@@ -334,9 +334,9 @@ fn heroic_disable_and_restore_backup_work_for_game_and_global() {
     let dis = disable_gsa_run(&target, LauncherWriteScope::PerGame).unwrap();
     assert!(dis.backup_file.is_some());
     let doc: Value = serde_json::from_str(&std::fs::read_to_string(&game_json).unwrap()).unwrap();
-    let wrappers = doc["Sugar"]["wrapperOptions"].as_array().unwrap();
-    assert_eq!(wrappers.len(), 1);
-    assert_eq!(wrappers[0]["exe"], "gamemoderun");
+    // Remaining wrappers matched global defaultSettings.wrapperOptions -> key dropped so
+    // the game returns to inheriting Heroic's global wrapper list instead of a frozen copy.
+    assert!(doc["Sugar"].get("wrapperOptions").is_none());
 
     // Idempotent second call
     assert!(

@@ -1580,9 +1580,10 @@ fn spawn_mutate_and_rebuild(
     let body_w = body.downgrade();
     let ctx_c = ctx.clone();
     let store = (*ctx.store).clone();
-    super::run_bg(
-        move || mutate_profile(&store, game_id.as_deref(), mutate),
-        move |ok| {
+    super::run_bg_result(
+        move || Ok(mutate_profile(&store, game_id.as_deref(), mutate)),
+        move |res| {
+            let ok = res.unwrap_or(false);
             if ok {
                 (ctx_c.on_changed)();
                 if let Some(b) = body_w.upgrade() {

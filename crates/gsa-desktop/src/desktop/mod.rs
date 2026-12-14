@@ -178,6 +178,7 @@ pub fn run() -> glib::ExitCode {
     });
     let result = app.run_with_args::<&str>(&[]);
     if let Some(controller) = owner.take() {
+        controller.flush_pending_saves();
         controller.remove_source();
         controller.history.finish();
         if let Some(service) = controller.service.take() {
@@ -240,21 +241,6 @@ fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
 
 pub(super) fn show_toast(widget: &impl IsA<gtk::Widget>, message: &str) {
     show_toast_for(widget, message, 2);
-}
-
-/// Run blocking I/O on GTK's `gio::spawn_blocking` pool and deliver the output
-/// back to the GTK main context.
-pub(in crate::desktop) fn run_bg<T, F, C>(work: F, on_done: C)
-where
-    T: Send + 'static,
-    F: FnOnce() -> T + Send + 'static,
-    C: FnOnce(T) + 'static,
-{
-    glib::MainContext::default().spawn_local(async move {
-        if let Ok(result) = gtk::gio::spawn_blocking(work).await {
-            on_done(result);
-        }
-    });
 }
 
 /// Run a fallible blocking operation on `gio::spawn_blocking` and deliver
@@ -2348,6 +2334,7 @@ impl DesktopController {
             .ok_or(ServiceError::Failed)
             .and_then(|s| s.try_submit(request.clone()));
         if let Err(error) = result {
+            self.service.take();
             self.pending_after_restart.take();
             self.session.borrow_mut().fail_active(error);
         } else {
@@ -2412,6 +2399,7 @@ impl DesktopController {
             .ok_or(ServiceError::Failed)
             .and_then(|s| s.try_submit(request));
         if let Err(error) = result {
+            self.service.take();
             self.session.borrow_mut().fail_active(error);
             if let Some(mut batch) = self.batch.take() {
                 let summary = batch.abort_on_service_error();
@@ -2468,10 +2456,12 @@ impl DesktopController {
                 }
                 c.handle_job_event(event);
             }
-            if let Some(c) = weak_ev.upgrade()
-                && c.session.borrow().busy()
-            {
-                c.handle_service_error(ServiceError::Failed);
+            if let Some(c) = weak_ev.upgrade() {
+                // Always clear the dead service even when idle so the next action respawns it.
+                c.service.take();
+                if c.session.borrow().busy() {
+                    c.handle_service_error(ServiceError::Failed);
+                }
             }
         });
         let weak_pr = Rc::downgrade(self);
@@ -3024,6 +3014,18 @@ impl DesktopController {
             .map(|inst| (inst.key.clone(), inst.title.clone()))
             .collect()
     }
+    fn flush_pending_saves(&self) {
+        if (self.prefs_save_dirty.replace(false) || self.prefs_save_in_flight.get())
+            && let Some(path) = self.prefs_path.as_ref()
+        {
+            let _ = self.prefs.borrow().save_to(path);
+        }
+        if (self.ignored_save_dirty.replace(false) || self.ignored_save_in_flight.get())
+            && let Some(path) = self.ignored_rules_path.as_ref()
+        {
+            let _ = self.ignored_rules.borrow().save_to(path);
+        }
+    }
     fn save_preferences(self: &Rc<Self>) {
         let Some(path) = self.prefs_path.clone() else {
             return;
@@ -3037,9 +3039,16 @@ impl DesktopController {
         let prefs = self.prefs.borrow().clone();
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
-            let _ = gtk::gio::spawn_blocking(move || prefs.save_to(&path)).await;
+            let save_res = gtk::gio::spawn_blocking(move || prefs.save_to(&path)).await;
             if let Some(c) = weak.upgrade() {
                 c.prefs_save_in_flight.set(false);
+                let failed = match save_res {
+                    Ok(Ok(())) => false,
+                    Ok(Err(_)) | Err(_) => true,
+                };
+                if failed {
+                    show_toast(&c.window, "Could not save preferences.");
+                }
                 if c.prefs_save_dirty.replace(false) {
                     c.save_preferences();
                 }
@@ -3059,9 +3068,16 @@ impl DesktopController {
         let rules = self.ignored_rules.borrow().clone();
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
-            let _ = gtk::gio::spawn_blocking(move || rules.save_to(&path)).await;
+            let save_res = gtk::gio::spawn_blocking(move || rules.save_to(&path)).await;
             if let Some(c) = weak.upgrade() {
                 c.ignored_save_in_flight.set(false);
+                let failed = match save_res {
+                    Ok(Ok(())) => false,
+                    Ok(Err(_)) | Err(_) => true,
+                };
+                if failed {
+                    show_toast(&c.window, "Could not save ignored rules.");
+                }
                 if c.ignored_save_dirty.replace(false) {
                     c.save_ignored_rules();
                 }

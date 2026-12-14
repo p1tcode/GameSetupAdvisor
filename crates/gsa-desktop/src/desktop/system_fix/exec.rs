@@ -25,15 +25,27 @@ pub(super) enum SystemFixOutcome {
 const SYSCTL_APPLY_SCRIPT: &str = r#"set -eu
 PATH=/usr/sbin:/sbin:/usr/bin:/bin
 export PATH
+echo "GSA_SCRIPT_STARTED" >&2
+command -v mktemp >/dev/null 2>&1 || { echo "Required tool mktemp is missing." >&2; exit 44; }
+command -v sysctl >/dev/null 2>&1 || { echo "Required tool sysctl is missing." >&2; exit 44; }
 umask 022
 mkdir -p /etc/sysctl.d
 tmp=$(mktemp /etc/sysctl.d/.99-gamesetupadvisor.XXXXXX)
-trap 'rm -f "$tmp"' EXIT
+bak=""
+trap 'rm -f "$tmp" "$bak"' EXIT
+if [ -f "$1" ]; then
+    bak=$(mktemp /etc/sysctl.d/.99-gamesetupadvisor.bak.XXXXXX)
+    cp -p "$1" "$bak"
+fi
 printf '%s' "$2" > "$tmp"
 chmod 0644 "$tmp"
 mv -f "$tmp" "$1"
 if ! sysctl -p "$1"; then
-    rm -f "$1"
+    if [ -n "$bak" ] && [ -f "$bak" ]; then
+        mv -f "$bak" "$1"
+    else
+        rm -f "$1"
+    fi
     echo "GSA_ROLLED_BACK" >&2
     exit 42
 fi"#;
@@ -43,17 +55,28 @@ fi"#;
 const SYSTEMD_NOFILE_SCRIPT: &str = r#"set -eu
 PATH=/usr/sbin:/sbin:/usr/bin:/bin
 export PATH
+echo "GSA_SCRIPT_STARTED" >&2
+command -v mktemp >/dev/null 2>&1 || { echo "Required tool mktemp is missing." >&2; exit 44; }
 umask 022
 mkdir -p /etc/systemd/system.conf.d /etc/systemd/user.conf.d
 t1=$(mktemp /etc/systemd/system.conf.d/.99-gamesetupadvisor.XXXXXX)
 t2=$(mktemp /etc/systemd/user.conf.d/.99-gamesetupadvisor.XXXXXX)
-trap 'rm -f "$t1" "$t2"' EXIT
+b1=""
+trap 'rm -f "$t1" "$t2" "$b1"' EXIT
+if [ -f "$1" ]; then
+    b1=$(mktemp /etc/systemd/system.conf.d/.99-gamesetupadvisor.bak.XXXXXX)
+    cp -p "$1" "$b1"
+fi
 printf '%s' "$3" > "$t1"
 printf '%s' "$3" > "$t2"
 chmod 0644 "$t1" "$t2"
 mv -f "$t1" "$1"
 if ! mv -f "$t2" "$2"; then
-    rm -f "$1"
+    if [ -n "$b1" ] && [ -f "$b1" ]; then
+        mv -f "$b1" "$1"
+    else
+        rm -f "$1"
+    fi
     echo "GSA_ROLLED_BACK" >&2
     exit 43
 fi"#;
@@ -63,6 +86,8 @@ fi"#;
 const PAM_NOFILE_SCRIPT: &str = r#"set -eu
 PATH=/usr/sbin:/sbin:/usr/bin:/bin
 export PATH
+echo "GSA_SCRIPT_STARTED" >&2
+command -v mktemp >/dev/null 2>&1 || { echo "Required tool mktemp is missing." >&2; exit 44; }
 umask 022
 mkdir -p /etc/security/limits.d
 tmp=$(mktemp /etc/security/limits.d/.99-gamesetupadvisor.XXXXXX)
@@ -184,7 +209,7 @@ fn classify_command_output(
             },
         },
         Some(126) => SystemFixOutcome::Cancelled,
-        Some(127) => {
+        Some(127) if !raw_stderr.contains("GSA_SCRIPT_STARTED") => {
             let cleaned = sanitize_stderr(raw_stderr);
             let mut detail = "Polkit authentication failed or no Polkit authentication agent is running. You can copy the command and run it in a terminal instead.".to_owned();
             if !cleaned.is_empty() {
@@ -193,8 +218,28 @@ fn classify_command_output(
             }
             SystemFixOutcome::AuthFailed { detail }
         }
+        Some(44) => {
+            let cleaned = sanitize_stderr(
+                &raw_stderr
+                    .replace("GSA_SCRIPT_STARTED", "")
+                    .replace("GSA_ROLLED_BACK", ""),
+            );
+            SystemFixOutcome::Failed {
+                step: "Running system fix",
+                detail: if cleaned.is_empty() {
+                    "A required system utility was not found.".to_owned()
+                } else {
+                    cleaned
+                },
+                rolled_back: false,
+            }
+        }
         Some(42) => {
-            let cleaned = sanitize_stderr(&raw_stderr.replace("GSA_ROLLED_BACK", ""));
+            let cleaned = sanitize_stderr(
+                &raw_stderr
+                    .replace("GSA_SCRIPT_STARTED", "")
+                    .replace("GSA_ROLLED_BACK", ""),
+            );
             SystemFixOutcome::Failed {
                 step: "Applying sysctl",
                 detail: if cleaned.is_empty() {
@@ -206,7 +251,11 @@ fn classify_command_output(
             }
         }
         Some(43) => {
-            let cleaned = sanitize_stderr(&raw_stderr.replace("GSA_ROLLED_BACK", ""));
+            let cleaned = sanitize_stderr(
+                &raw_stderr
+                    .replace("GSA_SCRIPT_STARTED", "")
+                    .replace("GSA_ROLLED_BACK", ""),
+            );
             SystemFixOutcome::Failed {
                 step: "Installing systemd drop-ins",
                 detail: if cleaned.is_empty() {
@@ -219,7 +268,11 @@ fn classify_command_output(
         }
         other => {
             let rolled_back = raw_stderr.contains("GSA_ROLLED_BACK");
-            let cleaned = sanitize_stderr(&raw_stderr.replace("GSA_ROLLED_BACK", ""));
+            let cleaned = sanitize_stderr(
+                &raw_stderr
+                    .replace("GSA_SCRIPT_STARTED", "")
+                    .replace("GSA_ROLLED_BACK", ""),
+            );
             let detail = if cleaned.is_empty() {
                 match other {
                     Some(code) => format!("Elevated command exited with status {code}."),

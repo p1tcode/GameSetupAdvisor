@@ -967,14 +967,10 @@ impl GlobalProfilePage {
         let ignore_hooks = self.ignore_hooks.clone();
         let advice_bg = global_advice;
 
-        crate::desktop::run_bg(
-            || {
-                GsaProfileStore::from_environment()
-                    .and_then(|s| s.load_global())
-                    .ok()
-                    .flatten()
-            },
-            move |saved_global| {
+        crate::desktop::run_bg_result(
+            || GsaProfileStore::from_environment().and_then(|s| s.load_global()),
+            move |result| {
+                let saved_global = result.ok().flatten();
                 if refresh_seq.get() != seq {
                     return;
                 }

@@ -1010,6 +1010,31 @@ fn quarantine_targets(
     })
 }
 
+fn original_entry_matches(root_fd: &OwnedFd, entry: &ManifestEntry) -> bool {
+    let Ok(orig_segs) = validate_rel_path(&entry.original_relative_path, false) else {
+        return false;
+    };
+    let (orig_parent_segs, orig_name) = orig_segs.split_at(orig_segs.len() - 1);
+    let Ok(Some(orig_parent_fd)) = open_rel_dir(root_fd, orig_parent_segs, false) else {
+        return false;
+    };
+    let Ok(st) = statat(&orig_parent_fd, &orig_name[0], AtFlags::SYMLINK_NOFOLLOW) else {
+        return false;
+    };
+    let ftype = FileType::from_raw_mode(st.st_mode);
+    if entry.is_directory {
+        return ftype == FileType::Directory;
+    }
+    if ftype != FileType::RegularFile {
+        return false;
+    }
+    let Some(expected_sha) = entry.sha256.as_deref() else {
+        return false;
+    };
+    hash_regular_file(&orig_parent_fd, &orig_name[0])
+        .is_ok_and(|actual| actual.eq_ignore_ascii_case(expected_sha))
+}
+
 fn restore_targets(
     guard: &ActiveGuard,
     root_fd: &OwnedFd,
@@ -1032,9 +1057,9 @@ fn restore_targets(
         let schema_version = manifest.schema_version;
         let mut remaining_entries = Vec::with_capacity(manifest.entries.len());
         let mut manifest_changed = false;
-        let mut iter = manifest.entries.into_iter();
+        let entries_all = manifest.entries;
 
-        while let Some(entry) = iter.next() {
+        for (idx, entry) in entries_all.iter().cloned().enumerate() {
             let matches_filter = files.is_none_or(|list| {
                 list.iter().any(|f| {
                     f == &entry.original_relative_path
@@ -1058,7 +1083,7 @@ fn restore_targets(
             }
 
             let mut moved_this_entry = false;
-            let mut drop_stale_pending = false;
+            let mut drop_stale_entry = false;
             let step: Result<Option<RemediatedFile>, RemediationError> = (|| {
                 let orig_segs = validate_rel_path(&entry.original_relative_path, false)?;
                 let q_segs = validate_rel_path(&entry.quarantined_relative_path, false)?;
@@ -1068,8 +1093,8 @@ fn restore_targets(
                 let orig_name = &orig_name[0];
 
                 let Some(q_parent_fd) = open_rel_dir(&qfd, q_parent_segs, false)? else {
-                    if entry.pending {
-                        drop_stale_pending = true;
+                    if entry.pending || original_entry_matches(root_fd, &entry) {
+                        drop_stale_entry = true;
                         manifest_changed = true;
                         return Ok(None);
                     }
@@ -1082,8 +1107,8 @@ fn restore_targets(
                 let q_st = match statat(&q_parent_fd, q_name, AtFlags::SYMLINK_NOFOLLOW) {
                     Ok(st) => st,
                     Err(Errno::NOENT) => {
-                        if entry.pending {
-                            drop_stale_pending = true;
+                        if entry.pending || original_entry_matches(root_fd, &entry) {
+                            drop_stale_entry = true;
                             manifest_changed = true;
                             return Ok(None);
                         }
@@ -1195,9 +1220,21 @@ fn restore_targets(
             match step {
                 Ok(Some(remediated)) => {
                     processed.push(remediated);
+                    // Persist updated manifest after each restored file so a crash mid-batch
+                    // never leaves already-restored entries stranded in manifest.json.
+                    if !dry_run && moved_this_entry {
+                        let mut persisted = remaining_entries.clone();
+                        persisted.extend(entries_all[idx + 1..].iter().cloned());
+                        let updated = QuarantineManifest {
+                            schema_version,
+                            entries: persisted,
+                        };
+                        write_manifest(&qfd, &updated)?;
+                        manifest_changed = false;
+                    }
                 }
                 Ok(None) => {
-                    if !drop_stale_pending {
+                    if !drop_stale_entry {
                         remaining_entries.push(entry);
                     }
                 }
@@ -1206,7 +1243,7 @@ fn restore_targets(
                         if !moved_this_entry {
                             remaining_entries.push(entry);
                         }
-                        remaining_entries.extend(iter);
+                        remaining_entries.extend(entries_all[idx + 1..].iter().cloned());
                         let updated = QuarantineManifest {
                             schema_version,
                             entries: remaining_entries,
@@ -1617,5 +1654,35 @@ mod tests {
         let manifest_after: QuarantineManifest =
             serde_json::from_slice(&std::fs::read(qdir.join(MANIFEST_FILE)).unwrap()).unwrap();
         assert!(manifest_after.entries.is_empty());
+
+        // 3. Simulate a crash mid-restore: file already moved back to original with matching SHA,
+        //    missing from quarantine, still present in manifest.json -> Restore drops stale entry cleanly.
+        let already_back_manifest = QuarantineManifest {
+            schema_version: 1,
+            entries: vec![ManifestEntry {
+                original_relative_path: "moved.dll".into(),
+                quarantined_relative_path: "moved.dll".into(),
+                sha256: Some(
+                    Sha256::digest(payload)
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect(),
+                ),
+                is_directory: false,
+                pending: false,
+                timestamp_unix_s: 1234,
+            }],
+        };
+        std::fs::write(
+            qdir.join(MANIFEST_FILE),
+            serde_json::to_string_pretty(&already_back_manifest).unwrap(),
+        )
+        .unwrap();
+        let cleanup =
+            remediate_with_test_guard(root, None, RemediationAction::Restore, None, false).unwrap();
+        assert!(cleanup.skipped.is_empty());
+        let manifest_clean: QuarantineManifest =
+            serde_json::from_slice(&std::fs::read(qdir.join(MANIFEST_FILE)).unwrap()).unwrap();
+        assert!(manifest_clean.entries.is_empty());
     }
 }

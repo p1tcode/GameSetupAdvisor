@@ -229,7 +229,9 @@ pub fn disable_gsa_run(
             game_json,
             global_json,
         } => match scope {
-            LauncherWriteScope::PerGame => disable_heroic_game(target, game_json, local_id),
+            LauncherWriteScope::PerGame => {
+                disable_heroic_game(target, game_json, global_json, local_id)
+            }
             LauncherWriteScope::Global => disable_heroic_global(target, global_json),
         },
         LauncherTarget::Faugus {
@@ -369,12 +371,51 @@ fn restore_launcher_backup_with_suffix(
     // Re-verify launcher is still closed under the exclusive flock right before publishing.
     ensure_launcher_not_running(target)?;
 
-    let existing_mode = match statat(&dir_fd, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(target_st) if FileType::from_raw_mode(target_st.st_mode) != FileType::RegularFile => {
+    let existing_mode = match openat(
+        &dir_fd,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(live_fd) => {
+            let target_st =
+                fstat(&live_fd).map_err(|e| format!("Could not inspect launcher config: {e}"))?;
+            if FileType::from_raw_mode(target_st.st_mode) != FileType::RegularFile {
+                return Err("Refusing to overwrite symlink or non-regular launcher config.".into());
+            }
+            // Save the current live config to `<name>.pre-restore.bak` before overwriting it
+            // so restoring an older backup never irreversibly loses recent launcher edits.
+            let mut live_bytes = Vec::new();
+            File::from(live_fd)
+                .take(max_bytes + 1)
+                .read_to_end(&mut live_bytes)
+                .map_err(|e| {
+                    format!("Could not read current launcher config before restore: {e}")
+                })?;
+            if live_bytes.len() as u64 <= max_bytes && live_bytes != bak_bytes {
+                let pre_restore_name = format!("{name}.pre-restore.bak");
+                match statat(&dir_fd, &pre_restore_name, AtFlags::SYMLINK_NOFOLLOW) {
+                    Ok(ps) if FileType::from_raw_mode(ps.st_mode) != FileType::RegularFile => {
+                        return Err(
+                            "Refusing to write pre-restore backup over symlink or non-regular file."
+                                .into(),
+                        );
+                    }
+                    Ok(_) | Err(Errno::NOENT) => {
+                        atomic::publish(&dir_fd, &pre_restore_name, &live_bytes, true)
+                            .map_err(str::to_owned)?;
+                    }
+                    Err(err) => {
+                        return Err(format!("Could not inspect pre-restore backup file: {err}"));
+                    }
+                }
+            }
+            Some(target_st.st_mode & 0o777)
+        }
+        Err(Errno::NOENT) => Some(st.st_mode & 0o777),
+        Err(Errno::LOOP) => {
             return Err("Refusing to overwrite symlink or non-regular launcher config.".into());
         }
-        Ok(target_st) => Some(target_st.st_mode & 0o777),
-        Err(Errno::NOENT) => Some(st.st_mode & 0o777),
         Err(err) => return Err(format!("Could not inspect launcher config: {err}")),
     };
 
@@ -1354,16 +1395,8 @@ fn heroic_wrapper_list_has_gsa(list: &[Value]) -> bool {
     })
 }
 
-fn enable_heroic_game(
-    guard_target: &LauncherTarget,
-    game_json: &Path,
-    global_json: &Path,
-    local_id: &str,
-    gsa_cmd: &str,
-) -> Result<LauncherSetupOutcome, String> {
-    // Seed existing global wrapperOptions if the per-game config does not declare its own yet,
-    // because Heroic replaces defaultSettings.wrapperOptions when game-level wrapperOptions exists.
-    let seeded_global_wrappers: Vec<Value> = read_optional_bytes_pinned(global_json)
+fn read_heroic_global_wrappers(global_json: &Path) -> Vec<Value> {
+    read_optional_bytes_pinned(global_json)
         .ok()
         .flatten()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -1373,7 +1406,19 @@ fn enable_heroic_game(
                 .as_array()
                 .cloned()
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn enable_heroic_game(
+    guard_target: &LauncherTarget,
+    game_json: &Path,
+    global_json: &Path,
+    local_id: &str,
+    gsa_cmd: &str,
+) -> Result<LauncherSetupOutcome, String> {
+    // Seed existing global wrapperOptions if the per-game config does not declare its own yet,
+    // because Heroic replaces defaultSettings.wrapperOptions when game-level wrapperOptions exists.
+    let seeded_global_wrappers = read_heroic_global_wrappers(global_json);
 
     update_file_pinned(guard_target, game_json, true, |existing| {
         let mut root: Value = match existing {
@@ -1477,8 +1522,10 @@ fn strip_heroic_gsa_wrappers(wrappers: &mut Vec<Value>) -> bool {
 fn disable_heroic_game(
     guard_target: &LauncherTarget,
     game_json: &Path,
+    global_json: &Path,
     local_id: &str,
 ) -> Result<LauncherSetupOutcome, String> {
+    let global_wrappers = read_heroic_global_wrappers(global_json);
     update_existing_file_pinned(guard_target, game_json, |bytes| {
         let mut root: Value = serde_json::from_slice(bytes)
             .map_err(|e| format!("Heroic game config JSON is invalid: {e}"))?;
@@ -1500,7 +1547,9 @@ fn disable_heroic_game(
         if !strip_heroic_gsa_wrappers(wrappers) {
             return Ok(None);
         }
-        if wrappers.is_empty() {
+        // Drop per-game wrapperOptions when empty OR identical to current global wrappers so
+        // enabling then disabling per-game gsa-run returns the game to inheriting global wrappers.
+        if wrappers.is_empty() || *wrappers == global_wrappers {
             game_obj.remove("wrapperOptions");
         }
         let mut serialized = serde_json::to_string_pretty(&root)
@@ -2441,6 +2490,174 @@ pub fn enable_steam_bulk(targets: &[(&str, &Path)]) -> Result<SteamBulkOutcome, 
     enable_steam_bulk_with_command(targets, &gsa_cmd)
 }
 
+fn find_vdf_child_blocks_bulk<'a>(
+    src: &str,
+    open_brace: usize,
+    close_brace: usize,
+    wanted: &[&'a str],
+) -> Result<BTreeMap<&'a str, (usize, usize)>, String> {
+    let mut found = BTreeMap::new();
+    let mut cursor = VdfCursor::new(src, open_brace + 1);
+    while cursor.pos < close_brace {
+        let key = match cursor.next_token()? {
+            Some(VdfToken::CloseBrace(_)) => break,
+            Some(VdfToken::Word { value, .. }) => value,
+            Some(VdfToken::OpenBrace(_)) => {
+                return Err("Malformed block inside Steam apps section.".into());
+            }
+            Some(VdfToken::Condition) => continue,
+            None => break,
+        };
+        match cursor.peek_skip_conditions()? {
+            Some(VdfToken::OpenBrace(child_open)) => {
+                let child_close = cursor.skip_block_after_open_brace()?;
+                if let Some(&req) = wanted.iter().find(|&&id| key.eq_ignore_ascii_case(id)) {
+                    found.entry(req).or_insert((child_open, child_close));
+                    if found.len() == wanted.len() {
+                        break;
+                    }
+                }
+            }
+            Some(VdfToken::Word { .. }) => {}
+            _ => return Err("Malformed entry inside Steam apps section.".into()),
+        }
+    }
+    Ok(found)
+}
+
+/// Tokenize `localconfig.vdf` once and apply all bulk Steam app edits back-to-front in one pass.
+fn patch_steam_localconfig_apps_bulk(
+    src: &str,
+    app_ids: &[&str],
+    gsa_cmd: &str,
+) -> Result<(Option<String>, usize, usize), String> {
+    for &app_id in app_ids {
+        if !valid_steam_app_id(app_id) {
+            return Err(format!("Invalid Steam app ID `{app_id}`."));
+        }
+    }
+    let has_bom = src.starts_with('\u{FEFF}');
+    let body = src.strip_prefix('\u{FEFF}').unwrap_or(src);
+    let VdfRootAndApps {
+        steam_open,
+        steam_close,
+        apps_span,
+    } = find_vdf_root_store_and_steam(body)?;
+    let eol = detect_eol(body);
+    let step = if body.contains('\t') { "\t" } else { "    " };
+
+    let mut updated = 0usize;
+    let mut skipped = 0usize;
+    let mut patched = match apps_span {
+        None => {
+            let apps_indent = detect_child_indent(body, steam_open, steam_close);
+            let app_indent = format!("{apps_indent}{step}");
+            let field_indent = format!("{app_indent}{step}");
+            let mut blocks = String::new();
+            for &app_id in app_ids {
+                if let Some(new_val) = insert_gsa_into_steam_launch_options("", gsa_cmd) {
+                    let quoted = escape_vdf_quoted(&new_val);
+                    blocks.push_str(&format!(
+                        "{app_indent}\"{app_id}\"{eol}{app_indent}{{{eol}{field_indent}\"LaunchOptions\"\t\t{quoted}{eol}{app_indent}}}{eol}"
+                    ));
+                    updated += 1;
+                } else {
+                    skipped += 1;
+                }
+            }
+            if updated == 0 {
+                return Ok((None, 0, skipped));
+            }
+            let insertion = format!(
+                "{apps_indent}\"apps\"{eol}{apps_indent}{{{eol}{blocks}{apps_indent}}}{eol}"
+            );
+            insert_lines_before_brace(body, steam_open, steam_close, &insertion, eol)
+        }
+        Some((apps_open, apps_close)) => {
+            let existing_apps = find_vdf_child_blocks_bulk(body, apps_open, apps_close, app_ids)?;
+            // Collect non-overlapping byte-span replacements `(start, end, replacement)`.
+            let mut edits: Vec<(usize, usize, String)> = Vec::new();
+            let mut missing_app_blocks = String::new();
+            let app_indent = detect_child_indent(body, apps_open, apps_close);
+            let new_app_field_indent = format!("{app_indent}{step}");
+
+            for &app_id in app_ids {
+                if let Some(&(app_open, app_close)) = existing_apps.get(app_id) {
+                    if let Some((val_start, val_end, existing)) =
+                        find_vdf_launch_options_in_block(body, app_open, app_close)?
+                    {
+                        if let Some(new_val) =
+                            insert_gsa_into_steam_launch_options(&existing, gsa_cmd)
+                        {
+                            edits.push((val_start, val_end, escape_vdf_quoted(&new_val)));
+                            updated += 1;
+                        } else {
+                            skipped += 1;
+                        }
+                    } else if let Some(new_val) = insert_gsa_into_steam_launch_options("", gsa_cmd)
+                    {
+                        let field_indent = detect_child_indent(body, app_open, app_close);
+                        let quoted = escape_vdf_quoted(&new_val);
+                        let insertion = format!("{field_indent}\"LaunchOptions\"\t\t{quoted}{eol}");
+                        let (close_line_start, close_indent) =
+                            line_start_and_indent(body, app_close);
+                        if close_line_start <= app_open && !body[app_open..app_close].contains('\n')
+                        {
+                            edits.push((
+                                app_close,
+                                app_close,
+                                format!("{eol}{insertion}{close_indent}"),
+                            ));
+                        } else {
+                            edits.push((close_line_start, close_line_start, insertion));
+                        }
+                        updated += 1;
+                    } else {
+                        skipped += 1;
+                    }
+                } else if let Some(new_val) = insert_gsa_into_steam_launch_options("", gsa_cmd) {
+                    let quoted = escape_vdf_quoted(&new_val);
+                    missing_app_blocks.push_str(&format!(
+                        "{app_indent}\"{app_id}\"{eol}{app_indent}{{{eol}{new_app_field_indent}\"LaunchOptions\"\t\t{quoted}{eol}{app_indent}}}{eol}"
+                    ));
+                    updated += 1;
+                } else {
+                    skipped += 1;
+                }
+            }
+
+            if updated == 0 {
+                return Ok((None, 0, skipped));
+            }
+            if !missing_app_blocks.is_empty() {
+                let (close_line_start, close_indent) = line_start_and_indent(body, apps_close);
+                if close_line_start <= apps_open && !body[apps_open..apps_close].contains('\n') {
+                    edits.push((
+                        apps_close,
+                        apps_close,
+                        format!("{eol}{missing_app_blocks}{close_indent}"),
+                    ));
+                } else {
+                    edits.push((close_line_start, close_line_start, missing_app_blocks));
+                }
+            }
+
+            // Apply edits from back to front so earlier byte offsets remain valid.
+            edits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+            let mut out = body.to_owned();
+            for (start, end, replacement) in edits {
+                out.replace_range(start..end, &replacement);
+            }
+            out
+        }
+    };
+    if has_bom {
+        patched.insert(0, '\u{FEFF}');
+    }
+    validate_steam_localconfig_vdf(&patched)?;
+    Ok((Some(patched), updated, skipped))
+}
+
 pub(crate) fn enable_steam_bulk_with_command(
     targets: &[(&str, &Path)],
     gsa_cmd: &str,
@@ -2478,29 +2695,13 @@ pub(crate) fn enable_steam_bulk_with_command(
             MAX_STEAM_LOCALCONFIG_BYTES,
             |existing| {
                 let bytes = existing.ok_or("Steam localconfig.vdf was not found.")?;
-                let mut current = std::str::from_utf8(bytes)
-                    .map_err(|_| "Steam localconfig.vdf is not valid UTF-8.")?
-                    .to_owned();
-                let mut changed = false;
-                for app_id in &app_ids {
-                    if let Some(next) =
-                        patch_steam_localconfig_app_text_raw(&current, app_id, |cur| {
-                            insert_gsa_into_steam_launch_options(cur.unwrap_or(""), gsa_cmd)
-                        })?
-                    {
-                        current = next;
-                        changed = true;
-                        updated_here += 1;
-                    } else {
-                        skipped_here += 1;
-                    }
-                }
-                if changed {
-                    validate_steam_localconfig_vdf(&current)?;
-                    Ok(Some(current.into_bytes()))
-                } else {
-                    Ok(None)
-                }
+                let text = std::str::from_utf8(bytes)
+                    .map_err(|_| "Steam localconfig.vdf is not valid UTF-8.")?;
+                let (patched, updated, skipped) =
+                    patch_steam_localconfig_apps_bulk(text, &app_ids, gsa_cmd)?;
+                updated_here = updated;
+                skipped_here = skipped;
+                Ok(patched.map(String::into_bytes))
             },
         )?;
         outcome.updated_apps += updated_here;

@@ -227,6 +227,8 @@ impl Catalog {
                     || r.version == 0
                     || r.sources.is_empty()
                     || r.sources.iter().any(|s| !sources.contains(s))
+                    || (r.evaluator == Evaluator::Dsl
+                        && (r.branches.is_empty() || r.custom_evaluator.is_some()))
                     || r.review.as_ref().is_some_and(|v| {
                         v.reviewer.is_empty()
                             || v.date.is_empty()

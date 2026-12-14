@@ -614,31 +614,52 @@ pub fn review_preview(r: &AutomaticReport) -> Option<Report> {
     Some(assess_with(r, catalog, true))
 }
 
-pub fn display_metadata(report: &AutomaticReport) -> (Vec<Source>, Vec<String>) {
+/// Single-pass helper returning the optional review preview, catalog sources, and
+/// trusted public prose set from at most one `assess_with` evaluation.
+#[doc(hidden)]
+pub fn projection_metadata(
+    report: &AutomaticReport,
+    want_preview: bool,
+) -> (
+    Option<Report>,
+    Vec<Source>,
+    std::collections::HashSet<String>,
+) {
     let Ok(catalog) = Catalog::builtin_cached() else {
-        return (Vec::new(), Vec::new());
+        return (None, Vec::new(), std::collections::HashSet::new());
     };
-    let mut prose: Vec<_> = catalog
+    let mut prose: std::collections::HashSet<String> = catalog
         .rules
         .iter()
         .flat_map(|rule| std::iter::once(rule.rationale.clone()).chain(rule.limitations.clone()))
         .collect();
-    // Public action wording is produced by the embedded evaluator. Captured
-    // instructions are allowed only when they match this trusted text exactly.
-    if report.assessment.advice_context.is_some() {
-        let assessed = assess_with(report, catalog, false);
-        for finding in assessed.findings {
-            prose.push(finding.rationale);
-            prose.extend(finding.basis);
-            prose.extend(finding.limitations);
-            if let Some(action) = finding.action {
-                prose.push(action.instruction);
-                prose.extend(action.conditions);
-                prose.extend(action.rollback);
+    let preview_eligible = want_preview
+        && report.assessment.advice.as_ref().is_some_and(|captured| {
+            captured.catalog_sha256 == Catalog::hash()
+                && captured.catalog_version == catalog.version
+        });
+    let preview = if report.assessment.advice_context.is_some() || preview_eligible {
+        let assessed = assess_with(report, catalog, preview_eligible);
+        for finding in &assessed.findings {
+            prose.insert(finding.rationale.clone());
+            prose.extend(finding.basis.iter().cloned());
+            prose.extend(finding.limitations.iter().cloned());
+            if let Some(action) = &finding.action {
+                prose.insert(action.instruction.clone());
+                prose.extend(action.conditions.iter().cloned());
+                prose.extend(action.rollback.iter().cloned());
             }
         }
-    }
-    (catalog.sources.clone(), prose)
+        preview_eligible.then_some(assessed)
+    } else {
+        None
+    };
+    (preview, catalog.sources.clone(), prose)
+}
+
+pub fn display_metadata(report: &AutomaticReport) -> (Vec<Source>, Vec<String>) {
+    let (_, sources, prose) = projection_metadata(report, false);
+    (sources, prose.into_iter().collect())
 }
 
 #[cfg(test)]
