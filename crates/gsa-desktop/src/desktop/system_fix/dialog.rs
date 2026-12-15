@@ -111,6 +111,12 @@ pub(in crate::desktop) fn present_apply_dialog(
     confirm_btn.set_widget_name("system-fix-dialog-confirm");
     confirm_btn.add_css_class("suggested-action");
     let host_weak = parent.as_ref().downgrade();
+    let overlay_weak = super::super::toast_overlay_for(parent.as_ref()).map(|o| o.downgrade());
+    let win_weak = parent
+        .as_ref()
+        .root()
+        .and_then(|r| r.downcast::<gtk::Window>().ok())
+        .map(|w| w.downgrade());
     let dlg_weak = dialog.downgrade();
     let cancel_weak = cancel_btn.downgrade();
     confirm_btn.connect_clicked(move |btn| {
@@ -128,6 +134,8 @@ pub(in crate::desktop) fn present_apply_dialog(
         let btn_weak = btn.downgrade();
         let dlg_w = dlg_weak.clone();
         let host_w = host_weak.clone();
+        let overlay_w = overlay_weak.clone();
+        let win_w = win_weak.clone();
         let cb = on_applied.clone();
         gtk::glib::MainContext::default().spawn_local(async move {
             let outcome = gtk::gio::spawn_blocking(move || execute_apply(&plan_bg, &env_bg))
@@ -144,42 +152,61 @@ pub(in crate::desktop) fn present_apply_dialog(
             if let Some(b) = btn_weak.upgrade() {
                 b.set_sensitive(true);
             }
-            let Some(host) = host_w.upgrade() else {
-                return;
-            };
+            let host = host_w
+                .upgrade()
+                .or_else(|| {
+                    overlay_w
+                        .as_ref()
+                        .and_then(gtk::glib::WeakRef::upgrade)
+                        .map(Cast::upcast::<gtk::Widget>)
+                })
+                .or_else(|| {
+                    win_w
+                        .as_ref()
+                        .and_then(gtk::glib::WeakRef::upgrade)
+                        .map(Cast::upcast::<gtk::Widget>)
+                });
             match outcome {
                 SystemFixOutcome::Applied { message } => {
-                    show_toast(&host, &message);
+                    if let Some(h) = &host {
+                        show_toast(h, &message);
+                    }
                     if let Some(on_ok) = &cb {
                         on_ok(plan_ui.timing == ApplyTiming::Immediate);
                     }
                 }
                 SystemFixOutcome::Cancelled => {
-                    show_toast(&host, "Cancelled — no system files were changed.");
+                    if let Some(h) = &host {
+                        show_toast(h, "Cancelled — no system files were changed.");
+                    }
                 }
                 SystemFixOutcome::AuthFailed { detail } => {
-                    present_error_dialog(
-                        &host,
-                        "Administrator authentication failed",
-                        "Polkit authentication",
-                        &detail,
-                        false,
-                        &plan_ui,
-                    );
+                    if let Some(h) = &host {
+                        present_error_dialog(
+                            h,
+                            "Administrator authentication failed",
+                            "Polkit authentication",
+                            &detail,
+                            false,
+                            &plan_ui,
+                        );
+                    }
                 }
                 SystemFixOutcome::Failed {
                     step,
                     detail,
                     rolled_back,
                 } => {
-                    present_error_dialog(
-                        &host,
-                        "Could not apply system setting",
-                        step,
-                        &detail,
-                        rolled_back,
-                        &plan_ui,
-                    );
+                    if let Some(h) = &host {
+                        present_error_dialog(
+                            h,
+                            "Could not apply system setting",
+                            step,
+                            &detail,
+                            rolled_back,
+                            &plan_ui,
+                        );
+                    }
                 }
             }
         });

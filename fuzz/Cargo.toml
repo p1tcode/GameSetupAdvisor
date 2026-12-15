@@ -10,7 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
-gamesetupadvisor = { path = "..", version = "=0.2.4" }
+gamesetupadvisor = { path = "..", version = "=0.2.5" }
 
 [[bin]]
 name = "pe"

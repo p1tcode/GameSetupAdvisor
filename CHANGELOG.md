@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-15
+
+### Added
+- **Bodycam DLSS Frame Generation crash check (`K046` / `bodycam.dlss_frame_generation`):** Detects `AllowDLSSGSwapchain=1` in Bodycam's `GameUserSettings.ini` on NVIDIA GPUs and advises disabling DLSS Frame Generation to prevent recurring UE5/D3D12 crashes, tagged with a distinct **Game-specific advice** pill.
+- **Lutris global `prefix_command: ''` shadow detection & cleanup:** Detects when a per-game Lutris YAML overrides a global `system.yml` `gsa-run` command prefix with an empty string (`''`), surfaces a clear warning on the status strip, and automatically removes the blank override (with backup) when enabling `gsa-run` globally in Lutris.
+- **Disabled `Stage` button + inline guidance for manual cards:** Non-stageable recommendations (launcher toggles, in-game settings) now show a disabled `Stage` button with a tooltip explaining why and render click-path instructions inline instead of hiding them inside `Details`.
+
+### Fixed
+- **Unified Anti-Cheat Mod Conflict card:** Deduplicated the redundant `Remove or quarantine conflicting mod/proxy files` advice card, upgraded the primary **Anti-Cheat Mod Conflict** card with critical red styling (`⚠ High priority`, 4px red accent bar) plus inline `Ignore` and `Details` controls, and placed it at the top of `RECOMMENDED CHANGES`.
+- **Desktop UI audit & modal polish:** Made the Apply/Review modal show running-launcher errors immediately in a sticky bottom bar with grow-only sizing (no scrollbar or toggle bounce), prevented modal backdrop double-clicks from maximizing the main window, enabled click-outside dismissal on read-only informational modals, replaced the misleading `>` chevron on `Before you change` rows with `dialog-information-symbolic`, ensured Steam manual setup always emits `gsa-run %command%` (including with GOverlay), fixed compact-width multi-pill card overflow, and offloaded blocking main-thread filesystem/`$PATH` probes in `DesktopController::report()`, `session_log_dialog`, `launcher_actions`, `tweaks_view`, and `global_profile_view`.
+
 ## [0.2.4] - 2026-12-14
 
 ### Fixed

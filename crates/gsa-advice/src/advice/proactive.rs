@@ -567,9 +567,9 @@ fn faugus_envar_defines(report: &AutomaticReport, var: &str) -> bool {
 #[doc(hidden)]
 pub fn gamemode_toggle_location(launcher: Launcher) -> Option<&'static str> {
     match launcher {
-        Launcher::Lutris => {
-            Some("Lutris → Configure this game → System options → Enable Feral GameMode")
-        }
+        Launcher::Lutris => Some(
+            "Lutris → Right-click game → Configure → System options (toggle 'Show advanced options' at the bottom) → Enable Feral GameMode",
+        ),
         Launcher::Heroic => Some("Heroic → Game settings → Use GameMode"),
         Launcher::Faugus => Some("Faugus → Edit game → GameMode"),
         Launcher::Bottles => Some("Bottles → Bottle Preferences → GameMode"),

@@ -1042,7 +1042,13 @@
 
 /* Anti-Cheat Mod Conflict & Restore cards: readable typography & clear option hierarchy */
 .gsa-workspace .gsa-status-strip.gsa-mod-card {
-  padding: 14px 16px;
+  padding: 16px 18px;
+  border-radius: 14px;
+}
+.gsa-workspace .gsa-status-strip.gsa-mod-conflict {
+  border: 1px solid alpha(@error_color, 0.36);
+  border-left: 4px solid @error_color;
+  background: mix(@card_bg_color, @error_bg_color, 0.08);
 }
 .gsa-workspace .gsa-mod-lead {
   font-size: 10pt;

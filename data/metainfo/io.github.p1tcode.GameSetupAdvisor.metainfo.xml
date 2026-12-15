@@ -59,6 +59,12 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.5" type="stable" date="2026-12-15">
+      <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.5</url>
+      <description>
+        <p>Added Bodycam DLSS Frame Generation crash guidance with a Game-specific advice pill, Lutris blank prefix_command shadow detection and auto-cleanup, and inline guidance for manual launcher recommendations. Unified the Anti-Cheat Mod Conflict card with critical visual priority, polished modal sizing and backdrop interactions, fixed Steam GOverlay setup command syntax, and resolved blocking main-thread I/O and state bugs found during a full UI audit.</p>
+      </description>
+    </release>
     <release version="0.2.4" type="stable" date="2026-12-14">
       <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.4</url>
       <description>

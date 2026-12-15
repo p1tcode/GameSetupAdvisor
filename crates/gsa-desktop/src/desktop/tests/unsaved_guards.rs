@@ -274,6 +274,26 @@ fn mod_restore_card_renders_when_conflicts_cleared_and_displays_all_anticheat_la
             .and_then(|w| w.downcast::<gtk::Button>().ok())
             .expect("gsa-mod-disable-btn");
         assert_eq!(disable_btn.label().as_deref(), Some("Disable in place…"));
+        assert!(hygiene_card.has_css_class("gsa-mod-conflict"));
+        assert!(
+            descendants(&hygiene_card)
+                .into_iter()
+                .any(|w| w.widget_name() == "gsa-mod-hygiene-details"),
+            "Anti-Cheat Mod Conflict card should expose Details button directly"
+        );
+        assert!(
+            descendants(&hygiene_card)
+                .into_iter()
+                .any(|w| w.widget_name() == "gsa-mod-hygiene-ignore"),
+            "Anti-Cheat Mod Conflict card should expose Ignore button directly"
+        );
+        // Must NOT render a duplicate generic advice card for the same mod_hygiene conflict.
+        assert!(
+            !all_labels(&settings.root)
+                .iter()
+                .any(|l| l == "Remove or quarantine conflicting mod/proxy files"),
+            "Anti-Cheat Mod Conflict must not be duplicated in Recommended Changes"
+        );
 
         // 2. After all conflicts are quarantined/disabled and mod_hygiene is None,
         //    the Restore card still renders with a guarded "Restore mods…" button.

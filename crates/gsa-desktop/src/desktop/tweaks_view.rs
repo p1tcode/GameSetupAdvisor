@@ -13,7 +13,6 @@ use crate::{
     gamescope_profile::GsaGamescopeConfig,
     launch_profile::{
         GsaLaunchProfile, GsaLookupEntry, GsaProfileStore, GsaWrapper, MAX_ENV_ENTRIES,
-        resolve_gsa_run_command,
     },
     launcher_setup::LauncherTarget,
     tweak_catalog::{
@@ -567,6 +566,7 @@ impl TweaksView {
                         .stage_game_enabled(v.saved_game.borrow().as_ref(), active);
                 }
                 v.refresh_chrome();
+                v.sync_gamescope_in_place();
                 glib::Propagation::Proceed
             });
         }
@@ -831,6 +831,7 @@ impl TweaksInner {
             return 0;
         }
         let mut staged = 0usize;
+        let mut first_error: Option<String> = None;
         let saved_g = self.saved_global.borrow().clone();
         let saved_p = self.saved_game.borrow().clone();
         let mut draft = self.draft.borrow_mut();
@@ -898,11 +899,16 @@ impl TweaksInner {
                             }
                         }
                     }
-                    let _ = if to_global {
+                    let res = if to_global {
                         draft.stage_global_env(saved_g.as_ref(), key, StagedEnvAction::Set(val))
                     } else {
                         draft.stage_game_env(saved_p.as_ref(), key, StagedEnvAction::Set(val))
                     };
+                    if let Err(err) = res
+                        && first_error.is_none()
+                    {
+                        first_error = Some(err);
+                    }
                 }
                 (TweakTarget::Env(key), ProfileAction::Disable) => {
                     if let Some(mut val) = item.value.clone() {
@@ -922,17 +928,27 @@ impl TweaksInner {
                             }
                             val = merged.join(",");
                         }
-                        let _ = if to_global {
+                        let res = if to_global {
                             draft.stage_global_env(saved_g.as_ref(), key, StagedEnvAction::Set(val))
                         } else {
                             draft.stage_game_env(saved_p.as_ref(), key, StagedEnvAction::Set(val))
                         };
+                        if let Err(err) = res
+                            && first_error.is_none()
+                        {
+                            first_error = Some(err);
+                        }
                     } else {
-                        let _ = if to_global {
+                        let res = if to_global {
                             draft.stage_global_env(saved_g.as_ref(), key, StagedEnvAction::Clear)
                         } else {
                             draft.stage_game_env(saved_p.as_ref(), key, StagedEnvAction::Unset)
                         };
+                        if let Err(err) = res
+                            && first_error.is_none()
+                        {
+                            first_error = Some(err);
+                        }
                     }
                 }
                 (TweakTarget::Wrapper(w), ProfileAction::Enable | ProfileAction::Keep) => {
@@ -959,12 +975,38 @@ impl TweaksInner {
             }
         }
         drop(draft);
+        if let Some(err) = first_error {
+            self.error_label.set_label(&err);
+            self.error_label.set_visible(true);
+        } else {
+            self.error_label.set_visible(false);
+        }
         if staged > 0 && self.filter.get() == CatalogFilter::RecommendedAndActive {
             self.rebuild_tweaks_layout();
         } else {
             self.sync_in_place();
         }
         staged
+    }
+
+    /// Return the currently displayed inline staging error, if any.
+    pub fn last_stage_error(&self) -> Option<String> {
+        if self.error_label.is_visible() {
+            let txt = self.error_label.label().to_string();
+            (!txt.is_empty()).then_some(txt)
+        } else {
+            None
+        }
+    }
+
+    fn record_stage_result(&self, res: Result<(), String>) {
+        match res {
+            Ok(()) => self.error_label.set_visible(false),
+            Err(err) => {
+                self.error_label.set_label(&err);
+                self.error_label.set_visible(true);
+            }
+        }
     }
 
     /// Stage a single recommended `ProfileItem` cleanly in memory without writing to disk.
@@ -1002,15 +1044,18 @@ impl TweaksInner {
                 return;
             }
         };
-        let fallback_cmd = || {
-            let base = resolve_gsa_run_command();
-            if ctx.launcher == "Steam" {
-                format!("{base} %command%")
-            } else {
-                base
-            }
+        let direct_mode = ctx.is_global_page || ctx.gsa_wrapper_active;
+        let setup_command = if direct_mode {
+            None
+        } else {
+            ctx.setup_command.clone().or_else(|| {
+                Some(if ctx.launcher == "Steam" {
+                    "gsa-run %command%".to_owned()
+                } else {
+                    "gsa-run".to_owned()
+                })
+            })
         };
-        let setup_command = ctx.setup_command.clone().or_else(|| Some(fallback_cmd()));
         let setup_label = ctx.setup_label.clone().or_else(|| {
             (ctx.launcher == "Steam")
                 .then(|| "Steam → Properties → General → Launch Options".to_owned())
@@ -1021,7 +1066,6 @@ impl TweaksInner {
                     .to_owned()
             })
         });
-        let direct_mode = ctx.is_global_page || ctx.gsa_wrapper_active;
         let review_ctx = StagedReviewContext {
             launcher: ctx.launcher.clone(),
             game_title: ctx.game_title.clone(),
@@ -1235,7 +1279,9 @@ impl TweaksInner {
             profile_paused,
             adv_expanded: self.gamescope_adv_expanded.clone(),
             on_update: Rc::new(move |next_cfg| {
-                let Some(v_gs) = v_gs_w.upgrade() else { return };
+                let Some(v_gs) = v_gs_w.upgrade() else {
+                    return false;
+                };
                 let res = if is_global_gs {
                     v_gs.draft
                         .borrow_mut()
@@ -1245,6 +1291,7 @@ impl TweaksInner {
                         .borrow_mut()
                         .stage_game_gamescope(v_gs.saved_game.borrow().as_ref(), next_cfg)
                 };
+                let ok = res.is_ok();
                 if let Err(err) = res {
                     v_gs.gamescope_error_label.set_label(&err);
                     v_gs.gamescope_error_label.set_visible(true);
@@ -1253,6 +1300,7 @@ impl TweaksInner {
                 }
                 v_gs.refresh_chrome();
                 v_gs.sync_gamescope_in_place();
+                ok
             }),
         });
         self.gamescope_host.append(&gs_section.root);
@@ -2697,23 +2745,24 @@ impl TweaksInner {
             let pop_w = popover.downgrade();
             clear_btn.connect_clicked(move |_| {
                 let Some(v) = v_w.upgrade() else { return };
-                if exclude_descriptor_heap {
+                let res = if exclude_descriptor_heap {
                     match descriptor_heap_mode_of(&v.current_effective_for(spec)) {
                         DescriptorHeapMode::On => {
-                            let _ = v.apply_set_value(spec, "descriptor_heap", is_global_page);
+                            v.apply_set_value(spec, "descriptor_heap", is_global_page)
                         }
                         DescriptorHeapMode::Off => {
-                            let _ = v.apply_set_value(spec, "no_descriptor_heap", is_global_page);
+                            v.apply_set_value(spec, "no_descriptor_heap", is_global_page)
                         }
                         DescriptorHeapMode::Auto => {
                             let explicit_unset = !is_global_page && v.global_has_spec(spec);
-                            let _ = v.apply_clear_or_unset(spec, is_global_page, explicit_unset);
+                            v.apply_clear_or_unset(spec, is_global_page, explicit_unset)
                         }
                     }
                 } else {
                     let explicit_unset = !is_global_page && v.global_has_spec(spec);
-                    let _ = v.apply_clear_or_unset(spec, is_global_page, explicit_unset);
-                }
+                    v.apply_clear_or_unset(spec, is_global_page, explicit_unset)
+                };
+                v.record_stage_result(res);
                 if let Some(p) = pop_w.upgrade() {
                     p.popdown();
                 }
@@ -2774,7 +2823,8 @@ impl TweaksInner {
             let pop_w = popover.downgrade();
             b.connect_clicked(move |_| {
                 let Some(v) = v_w.upgrade() else { return };
-                let _ = v.apply_set_value(spec, val, is_global_page);
+                let res = v.apply_set_value(spec, val, is_global_page);
+                v.record_stage_result(res);
                 if let Some(p) = pop_w.upgrade() {
                     p.popdown();
                 }
@@ -3146,7 +3196,8 @@ impl TweaksInner {
                 let Some(v) = v_w.upgrade() else { return };
                 let val = val_slot.borrow().clone();
                 if !val.is_empty() && val != "0000:0000" {
-                    let _ = v.apply_set_value(spec, &val, true);
+                    let res = v.apply_set_value(spec, &val, true);
+                    v.record_stage_result(res);
                 }
                 if let Some(p) = pop_w.upgrade() {
                     p.popdown();

@@ -8,10 +8,10 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 `data/engines/*.toml`.
 
 - **Knowledge catalog version (`advice.toml`):** `0.4.0`
-- **Total active rules:** **57** (43 core rules in `advice.toml` + 14 declarative DSL rules in `rules/*.toml`)
-- **Pinned sources:** 53
+- **Total active rules:** **58** (43 core rules in `advice.toml` + 15 declarative DSL rules in `rules/*.toml`)
+- **Pinned sources:** 54
 - **Component capabilities:** 1 (`components.toml` v`0.2.2`)
-- **Game & engine config probes:** 4 game(s), 1 engine(s)
+- **Game & engine config probes:** 5 game(s), 1 engine(s)
 
 ## Rule Index
 
@@ -61,6 +61,7 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 | `graphics.amd_vulkan_icd` | `advice.toml` | v1 | `AMD_VULKAN_ICD` | 70 | Prefer Mesa RADV over AMDVLK for AMD Vulkan gaming | `K007`, `K033` |
 | `graphics.gamescope_nvidia_upscale_fifo` | `advice.toml` | v1 | `DXVK_CONFIG` | 75 | Avoid Gamescope upscaler + VSync crash on NVIDIA | `K029`, `K037`, `K045` |
 | `cpu.sched_ext_conflict` | `rules/cpu.toml` | v1 | `cpu.sched_ext` | 72 | Avoid stacking GameMode or ananicy-cpp on top of sched_ext | `K044`, `K033` |
+| `bodycam.dlss_frame_generation` | `rules/games.toml` | v1 | `AllowDLSSGSwapchain` | 80 | Disable DLSS Frame Generation in Bodycam to avoid Proton crashes | `K046` |
 | `graphics.vulkan_icd_health` | `rules/graphics.toml` | v1 | `system.vulkan_icd` | 95 | Ensure hardware Vulkan drivers (and 32-bit support) are installed | `K041` |
 | `graphics.hybrid_prime_offload` | `rules/graphics.toml` | v1 | `__NV_PRIME_RENDER_OFFLOAD` | 78 | Clean up conflicting hybrid-GPU PRIME offload flags | `K007`, `K035` |
 | `graphics.obsolete_radv_perftest` | `rules/graphics.toml` | v1 | `RADV_PERFTEST` | 76 | Remove outdated RADV_PERFTEST placeholder flags | `K042` |
@@ -474,6 +475,18 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 - **Limitations & conditions:**
   - Using game-performance to toggle power-profiles-daemon alone stays safe alongside sched_ext.
 
+### Rules from `rules/games.toml`
+
+#### `bodycam.dlss_frame_generation` — Disable DLSS Frame Generation in Bodycam to avoid Proton crashes
+
+- **Metadata:** Version: `v1` · Target: `AllowDLSSGSwapchain` · Evaluator: `bodycam_dlss_frame_generation` · Priority: `80` · Reviewed: `2026-12-15` by Project owner (conversation approval)
+- **Rationale:** Bodycam's saved Engine.ini enables NVIDIA DLSS Frame Generation (AllowDLSSGSwapchain=1). On Linux under Proton/VKD3D-Proton, Bodycam's Streamline DLSS-G swapchain integration triggers D3D12 descriptor-heap (d3d12core) and UE5 RHIThread access-violation crashes in the lobby and during play.
+- **Sources:** [`K046`](https://www.protondb.com/app/2406770)
+- **Limitations & conditions:**
+  - Applies only to Bodycam (Steam App ID 2406770) running via Windows compatibility (Proton/Wine) when AllowDLSSGSwapchain=1 is saved in Bodycam/Saved/Config/Windows/Engine.ini.
+  - Standard NVIDIA DLSS upscaling and DLAA are unaffected; only DLSS Frame Generation needs to be turned off.
+  - Future Bodycam, NVIDIA Streamline, or VKD3D-Proton updates may resolve this crash; re-test if desired and keep Frame Generation if it runs stably on your build.
+
 ### Rules from `rules/graphics.toml`
 
 #### `graphics.vulkan_icd_health` — Ensure hardware Vulkan drivers (and 32-bit support) are installed
@@ -600,6 +613,7 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 
 | File | Title | Steam | GOG | Epic | Executables |
 | --- | --- | --- | --- | --- | --- |
+| `bodycam.toml` | Bodycam | `2406770` | — | — | `bodycam-win64-shipping.exe`, `bodycam.exe` |
 | `cs2.toml` | Counter-Strike 2 | `730` | — | — | `cs2`, `cs2.exe` |
 | `cyberpunk.toml` | Cyberpunk 2077 | `1091500` | `1423049311`, `2093619782` | `ginger`, `77f2b98e2cef40c8a7437518bf420e47` | `cyberpunk2077.exe`, `redprelauncher.exe` |
 | `darktide.toml` | Warhammer 40,000: Darktide | `1361210` | — | `6e227b67c8a440d494df092659656614` | `darktide.exe` |

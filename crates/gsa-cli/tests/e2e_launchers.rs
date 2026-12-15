@@ -391,7 +391,7 @@ fn tier2_f3_power_wrapper_lutris_heroic_faugus_with_game_performance_installed()
             f["action"]["operation"], "set",
             "expected cpu.power_wrapper Set for {launcher} with game_performance_installed=true"
         );
-        assert_eq!(f["action"]["target"], "launcher.gamemode");
+        assert_eq!(f["action"]["target"], "game-performance");
     }
 }
 

@@ -79,6 +79,7 @@ impl DetailView {
             .height_request(360)
             .child(&toast_overlay)
             .build();
+        dialog.set_widget_name("detail-view-dialog");
         let showing = Rc::new(Cell::new(false));
         let weak = dialog.downgrade();
         let flag = showing.clone();
@@ -254,7 +255,7 @@ fn render_setting(root: &gtk::Box, setting: &SettingView, preview: bool) {
                     "change-conditions",
                 );
                 for condition in &steps.conditions {
-                    conditions.add(&detail_row(condition, Some("go-next-symbolic")));
+                    conditions.add(&detail_row(condition, Some("dialog-information-symbolic")));
                 }
                 root.append(&conditions);
             }

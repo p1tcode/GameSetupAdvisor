@@ -9,7 +9,7 @@ use crate::{
     },
     launcher_setup::{
         LauncherSetupOutcome, LauncherTarget, LauncherWriteScope, enable_gsa_run,
-        preview_enable_gsa_run, restore_launcher_backup,
+        ensure_launcher_not_running, preview_enable_gsa_run, restore_launcher_backup,
     },
     tweak_catalog::StagedProfileDraft,
     workspace::{ProfileAction, ProfileItem, ProfileScopeAdvice},
@@ -586,10 +586,10 @@ pub(super) fn open_change_set_with_store(
         }
     };
 
+    let dialog_width = if is_rec { 580 } else { 600 };
     let dialog = adw::Dialog::builder()
         .title(&dialog_title)
-        .content_width(if is_rec { 580 } else { 600 })
-        .content_height(if is_rec { 640 } else { 660 })
+        .content_width(dialog_width)
         .build();
     dialog.set_widget_name(if is_rec {
         "gsa-apply-dialog"
@@ -611,6 +611,7 @@ pub(super) fn open_change_set_with_store(
     //    or manual one-time copy banner for Steam.
     let mut enable_launcher_row: Option<adw::SwitchRow> = None;
     let mut launcher_global_row: Option<adw::SwitchRow> = None;
+    let mut manual_exp_opt: Option<gtk::Expander> = None;
 
     if (!is_rec && has_game && !change_set.gsa_wrapper_active)
         || (is_rec && !change_set.gsa_wrapper_active)
@@ -708,6 +709,7 @@ pub(super) fn open_change_set_with_store(
                 manual_body.append(&copy_row);
                 manual_exp.set_child(Some(&manual_body));
                 content.append(&manual_exp);
+                manual_exp_opt = Some(manual_exp);
             }
         } else if let Some(cmd) = &change_set.setup_command {
             let banner = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -936,6 +938,23 @@ pub(super) fn open_change_set_with_store(
     preview_group.add(&preview_frame);
     content.append(&preview_group);
 
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(760)
+        .vexpand(true)
+        .child(&content)
+        .build();
+    toolbar.set_content(Some(&scroller));
+
+    // Sticky bottom bar: inline error/warning banner (always visible without scrolling)
+    // + Cancel / Apply buttons.
+    let bottom_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    bottom_box.set_margin_top(8);
+    bottom_box.set_margin_bottom(12);
+    bottom_box.set_margin_start(16);
+    bottom_box.set_margin_end(16);
+
     let error_label = label("", "error");
     error_label.set_visible(false);
     error_label.set_widget_name(if is_rec {
@@ -943,21 +962,9 @@ pub(super) fn open_change_set_with_store(
     } else {
         "gsa-staged-error"
     });
-    content.append(&error_label);
+    bottom_box.append(&error_label);
 
-    let scroller = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .child(&content)
-        .build();
-    toolbar.set_content(Some(&scroller));
-
-    // Bottom bar: Cancel + Apply
     let action_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    action_bar.set_margin_top(10);
-    action_bar.set_margin_bottom(12);
-    action_bar.set_margin_start(16);
-    action_bar.set_margin_end(16);
     action_bar.set_halign(gtk::Align::End);
 
     let cancel_btn = gtk::Button::with_label("Cancel");
@@ -972,10 +979,49 @@ pub(super) fn open_change_set_with_store(
 
     action_bar.append(&cancel_btn);
     action_bar.append(&apply_btn);
-    toolbar.add_bottom_bar(&action_bar);
+    bottom_box.append(&action_bar);
+    toolbar.add_bottom_bar(&bottom_box);
     let toast_overlay = adw::ToastOverlay::new();
     toast_overlay.set_child(Some(&toolbar));
     dialog.set_child(Some(&toast_overlay));
+
+    // Grow-only height fitter: expands the dialog to fit async preview/error content
+    // without shrinking or bouncing when toggles swap equally-sized preview text.
+    let grow_dialog_to_fit: Rc<dyn Fn()> = {
+        let dlg_w = dialog.downgrade();
+        let tb_w = toolbar.downgrade();
+        let header_w = header.downgrade();
+        let content_w = content.downgrade();
+        let bottom_w = bottom_box.downgrade();
+        Rc::new(move || {
+            let (Some(dlg), Some(tb), Some(hdr), Some(body), Some(bot)) = (
+                dlg_w.upgrade(),
+                tb_w.upgrade(),
+                header_w.upgrade(),
+                content_w.upgrade(),
+                bottom_w.upgrade(),
+            ) else {
+                return;
+            };
+            let w = tb.width().max(dialog_width);
+            let (_, h_top, _, _) = hdr.measure(gtk::Orientation::Vertical, w);
+            let (_, h_body, _, _) = body.measure(gtk::Orientation::Vertical, w);
+            let (_, h_bot, _, _) = bot.measure(gtk::Orientation::Vertical, w);
+            let target = (h_top + h_body + h_bot + 2).min(820);
+            let current = dlg.content_height().max(tb.height());
+            if target > current {
+                dlg.set_content_height(target);
+            }
+        })
+    };
+    if let Some(exp) = manual_exp_opt {
+        let grow = grow_dialog_to_fit.clone();
+        exp.connect_expanded_notify(move |e| {
+            if e.is_expanded() {
+                grow();
+            }
+        });
+    }
 
     // Shared state for live preview & transactional apply
     let store_rc = Rc::new(store);
@@ -1006,6 +1052,7 @@ pub(super) fn open_change_set_with_store(
         let l_global_w = launcher_global_w.clone();
         let seq_rc = recompute_seq.clone();
         let applying_rc = applying.clone();
+        let grow_rc = grow_dialog_to_fit.clone();
         Rc::new(move || {
             if applying_rc.get() {
                 return;
@@ -1096,7 +1143,8 @@ pub(super) fn open_change_set_with_store(
                 return;
             }
 
-            err_lbl.set_visible(false);
+            // Keep any existing error banner visible while background preview recomputes
+            // so flipping a toggle does not collapse and re-expand the dialog frame.
             apply_b.set_sensitive(false);
 
             let store_bg = (*store_rc).clone();
@@ -1108,14 +1156,18 @@ pub(super) fn open_change_set_with_store(
             let err_done = error_w.clone();
             let apply_done = apply_w.clone();
             let plan_done = plan_slot.clone();
+            let grow_done = grow_rc.clone();
 
             glib::MainContext::default().spawn_local(async move {
                 let res = gtk::gio::spawn_blocking(move || {
-                    let launcher_preview =
+                    let (launcher_preview, launcher_warning) =
                         if enable_launcher && let Some(target) = target_bg.as_ref() {
-                            Some(preview_enable_gsa_run(target, launcher_scope))
+                            (
+                                Some(preview_enable_gsa_run(target, launcher_scope)),
+                                ensure_launcher_not_running(target).err(),
+                            )
                         } else {
-                            None
+                            (None, None)
                         };
                     let plan_res = if profile_wanted {
                         let r = if let Some(key) = key_bg.as_deref() {
@@ -1127,10 +1179,10 @@ pub(super) fn open_change_set_with_store(
                     } else {
                         Ok(None)
                     };
-                    (launcher_preview, plan_res)
+                    (launcher_preview, launcher_warning, plan_res)
                 })
                 .await
-                .unwrap_or_else(|_| (None, Err("Background preview failed.".to_owned())));
+                .unwrap_or_else(|_| (None, None, Err("Background preview failed.".to_owned())));
 
                 if seq_done.get() != seq || applying_done.get() {
                     return;
@@ -1142,7 +1194,7 @@ pub(super) fn open_change_set_with_store(
                 ) else {
                     return;
                 };
-                let (launcher_preview, plan_res) = res;
+                let (launcher_preview, launcher_warning, plan_res) = res;
                 let mut preview_parts = Vec::new();
                 let mut has_profile_write = false;
                 match plan_res {
@@ -1166,6 +1218,7 @@ pub(super) fn open_change_set_with_store(
                         err_lbl.set_label(&err);
                         err_lbl.set_visible(true);
                         apply_b.set_sensitive(false);
+                        grow_done();
                         return;
                     }
                 }
@@ -1178,11 +1231,18 @@ pub(super) fn open_change_set_with_store(
                     );
                     err_lbl.set_visible(false);
                     apply_b.set_sensitive(false);
+                    grow_done();
                     return;
                 }
                 preview_lbl.set_label(&preview_parts.join("\n\n"));
-                err_lbl.set_visible(false);
+                if let Some(warn) = launcher_warning {
+                    err_lbl.set_label(&warn);
+                    err_lbl.set_visible(true);
+                } else {
+                    err_lbl.set_visible(false);
+                }
                 apply_b.set_sensitive(has_profile_write || !preview_parts.is_empty());
+                grow_done();
             });
         })
     };
@@ -1275,6 +1335,7 @@ pub(super) fn open_change_set_with_store(
         let toast_anchor_w = toast_anchor.as_ref().map(gtk::Widget::downgrade);
         let on_applied = Rc::new(on_applied);
         let title_for_toast = game_title_display;
+        let grow_apply = grow_dialog_to_fit;
 
         apply_btn.connect_clicked(move |btn| {
             if applying_rc.get() {
@@ -1330,6 +1391,7 @@ pub(super) fn open_change_set_with_store(
             let anchor_c = toast_anchor_w.clone();
             let on_applied_c = on_applied.clone();
             let toast_title = title_for_toast.clone();
+            let grow_c = grow_apply.clone();
 
             glib::MainContext::default().spawn_local(async move {
                 let res = gtk::gio::spawn_blocking(move || {
@@ -1365,6 +1427,7 @@ pub(super) fn open_change_set_with_store(
                         if let Some(err_lbl) = err_c.upgrade() {
                             err_lbl.set_label(&err);
                             err_lbl.set_visible(true);
+                            grow_c();
                         }
                     }
                     ApplyStepResult::LauncherFailedAfterProfile { profile, error } => {
@@ -1378,19 +1441,15 @@ pub(super) fn open_change_set_with_store(
                                 is_undo: false,
                             });
                         }
+                        let msg = if saved_profile {
+                            format!("Profile saved, but launcher setup failed: {error}")
+                        } else {
+                            error
+                        };
                         if let Some(err_lbl) = err_c.upgrade() {
-                            let msg = if saved_profile {
-                                format!("Profile saved, but launcher setup failed: {error}")
-                            } else {
-                                error
-                            };
                             err_lbl.set_label(&msg);
                             err_lbl.set_visible(true);
-                        }
-                        if let Some(a) = apply_c.upgrade()
-                            && saved_profile
-                        {
-                            show_toast(&a, "Profile saved; launcher setup failed");
+                            grow_c();
                         }
                     }
                     ApplyStepResult::Done { outcome, undo } => {
@@ -1596,6 +1655,16 @@ pub(super) fn open_manager_with_store_and_titles(
 }
 
 fn spawn_rebuild_manager_body(body: &gtk::Box, ctx: &ManagerCtx) {
+    spawn_rebuild_manager_body_then(body, ctx, None);
+}
+
+type ManagerRebuiltCallback = Box<dyn FnOnce(&gtk::Box)>;
+
+fn spawn_rebuild_manager_body_then(
+    body: &gtk::Box,
+    ctx: &ManagerCtx,
+    on_rebuilt: Option<ManagerRebuiltCallback>,
+) {
     let next_gen = ctx.generation.get().wrapping_add(1);
     ctx.generation.set(next_gen);
     let store = (*ctx.store).clone();
@@ -1611,10 +1680,14 @@ fn spawn_rebuild_manager_body(body: &gtk::Box, ctx: &ManagerCtx) {
         if ctx_c.generation.get() != next_gen {
             return;
         }
-        if let Some(b) = body_w.upgrade() {
-            render_manager_body(&b, &ctx_c, snapshot);
+        let body_opt = body_w.upgrade();
+        if let Some(b) = &body_opt {
+            render_manager_body(b, &ctx_c, snapshot);
         }
         ctx_c.finish_mutation();
+        if let (Some(b), Some(cb)) = (body_opt.as_ref(), on_rebuilt) {
+            cb(b);
+        }
     });
 }
 
@@ -2056,49 +2129,58 @@ fn populate_profile_group(
                 Ok(backup) => {
                     (ctx_done.on_changed)();
                     if let Some(b) = body_done.upgrade() {
-                        spawn_rebuild_manager_body(&b, &ctx_done);
-                        if let Some(saved) = backup {
-                            let ctx_u = ctx_done.clone();
-                            let b_u = b.downgrade();
-                            show_undo_toast(&b, "Deleted Global profile", move || {
-                                if !ctx_u.begin_mutation() {
-                                    return;
-                                }
-                                let store_u = (*ctx_u.store).clone();
-                                let saved_u = saved.clone();
-                                let ctx_after = ctx_u.clone();
-                                let b_after = b_u.clone();
-                                glib::MainContext::default().spawn_local(async move {
-                                    let res = gtk::gio::spawn_blocking(move || {
-                                        store_u.save_global(&saved_u)
-                                    })
-                                    .await
-                                    .unwrap_or_else(|_| {
-                                        Err("Restore failed in background task.".to_owned())
-                                    });
-                                    match res {
-                                        Ok(_) => {
-                                            (ctx_after.on_changed)();
-                                            if let Some(body) = b_after.upgrade() {
-                                                spawn_rebuild_manager_body(&body, &ctx_after);
-                                                show_toast(&body, "Restored Global profile");
-                                            } else {
+                        let on_rebuilt =
+                            backup.map(|saved| {
+                                let ctx_u = ctx_done.clone();
+                                Box::new(move |rebuilt_body: &gtk::Box| {
+                                    let b_u = rebuilt_body.downgrade();
+                                    show_undo_toast(
+                                        rebuilt_body,
+                                        "Deleted Global profile",
+                                        move || {
+                                            if !ctx_u.begin_mutation() {
+                                                return;
+                                            }
+                                            let store_u = (*ctx_u.store).clone();
+                                            let saved_u = saved.clone();
+                                            let ctx_after = ctx_u.clone();
+                                            let b_after = b_u.clone();
+                                            glib::MainContext::default().spawn_local(async move {
+                                        let res = gtk::gio::spawn_blocking(move || {
+                                            store_u.save_global(&saved_u)
+                                        })
+                                        .await
+                                        .unwrap_or_else(|_| {
+                                            Err("Restore failed in background task.".to_owned())
+                                        });
+                                        match res {
+                                            Ok(_) => {
+                                                (ctx_after.on_changed)();
+                                                if let Some(body) = b_after.upgrade() {
+                                                    spawn_rebuild_manager_body(&body, &ctx_after);
+                                                    show_toast(&body, "Restored Global profile");
+                                                } else {
+                                                    ctx_after.finish_mutation();
+                                                }
+                                            }
+                                            Err(err) => {
                                                 ctx_after.finish_mutation();
+                                                if let Some(body) = b_after.upgrade() {
+                                                    show_toast(
+                                                        &body,
+                                                        &format!(
+                                                            "Could not restore profile: {err}"
+                                                        ),
+                                                    );
+                                                }
                                             }
                                         }
-                                        Err(err) => {
-                                            ctx_after.finish_mutation();
-                                            if let Some(body) = b_after.upgrade() {
-                                                show_toast(
-                                                    &body,
-                                                    &format!("Could not restore profile: {err}"),
-                                                );
-                                            }
-                                        }
-                                    }
-                                });
+                                    });
+                                        },
+                                    );
+                                }) as Box<dyn FnOnce(&gtk::Box)>
                             });
-                        }
+                        spawn_rebuild_manager_body_then(&b, &ctx_done, on_rebuilt);
                     } else {
                         ctx_done.finish_mutation();
                     }
@@ -2365,51 +2447,64 @@ fn populate_profile_expander(
                 Ok(backup) => {
                     (ctx_done.on_changed)();
                     if let Some(b) = body_done.upgrade() {
-                        spawn_rebuild_manager_body(&b, &ctx_done);
-                        if let Some(saved) = backup {
+                        let on_rebuilt = backup.map(|saved| {
                             let ctx_u = ctx_done.clone();
                             let id_u = id_after.clone();
-                            let b_u = b.downgrade();
-                            show_undo_toast(&b, "Deleted per-game profile", move || {
-                                if !ctx_u.begin_mutation() {
-                                    return;
-                                }
-                                let store_u = (*ctx_u.store).clone();
-                                let id_r = id_u.clone();
-                                let saved_u = saved.clone();
-                                let ctx_after = ctx_u.clone();
-                                let b_after = b_u.clone();
-                                glib::MainContext::default().spawn_local(async move {
-                                    let res = gtk::gio::spawn_blocking(move || {
-                                        store_u.save_game(&id_r, &saved_u)
-                                    })
-                                    .await
-                                    .unwrap_or_else(|_| {
-                                        Err("Restore failed in background task.".to_owned())
-                                    });
-                                    match res {
-                                        Ok(_) => {
-                                            (ctx_after.on_changed)();
-                                            if let Some(body) = b_after.upgrade() {
-                                                spawn_rebuild_manager_body(&body, &ctx_after);
-                                                show_toast(&body, "Restored per-game profile");
-                                            } else {
-                                                ctx_after.finish_mutation();
-                                            }
+                            Box::new(move |rebuilt_body: &gtk::Box| {
+                                let b_u = rebuilt_body.downgrade();
+                                show_undo_toast(
+                                    rebuilt_body,
+                                    "Deleted per-game profile",
+                                    move || {
+                                        if !ctx_u.begin_mutation() {
+                                            return;
                                         }
-                                        Err(err) => {
-                                            ctx_after.finish_mutation();
-                                            if let Some(body) = b_after.upgrade() {
-                                                show_toast(
-                                                    &body,
-                                                    &format!("Could not restore profile: {err}"),
-                                                );
+                                        let store_u = (*ctx_u.store).clone();
+                                        let id_r = id_u.clone();
+                                        let saved_u = saved.clone();
+                                        let ctx_after = ctx_u.clone();
+                                        let b_after = b_u.clone();
+                                        glib::MainContext::default().spawn_local(async move {
+                                            let res = gtk::gio::spawn_blocking(move || {
+                                                store_u.save_game(&id_r, &saved_u)
+                                            })
+                                            .await
+                                            .unwrap_or_else(|_| {
+                                                Err("Restore failed in background task.".to_owned())
+                                            });
+                                            match res {
+                                                Ok(_) => {
+                                                    (ctx_after.on_changed)();
+                                                    if let Some(body) = b_after.upgrade() {
+                                                        spawn_rebuild_manager_body(
+                                                            &body, &ctx_after,
+                                                        );
+                                                        show_toast(
+                                                            &body,
+                                                            "Restored per-game profile",
+                                                        );
+                                                    } else {
+                                                        ctx_after.finish_mutation();
+                                                    }
+                                                }
+                                                Err(err) => {
+                                                    ctx_after.finish_mutation();
+                                                    if let Some(body) = b_after.upgrade() {
+                                                        show_toast(
+                                                            &body,
+                                                            &format!(
+                                                                "Could not restore profile: {err}"
+                                                            ),
+                                                        );
+                                                    }
+                                                }
                                             }
-                                        }
-                                    }
-                                });
-                            });
-                        }
+                                        });
+                                    },
+                                );
+                            }) as Box<dyn FnOnce(&gtk::Box)>
+                        });
+                        spawn_rebuild_manager_body_then(&b, &ctx_done, on_rebuilt);
                     } else {
                         ctx_done.finish_mutation();
                     }
@@ -3260,6 +3355,122 @@ mod tests {
             );
             assert!(store.load_global().unwrap().is_none());
 
+            window.close();
+            settle();
+        });
+    }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn apply_dialog_resizes_to_fit_error_banner_without_scrolling() {
+        use crate::desktop::tests::{descendants, on_gtk_thread, settle, until};
+        use gsa_collect::launcher_setup::LauncherTarget;
+
+        on_gtk_thread(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+            // Point game_yaml at a directory so enabling Lutris fails on apply and populates
+            // the sticky error banner through the real dialog error path.
+            let bad_game_yaml = tmp.path().join("not_a_yaml_dir");
+            std::fs::create_dir(&bad_game_yaml).unwrap();
+
+            let window = adw::Window::builder()
+                .default_width(1200)
+                .default_height(840)
+                .build();
+            window.add_css_class("gsa-workspace");
+            window.present();
+            until(|| window.is_mapped());
+            settle();
+
+            let review_ctx = StagedReviewContext {
+                launcher: "Lutris".into(),
+                game_title: Some("World of Warcraft".into()),
+                game_key: Some("lutris-native-wow".into()),
+                lookup: None,
+                launcher_target: Some(LauncherTarget::Lutris {
+                    game_yaml: bad_game_yaml,
+                    system_yaml: tmp.path().join("system.yml"),
+                }),
+                gsa_wrapper_active: false,
+                setup_label: None,
+                setup_command: Some("gsa-run".into()),
+                setup_note: Some("Set Command prefix in Lutris.".into()),
+            };
+            let cs =
+                ProfileChangeSet::from_staged_draft(&review_ctx, &StagedProfileDraft::default());
+            let dlg = open_change_set_with_store(store, cs, None, |_| {});
+
+            dlg.present(Some(&window));
+            until(|| {
+                dlg.is_mapped()
+                    && descendants(&dlg)
+                        .into_iter()
+                        .find(|w| w.widget_name() == "gsa-staged-confirm")
+                        .is_some_and(|w| w.is_sensitive())
+            });
+            settle();
+
+            // Trigger a real launcher error via Confirm so the sticky error banner appears
+            // and grow_dialog_to_fit expands the dialog.
+            let confirm = descendants(&dlg)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-staged-confirm")
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .expect("confirm button");
+            confirm.emit_clicked();
+            until(|| {
+                descendants(&dlg)
+                    .into_iter()
+                    .find(|w| w.widget_name() == "gsa-staged-error")
+                    .is_some_and(|w| w.is_visible())
+            });
+            settle();
+
+            let scroller = descendants(&dlg)
+                .into_iter()
+                .find_map(|w| w.downcast::<gtk::ScrolledWindow>().ok())
+                .expect("dialog scroller");
+            let vadj = scroller.vadjustment();
+            if window.height() >= 800 {
+                let overflow = vadj.upper() - vadj.page_size();
+                assert!(
+                    overflow <= 1.0,
+                    "expected dialog to fit without vertical scrolling on {}x{} window, got page={} upper={} (overflow={overflow})",
+                    window.width(),
+                    window.height(),
+                    vadj.page_size(),
+                    vadj.upper(),
+                );
+            }
+
+            // Toggling the global Lutris switch must not shrink/bounce the dialog height.
+            let global_sw = descendants(&dlg)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-launcher-global")
+                .and_then(|w| w.downcast::<adw::SwitchRow>().ok())
+                .expect("global switch");
+            let height_before = dlg.content_height();
+            global_sw.set_active(true);
+            until(|| confirm.is_sensitive());
+            settle();
+            let height_after_on = dlg.content_height();
+            assert!(
+                height_after_on >= height_before,
+                "dialog must not shrink when toggling global switch on ({height_before} -> {height_after_on})"
+            );
+
+            global_sw.set_active(false);
+            until(|| confirm.is_sensitive());
+            settle();
+            let height_after_off = dlg.content_height();
+            assert_eq!(
+                height_after_off, height_after_on,
+                "dialog must stay steady when toggling global switch back off"
+            );
+
+            dlg.close();
+            until(|| !dlg.is_mapped());
             window.close();
             settle();
         });

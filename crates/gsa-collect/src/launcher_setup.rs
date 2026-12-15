@@ -119,6 +119,70 @@ pub struct LauncherSetupOutcome {
     pub summary: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LutrisGlobalShadow {
+    /// `system.yml` enables `gsa-run`, but this game's YAML explicitly sets an empty
+    /// `system.prefix_command` (`''`), which shadows Lutris's global setting at runtime.
+    EmptyGameOverride,
+    /// `system.yml` enables `gsa-run`, but this game's YAML sets a custom non-empty
+    /// `system.prefix_command` without `gsa-run`, overriding Lutris's global setting.
+    CustomGameOverride,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LutrisPrefixState {
+    Absent,
+    Empty,
+    HasGsaRun,
+    CustomWithoutGsaRun,
+}
+
+fn lutris_yaml_prefix_state(path: &Path) -> LutrisPrefixState {
+    let Ok(Some(bytes)) = read_optional_bytes_pinned(path) else {
+        return LutrisPrefixState::Absent;
+    };
+    let Ok(doc) = formats::yaml(&bytes) else {
+        return LutrisPrefixState::Absent;
+    };
+    let Some(val) = formats::at(&doc, &["system", "prefix_command"]) else {
+        return LutrisPrefixState::Absent;
+    };
+    if val.is_null() {
+        return LutrisPrefixState::Empty;
+    }
+    let Some(text) = val.as_str() else {
+        return LutrisPrefixState::CustomWithoutGsaRun;
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        LutrisPrefixState::Empty
+    } else if has_gsa_run_in_command(trimmed) {
+        LutrisPrefixState::HasGsaRun
+    } else {
+        LutrisPrefixState::CustomWithoutGsaRun
+    }
+}
+
+/// Detect when a Lutris game's per-game `system.prefix_command` overrides a global
+/// `gsa-run` entry in `system.yml`.
+pub fn lutris_global_shadow(target: &LauncherTarget) -> Option<LutrisGlobalShadow> {
+    let LauncherTarget::Lutris {
+        game_yaml,
+        system_yaml,
+    } = target
+    else {
+        return None;
+    };
+    if lutris_yaml_prefix_state(system_yaml) != LutrisPrefixState::HasGsaRun {
+        return None;
+    }
+    match lutris_yaml_prefix_state(game_yaml) {
+        LutrisPrefixState::Empty => Some(LutrisGlobalShadow::EmptyGameOverride),
+        LutrisPrefixState::CustomWithoutGsaRun => Some(LutrisGlobalShadow::CustomGameOverride),
+        LutrisPrefixState::Absent | LutrisPrefixState::HasGsaRun => None,
+    }
+}
+
 /// Human-readable preview block describing the launcher edit before confirmation.
 pub fn preview_enable_gsa_run(target: &LauncherTarget, scope: LauncherWriteScope) -> String {
     let gsa_cmd = resolve_gsa_run_command();
@@ -129,10 +193,25 @@ pub fn preview_enable_gsa_run(target: &LauncherTarget, scope: LauncherWriteScope
                 "Launcher setup (Lutris per-game): {path}\n  + add `{gsa_cmd}` to system.prefix_command"
             )
         }
-        (LauncherTarget::Lutris { .. }, LauncherWriteScope::Global) => {
-            format!(
+        (LauncherTarget::Lutris { game_yaml, .. }, LauncherWriteScope::Global) => {
+            let mut preview = format!(
                 "Launcher setup (Lutris global · all games): {path}\n  + add `{gsa_cmd}` to system.prefix_command"
-            )
+            );
+            let game_path = display_compact_path(game_yaml);
+            match lutris_yaml_prefix_state(game_yaml) {
+                LutrisPrefixState::Empty => {
+                    preview.push_str(&format!(
+                        "\n  - clear empty system.prefix_command override in {game_path} so this game inherits global settings"
+                    ));
+                }
+                LutrisPrefixState::CustomWithoutGsaRun => {
+                    preview.push_str(&format!(
+                        "\n  ! note: {game_path} has a custom per-game Command prefix that overrides Lutris global settings; use Per-game scope to include gsa-run for this game"
+                    ));
+                }
+                LutrisPrefixState::Absent | LutrisPrefixState::HasGsaRun => {}
+            }
+            preview
         }
         (LauncherTarget::Heroic { .. }, LauncherWriteScope::PerGame) => {
             format!(
@@ -673,34 +752,94 @@ fn enable_lutris(
     scope: LauncherWriteScope,
 ) -> Result<LauncherSetupOutcome, String> {
     let create_missing = scope == LauncherWriteScope::Global;
-    update_file_pinned(guard_target, path, create_missing, |existing| {
-        let original = match existing {
-            Some(bytes) => std::str::from_utf8(bytes)
-                .map_err(|_| "Lutris YAML file is not valid UTF-8.".to_owned())?
-                .to_owned(),
-            None => String::new(),
-        };
-        let (updated, changed) = patch_lutris_prefix_command(&original, gsa_cmd)?;
-        if !changed {
-            return Ok(None);
-        }
-        // Validate edited YAML with GSA's own parser before publishing.
-        formats::yaml(updated.as_bytes()).map_err(|_| {
-            "Refusing to write Lutris YAML: edited output failed YAML validation.".to_owned()
+    let (sys_already, backup_file) =
+        update_file_pinned(guard_target, path, create_missing, |existing| {
+            let original = match existing {
+                Some(bytes) => std::str::from_utf8(bytes)
+                    .map_err(|_| "Lutris YAML file is not valid UTF-8.".to_owned())?
+                    .to_owned(),
+                None => String::new(),
+            };
+            let (updated, changed) = patch_lutris_prefix_command(&original, gsa_cmd)?;
+            if !changed {
+                return Ok(None);
+            }
+            // Validate edited YAML with GSA's own parser before publishing.
+            formats::yaml(updated.as_bytes()).map_err(|_| {
+                "Refusing to write Lutris YAML: edited output failed YAML validation.".to_owned()
+            })?;
+            Ok(Some(updated.into_bytes()))
         })?;
-        Ok(Some(updated.into_bytes()))
-    })
-    .map(|(already_enabled, backup_file)| LauncherSetupOutcome {
+
+    // When enabling globally in Lutris, a game YAML with an explicit empty
+    // `prefix_command: ''` shadows `system.yml` in Lutris's config merger. Clear
+    // that empty override so this game immediately inherits global `gsa-run`.
+    let mut cleared_empty_game_override = false;
+    let mut custom_game_override_shadows = false;
+    let mut effective_backup = backup_file;
+    if scope == LauncherWriteScope::Global
+        && let LauncherTarget::Lutris { game_yaml, .. } = guard_target
+    {
+        match lutris_yaml_prefix_state(game_yaml) {
+            LutrisPrefixState::Empty => {
+                let (game_unchanged, game_backup) = update_file_pinned(
+                    guard_target,
+                    game_yaml,
+                    false,
+                    |existing| {
+                        let Some(bytes) = existing else {
+                            return Ok(None);
+                        };
+                        let original = std::str::from_utf8(bytes)
+                            .map_err(|_| "Lutris game YAML file is not valid UTF-8.".to_owned())?;
+                        let (updated, changed) = clear_empty_lutris_prefix_command(original)?;
+                        if !changed {
+                            return Ok(None);
+                        }
+                        formats::yaml(updated.as_bytes()).map_err(|_| {
+                            "Refusing to write Lutris game YAML: edited output failed YAML validation."
+                                .to_owned()
+                        })?;
+                        Ok(Some(updated.into_bytes()))
+                    },
+                )?;
+                if !game_unchanged {
+                    cleared_empty_game_override = true;
+                    if effective_backup.is_none() {
+                        effective_backup = game_backup;
+                    }
+                }
+            }
+            LutrisPrefixState::CustomWithoutGsaRun => {
+                custom_game_override_shadows = true;
+            }
+            LutrisPrefixState::Absent | LutrisPrefixState::HasGsaRun => {}
+        }
+    }
+
+    let already_enabled = sys_already && !cleared_empty_game_override;
+    let summary = if cleared_empty_game_override && sys_already {
+        "Cleared this game's empty Lutris Command prefix override so it inherits global gsa-run."
+            .into()
+    } else if cleared_empty_game_override {
+        "Enabled gsa-run globally in Lutris and cleared this game's empty Command prefix override."
+            .into()
+    } else if custom_game_override_shadows {
+        "Enabled gsa-run globally in Lutris, but this game's custom Command prefix overrides global settings (use Per-game scope to include gsa-run)."
+            .into()
+    } else if already_enabled {
+        "gsa-run is already enabled in Lutris.".into()
+    } else if scope == LauncherWriteScope::Global {
+        "Enabled gsa-run globally for all Lutris games.".into()
+    } else {
+        "Enabled gsa-run for this Lutris game.".into()
+    };
+
+    Ok(LauncherSetupOutcome {
         written_file: path.to_owned(),
-        backup_file,
+        backup_file: effective_backup,
         already_enabled,
-        summary: if already_enabled {
-            "gsa-run is already enabled in Lutris.".into()
-        } else if scope == LauncherWriteScope::Global {
-            "Enabled gsa-run globally for all Lutris games.".into()
-        } else {
-            "Enabled gsa-run for this Lutris game.".into()
-        },
+        summary,
     })
 }
 
@@ -1269,6 +1408,14 @@ fn disable_lutris(
 }
 
 fn unpatch_lutris_prefix_command(text: &str) -> Result<(String, bool), String> {
+    remove_lutris_prefix_command(text, false)
+}
+
+fn clear_empty_lutris_prefix_command(text: &str) -> Result<(String, bool), String> {
+    remove_lutris_prefix_command(text, true)
+}
+
+fn remove_lutris_prefix_command(text: &str, only_if_empty: bool) -> Result<(String, bool), String> {
     if text.is_empty() {
         return Ok((String::new(), false));
     }
@@ -1353,7 +1500,12 @@ fn unpatch_lutris_prefix_command(text: &str) -> Result<(String, bool), String> {
                                 } else {
                                     unquote_yaml_scalar(v)
                                 };
-                            if let Some(remaining) = remove_gsa_from_command(&existing) {
+                            let next_val = if only_if_empty {
+                                existing.trim().is_empty().then(String::new)
+                            } else {
+                                remove_gsa_from_command(&existing)
+                            };
+                            if let Some(remaining) = next_val {
                                 changed = true;
                                 if !remaining.is_empty() {
                                     pairs.push((k.to_owned(), quote_yaml_scalar(&remaining)));
@@ -1414,7 +1566,12 @@ fn unpatch_lutris_prefix_command(text: &str) -> Result<(String, bool), String> {
         };
         (p_idx + 1, val)
     };
-    let Some(remaining) = remove_gsa_from_command(&existing) else {
+    let next_val = if only_if_empty {
+        existing.trim().is_empty().then(String::new)
+    } else {
+        remove_gsa_from_command(&existing)
+    };
+    let Some(remaining) = next_val else {
         return Ok((text.to_owned(), false));
     };
 

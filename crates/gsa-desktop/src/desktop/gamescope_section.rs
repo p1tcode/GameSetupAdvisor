@@ -27,7 +27,7 @@ pub(super) struct GamescopeSectionArgs {
     pub host_gamescope_installed: Option<bool>,
     pub profile_paused: bool,
     pub adv_expanded: Rc<Cell<Option<bool>>>,
-    pub on_update: Rc<dyn Fn(Option<GsaGamescopeConfig>)>,
+    pub on_update: Rc<dyn Fn(Option<GsaGamescopeConfig>) -> bool>,
 }
 
 pub(super) struct GamescopeUpdateArgs {
@@ -88,7 +88,7 @@ impl SubgroupHandle {
 struct SharedCtx {
     state: Rc<RefCell<GamescopeState>>,
     suppress: Rc<Cell<bool>>,
-    on_update: Rc<dyn Fn(Option<GsaGamescopeConfig>)>,
+    on_update: Rc<dyn Fn(Option<GsaGamescopeConfig>) -> bool>,
 }
 
 pub(super) struct GamescopeSection {
@@ -217,7 +217,9 @@ impl GamescopeSection {
             btn.set_widget_name("gsa-gamescope-reset");
             btn.update_property(&[Property::Label("Clear all per-game Gamescope overrides")]);
             let on_upd = args.on_update.clone();
-            btn.connect_clicked(move |_| on_upd(None));
+            btn.connect_clicked(move |_| {
+                on_upd(None);
+            });
             head.append(&btn);
             Some(btn)
         } else {
@@ -994,11 +996,12 @@ fn build_import_banner(
         let on_upd = ctx.on_update.clone();
         btn.connect_clicked(move |b| {
             let ext_cfg = slot.borrow().clone();
-            if let Some(ext_cfg) = ext_cfg {
-                on_upd(Some(ext_cfg));
+            if let Some(ext_cfg) = ext_cfg
+                && on_upd(Some(ext_cfg))
+            {
                 show_toast(
                     b,
-                    "Imported Steam Gamescope flags — click Apply Changes below, then simplify Steam to gsa-run %command%",
+                    "Imported Steam Gamescope flags — review & apply below, then simplify Steam to gsa-run %command%",
                 );
             }
         });
@@ -2376,6 +2379,29 @@ fn build_sharpness_scale_row(ctx: &SharedCtx) -> RowHandle {
                 next.sharpness = Some(val);
                 on_upd(if next.is_empty() { None } else { Some(next) });
             });
+            // Allow staging `0` (maximum sharpness) directly from Unset without dragging away first.
+            let click = gtk::GestureClick::new();
+            let state_click = ctx.state.clone();
+            let sup_click = ctx.suppress.clone();
+            let on_upd_click = ctx.on_update.clone();
+            let scale_w = scale.downgrade();
+            click.connect_released(move |_, _, _, _| {
+                if sup_click.get() {
+                    return;
+                }
+                let Some(s) = scale_w.upgrade() else { return };
+                let (is_unset, mut next) = {
+                    let st = state_click.borrow();
+                    let layer = st.layer();
+                    (layer.sharpness.is_none(), layer.clone())
+                };
+                if is_unset {
+                    let val = s.value().round().clamp(0.0, 20.0) as i32;
+                    next.sharpness = Some(val);
+                    on_upd_click(if next.is_empty() { None } else { Some(next) });
+                }
+            });
+            scale.add_controller(click);
         }
 
         let clear_btn = gtk::Button::builder()
@@ -2523,6 +2549,29 @@ fn build_sdr_gamut_scale_row(ctx: &SharedCtx) -> RowHandle {
                 next.sdr_gamut_wideness = Some(format!("{val:.2}"));
                 on_upd(if next.is_empty() { None } else { Some(next) });
             });
+            // Allow staging `0.50` directly from Unset without dragging away first.
+            let click = gtk::GestureClick::new();
+            let state_click = ctx.state.clone();
+            let sup_click = ctx.suppress.clone();
+            let on_upd_click = ctx.on_update.clone();
+            let scale_w = scale.downgrade();
+            click.connect_released(move |_, _, _, _| {
+                if sup_click.get() {
+                    return;
+                }
+                let Some(s) = scale_w.upgrade() else { return };
+                let (is_unset, mut next) = {
+                    let st = state_click.borrow();
+                    let layer = st.layer();
+                    (layer.sdr_gamut_wideness.is_none(), layer.clone())
+                };
+                if is_unset {
+                    let val = (s.value().clamp(0.0, 1.0) * 100.0).round() / 100.0;
+                    next.sdr_gamut_wideness = Some(format!("{val:.2}"));
+                    on_upd_click(if next.is_empty() { None } else { Some(next) });
+                }
+            });
+            scale.add_controller(click);
         }
 
         let clear_btn = gtk::Button::builder()
@@ -2883,7 +2932,7 @@ mod tests {
                 host_gamescope_installed: Some(true),
                 profile_paused: false,
                 adv_expanded: adv_expanded.clone(),
-                on_update: Rc::new(|_| {}),
+                on_update: Rc::new(|_| true),
             });
             window.set_content(Some(&gs.root));
             window.present();

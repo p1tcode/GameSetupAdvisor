@@ -73,12 +73,20 @@ pub(super) fn present_steam_bulk_dialog(
 
     let load_bg = load_arc.clone();
     glib::MainContext::default().spawn_local(async move {
-        let initial = gtk::gio::spawn_blocking(move || load_bg())
-            .await
-            .unwrap_or_else(|_| SteamBulkState {
-                steam_running: Err("Background Steam check did not complete cleanly.".into()),
-                entries: Vec::new(),
-            });
+        let (initial, gsa_run_cmd) =
+            gtk::gio::spawn_blocking(move || (load_bg(), resolve_gsa_run_command()))
+                .await
+                .unwrap_or_else(|_| {
+                    (
+                        SteamBulkState {
+                            steam_running: Err(
+                                "Background Steam check did not complete cleanly.".into()
+                            ),
+                            entries: Vec::new(),
+                        },
+                        "gsa-run".to_owned(),
+                    )
+                });
         let Some(win) = parent_w.upgrade() else {
             if let Some(t) = trigger_w.as_ref().and_then(glib::WeakRef::upgrade) {
                 t.set_sensitive(true);
@@ -86,8 +94,14 @@ pub(super) fn present_steam_bulk_dialog(
             return;
         };
         let anchor = anchor_w.as_ref().and_then(glib::WeakRef::upgrade);
-        let dlg =
-            build_steam_bulk_dialog(anchor.as_ref(), initial, load_arc, apply_arc, on_applied);
+        let dlg = build_steam_bulk_dialog_with_cmd(
+            anchor.as_ref(),
+            initial,
+            gsa_run_cmd,
+            load_arc,
+            apply_arc,
+            on_applied,
+        );
         let trigger_done = trigger_w;
         dlg.connect_closed(move |_| {
             if let Some(t) = trigger_done.as_ref().and_then(glib::WeakRef::upgrade) {
@@ -98,9 +112,30 @@ pub(super) fn present_steam_bulk_dialog(
     });
 }
 
+#[cfg(test)]
 pub(super) fn build_steam_bulk_dialog(
     toast_anchor: Option<&gtk::Widget>,
     initial: SteamBulkState,
+    load_state: std::sync::Arc<dyn Fn() -> SteamBulkState + Send + Sync>,
+    apply_keys: std::sync::Arc<
+        dyn Fn(Vec<String>) -> Result<SteamBulkOutcome, String> + Send + Sync,
+    >,
+    on_applied: Rc<dyn Fn()>,
+) -> adw::Dialog {
+    build_steam_bulk_dialog_with_cmd(
+        toast_anchor,
+        initial,
+        resolve_gsa_run_command(),
+        load_state,
+        apply_keys,
+        on_applied,
+    )
+}
+
+fn build_steam_bulk_dialog_with_cmd(
+    toast_anchor: Option<&gtk::Widget>,
+    initial: SteamBulkState,
+    gsa_run_cmd: String,
     load_state: std::sync::Arc<dyn Fn() -> SteamBulkState + Send + Sync>,
     apply_keys: std::sync::Arc<
         dyn Fn(Vec<String>) -> Result<SteamBulkOutcome, String> + Send + Sync,
@@ -155,7 +190,7 @@ pub(super) fn build_steam_bulk_dialog(
     );
     manual_cap.add_css_class("dim-label");
     manual_box.append(&manual_cap);
-    let steam_cmd = format!("{} %command%", resolve_gsa_run_command());
+    let steam_cmd = format!("{gsa_run_cmd} %command%");
     let steam_cmd_display = display_compact_command(&steam_cmd);
     let copy_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     copy_row.add_css_class("gsa-code-block");
@@ -247,13 +282,20 @@ pub(super) fn build_steam_bulk_dialog(
         bindings: Vec::new(),
     }));
 
+    let applying = Rc::new(std::cell::Cell::new(false));
+
     let refresh_apply_sensitivity: Rc<dyn Fn()> = {
         let state_slot = state_slot.clone();
         let apply_w = apply_btn.downgrade();
+        let applying_c = applying.clone();
         Rc::new(move || {
             let Some(btn) = apply_w.upgrade() else {
                 return;
             };
+            if applying_c.get() {
+                btn.set_sensitive(false);
+                return;
+            }
             let guard = state_slot.borrow();
             let steam_closed = matches!(guard.steam_running, Ok(false));
             let any_checked = guard
@@ -357,8 +399,6 @@ pub(super) fn build_steam_bulk_dialog(
 
     render_state(initial);
 
-    let applying = Rc::new(std::cell::Cell::new(false));
-
     {
         let load_bg = load_state.clone();
         let render_c = render_state.clone();
@@ -401,6 +441,7 @@ pub(super) fn build_steam_bulk_dialog(
         let render_c = render_state;
         let err_w = error_label.downgrade();
         let dlg_w = dialog.downgrade();
+        let list_w = list_container.downgrade();
         let cancel_w = cancel_btn.downgrade();
         let recheck_w = recheck_btn.downgrade();
         let anchor_w = toast_anchor.map(gtk::Widget::downgrade);
@@ -426,6 +467,9 @@ pub(super) fn build_steam_bulk_dialog(
             if let Some(d) = dlg_w.upgrade() {
                 d.set_can_close(false);
             }
+            if let Some(list) = list_w.upgrade() {
+                list.set_sensitive(false);
+            }
             if let Some(c) = cancel_w.upgrade() {
                 c.set_sensitive(false);
             }
@@ -440,6 +484,7 @@ pub(super) fn build_steam_bulk_dialog(
             let loader = load_bg.clone();
             let render_cb = render_c.clone();
             let err_c = err_w.clone();
+            let list_c = list_w.clone();
             let cancel_c = cancel_w.clone();
             let recheck_c = recheck_w.clone();
             let dlg_c = dlg_w.clone();
@@ -490,6 +535,9 @@ pub(super) fn build_steam_bulk_dialog(
                         applying_done.set(false);
                         if let Some(d) = dlg_c.upgrade() {
                             d.set_can_close(true);
+                        }
+                        if let Some(list) = list_c.upgrade() {
+                            list.set_sensitive(true);
                         }
                         if let Some(c) = cancel_c.upgrade() {
                             c.set_sensitive(true);

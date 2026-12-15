@@ -3,7 +3,7 @@
 # vendored crates tarball (`cargo vendor`) and `.cargo/config.toml` pointing
 # crates.io to the vendor directory before running `cargo build --locked --offline`.
 Name:           gamesetupadvisor
-Version:        0.2.4
+Version:        0.2.5
 Release:        1%{?dist}
 Summary:        Read-only Linux game setup advisor and launch profile manager
 
@@ -84,6 +84,9 @@ appstreamcli validate --no-net %{buildroot}%{_metainfodir}/io.github.p1tcode.Gam
 %{_datadir}/icons/hicolor/512x512/apps/io.github.p1tcode.GameSetupAdvisor.png
 
 %changelog
+* Tue Dec 15 2026 GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues> - 0.2.5-1
+- Release 0.2.5: Add Bodycam DLSS Frame Gen crash advice and Game-specific advice pill, detect and clear Lutris blank prefix_command shadowing, unify Anti-Cheat Mod Conflict card, and fix desktop UI audit blocking/state/modal issues
+
 * Mon Dec 14 2026 GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues> - 0.2.4-1
 - Release 0.2.4: Restore GPU-accelerated GTK4 rendering in the portable AppImage by building quick-sharun in archlinux:latest with USE_HOST_DRIVERS=1 and smoke-testing across Ubuntu 24.04, Fedora 41, and Arch Linux
 

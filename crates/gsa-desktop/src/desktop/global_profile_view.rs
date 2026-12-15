@@ -55,6 +55,7 @@ pub(super) struct GlobalProfilePage {
     staged_count: Rc<Cell<usize>>,
     readiness_title: gtk::Label,
     readiness_detail: gtk::Label,
+    resolved_gsa_cmd: Rc<RefCell<String>>,
     recs_card: gtk::Box,
     last_summary: Rc<RefCell<GlobalAdviceSummary>>,
     refresh_seq: Rc<Cell<u64>>,
@@ -159,12 +160,8 @@ impl GlobalProfilePage {
         readiness_card.set_widget_name("global-readiness-banner");
         let readiness_text = gtk::Box::new(gtk::Orientation::Vertical, 3);
         readiness_text.set_hexpand(true);
-        let gsa_cmd = resolve_gsa_run_command();
-        let gsa_cmd_display = display_compact_command(&gsa_cmd);
-        let readiness_title = label(
-            &format!("gsa-run wrapper command: {gsa_cmd_display}"),
-            "heading",
-        );
+        let resolved_gsa_cmd = Rc::new(RefCell::new("gsa-run".to_owned()));
+        let readiness_title = label("gsa-run wrapper command: gsa-run", "heading");
         let readiness_detail = label(
             "Run Assess all from the Game Library to populate host GPU & global tweak hints. Steam uses gsa-run %command%; Lutris, Heroic, and Faugus can enable gsa-run automatically.",
             "metadata",
@@ -177,12 +174,32 @@ impl GlobalProfilePage {
         copy_steam_btn.set_valign(gtk::Align::Center);
         copy_steam_btn.set_widget_name("global-copy-steam-cmd");
         copy_steam_btn.update_property(&[Property::Label("Copy Steam command")]);
-        let steam_cmd = format!("{gsa_cmd} %command%");
-        copy_steam_btn.connect_clicked(move |btn| {
-            btn.clipboard().set_text(&steam_cmd);
-            show_toast(btn, "Copied gsa-run %command% for Steam");
-        });
+        {
+            let cmd_slot = resolved_gsa_cmd.clone();
+            copy_steam_btn.connect_clicked(move |btn| {
+                let steam_cmd = format!("{} %command%", cmd_slot.borrow());
+                btn.clipboard().set_text(&steam_cmd);
+                show_toast(btn, "Copied gsa-run %command% for Steam");
+            });
+        }
         readiness_card.append(&copy_steam_btn);
+
+        {
+            let cmd_slot = resolved_gsa_cmd.clone();
+            let title_w = readiness_title.downgrade();
+            super::run_bg_result(
+                move || Ok(resolve_gsa_run_command()),
+                move |res| {
+                    if let Ok(gsa_cmd) = res {
+                        *cmd_slot.borrow_mut() = gsa_cmd.clone();
+                        if let Some(title) = title_w.upgrade() {
+                            let gsa_cmd_display = display_compact_command(&gsa_cmd);
+                            title.set_label(&format!("gsa-run wrapper command: {gsa_cmd_display}"));
+                        }
+                    }
+                },
+            );
+        }
 
         let on_saved_tw = on_saved_cb.clone();
         let recs_card_on_save = recs_card.downgrade();
@@ -798,6 +815,9 @@ impl GlobalProfilePage {
                         };
                         match res {
                             Ok((true, backup, current_global)) => {
+                                tw_d.restore_draft(
+                                    gsa_launch::tweak_catalog::StagedProfileDraft::default(),
+                                );
                                 tw_d.apply_loaded_profiles(current_global.clone(), None);
                                 sync_d(current_global.as_ref());
                                 on_saved_d(ApplyDialogOutcome::default());
@@ -912,6 +932,7 @@ impl GlobalProfilePage {
             staged_count,
             readiness_title,
             readiness_detail,
+            resolved_gsa_cmd,
             recs_card,
             last_summary,
             refresh_seq: Rc::new(Cell::new(0)),
@@ -954,16 +975,44 @@ impl GlobalProfilePage {
         global_advice: GlobalAdviceSummary,
         initial_filter: CatalogFilter,
     ) {
-        let gsa_cmd_display = display_compact_command(&resolve_gsa_run_command());
-        self.readiness_title
-            .set_label(&format!("gsa-run wrapper command: {gsa_cmd_display}"));
-        if let Some(summary) = host_summary {
-            self.readiness_detail.set_label(&format!(
-                "{summary} · Steam uses {gsa_cmd_display} %command%; Lutris, Heroic, and Faugus can enable gsa-run automatically."
-            ));
-        } else {
-            self.readiness_detail.set_label(
-                "Run Assess all from the Game Library to populate host GPU & global tweak hints. Steam uses gsa-run %command%; Lutris, Heroic, and Faugus can enable gsa-run automatically.",
+        {
+            let cmd_slot = self.resolved_gsa_cmd.clone();
+            let title_w = self.readiness_title.downgrade();
+            let detail_w = self.readiness_detail.downgrade();
+            let summary_bg = host_summary;
+            let current_display = display_compact_command(&cmd_slot.borrow());
+            self.readiness_title
+                .set_label(&format!("gsa-run wrapper command: {current_display}"));
+            if let Some(summary) = &summary_bg {
+                self.readiness_detail.set_label(&format!(
+                    "{summary} · Steam uses {current_display} %command%; Lutris, Heroic, and Faugus can enable gsa-run automatically."
+                ));
+            } else {
+                self.readiness_detail.set_label(
+                    "Run Assess all from the Game Library to populate host GPU & global tweak hints. Steam uses gsa-run %command%; Lutris, Heroic, and Faugus can enable gsa-run automatically.",
+                );
+            }
+            super::run_bg_result(
+                move || Ok(resolve_gsa_run_command()),
+                move |res| {
+                    let Ok(gsa_cmd) = res else { return };
+                    *cmd_slot.borrow_mut() = gsa_cmd.clone();
+                    let gsa_cmd_display = display_compact_command(&gsa_cmd);
+                    if let Some(title) = title_w.upgrade() {
+                        title.set_label(&format!("gsa-run wrapper command: {gsa_cmd_display}"));
+                    }
+                    if let Some(detail) = detail_w.upgrade() {
+                        if let Some(summary) = &summary_bg {
+                            detail.set_label(&format!(
+                                "{summary} · Steam uses {gsa_cmd_display} %command%; Lutris, Heroic, and Faugus can enable gsa-run automatically."
+                            ));
+                        } else {
+                            detail.set_label(&format!(
+                                "Run Assess all from the Game Library to populate host GPU & global tweak hints. Steam uses {gsa_cmd_display} %command%; Lutris, Heroic, and Faugus can enable gsa-run automatically."
+                            ));
+                        }
+                    }
+                },
             );
         }
 
@@ -1230,10 +1279,14 @@ fn render_global_recs_card(
     stage_all_btn.connect_clicked(move |btn| {
         let count = tw_stage.stage_recommended(&items_to_stage);
         if count == 0 {
-            show_toast(
-                btn,
-                "All global recommendations are already staged or active",
-            );
+            if let Some(err) = tw_stage.last_stage_error() {
+                show_toast(btn, &err);
+            } else {
+                show_toast(
+                    btn,
+                    "All global recommendations are already staged or active",
+                );
+            }
         }
     });
     head.append(&stage_all_btn);
@@ -1286,10 +1339,14 @@ fn render_global_recs_card(
         let item_one = agg.item.clone();
         stage_one.connect_clicked(move |btn| {
             if !tw_one.stage_single_item(&item_one) {
-                show_toast(
-                    btn,
-                    &format!("{} is already staged or active", item_one.name),
-                );
+                if let Some(err) = tw_one.last_stage_error() {
+                    show_toast(btn, &err);
+                } else {
+                    show_toast(
+                        btn,
+                        &format!("{} is already staged or active", item_one.name),
+                    );
+                }
             }
         });
         row.append(&stage_one);

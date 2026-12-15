@@ -1205,3 +1205,87 @@ fn steam_bulk_patch_handles_shared_line_closing_braces_and_verifies_reader() {
     let err = patch_steam_localconfig_apps_bulk(duplicate_vdf, &["100"], "gsa-run").unwrap_err();
     assert!(err.contains("did not enable gsa-run"));
 }
+
+#[test]
+fn lutris_global_enable_clears_empty_game_prefix_override_and_detects_shadowing() {
+    let dir = tempfile::tempdir().unwrap();
+    let games_dir = dir.path().join("games");
+    std::fs::create_dir_all(&games_dir).unwrap();
+    let system_yaml = dir.path().join("system.yml");
+    let game_yaml = games_dir.join("wow-123.yml");
+
+    // Game YAML has an explicit empty `prefix_command: ''` that shadows system.yml in Lutris.
+    std::fs::write(
+        &game_yaml,
+        "game:\n  exe: /games/WoW/Wow.exe\nsystem:\n  gpu: card1\n  prefix_command: ''\n",
+    )
+    .unwrap();
+    let target = LauncherTarget::Lutris {
+        game_yaml: game_yaml.clone(),
+        system_yaml: system_yaml.clone(),
+    };
+
+    // Preview mentions clearing the empty per-game override.
+    let preview = preview_enable_gsa_run(&target, LauncherWriteScope::Global);
+    assert!(
+        preview.contains("clear empty system.prefix_command override"),
+        "{preview}"
+    );
+
+    // Enabling Global writes system.yml AND removes the blank prefix_command from game_yaml.
+    let out = enable_gsa_run_with_command(&target, LauncherWriteScope::Global, "gsa-run").unwrap();
+    assert!(!out.already_enabled);
+    assert!(
+        out.summary.contains("cleared this game's empty"),
+        "{}",
+        out.summary
+    );
+    let sys_saved = std::fs::read_to_string(&system_yaml).unwrap();
+    assert!(sys_saved.contains("prefix_command: gsa-run"), "{sys_saved}");
+    let game_saved = std::fs::read_to_string(&game_yaml).unwrap();
+    assert!(!game_saved.contains("prefix_command"), "{game_saved}");
+    assert!(game_saved.contains("gpu: card1"), "{game_saved}");
+    assert_eq!(lutris_global_shadow(&target), None);
+
+    // If a game YAML later has an empty override while system.yml already has gsa-run,
+    // lutris_global_shadow detects it and re-enabling Global clears it.
+    std::fs::write(
+        &game_yaml,
+        "game:\n  exe: /games/WoW/Wow.exe\nsystem:\n  gpu: card1\n  prefix_command: ''\n",
+    )
+    .unwrap();
+    assert_eq!(
+        lutris_global_shadow(&target),
+        Some(LutrisGlobalShadow::EmptyGameOverride)
+    );
+    let out2 = enable_gsa_run_with_command(&target, LauncherWriteScope::Global, "gsa-run").unwrap();
+    assert!(!out2.already_enabled);
+    assert_eq!(lutris_global_shadow(&target), None);
+
+    // Custom non-empty per-game prefix_command is preserved (not deleted) and reported as shadow.
+    std::fs::write(
+        &game_yaml,
+        "game:\n  exe: /games/WoW/Wow.exe\nsystem:\n  prefix_command: mangohud\n",
+    )
+    .unwrap();
+    assert_eq!(
+        lutris_global_shadow(&target),
+        Some(LutrisGlobalShadow::CustomGameOverride)
+    );
+    let preview_custom = preview_enable_gsa_run(&target, LauncherWriteScope::Global);
+    assert!(
+        preview_custom.contains("custom per-game Command prefix"),
+        "{preview_custom}"
+    );
+    let out3 = enable_gsa_run_with_command(&target, LauncherWriteScope::Global, "gsa-run").unwrap();
+    assert!(
+        out3.summary.contains("custom Command prefix"),
+        "{}",
+        out3.summary
+    );
+    assert!(
+        std::fs::read_to_string(&game_yaml)
+            .unwrap()
+            .contains("prefix_command: mangohud")
+    );
+}

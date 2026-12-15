@@ -498,9 +498,9 @@ fn gsa_setup_details_adapt_to_launcher_goverlay_and_flatpak() {
     assert!(cmd.as_deref().unwrap().ends_with("gsa-run %command%"));
     assert!(note.is_some());
 
-    // With GOverlay active, emits insertable bare gsa-run without clobbering bgmod
+    // With GOverlay active, still emits valid Steam `gsa-run %command%` with bgmod placement note
     let (_label, cmd_gov, note_gov) = gsa_setup_details(&r, true);
-    assert!(cmd_gov.as_deref().unwrap().ends_with("gsa-run"));
+    assert!(cmd_gov.as_deref().unwrap().ends_with("gsa-run %command%"));
     assert!(note_gov.unwrap().contains("bgmod"));
 
     // Flatpak omits gsa-run setup cleanly

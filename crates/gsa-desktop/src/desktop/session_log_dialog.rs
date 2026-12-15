@@ -278,91 +278,142 @@ pub(super) fn open_with_home(
             cancellable_on_close.cancel();
         });
     }
-    let detected = home.and_then(|home_dir| detect_session_log_in(home_dir, valid_app_id));
+    let detected_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    import_box.append(&detected_slot);
+    import_box.append(&choose_btn);
+    body.append(&import_box);
 
-    if let Some(detected) = detected {
-        let detected_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        detected_card.set_widget_name("detected-session-log");
-        detected_card.add_css_class("card");
-        detected_card.add_css_class("gsa-overview");
-
-        let detected_heading = super::heading("Detected Proton log", "title-4", 2);
-        let filename_label = label(&detected.filename, "body");
-        let meta_label = label(
-            &format!(
-                "{} · {}",
-                format_size(detected.bytes),
-                format_age_at(detected.modified, SystemTime::now())
-            ),
-            "metadata",
-        );
-        let import_btn = gtk::Button::with_label("Import detected log");
-        import_btn.set_widget_name("import-detected-session-log");
-        import_btn.add_css_class("suggested-action");
-        import_btn.set_halign(gtk::Align::Start);
-
-        detected_card.append(&detected_heading);
-        detected_card.append(&filename_label);
-        detected_card.append(&meta_label);
-        detected_card.append(&import_btn);
-        import_box.append(&detected_card);
-
+    {
+        let home_bg = home.map(Path::to_path_buf);
+        let app_id_bg = valid_app_id.map(str::to_owned);
+        let app_id_msg = app_id_bg.clone();
+        let slot_w = detected_slot.downgrade();
         let weak_dialog = dialog.downgrade();
         let on_import = on_import.clone();
         let weak_banner = banner.downgrade();
         let weak_choose = choose_btn.downgrade();
-        let weak_detected_card = detected_card.downgrade();
-        let closed_for_detected = closed_state.clone();
-        import_btn.connect_clicked(move |_| {
-            if closed_for_detected.get() {
+        let closed_for_detect = closed_state.clone();
+        gtk::glib::MainContext::default().spawn_local(async move {
+            let detected = gtk::gio::spawn_blocking(move || {
+                home_bg
+                    .as_deref()
+                    .and_then(|home_dir| detect_session_log_in(home_dir, app_id_bg.as_deref()))
+            })
+            .await
+            .ok()
+            .flatten();
+
+            if closed_for_detect.get() {
                 return;
             }
-            let log_path = detected.path.for_local_storage();
-            let still_valid = log_path
-                .parent()
-                .and_then(verify_non_symlink_dir)
-                .is_some()
-                && verify_regular_local_log(log_path).is_some();
-            if still_valid {
-                closed_for_detected.set(true);
-                if let Some(d) = weak_dialog.upgrade() {
-                    d.close();
-                }
-                on_import(detected.path.clone());
+            let Some(slot) = slot_w.upgrade() else {
+                return;
+            };
+            if let Some(detected) = detected {
+                let detected_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+                detected_card.set_widget_name("detected-session-log");
+                detected_card.add_css_class("card");
+                detected_card.add_css_class("gsa-overview");
+
+                let detected_heading = super::heading("Detected Proton log", "title-4", 2);
+                let filename_label = label(&detected.filename, "body");
+                let meta_label = label(
+                    &format!(
+                        "{} · {}",
+                        format_size(detected.bytes),
+                        format_age_at(detected.modified, SystemTime::now())
+                    ),
+                    "metadata",
+                );
+                let import_btn = gtk::Button::with_label("Import detected log");
+                import_btn.set_widget_name("import-detected-session-log");
+                import_btn.add_css_class("suggested-action");
+                import_btn.set_halign(gtk::Align::Start);
+
+                detected_card.append(&detected_heading);
+                detected_card.append(&filename_label);
+                detected_card.append(&meta_label);
+                detected_card.append(&import_btn);
+                slot.append(&detected_card);
+
+                let weak_detected_card = detected_card.downgrade();
+                let closed_for_detected = closed_for_detect.clone();
+                let validating = Rc::new(Cell::new(false));
+                import_btn.connect_clicked(move |btn| {
+                    if closed_for_detected.get() || validating.get() {
+                        return;
+                    }
+                    validating.set(true);
+                    btn.set_sensitive(false);
+                    let log_path = detected.path.for_local_storage().to_path_buf();
+                    let detected_path = detected.path.clone();
+                    let weak_dialog = weak_dialog.clone();
+                    let on_import = on_import.clone();
+                    let weak_banner = weak_banner.clone();
+                    let weak_choose = weak_choose.clone();
+                    let weak_card = weak_detected_card.clone();
+                    let btn_w = btn.downgrade();
+                    let closed_done = closed_for_detected.clone();
+                    let validating_done = validating.clone();
+                    gtk::glib::MainContext::default().spawn_local(async move {
+                        let still_valid = gtk::gio::spawn_blocking(move || {
+                            log_path
+                                .parent()
+                                .and_then(verify_non_symlink_dir)
+                                .is_some()
+                                && verify_regular_local_log(&log_path).is_some()
+                        })
+                        .await
+                        .unwrap_or(false);
+                        validating_done.set(false);
+                        if closed_done.get() {
+                            return;
+                        }
+                        if still_valid {
+                            closed_done.set(true);
+                            if let Some(d) = weak_dialog.upgrade() {
+                                d.close();
+                            }
+                            on_import(detected_path);
+                        } else {
+                            if let Some(b) = btn_w.upgrade() {
+                                b.set_sensitive(true);
+                            }
+                            const MSG: &str = "The detected log is no longer available as a regular local file. Capture a new log or choose another file.";
+                            if let Some(banner) = weak_banner.upgrade() {
+                                banner.set_title(MSG);
+                                banner.set_revealed(true);
+                            }
+                            if let Some(card) = weak_card.upgrade() {
+                                card.set_visible(false);
+                            }
+                            if let Some(choose_btn) = weak_choose.upgrade() {
+                                choose_btn.add_css_class("suggested-action");
+                                choose_btn.grab_focus();
+                                super::safe_announce(
+                                    &choose_btn,
+                                    MSG,
+                                    gtk::AccessibleAnnouncementPriority::Medium,
+                                );
+                            }
+                        }
+                    });
+                });
             } else {
-                const MSG: &str = "The detected log is no longer available as a regular local file. Capture a new log or choose another file.";
-                if let Some(banner) = weak_banner.upgrade() {
-                    banner.set_title(MSG);
-                    banner.set_revealed(true);
-                }
-                if let Some(card) = weak_detected_card.upgrade() {
-                    card.set_visible(false);
-                }
+                let status_text = if let Some(id) = app_id_msg.as_deref() {
+                    format!("No steam-{id}.log found in your home folder yet.")
+                } else {
+                    "Automatic detection is unavailable for this installation.".to_owned()
+                };
+                let missing_label = label(&status_text, "dim-label");
+                missing_label.set_widget_name("session-log-missing-status");
+                slot.append(&missing_label);
                 if let Some(choose_btn) = weak_choose.upgrade() {
                     choose_btn.add_css_class("suggested-action");
-                    choose_btn.grab_focus();
-                    super::safe_announce(
-                        &choose_btn,
-                        MSG,
-                        gtk::AccessibleAnnouncementPriority::Medium,
-                    );
                 }
             }
         });
-    } else {
-        let status_text = if let Some(id) = valid_app_id {
-            format!("No steam-{id}.log found in your home folder yet.")
-        } else {
-            "Automatic detection is unavailable for this installation.".to_owned()
-        };
-        let missing_label = label(&status_text, "dim-label");
-        missing_label.set_widget_name("session-log-missing-status");
-        import_box.append(&missing_label);
-        choose_btn.add_css_class("suggested-action");
     }
-
-    import_box.append(&choose_btn);
-    body.append(&import_box);
 
     {
         let weak_parent = parent
@@ -393,28 +444,45 @@ pub(super) fn open_with_home(
                     return;
                 }
                 match result {
-                    Ok(file) => match validate_chosen_log_path(file.path()) {
-                        Ok(path) => {
-                            closed_cb.set(true);
-                            if let Some(d) = weak_dialog.upgrade() {
-                                d.close();
+                    Ok(file) => {
+                        let chosen = file.path();
+                        let weak_dialog = weak_dialog.clone();
+                        let weak_banner = weak_banner.clone();
+                        let on_import = on_import.clone();
+                        let weak_btn = weak_btn.clone();
+                        let closed_done = closed_cb.clone();
+                        gtk::glib::MainContext::default().spawn_local(async move {
+                            let validated =
+                                gtk::gio::spawn_blocking(move || validate_chosen_log_path(chosen))
+                                    .await
+                                    .unwrap_or(Err("Could not validate the selected log file."));
+                            if closed_done.get() {
+                                return;
                             }
-                            on_import(path);
-                        }
-                        Err(msg) => {
-                            if let Some(banner) = weak_banner.upgrade() {
-                                banner.set_title(msg);
-                                banner.set_revealed(true);
+                            match validated {
+                                Ok(path) => {
+                                    closed_done.set(true);
+                                    if let Some(d) = weak_dialog.upgrade() {
+                                        d.close();
+                                    }
+                                    on_import(path);
+                                }
+                                Err(msg) => {
+                                    if let Some(banner) = weak_banner.upgrade() {
+                                        banner.set_title(msg);
+                                        banner.set_revealed(true);
+                                    }
+                                    if let Some(btn_ref) = weak_btn.upgrade() {
+                                        super::safe_announce(
+                                            &btn_ref,
+                                            msg,
+                                            gtk::AccessibleAnnouncementPriority::Medium,
+                                        );
+                                    }
+                                }
                             }
-                            if let Some(btn_ref) = weak_btn.upgrade() {
-                                super::safe_announce(
-                                    &btn_ref,
-                                    msg,
-                                    gtk::AccessibleAnnouncementPriority::Medium,
-                                );
-                            }
-                        }
-                    },
+                        });
+                    }
                     Err(error)
                         if matches!(
                             error.kind::<gtk::DialogError>(),

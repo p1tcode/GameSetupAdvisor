@@ -315,19 +315,20 @@ fn gsa_setup_details(
     let gsa_cmd = resolve_gsa_run_command();
     match report.integration.launcher {
         Launcher::Steam => {
+            let steam_cmd = format!("{gsa_cmd} %command%");
             if has_bgmod {
                 (
-                    Some("Steam → Properties → Launch Options (add before %command%)".into()),
-                    Some(gsa_cmd),
+                    Some("Steam → Properties → General → Launch Options".into()),
+                    Some(steam_cmd),
                     Some(
-                        "GOverlay is active on this game. Keep your existing bgmod command first and place gsa-run right before %command% (for example: \"…/bgmod\" gsa-run %command%). gsa-run automatically detects which game is launched."
+                        "GOverlay is active on this game. Keep your existing bgmod command first and replace %command% with this (for example: \"…/bgmod\" gsa-run %command%). gsa-run automatically detects which game is launched."
                             .into(),
                     ),
                 )
             } else {
                 (
                     Some("Steam → Properties → General → Launch Options".into()),
-                    Some(format!("{gsa_cmd} %command%")),
+                    Some(steam_cmd),
                     Some(
                         "Paste this once into Steam Launch Options. gsa-run automatically detects the game — after that, clicking Apply in GSA updates settings immediately without editing Steam again."
                             .into(),

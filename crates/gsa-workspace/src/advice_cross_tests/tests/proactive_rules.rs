@@ -837,7 +837,11 @@ fn power_wrapper_fires_launcher_gamemode_on_non_steam_when_game_performance_inst
             .unwrap_or_else(|| panic!("expected cpu.power_wrapper Set for {launcher:?}"));
         let act = gm.action.as_ref().unwrap();
         assert_eq!(act.operation, Operation::Set);
-        assert_eq!(act.target, "launcher.gamemode");
+        if matches!(launcher, Launcher::Bottles) {
+            assert_eq!(act.target, "launcher.gamemode");
+        } else {
+            assert_eq!(act.target, "game-performance");
+        }
 
         // When launcher GameMode toggle is already true, emits Keep("launcher.gamemode")
         r.launch.launcher_configuration.as_mut().unwrap().controls[0].value = Some(true);

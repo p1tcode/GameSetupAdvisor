@@ -1789,6 +1789,84 @@ impl DesktopController {
             glib::Propagation::Proceed
         });
         controller.nav.add_controller(escape_ctrl);
+        // Prevent double-clicking on an AdwDialog's dimmed backdrop (which libadwaita
+        // wraps in a GtkWindowHandle with CSS name `dimming`) from maximizing the main window,
+        // and allow single-clicking outside read-only informational dialogs to dismiss them.
+        // Because modal AdwDialogs hold a GTK grab, capture controllers must be attached to
+        // the AdwDialog itself rather than the ancestor ApplicationWindow.
+        const BACKDROP_GUARD_NAME: &str = "gsa-backdrop-dblclick-guard";
+        controller.window.connect_visible_dialog_notify(|win| {
+            let Some(dlg) = win.visible_dialog() else {
+                return;
+            };
+            let controllers = dlg.observe_controllers();
+            let already_guarded = (0..controllers.n_items()).any(|i| {
+                controllers
+                    .item(i)
+                    .and_then(|o| o.downcast::<gtk::EventController>().ok())
+                    .is_some_and(|c| c.name().as_deref() == Some(BACKDROP_GUARD_NAME))
+            });
+            if already_guarded {
+                return;
+            }
+            let informational = matches!(
+                dlg.widget_name().as_str(),
+                "detail-view-dialog"
+                    | "library-coverage-dialog"
+                    | "collection-details-dialog"
+                    | "keyboard-shortcuts-dialog"
+            ) || dlg.is::<adw::AboutDialog>();
+            let guard = gtk::GestureClick::new();
+            guard.set_name(Some(BACKDROP_GUARD_NAME));
+            guard.set_button(gtk::gdk::BUTTON_PRIMARY);
+            guard.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let press_pos: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
+            let is_dimming = |d: &adw::Dialog, x: f64, y: f64| {
+                d.pick(x, y, gtk::PickFlags::DEFAULT).is_some_and(|picked| {
+                    picked.is::<gtk::WindowHandle>() && picked.css_name() == "dimming"
+                })
+            };
+            {
+                let dlg_w = dlg.downgrade();
+                let press_pos = press_pos.clone();
+                guard.connect_pressed(move |gesture, n_press, x, y| {
+                    let Some(d) = dlg_w.upgrade() else {
+                        press_pos.set(None);
+                        return;
+                    };
+                    if is_dimming(&d, x, y) {
+                        if n_press >= 2 {
+                            press_pos.set(None);
+                            gesture.set_state(gtk::EventSequenceState::Claimed);
+                        } else if informational && n_press == 1 {
+                            press_pos.set(Some((x, y)));
+                        } else {
+                            press_pos.set(None);
+                        }
+                    } else {
+                        press_pos.set(None);
+                    }
+                });
+            }
+            if informational {
+                let dlg_w = dlg.downgrade();
+                guard.connect_released(move |gesture, n_press, x, y| {
+                    let Some((px, py)) = press_pos.take() else {
+                        return;
+                    };
+                    if n_press == 1
+                        && (x - px).hypot(y - py) <= 6.0
+                        && let Some(d) = dlg_w.upgrade()
+                        && d.can_close()
+                        && is_dimming(&d, x, y)
+                    {
+                        gesture.set_state(gtk::EventSequenceState::Claimed);
+                        d.close();
+                    }
+                });
+            }
+            dlg.add_controller(guard);
+        });
         let weak = Rc::downgrade(&controller);
         controller.workspace_page.connect_hiding(move |_| {
             if let Some(c) = weak.upgrade() {
@@ -2954,12 +3032,10 @@ impl DesktopController {
             .borrow()
             .as_ref()
             .and_then(|svc| svc.launcher_target(&view.installation.key));
-        let remediation_inventory = self
-            .service
-            .borrow()
-            .as_ref()
-            .and_then(|svc| svc.remediation_inventory(&view.installation.key).ok())
-            .filter(|inv| !inv.quarantined_files.is_empty() || !inv.disabled_files.is_empty());
+        // Remediation inventory (quarantine manifest + disabled file walk) is loaded
+        // asynchronously inside workspace_view::build via gio::spawn_blocking so opening
+        // a game or toggling an ignored rule never blocks the GTK main thread.
+        let remediation_inventory = None;
         let remediate_ctrl = Rc::downgrade(self);
         let remediate_key = view.installation.key.clone();
         let remediate_lookup = lookup.clone();

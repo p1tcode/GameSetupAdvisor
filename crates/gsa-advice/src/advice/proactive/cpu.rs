@@ -118,9 +118,13 @@ pub(super) fn eval_power_wrapper(
                 None,
             ));
         }
+        let gsa_run_supported_launcher = matches!(
+            report.integration.launcher,
+            Launcher::Steam | Launcher::Lutris | Launcher::Heroic | Launcher::Faugus
+        );
         if !has_gamemode
             && !falcond_observed
-            && (report.integration.launcher == Launcher::Steam
+            && (gsa_run_supported_launcher
                 || uses_gsa_run(report)
                 || !host_caps.gamemoderun_installed)
             && !is_flatpak(report)
