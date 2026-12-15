@@ -30,6 +30,12 @@ pub(super) fn rule_key_for_setting(setting: &SettingView) -> String {
         .and_then(|c| c.targets.first())
         .filter(|t| !t.is_empty())
     {
+        let key_part = target.split_once('=').map_or(target.as_str(), |(k, _)| k);
+        if crate::launch_profile::is_allowed_env_key(key_part)
+            || matches!(key_part, "gamemoderun" | "game-performance")
+        {
+            return format!("env:{key_part}");
+        }
         return format!("target:{target}");
     }
     format!("title:{}", setting.title)

@@ -551,26 +551,33 @@ impl<'a> FactView<'a> {
         {
             unique_sources.push(("MangoHud".into(), cap));
         }
-        // DXVK: DXVK_FRAME_RATE overrides dxvk.conf; otherwise any active positive per-API cap counts.
-        let dxvk_cap = match by_key.get(&pacing::OptionKey::DxvkFpsEnvironment).copied() {
-            Some(explicit) => explicit,
-            None => [
-                pacing::OptionKey::DxvkMaxFrameRate,
-                pacing::OptionKey::DxgiMaxFrameRate,
-                pacing::OptionKey::D3d9MaxFrameRate,
-            ]
-            .into_iter()
-            .find_map(|k| by_key.get(&k).copied().flatten()),
-        };
-        if let Some(cap) = dxvk_cap {
-            unique_sources.push(("DXVK".into(), cap));
-        }
-        if let Some(cap) = by_key
-            .get(&pacing::OptionKey::Vkd3dFpsEnvironment)
-            .copied()
-            .flatten()
-        {
-            unique_sources.push(("VKD3D".into(), cap));
+        let is_native_linux = report
+            .runner
+            .execution
+            .as_ref()
+            .is_some_and(|e| e.platform == LaunchPlatform::NativeLinux);
+        if !is_native_linux {
+            // DXVK: DXVK_FRAME_RATE overrides dxvk.conf; otherwise any active positive per-API cap counts.
+            let dxvk_cap = match by_key.get(&pacing::OptionKey::DxvkFpsEnvironment).copied() {
+                Some(explicit) => explicit,
+                None => [
+                    pacing::OptionKey::DxvkMaxFrameRate,
+                    pacing::OptionKey::DxgiMaxFrameRate,
+                    pacing::OptionKey::D3d9MaxFrameRate,
+                ]
+                .into_iter()
+                .find_map(|k| by_key.get(&k).copied().flatten()),
+            };
+            if let Some(cap) = dxvk_cap {
+                unique_sources.push(("DXVK".into(), cap));
+            }
+            if let Some(cap) = by_key
+                .get(&pacing::OptionKey::Vkd3dFpsEnvironment)
+                .copied()
+                .flatten()
+            {
+                unique_sources.push(("VKD3D".into(), cap));
+            }
         }
 
         // Gamescope: later -r 0 clears an earlier -r <N>.
@@ -597,7 +604,13 @@ impl<'a> FactView<'a> {
         if let Some(cap) = ue_cap {
             unique_sources.push(("Unreal Engine config".into(), cap));
         }
-        if unique_sources.len() < 2 {
+        // DXVK (D3D9-11) and VKD3D-Proton (D3D12) never limit the same render path simultaneously,
+        // so having both configured in a shared profile is not a stacked FPS-cap conflict by itself.
+        if unique_sources.len() < 2
+            || (unique_sources.len() == 2
+                && unique_sources.iter().any(|(name, _)| name == "DXVK")
+                && unique_sources.iter().any(|(name, _)| name == "VKD3D"))
+        {
             return None;
         }
         let values: BTreeSet<i64> = unique_sources.iter().map(|(_, v)| *v).collect();

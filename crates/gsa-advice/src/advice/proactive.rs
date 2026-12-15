@@ -709,6 +709,20 @@ fn set_env_str_action(
     )
 }
 
+fn format_shell_env_assignment(var: &str, val: &str) -> String {
+    let needs_quoting = val.is_empty()
+        || val.chars().any(|c| {
+            !(c.is_ascii_alphanumeric()
+                || matches!(c, '_' | '-' | '.' | '/' | ':' | ',' | '+' | '=' | '@'))
+        });
+    if needs_quoting {
+        let escaped = val.replace('\'', "'\\''");
+        format!("{var}='{escaped}'")
+    } else {
+        format!("{var}={val}")
+    }
+}
+
 fn set_env_instruction(
     report: &AutomaticReport,
     var: &str,
@@ -723,23 +737,35 @@ fn set_env_instruction(
             format!("Unset or remove {var} from {location}."),
         )
     } else if report.integration.launcher == Launcher::Steam {
-        let instr = if uses_goverlay_per_game(report) {
-            format!(
-                "Add {var}={val} under [Env] in {location}. Preserve existing settings and options."
+        let shell_assign = format_shell_env_assignment(var, val);
+        let (instr, rollback_assign) = if uses_goverlay_per_game(report) {
+            (
+                format!(
+                    "Add {var}={val} under [Env] in {location}. Preserve existing settings and options."
+                ),
+                format!("{var}={val}"),
             )
         } else {
-            format!(
-                "Add {var}={val} before %command% in {location} (or add {var}={val} under [Env] in your per-game GOverlay profile). Preserve existing wrappers and options."
+            (
+                format!(
+                    "Add {shell_assign} before %command% in {location} (or add {var}={val} under [Env] in your per-game GOverlay profile). Preserve existing wrappers and options."
+                ),
+                shell_assign,
             )
         };
         (
             instr,
-            format!("Remove {var}={val} from {location} to undo this change."),
+            format!("Remove {rollback_assign} from {location} to undo this change."),
         )
     } else {
+        let assign = if report.integration.launcher == Launcher::Faugus {
+            format_shell_env_assignment(var, val)
+        } else {
+            format!("{var}={val}")
+        };
         (
-            format!("Add {var}={val} in {location}. Preserve all other options."),
-            format!("Remove {var}={val} from {location} to undo this change."),
+            format!("Add {assign} in {location}. Preserve all other options."),
+            format!("Remove {assign} from {location} to undo this change."),
         )
     }
 }

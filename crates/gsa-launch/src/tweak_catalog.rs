@@ -1833,9 +1833,14 @@ impl StagedProfileDraft {
     ) -> Result<(), String> {
         let saved_val = saved.and_then(|p| p.env.get(key));
         let saved_custom = saved.is_some_and(|p| p.custom_env.contains_key(key));
+        let saved_unset = saved.is_some_and(|p| p.unset.contains(key));
         let matches_saved = match &action {
-            StagedEnvAction::Set(v) => !saved_custom && saved_val.is_some_and(|sv| sv == v),
-            StagedEnvAction::Unset | StagedEnvAction::Clear => !saved_custom && saved_val.is_none(),
+            StagedEnvAction::Set(v) => {
+                !saved_unset && !saved_custom && saved_val.is_some_and(|sv| sv == v)
+            }
+            StagedEnvAction::Unset | StagedEnvAction::Clear => {
+                !saved_unset && !saved_custom && saved_val.is_none()
+            }
         };
         if matches_saved {
             self.global_env.remove(key);
@@ -1862,9 +1867,10 @@ impl StagedProfileDraft {
         action: StagedWrapperAction,
     ) {
         let saved_on = saved.is_some_and(|p| p.wrappers.contains(&wrapper));
+        let saved_off = saved.is_some_and(|p| p.disable_wrappers.contains(&wrapper));
         let matches_saved = match action {
-            StagedWrapperAction::Enable => saved_on,
-            StagedWrapperAction::Disable | StagedWrapperAction::Clear => !saved_on,
+            StagedWrapperAction::Enable => saved_on && !saved_off,
+            StagedWrapperAction::Disable | StagedWrapperAction::Clear => !saved_on && !saved_off,
         };
         if matches_saved {
             self.global_wrappers.remove(&wrapper);
@@ -2085,9 +2091,11 @@ impl StagedProfileDraft {
         let p = self.preview_game(saved_game);
         match target {
             TweakTarget::Env(key) => {
-                if p.unset.contains(key) {
+                if p.enabled && p.unset.contains(key) {
                     EffectiveRowState::PerGameUnset
-                } else if let Some(v) = p.env.get(key) {
+                } else if p.enabled
+                    && let Some(v) = p.env.get(key)
+                {
                     EffectiveRowState::PerGameOverride(v.clone())
                 } else if g.enabled
                     && let Some(v) = g.env.get(key)
@@ -2098,9 +2106,9 @@ impl StagedProfileDraft {
                 }
             }
             TweakTarget::Wrapper(wrapper) => {
-                if p.disable_wrappers.contains(&wrapper) {
+                if p.enabled && p.disable_wrappers.contains(&wrapper) {
                     EffectiveRowState::PerGameUnset
-                } else if p.wrappers.contains(&wrapper) {
+                } else if p.enabled && p.wrappers.contains(&wrapper) {
                     EffectiveRowState::PerGameOverride("on".into())
                 } else if g.enabled && g.wrappers.contains(&wrapper) {
                     EffectiveRowState::GlobalOnly("on".into())

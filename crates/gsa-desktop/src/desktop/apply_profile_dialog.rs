@@ -1187,30 +1187,42 @@ pub(super) fn open_change_set_with_store(
         })
     };
 
+    let suppress_recompute = Rc::new(Cell::new(false));
     if let Some(all_btn) = select_all_btn_opt {
         let rows = include_switches.clone();
         let rec = recompute.clone();
+        let suppress = suppress_recompute.clone();
         all_btn.connect_clicked(move |_| {
+            suppress.set(true);
             for r in &rows {
                 r.set_active(true);
             }
+            suppress.set(false);
             rec();
         });
     }
     if let Some(none_btn) = select_none_btn_opt {
         let rows = include_switches.clone();
         let rec = recompute.clone();
+        let suppress = suppress_recompute.clone();
         none_btn.connect_clicked(move |_| {
+            suppress.set(true);
             for r in &rows {
                 r.set_active(false);
             }
+            suppress.set(false);
             rec();
         });
     }
 
     for row in &include_switches {
         let rec = recompute.clone();
-        row.connect_active_notify(move |_| rec());
+        let suppress = suppress_recompute.clone();
+        row.connect_active_notify(move |_| {
+            if !suppress.get() {
+                rec();
+            }
+        });
     }
     for btn in &scope_toggles {
         let rec = recompute.clone();

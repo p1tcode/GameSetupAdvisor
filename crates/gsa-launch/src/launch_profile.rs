@@ -522,6 +522,10 @@ pub fn is_hard_denied_env_key(key: &str) -> bool {
             | "LIBVA_DRIVERS_PATH"
             | "VDPAU_DRIVER_PATH"
             | "GBM_BACKENDS_PATH"
+            | "MANGOHUD_CONFIGFILE"
+            | "SDL_DYNAMIC_API"
+            | "PROTON_REMOTE_DEBUG_CMD"
+            | "VKBASALT_CONFIG_FILE"
             | "GSA_CONFIG_DIR"
             | "GSA_DISABLE"
     )
@@ -605,21 +609,27 @@ pub(crate) fn validate_env_value_basics(key: &str, value: &str) -> Result<(), St
     Ok(())
 }
 
-pub fn validate_env_value(key: &str, value: &str) -> Result<(), String> {
+/// Validate and canonicalize an environment variable value (e.g. expanding `WINE_CPU_TOPOLOGY`
+/// ranges, normalizing `DXVK_CONFIG` separators, and trimming/normalizing catalog literals).
+pub fn normalize_env_value(key: &str, value: &str) -> Result<String, String> {
     validate_env_value_basics(key, value)?;
     match key {
-        "MANGOHUD_CONFIG" => crate::env_registry::validate_mangohud_config(value).map(|_| ()),
-        "DXVK_CONFIG" => crate::env_registry::validate_dxvk_config(value).map(|_| ()),
-        "WINE_CPU_TOPOLOGY" => crate::env_registry::validate_wine_cpu_topology(value).map(|_| ()),
+        "MANGOHUD_CONFIG" => crate::env_registry::validate_mangohud_config(value),
+        "DXVK_CONFIG" => crate::env_registry::validate_dxvk_config(value),
+        "WINE_CPU_TOPOLOGY" => crate::env_registry::validate_wine_cpu_topology(value),
         _ => {
             if let Some(spec) = crate::tweak_catalog::find_spec(key)
                 && matches!(spec.target, crate::tweak_catalog::TweakTarget::Env(_))
             {
-                crate::tweak_catalog::validate_control_value(spec, value).map(|_| ())?;
+                return crate::tweak_catalog::validate_control_value(spec, value);
             }
-            Ok(())
+            Ok(value.to_owned())
         }
     }
+}
+
+pub fn validate_env_value(key: &str, value: &str) -> Result<(), String> {
+    normalize_env_value(key, value).map(|_| ())
 }
 
 /// Validate a safe single-component game profile ID (matching GSA's `game.key` format).
@@ -843,10 +853,11 @@ pub fn resolve(
         for (key, value) in &g.env {
             eff.unset.remove(key);
             eff.custom_env.remove(key);
+            let normalized = normalize_env_value(key, value).unwrap_or_else(|_| value.clone());
             eff.env.insert(
                 key.clone(),
                 ResolvedEnvEntry {
-                    value: value.clone(),
+                    value: normalized,
                     scope: ProfileScope::Global,
                 },
             );
@@ -889,10 +900,11 @@ pub fn resolve(
         for (key, value) in &pg.env {
             eff.unset.remove(key);
             eff.custom_env.remove(key);
+            let normalized = normalize_env_value(key, value).unwrap_or_else(|_| value.clone());
             eff.env.insert(
                 key.clone(),
                 ResolvedEnvEntry {
-                    value: value.clone(),
+                    value: normalized,
                     scope: ProfileScope::PerGame,
                 },
             );
@@ -1806,8 +1818,8 @@ fn apply_ops_to_profile(
                 if !is_allowed_env_key(key) {
                     return Err(format!("Refusing disallowed variable: {key}"));
                 }
-                validate_env_value(key, value)?;
-                if profile.env.get(key) == Some(value)
+                let normalized = normalize_env_value(key, value)?;
+                if profile.env.get(key) == Some(&normalized)
                     && !profile.unset.contains(key)
                     && !profile.custom_env.contains_key(key)
                 {
@@ -1815,8 +1827,8 @@ fn apply_ops_to_profile(
                 }
                 profile.unset.remove(key);
                 profile.custom_env.remove(key);
-                profile.env.insert(key.clone(), value.clone());
-                summary.push(format!("  + {key}={value}"));
+                profile.env.insert(key.clone(), normalized.clone());
+                summary.push(format!("  + {key}={normalized}"));
             }
             ApplyOperation::RemoveEnv { key } => {
                 if !is_allowed_env_key(key) {
@@ -2131,8 +2143,8 @@ impl GsaLaunchContext {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         let steam_from_env = env_nonempty("SteamAppId")
-            .or_else(|| env_nonempty("SteamGameId"))
-            .filter(|id| id != "0");
+            .filter(|id| id != "0")
+            .or_else(|| env_nonempty("SteamGameId").filter(|id| id != "0"));
         let steam_from_argv = command_args.iter().find_map(|arg| {
             arg.strip_prefix("AppId=")
                 .filter(|id| !id.is_empty() && *id != "0" && id.bytes().all(|b| b.is_ascii_digit()))
@@ -2275,16 +2287,35 @@ pub fn resolve_game_id(index: &GsaProfileIndex, ctx: &GsaLaunchContext) -> Looku
         })
         .collect();
 
+    let contradicts_runtime_id = |entry: &GsaLookupEntry| -> bool {
+        match entry.launcher.as_str() {
+            "heroic" => ctx
+                .heroic_app_name
+                .as_deref()
+                .is_some_and(|id| entry.local_id != id),
+            "faugus" => ctx
+                .faugus_game_id
+                .as_deref()
+                .is_some_and(|id| entry.local_id != id),
+            "steam" => ctx
+                .steam_app_id
+                .as_deref()
+                .is_some_and(|id| entry.local_id != id),
+            _ => false,
+        }
+    };
+
     // Tier 2: Exact executable path match in command arguments.
     if !candidate_arg_paths.is_empty() {
         let matches: Vec<_> = index
             .entries
             .iter()
             .filter(|(_, e)| {
-                e.executable.as_deref().is_some_and(|exe| {
-                    let norm = normalize_lexical(Path::new(exe));
-                    candidate_arg_paths.contains(&norm)
-                })
+                !contradicts_runtime_id(e)
+                    && e.executable.as_deref().is_some_and(|exe| {
+                        let norm = normalize_lexical(Path::new(exe));
+                        candidate_arg_paths.contains(&norm)
+                    })
             })
             .collect();
         if let Some(res) = finish_tier(matches, launcher_hint) {
@@ -2306,10 +2337,11 @@ pub fn resolve_game_id(index: &GsaProfileIndex, ctx: &GsaLaunchContext) -> Looku
             .entries
             .iter()
             .filter(|(_, e)| {
-                e.prefix_dir.as_deref().is_some_and(|pfx| {
-                    let norm = normalize_lexical(Path::new(pfx));
-                    runtime_prefixes.contains(&norm)
-                })
+                !contradicts_runtime_id(e)
+                    && e.prefix_dir.as_deref().is_some_and(|pfx| {
+                        let norm = normalize_lexical(Path::new(pfx));
+                        runtime_prefixes.contains(&norm)
+                    })
             })
             .collect();
         if let Some(res) = finish_tier(matches, launcher_hint) {
@@ -2332,6 +2364,7 @@ pub fn resolve_game_id(index: &GsaProfileIndex, ctx: &GsaLaunchContext) -> Looku
         let mut matched: Vec<(&String, &GsaLookupEntry, usize)> = index
             .entries
             .iter()
+            .filter(|(_, e)| !contradicts_runtime_id(e))
             .filter_map(|(k, e)| {
                 let norm = normalize_lexical(Path::new(&e.install_dir));
                 let len = norm.as_os_str().len();

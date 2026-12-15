@@ -364,8 +364,24 @@ fn projection(report: &AutomaticReport) -> Result<Projection, &'static str> {
             "advice_catalog",
             json!({"version":advice.catalog_version,"sha256":advice.catalog_sha256,"sources":advice.sources})
         );
+        let mut grouped: BTreeMap<&str, Vec<&gsa_core::advice_model::Finding>> = BTreeMap::new();
         for finding in &advice.findings {
-            put!(Assessment, format!("advice.{}", finding.rule_id), finding);
+            grouped
+                .entry(finding.rule_id.as_str())
+                .or_default()
+                .push(finding);
+        }
+        for (rule_id, mut findings) in grouped {
+            if findings.len() == 1 {
+                put!(Assessment, format!("advice.{rule_id}"), findings[0]);
+            } else {
+                findings.sort_by(|a, b| {
+                    let target_a = a.action.as_ref().map(|act| act.target.as_str());
+                    let target_b = b.action.as_ref().map(|act| act.target.as_str());
+                    target_a.cmp(&target_b).then_with(|| a.title.cmp(&b.title))
+                });
+                put!(Assessment, format!("advice.{rule_id}"), findings);
+            }
         }
     }
     for setting in &report.assessment.settings {

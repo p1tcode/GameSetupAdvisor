@@ -2300,22 +2300,13 @@ fn insert_lines_before_brace(
     block_text: &str,
     eol: &str,
 ) -> String {
-    let (close_line_start, close_indent) = line_start_and_indent(src, close_brace);
-    if close_line_start <= open_brace && !src[open_brace..close_brace].contains('\n') {
-        let mut out = String::with_capacity(src.len() + block_text.len() + 16);
-        out.push_str(&src[..close_brace]);
-        out.push_str(eol);
-        out.push_str(block_text);
-        out.push_str(close_indent);
-        out.push_str(&src[close_brace..]);
-        out
-    } else {
-        let mut out = String::with_capacity(src.len() + block_text.len());
-        out.push_str(&src[..close_line_start]);
-        out.push_str(block_text);
-        out.push_str(&src[close_line_start..]);
-        out
-    }
+    let (start, end, replacement) =
+        brace_insertion_edit(src, open_brace, close_brace, block_text, eol);
+    let mut out = String::with_capacity(src.len() + replacement.len());
+    out.push_str(&src[..start]);
+    out.push_str(&replacement);
+    out.push_str(&src[end..]);
+    out
 }
 
 fn validate_steam_localconfig_vdf(text: &str) -> Result<BTreeMap<String, Option<String>>, String> {

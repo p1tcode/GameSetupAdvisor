@@ -162,8 +162,12 @@ fn redact_sensitive_text_with(raw: &str, env_paths: &[&str], env_users: &[&str])
                 || token.starts_with("~/")
                 || (token.starts_with('/') && token.len() > 1 && token[1..].contains('/')));
         if is_path_prefix {
+            let mut end = token_end;
+            if opening_quote.is_none() {
+                end = extend_unquoted_path_end(rest, token_end);
+            }
             path_scrubbed.push_str("<redacted-path>");
-            i += token_end;
+            i += end;
         } else if let Some(ch) = rest.chars().next() {
             path_scrubbed.push(ch);
             i += ch.len_utf8();
@@ -192,6 +196,62 @@ fn redact_sensitive_text_with(raw: &str, env_paths: &[&str], env_users: &[&str])
         truncated.push_str("...");
     }
     truncated.trim().to_owned()
+}
+
+fn extend_unquoted_path_end(rest: &str, token_end: usize) -> usize {
+    if rest[..token_end].ends_with(':') {
+        return token_end;
+    }
+    let mut best_end = token_end;
+    let mut cursor = token_end;
+    let mut words_since_slash = 0usize;
+    let bytes = rest.as_bytes();
+    while cursor < bytes.len() && bytes[cursor] == b' ' {
+        let word_start = cursor + 1;
+        if word_start >= bytes.len() {
+            break;
+        }
+        let tail = &rest[word_start..];
+        let word_len = tail
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '\'' | '"' | '(' | ')' | '[' | ']' | ',' | ';' | ':' | '='
+                    )
+            })
+            .unwrap_or(tail.len());
+        if word_len == 0 {
+            break;
+        }
+        let word = &tail[..word_len];
+        if word.starts_with('/')
+            || word.starts_with("~/")
+            || word.starts_with("file://")
+            || [
+                "home/", "usr/", "var/", "etc/", "opt/", "tmp/", "proc/", "sys/", "dev/",
+            ]
+            .iter()
+            .any(|prefix| word.starts_with(prefix))
+        {
+            break;
+        }
+        let word_end = word_start + word_len;
+        if bytes.get(word_end) == Some(&b'=') {
+            break;
+        }
+        if word.contains('/') {
+            best_end = word_end;
+            words_since_slash = 0;
+        } else {
+            words_since_slash += 1;
+            if words_since_slash > 3 {
+                break;
+            }
+        }
+        cursor = word_end;
+    }
+    best_end
 }
 
 fn sanitize_target(target: &str) -> String {
@@ -548,5 +608,36 @@ mod tests {
         assert!(out.contains("home/<redacted>/saves"), "{out}");
         assert!(!out.contains("/home/id"), "{out}");
         assert!(!out.contains("user=id"), "{out}");
+    }
+
+    #[test]
+    fn redact_sensitive_text_scrubs_unquoted_paths_with_spaces() {
+        let out = redact_sensitive_text_with(
+            "failed to open /home/alice/Games/My Secret Title/save.dat: permission denied",
+            &["/home/alice"],
+            &["alice"],
+        );
+        assert_eq!(out, "failed to open <redacted-path>: permission denied");
+
+        // Must NOT swallow subsequent KEY=/path assignments or prose after a trailing colon.
+        let env_line = redact_sensitive_text_with(
+            "WINEPREFIX=/home/alice/pfx DXVK_HUD=1 PROTONPATH=/home/alice/proton",
+            &["/home/alice"],
+            &["alice"],
+        );
+        assert_eq!(
+            env_line,
+            "WINEPREFIX=<redacted-path> DXVK_HUD=1 PROTONPATH=<redacted-path>"
+        );
+
+        let colon_prose = redact_sensitive_text_with(
+            "failed to read /home/alice/config.json: invalid read/write mode",
+            &["/home/alice"],
+            &["alice"],
+        );
+        assert_eq!(
+            colon_prose,
+            "failed to read <redacted-path> invalid read/write mode"
+        );
     }
 }

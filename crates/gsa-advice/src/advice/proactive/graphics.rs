@@ -559,9 +559,6 @@ pub(super) fn eval_gamescope_nvidia_upscale_fifo(
     }
     let location = edit_location(report)?;
     let gs_summary = gamescope_nvidia_upscale_summary(report)?;
-    if gsa_collect::collection::pacing::dxvk_sync_interval_disabled(&report.configuration.pacing) {
-        return None;
-    }
 
     let wined3d_active = proton_enabled(facts, PKey::UseWined3d);
     let native_vulkan = report.launch.facts.features.graphics_api.value
@@ -575,13 +572,19 @@ pub(super) fn eval_gamescope_nvidia_upscale_fifo(
                 ..
             }
     );
+    let dxvk_applicable =
+        is_windows(report) && !wined3d_active && !native_vulkan && !strictly_d3d12;
+    if dxvk_applicable
+        && gsa_collect::collection::pacing::dxvk_sync_interval_disabled(
+            &report.configuration.pacing,
+        )
+    {
+        return None;
+    }
+
     let existing_dxvk =
         gsa_collect::collection::pacing::active_dxvk_env_tokens(&report.configuration.pacing);
-    let can_use_dxvk = is_windows(report)
-        && !wined3d_active
-        && !native_vulkan
-        && !strictly_d3d12
-        && existing_dxvk.is_some();
+    let can_use_dxvk = dxvk_applicable && existing_dxvk.is_some();
 
     finding.basis.push(format!(
         "An NVIDIA GPU was detected with {gs_summary}, and neither --immediate-flips nor DXVK dxgi.syncInterval=0 is configured."

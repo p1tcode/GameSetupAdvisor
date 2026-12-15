@@ -576,6 +576,9 @@ impl TweaksView {
             let v_w = view.weak();
             discard_btn.connect_clicked(move |_| {
                 let Some(v) = v_w.upgrade() else { return };
+                if v.applying.get() {
+                    return;
+                }
                 v.draft.borrow_mut().clear();
                 v.error_label.set_visible(false);
                 v.gamescope_error_label.set_visible(false);
@@ -824,6 +827,9 @@ impl TweaksInner {
 
     /// Stage GSA's recommended `ProfileItem`s cleanly in memory without writing to disk.
     pub fn stage_recommended(&self, items: &[ProfileItem]) -> usize {
+        if self.applying.get() {
+            return 0;
+        }
         let mut staged = 0usize;
         let saved_g = self.saved_global.borrow().clone();
         let saved_p = self.saved_game.borrow().clone();
@@ -1046,6 +1052,10 @@ impl TweaksInner {
             );
             self.applying.set(true);
             self.apply_btn.set_sensitive(false);
+            self.pending_bar.set_sensitive(false);
+            self.sections_box.set_sensitive(false);
+            self.gamescope_host.set_sensitive(false);
+            self.active_switch.set_sensitive(false);
             let v_w = self.weak();
             let on_saved = self.on_saved.clone();
             let host = parent.clone();
@@ -1063,8 +1073,13 @@ impl TweaksInner {
                     };
                     if let Ok(outcome) = res {
                         if !outcome.is_undo {
+                            let editable = !v.ctx.borrow().read_only_mode;
                             v.applying.set(false);
                             v.apply_btn.set_sensitive(true);
+                            v.pending_bar.set_sensitive(true);
+                            v.sections_box.set_sensitive(editable);
+                            v.gamescope_host.set_sensitive(editable);
+                            v.active_switch.set_sensitive(editable);
                             v.draft.borrow_mut().clear();
                             v.error_label.set_visible(false);
                             v.gamescope_error_label.set_visible(false);
@@ -1080,8 +1095,13 @@ impl TweaksInner {
                             })),
                         );
                     } else if let Err(err) = res {
+                        let editable = !v.ctx.borrow().read_only_mode;
                         v.applying.set(false);
                         v.apply_btn.set_sensitive(true);
+                        v.pending_bar.set_sensitive(true);
+                        v.sections_box.set_sensitive(editable);
+                        v.gamescope_host.set_sensitive(editable);
+                        v.active_switch.set_sensitive(editable);
                         v.show_apply_error(&host, &err);
                     }
                 },
@@ -1153,7 +1173,8 @@ impl TweaksInner {
             .set_label(&format!("{env_count} / {MAX_ENV_ENTRIES} env"));
         self.suppress_active_signal.set(true);
         self.active_switch.set_active(enabled);
-        self.active_switch.set_sensitive(!read_only);
+        self.active_switch
+            .set_sensitive(!read_only && !self.applying.get());
         self.suppress_active_signal.set(false);
         self.paused_banner.set_visible(!enabled);
         self.gamescope_paused_banner.set_visible(!enabled);

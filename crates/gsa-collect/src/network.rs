@@ -25,7 +25,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Mutex,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -404,6 +404,7 @@ impl CurlTransport {
             "--tlsv1.2".into(),
             "--max-redirs".into(),
             "0".into(),
+            "--globoff".into(),
             "--silent".into(),
             "--show-error".into(),
             "--max-time".into(),
@@ -553,10 +554,15 @@ impl HttpTransport for CurlTransport {
         timeout: Duration,
     ) -> Result<HttpResponse, NetworkError> {
         Self::validate_https_url(url)?;
+        let deadline = Instant::now() + timeout;
         let mut current_url = url.to_owned();
         for hop in 0..=MAX_REDIRECTS {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(NetworkError::Timeout);
+            }
             let (http_code, redirect_target, body) =
-                self.execute_single(&current_url, max_bytes, timeout)?;
+                self.execute_single(&current_url, max_bytes, remaining)?;
             if (300..400).contains(&http_code) {
                 if hop == MAX_REDIRECTS {
                     return Err(NetworkError::Transport(

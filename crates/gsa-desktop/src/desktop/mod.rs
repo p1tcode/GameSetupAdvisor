@@ -479,6 +479,7 @@ fn appearance(
         choice.connect_toggled(move |choice| {
             if choice.is_active()
                 && let Some(theme) = theme.upgrade()
+                && !theme.is_syncing()
             {
                 theme.set_color_scheme(scheme);
                 on_scheme(scheme);
@@ -539,6 +540,7 @@ fn appearance(
         choice.connect_toggled(move |choice| {
             if choice.is_active()
                 && let Some(theme) = theme.upgrade()
+                && !theme.is_syncing()
             {
                 theme.set_palette(palette);
                 on_palette(palette);

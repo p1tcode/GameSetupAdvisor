@@ -537,8 +537,8 @@ pub fn validate_mangohud_config(raw: &str) -> Result<String, String> {
 /// Validate `WINE_CPU_TOPOLOGY` (`<count>:<cpu_list>`, e.g. `8:0,1,2,3,4,5,6,7` or `8:0-7`).
 pub fn validate_wine_cpu_topology(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 {
-        return Err("WINE_CPU_TOPOLOGY must be 1..=128 bytes.".into());
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return Err("WINE_CPU_TOPOLOGY must be 1..=512 bytes.".into());
     }
     let Some((count_str, cpus_str)) = trimmed.split_once(':') else {
         return Err(
@@ -595,7 +595,11 @@ pub fn validate_wine_cpu_topology(raw: &str) -> Result<String, String> {
         .map(|n| n.to_string())
         .collect::<Vec<_>>()
         .join(",");
-    Ok(format!("{count}:{list}"))
+    let formatted = format!("{count}:{list}");
+    if formatted.len() > 512 {
+        return Err("WINE_CPU_TOPOLOGY expanded value exceeds 512 bytes.".into());
+    }
+    Ok(formatted)
 }
 
 // A closed vocabulary preserves useful common filters without exporting arbitrary

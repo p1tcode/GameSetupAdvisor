@@ -1,6 +1,7 @@
 //! User-triggered, guarded, atomic remediation of conflicting mod/proxy files.
 use crate::{
     collection::{
+        game_tree::{MAX_DEPTH as TREE_MAX_DEPTH, MAX_DIRS as TREE_MAX_DIRS, is_pruned_asset_dir},
         mod_hygiene::{safe_relative_label, scan_for_remediation},
         selection::{is_disabled_name, is_gsa_internal_dir},
     },
@@ -11,7 +12,7 @@ use rustix::{
     fd::OwnedFd,
     fs::{
         AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, RenameFlags, flock, fstat, mkdirat,
-        openat, renameat, renameat_with, statat,
+        openat, renameat_with, statat,
     },
     io::Errno,
 };
@@ -510,7 +511,12 @@ fn find_disabled_files(root_fd: &OwnedFd) -> Result<Vec<String>, RemediationErro
 
     while let Some((rel_dir, depth)) = queue.pop_front() {
         dirs_seen += 1;
-        if dirs_seen > 256 {
+        if dirs_seen > TREE_MAX_DIRS {
+            tracing::warn!(
+                dirs_seen,
+                max_dirs = TREE_MAX_DIRS,
+                "Disabled-file scan reached directory limit; some deeper disabled files may be omitted"
+            );
             break;
         }
         let segments: Vec<String> = if rel_dir.is_empty() {
@@ -542,14 +548,17 @@ fn find_disabled_files(root_fd: &OwnedFd) -> Result<Vec<String>, RemediationErro
         for (name, ftype) in children {
             let lower = name.to_ascii_lowercase();
             if ftype == FileType::Directory {
-                if is_gsa_internal_dir(&lower) || depth >= 4 {
-                    continue;
-                }
                 let next_rel = if rel_dir.is_empty() {
                     name
                 } else {
                     format!("{rel_dir}/{name}")
                 };
+                if is_gsa_internal_dir(&lower)
+                    || depth >= TREE_MAX_DEPTH
+                    || is_pruned_asset_dir(&next_rel.to_ascii_lowercase(), &lower)
+                {
+                    continue;
+                }
                 if safe_relative_label(&next_rel).is_some() {
                     queue.push_back((next_rel, depth + 1));
                 }
@@ -1000,25 +1009,23 @@ fn quarantine_targets(
                 });
                 write_manifest(qfd, &manifest)?;
 
-                let move_res = if item.is_directory {
-                    renameat(&item.src_parent_fd, &item.file_name, &dp, &dest_name).map_err(|e| {
+                let move_res = renameat_with(
+                    &item.src_parent_fd,
+                    &item.file_name,
+                    &dp,
+                    &dest_name,
+                    RenameFlags::NOREPLACE,
+                )
+                .map_err(|e| {
+                    if item.is_directory {
                         RemediationError::Io(format!(
                             "Could not quarantine directory `{}`: {e}",
                             item.rel
                         ))
-                    })
-                } else {
-                    renameat_with(
-                        &item.src_parent_fd,
-                        &item.file_name,
-                        &dp,
-                        &dest_name,
-                        RenameFlags::NOREPLACE,
-                    )
-                    .map_err(|e| {
+                    } else {
                         RemediationError::Io(format!("Could not quarantine `{}`: {e}", item.rel))
-                    })
-                };
+                    }
+                });
                 if let Err(err) = move_res {
                     manifest.entries.pop();
                     let _ = write_manifest(qfd, &manifest);
@@ -1232,22 +1239,20 @@ fn restore_targets(
                     let dp = dst_parent_fd.ok_or_else(|| {
                         RemediationError::Io("Missing created destination parent directory".into())
                     })?;
-                    if entry.is_directory {
-                        renameat(&q_parent_fd, q_name, &dp, orig_name).map_err(|e| {
-                            RemediationError::Io(format!(
-                                "Could not restore directory `{}`: {e}",
-                                entry.original_relative_path
-                            ))
-                        })?;
-                    } else {
-                        renameat_with(&q_parent_fd, q_name, &dp, orig_name, RenameFlags::NOREPLACE)
-                            .map_err(|e| {
+                    renameat_with(&q_parent_fd, q_name, &dp, orig_name, RenameFlags::NOREPLACE)
+                        .map_err(|e| {
+                            if entry.is_directory {
+                                RemediationError::Io(format!(
+                                    "Could not restore directory `{}`: {e}",
+                                    entry.original_relative_path
+                                ))
+                            } else {
                                 RemediationError::Io(format!(
                                     "Could not restore `{}`: {e}",
                                     entry.original_relative_path
                                 ))
-                            })?;
-                    }
+                            }
+                        })?;
                     moved_this_entry = true;
                     manifest_changed = true;
                     atomic::sync_directory(&dp).map_err(|e| RemediationError::Io(e.to_owned()))?;

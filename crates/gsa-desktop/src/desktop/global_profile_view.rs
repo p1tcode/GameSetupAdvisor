@@ -13,6 +13,7 @@ use super::{
     show_toast, show_undo_toast,
     tweaks_view::{
         CatalogFilter, DiscoveredGpuOption, GlobalAdviceSummary, TweaksContext, TweaksView,
+        WeakTweaksView,
     },
 };
 use crate::{
@@ -188,7 +189,7 @@ impl GlobalProfilePage {
         let summary_on_save = last_summary.clone();
         let assess_on_save = on_assess_all_rc.clone();
         let ignore_on_save = ignore_hooks.clone();
-        let tweaks_slot: Rc<RefCell<Option<TweaksView>>> = Rc::new(RefCell::new(None));
+        let tweaks_slot: Rc<RefCell<Option<WeakTweaksView>>> = Rc::new(RefCell::new(None));
         let tweaks_slot_save = tweaks_slot.clone();
         type SyncRailFn = Rc<dyn Fn(Option<&GsaLaunchProfile>)>;
         type SyncRailSlot = Rc<RefCell<Option<SyncRailFn>>>;
@@ -201,17 +202,18 @@ impl GlobalProfilePage {
             on_detail,
             move |out| {
                 on_saved_tw(out);
-                let saved_global = tweaks_slot_save
+                let upgraded_tw = tweaks_slot_save
                     .borrow()
+                    .as_ref()
+                    .and_then(WeakTweaksView::upgrade);
+                let saved_global = upgraded_tw
                     .as_ref()
                     .and_then(|tw| tw.saved_global_snapshot());
                 if let Some(sync_fn) = sync_rail_on_save.borrow().as_ref() {
                     sync_fn(saved_global.as_ref());
                 }
-                if let (Some(card), Some(tw)) = (
-                    recs_card_on_save.upgrade(),
-                    tweaks_slot_save.borrow().as_ref(),
-                ) {
+                if let (Some(card), Some(tw)) = (recs_card_on_save.upgrade(), upgraded_tw.as_ref())
+                {
                     let sum = summary_on_save.borrow().clone();
                     render_global_recs_card(
                         &card,
@@ -224,7 +226,7 @@ impl GlobalProfilePage {
                 }
             },
         );
-        tweaks_slot.replace(Some(tweaks.clone()));
+        tweaks_slot.replace(Some(tweaks.downgrade()));
 
         // Tab 1: Tweaks Profile body
         let tweaks_page_body = gtk::Box::new(gtk::Orientation::Vertical, 14);

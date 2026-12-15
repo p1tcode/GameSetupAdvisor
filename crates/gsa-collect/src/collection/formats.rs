@@ -1192,33 +1192,34 @@ pub fn yaml(bytes: &[u8]) -> Result<Value, Issue> {
     let text = std::str::from_utf8(bytes).map_err(|_| Issue::UnsupportedFormat)?;
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
 
-    let mut raw_lines: Vec<&str> = text.lines().collect();
+    let raw_lines: Vec<&str> = text.lines().collect();
     if raw_lines.len() > MAX_YAML_LINES {
         return Err(Issue::Limit);
     }
 
-    // Trim leading blank/comment lines before optional `---` document start.
-    while raw_lines
+    // Trim leading/trailing blank & comment lines via subslice (O(N), no quadratic shifts).
+    let mut lines = raw_lines.as_slice();
+    while lines
         .first()
         .is_some_and(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
     {
-        raw_lines.remove(0);
+        lines = &lines[1..];
     }
-    if raw_lines.first().is_some_and(|l| l.trim() == "---") {
-        raw_lines.remove(0);
+    if lines.first().is_some_and(|l| l.trim() == "---") {
+        lines = &lines[1..];
     }
-    while raw_lines
+    while lines
         .last()
         .is_some_and(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
     {
-        raw_lines.pop();
+        lines = &lines[..lines.len() - 1];
     }
-    if raw_lines.last().is_some_and(|l| l.trim() == "...") {
-        raw_lines.pop();
+    if lines.last().is_some_and(|l| l.trim() == "...") {
+        lines = &lines[..lines.len() - 1];
     }
 
-    let mut parsed_lines = Vec::with_capacity(raw_lines.len());
-    for raw in raw_lines {
+    let mut parsed_lines = Vec::with_capacity(lines.len());
+    for &raw in lines {
         let indent = raw.len() - raw.trim_start_matches(' ').len();
         let after_spaces = &raw[indent..];
         if after_spaces.starts_with('\t') {

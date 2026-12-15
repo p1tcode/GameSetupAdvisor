@@ -395,6 +395,10 @@ impl ThemeState {
         self.palette.get()
     }
 
+    pub(super) fn is_syncing(&self) -> bool {
+        self.syncing.get()
+    }
+
     pub(super) fn set_palette(&self, palette: ThemePalette) {
         if self.syncing.get() {
             return;
@@ -402,18 +406,22 @@ impl ThemeState {
         self.palette.set(palette);
         let dark = adw::StyleManager::default().is_dark();
         self.apply_css(dark);
-        self.syncing.set(true);
+        let mut to_activate = Vec::new();
         self.palette_buttons
             .borrow_mut()
             .retain(|(p, button)| match button.upgrade() {
                 Some(btn) => {
                     if *p == palette && !btn.is_active() {
-                        btn.set_active(true);
+                        to_activate.push(btn);
                     }
                     true
                 }
                 None => false,
             });
+        self.syncing.set(true);
+        for btn in to_activate {
+            btn.set_active(true);
+        }
         self.syncing.set(false);
     }
 
@@ -422,18 +430,22 @@ impl ThemeState {
             return;
         }
         adw::StyleManager::default().set_color_scheme(scheme);
-        self.syncing.set(true);
+        let mut to_activate = Vec::new();
         self.scheme_buttons
             .borrow_mut()
             .retain(|(s, button)| match button.upgrade() {
                 Some(btn) => {
                     if *s == scheme && !btn.is_active() {
-                        btn.set_active(true);
+                        to_activate.push(btn);
                     }
                     true
                 }
                 None => false,
             });
+        self.syncing.set(true);
+        for btn in to_activate {
+            btn.set_active(true);
+        }
         self.syncing.set(false);
     }
 

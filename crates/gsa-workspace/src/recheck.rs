@@ -213,7 +213,14 @@ impl Recheck {
                                 | ("Lutris system settings", "Lutris game settings")
                                 | ("Lutris runner settings", "Lutris game settings")
                                 | ("GSA global profile", "GSA per-game profile")
-                                | (_, "GSA global profile" | "GSA per-game profile" | "GSA launch profile")
+                                | (
+                                    _,
+                                    "GSA global profile"
+                                        | "GSA per-game profile"
+                                        | "GSA launch profile"
+                                        | "Steam launch options and your GSA launch profile"
+                                        | "Steam launch options, GOverlay, and your GSA launch profile",
+                                )
                         )
                 });
                 let value_matches = current.value == field.expected
