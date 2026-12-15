@@ -368,6 +368,59 @@ fn evaluate(
             }
             Some(graphics::sm2_frame_generation_pacing(r, &mut f)?)
         }
+        Evaluator::BodycamDlssFrameGeneration => {
+            if !windows
+                || (app != Some(2406770)
+                    && !gsa_collect::collection::tools::match_report_game(r)
+                        .is_some_and(|g| g.id == "bodycam"))
+            {
+                return None;
+            }
+            if r.configuration
+                .game_declarations
+                .get("bodycam.saved.allow_dlssg_swapchain")
+                != Some(&SettingValue::Boolean(true))
+            {
+                return None;
+            }
+            f.basis.push(
+                "Bodycam's saved Engine.ini sets AllowDLSSGSwapchain=1 under [SystemSettings], indicating NVIDIA DLSS Frame Generation is enabled."
+                    .into(),
+            );
+            let mut crash_notes = Vec::new();
+            if let Some(crash) = &r.inspection.d3d12_crash_evidence {
+                crash_notes.push(format!(
+                    "{} Unreal Engine d3d12core crash dump(s)",
+                    crash.d3d12core_crash_count
+                ));
+            }
+            if r.configuration
+                .game_declarations
+                .get("bodycam.saved.rhi_thread_crashes")
+                == Some(&SettingValue::Boolean(true))
+            {
+                crash_notes.push("UE5 RHIThread access-violation crash dump(s)".into());
+            }
+            if !crash_notes.is_empty() {
+                f.basis.push(format!(
+                    "Observed {} in Bodycam's prefix crash folder, consistent with Bodycam's Streamline DLSS Frame Generation crash under Proton/VKD3D-Proton.",
+                    crash_notes.join(" and ")
+                ));
+            }
+            Some(action(
+                Operation::Set,
+                "AllowDLSSGSwapchain",
+                Some(Value::Boolean(false)),
+                "In Bodycam's Graphics settings, turn Frame Generation Off (you can keep regular NVIDIA DLSS / DLAA enabled). If the game crashes before reaching the menu, remove AllowDLSSGSwapchain=1 from [SystemSettings] in AppData/Local/Bodycam/Saved/Config/Windows/Engine.ini inside this game's Proton prefix.",
+                &[
+                    "Only affects Bodycam's NVIDIA DLSS Frame Generation (Streamline sl.dlss_g); regular DLSS upscaling and DLAA remain available.",
+                    "Keep Frame Generation enabled only if a newer Bodycam, Streamline, or VKD3D-Proton update runs stably on your setup.",
+                ],
+                Some(
+                    "Re-enable NVIDIA DLSS Frame Generation in Bodycam's Graphics settings to undo this change.",
+                ),
+            ))
+        }
         Evaluator::Wined3dLowLatency => Some(graphics::wined3d_low_latency(r, &mut f)?),
         Evaluator::VulkanDriverFilter => {
             let setting = facts

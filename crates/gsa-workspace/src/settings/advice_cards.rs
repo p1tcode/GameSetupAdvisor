@@ -51,6 +51,11 @@ pub(super) fn project(
                         .as_ref()
                         .map_or("FrameGeneration", |a| a.target.as_str()),
                 ),
+                "bodycam.dlss_frame_generation" => (
+                    SetupArea::Game,
+                    "Bodycam · DLSS Frame Generation",
+                    "AllowDLSSGSwapchain",
+                ),
                 "graphics.stale_dri_prime" => {
                     (SetupArea::Graphics, "Mesa GPU selection", "DRI_PRIME")
                 }
@@ -212,6 +217,8 @@ pub(super) fn project(
                     .and_then(|s| s.value_for(target))
                     .unwrap_or("Not collected")
                     .into()
+            } else if finding.rule_id == "bodycam.dlss_frame_generation" {
+                "AllowDLSSGSwapchain=1 (DLSS Frame Gen ON)".into()
             } else if default_check.is_some() {
                 match saved_option {
                     Some(d) => d
@@ -810,6 +817,9 @@ pub(super) fn project(
                 "cs2.in_game_low_latency" => AdviceCardKind::Cs2LowLatency,
                 "cs2.native_proton_declarations" => AdviceCardKind::NativeProtonDeclarations,
                 "sm2.upload_heap_trial" => AdviceCardKind::Sm2Vkd3dContext,
+                "bodycam.dlss_frame_generation"
+                | "cyberpunk.frame_generation_gpu"
+                | "space_marine_2.frame_generation_pacing" => AdviceCardKind::GameSpecific,
                 _ => AdviceCardKind::Standard,
             };
             rows.push(SettingView {
@@ -833,6 +843,13 @@ pub(super) fn project(
                                 | "proton.optiscaler_anticheat"
                         ) && crate::launch_builder::has_any_anti_cheat(report)
                             && act.operation == advice::Operation::RemoveDeclaration)
+                            || (finding.rule_id == "bodycam.dlss_frame_generation"
+                                && (report.inspection.d3d12_crash_evidence.is_some()
+                                    || report
+                                        .configuration
+                                        .game_declarations
+                                        .get("bodycam.saved.rhi_thread_crashes")
+                                        == Some(&SettingValue::Boolean(true))))
                             || (finding.rule_id == "proton.ntsync"
                                 && act.operation == advice::Operation::RemoveDeclaration
                                 && (act.target == "PROTON_NO_NTSYNC"

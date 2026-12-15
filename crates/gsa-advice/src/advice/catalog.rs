@@ -44,6 +44,7 @@ pub enum Evaluator {
     StaleMesaDevice,
     ProtonDefault,
     CyberpunkFrameGeneration,
+    BodycamDlssFrameGeneration,
     SteamWrapper,
     Proactive,
     Dsl,
@@ -101,6 +102,7 @@ impl Rule {
                             | Evaluator::Dsl
                             | Evaluator::NativeProtonDeclarations
                             | Evaluator::CyberpunkFrameGeneration
+                            | Evaluator::BodycamDlssFrameGeneration
                             | Evaluator::Sm2FrameGenerationPacing
                             | Evaluator::Sm2UploadTrial
                     ) || self.id == "proton.renderer_default"
@@ -118,6 +120,7 @@ impl Rule {
                             | Evaluator::Dsl
                             | Evaluator::NativeProtonDeclarations
                             | Evaluator::CyberpunkFrameGeneration
+                            | Evaluator::BodycamDlssFrameGeneration
                             | Evaluator::Sm2FrameGenerationPacing
                             | Evaluator::Sm2UploadTrial
                     )

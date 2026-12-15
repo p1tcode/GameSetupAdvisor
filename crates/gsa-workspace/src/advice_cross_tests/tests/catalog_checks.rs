@@ -245,6 +245,7 @@ fn builtin_publishes_only_the_reviewed_checks() {
             "graphics.obsolete_radv_perftest",
             "graphics.nvapi_capability",
             "cpu.sched_ext_conflict",
+            "bodycam.dlss_frame_generation",
         ]
     );
     let mut native = cs2();
@@ -883,4 +884,77 @@ fn vkd3d_descriptor_heap_evaluates_game_pe_driver_runner_defaults_and_launchers(
     assert_eq!(f.status, Status::NeedsEvidence);
     assert!(f.action.is_none());
     let _ = Key::Vkd3dConfig;
+}
+
+#[test]
+fn bodycam_dlss_frame_generation_is_strictly_scoped_and_escalates_on_crashes() {
+    use crate::{AttemptToken, FindingPriority, ReportView};
+    use gsa_core::model::SettingValue;
+
+    let mut r = gsa_advice::test_fixtures::defaults_clean();
+    r.assessment.advice_context.as_mut().unwrap().steam_app_id = Some(2406770);
+    r.game.title = "Bodycam".into();
+
+    let find = |rep: &AutomaticReport| {
+        assess(rep, false)
+            .unwrap()
+            .findings
+            .into_iter()
+            .find(|f| f.rule_id == "bodycam.dlss_frame_generation")
+    };
+
+    // 1. Absent or false -> no finding
+    assert!(find(&r).is_none());
+    r.configuration.game_declarations.insert(
+        "bodycam.saved.allow_dlssg_swapchain".into(),
+        SettingValue::Boolean(false),
+    );
+    assert!(find(&r).is_none());
+
+    // 2. Enabled in Bodycam Engine.ini without crash dumps -> Medium priority
+    r.configuration.game_declarations.insert(
+        "bodycam.saved.allow_dlssg_swapchain".into(),
+        SettingValue::Boolean(true),
+    );
+    let f = find(&r).expect("Bodycam with AllowDLSSGSwapchain=1 should emit finding");
+    assert_eq!(f.status, Status::Conditional);
+    assert_eq!(
+        f.action.as_ref().map(|a| a.target.as_str()),
+        Some("AllowDLSSGSwapchain")
+    );
+    let mut r_with_advice = r.clone();
+    r_with_advice.assessment.advice = Some(assess(&r, false).unwrap());
+    let view = ReportView::project(r_with_advice, AttemptToken(1)).unwrap();
+    let row = view
+        .settings
+        .into_iter()
+        .find(|s| s.title == "Bodycam · DLSS Frame Generation")
+        .expect("should project Bodycam advice card");
+    assert_eq!(row.priority, FindingPriority::Medium);
+    assert!(row.is_game_specific_advice());
+
+    // 3. With prefix RHIThread crash dump -> escalates to High priority
+    r.configuration.game_declarations.insert(
+        "bodycam.saved.rhi_thread_crashes".into(),
+        SettingValue::Boolean(true),
+    );
+    let mut r_crash = r.clone();
+    r_crash.assessment.advice = Some(assess(&r, false).unwrap());
+    let view_high = ReportView::project(r_crash, AttemptToken(2)).unwrap();
+    let row_high = view_high
+        .settings
+        .into_iter()
+        .find(|s| s.title == "Bodycam · DLSS Frame Generation")
+        .expect("should project Bodycam advice card with crash");
+    assert_eq!(row_high.priority, FindingPriority::High);
+
+    // 4. Non-Bodycam game with the same declaration key -> strictly ignored
+    let mut other = report(1091500, false);
+    other.game.title = "Cyberpunk 2077".into();
+    other.integration.id = "1091500".into();
+    other.configuration.game_declarations.insert(
+        "bodycam.saved.allow_dlssg_swapchain".into(),
+        SettingValue::Boolean(true),
+    );
+    assert!(find(&other).is_none());
 }

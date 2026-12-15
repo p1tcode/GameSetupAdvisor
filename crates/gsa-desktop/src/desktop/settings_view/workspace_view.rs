@@ -1796,6 +1796,7 @@ fn check_row(item: &InspectorItem) -> gtk::ListBoxRow {
     let scope_short = match item.scope {
         Some(ProfileScopeAdvice::GlobalDefault) => "All games",
         Some(ProfileScopeAdvice::PerGameOnly) => "This game",
+        None if setting.is_game_specific_advice() => "Game-specific advice",
         None => setting.area.title(),
     };
     let target_text = setting
@@ -1893,6 +1894,17 @@ fn build_advice_card(
         sys_pill.set_valign(gtk::Align::Center);
         sys_pill.set_wrap(false);
         meta.append(&sys_pill);
+    }
+
+    if setting.is_game_specific_advice() {
+        let game_pill = label("Game-specific advice", "gsa-scope-pill");
+        game_pill.add_css_class("gsa-game-advice");
+        game_pill.set_valign(gtk::Align::Center);
+        game_pill.set_wrap(false);
+        game_pill.set_tooltip_text(Some(
+            "Title-specific guidance based on known behavior under Proton/Linux. Hardware, drivers, and game patches vary — keep your current setting if it runs stably on your PC.",
+        ));
+        meta.append(&game_pill);
     }
 
     let area = label(setting.area.title(), "caption");

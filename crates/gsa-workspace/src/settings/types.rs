@@ -20,6 +20,7 @@ pub enum AdviceCardKind {
     Cs2LowLatency,
     NativeProtonDeclarations,
     Sm2Vkd3dContext,
+    GameSpecific,
     FrameLimit,
     Vsync,
 }
@@ -214,6 +215,21 @@ impl SettingView {
         } else {
             &self.detail
         }
+    }
+
+    /// True when this card represents title-specific advisory guidance rather than
+    /// a general host, driver, launcher, or Proton setup check.
+    pub fn is_game_specific_advice(&self) -> bool {
+        matches!(
+            self.kind,
+            CardKind::CyberpunkFrameGeneration
+                | CardKind::Advice {
+                    kind: AdviceCardKind::GameSpecific
+                        | AdviceCardKind::Cs2LowLatency
+                        | AdviceCardKind::Sm2Vkd3dContext,
+                    ..
+                }
+        )
     }
 }
 

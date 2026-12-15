@@ -97,6 +97,14 @@ pub(super) fn change_summary(
                 "Turn off stock DLSS Frame Generation on this GPU",
                 "The saved game mode requests NVIDIA frame generation. The identified GPU falls outside the game's supported hardware for that mode.",
             ),
+            (Operation::Set, "AllowDLSSGSwapchain")
+                if rule_id == "bodycam.dlss_frame_generation" =>
+            {
+                (
+                    "Turn off DLSS Frame Generation in Bodycam to avoid Proton crashes",
+                    "Bodycam's Streamline DLSS Frame Generation (AllowDLSSGSwapchain=1) triggers d3d12core and UE5 RHIThread access-violation crashes under Proton/VKD3D-Proton. Regular DLSS/DLAA stays usable.",
+                )
+            }
             (Operation::Set, "DLSS_MultiFrameGeneration") => (
                 "Use 2× DLSS Frame Generation on this GPU",
                 "This GeForce RTX 40-series GPU supports single-frame generation. The saved multiplier requests multi-frame generation.",

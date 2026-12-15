@@ -8,6 +8,7 @@ use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path, sync::OnceLock};
 
 const UNREAL_ENGINE_TOML: &str = include_str!("../../../../data/engines/unreal.toml");
+const BODYCAM_GAME_TOML: &str = include_str!("../../../../data/games/bodycam.toml");
 const CS2_GAME_TOML: &str = include_str!("../../../../data/games/cs2.toml");
 const CYBERPUNK_GAME_TOML: &str = include_str!("../../../../data/games/cyberpunk.toml");
 const DARKTIDE_GAME_TOML: &str = include_str!("../../../../data/games/darktide.toml");
@@ -100,6 +101,7 @@ pub fn game_catalog() -> Option<&'static [GameSpec]> {
         .get_or_init(|| {
             let mut specs = Vec::new();
             for raw in [
+                BODYCAM_GAME_TOML,
                 CS2_GAME_TOML,
                 CYBERPUNK_GAME_TOML,
                 DARKTIDE_GAME_TOML,

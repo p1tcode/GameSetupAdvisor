@@ -6,8 +6,9 @@ pub mod appinfo;
 #[cfg(feature = "desktop")]
 pub mod artwork;
 pub mod binary_comparison;
-pub mod capabilities;
 #[doc(hidden)]
+pub mod bodycam;
+pub mod capabilities;
 pub mod chain;
 pub use chain::{
     ASSIGNMENT_FIX, ASSIGNMENT_REASON, launch_assignment_issue, safe_trailing_arg,
@@ -603,6 +604,7 @@ fn analyze_guarded_with_snapshot_and_log(
                 }
                 tools::collect(&mut c, &selected, &mut config);
                 pacing::collect(&mut c, paths, &selected, &mut config);
+                bodycam::collect(&mut c, &selected, &mut config);
                 space_marine_2::collect(&mut c, &selected, &mut config);
                 cyberpunk::collect(&mut c, &selected, &mut config);
                 cs2::collect(&mut c, &selected, &mut config);

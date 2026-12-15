@@ -1,3 +1,29 @@
 # Declarative per-game advice rules (data/games/*.toml handles identity & config probes).
-sources = []
-rules = []
+
+[[sources]]
+id = "K046"
+url = "https://www.protondb.com/app/2406770"
+revision = "bodycam-dlss-fg-checked-2026-12-15"
+checked = "2026-12-15"
+strength = "b"
+scope = "Bodycam (Steam App ID 2406770, Unreal Engine 5.5 D3D12) writes AllowDLSSGSwapchain=1 under [SystemSettings] in AppData/Local/Bodycam/Saved/Config/Windows/Engine.ini when NVIDIA DLSS Frame Generation (Streamline sl.dlss_g) is enabled. Under Proton/VKD3D-Proton this triggers EXCEPTION_ACCESS_VIOLATION crashes in d3d12core CopyDescriptors (both VK_EXT_descriptor_heap and VK_EXT_descriptor_buffer) and UE5 RHIThread FlushPendingDeletes; disabling DLSS Frame Generation resolves the crashes while regular DLSS/DLAA remains usable."
+
+[[rules]]
+id = "bodycam.dlss_frame_generation"
+version = 1
+evaluator = "bodycam_dlss_frame_generation"
+target = "AllowDLSSGSwapchain"
+priority = 80
+title = "Disable DLSS Frame Generation in Bodycam to avoid Proton crashes"
+rationale = "Bodycam's saved Engine.ini enables NVIDIA DLSS Frame Generation (AllowDLSSGSwapchain=1). On Linux under Proton/VKD3D-Proton, Bodycam's Streamline DLSS-G swapchain integration triggers D3D12 descriptor-heap (d3d12core) and UE5 RHIThread access-violation crashes in the lobby and during play."
+limitations = [
+    "Applies only to Bodycam (Steam App ID 2406770) running via Windows compatibility (Proton/Wine) when AllowDLSSGSwapchain=1 is saved in Bodycam/Saved/Config/Windows/Engine.ini.",
+    "Standard NVIDIA DLSS upscaling and DLAA are unaffected; only DLSS Frame Generation needs to be turned off.",
+    "Future Bodycam, NVIDIA Streamline, or VKD3D-Proton updates may resolve this crash; re-test if desired and keep Frame Generation if it runs stably on your build.",
+]
+sources = ["K046"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-15"
+[rules.review.source_revisions]
+K046 = "bodycam-dlss-fg-checked-2026-12-15"

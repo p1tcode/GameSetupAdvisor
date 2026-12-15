@@ -1,0 +1,14 @@
+id = "bodycam"
+name = "Bodycam"
+source_id = "bodycam.engine_ini"
+requires_d3d12 = true
+knowledge_source_id = "K046"
+
+[identifiers]
+steam = [2406770]
+gog = []
+epic = []
+executables = ["bodycam-win64-shipping.exe", "bodycam.exe"]
+
+[probes]
+prefix_appdata_user_cfg = "Bodycam/Saved/Config/Windows/Engine.ini"
