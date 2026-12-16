@@ -680,9 +680,9 @@ pub(super) fn discovery_confirmation_keeps_the_operation() {
         let previous_focus = gtk::prelude::GtkWindowExt::focus(&controller.window);
         assert!(previous_focus.is_some());
         assert_eq!(controller.request_close(), glib::Propagation::Stop);
-        let dialog = controller.quit_dialog.borrow().as_ref().unwrap().clone();
+        let dialog = controller.quit_dialog().unwrap();
         assert_eq!(controller.request_close(), glib::Propagation::Stop);
-        assert_eq!(controller.quit_dialog.borrow().as_ref(), Some(&dialog));
+        assert_eq!(controller.quit_dialog().as_ref(), Some(&dialog));
         until(|| dialog.is_mapped());
         settle();
         assert_eq!(dialog.heading().as_deref(), Some("Quit during discovery?"));
@@ -701,7 +701,7 @@ pub(super) fn discovery_confirmation_keeps_the_operation() {
             // Native dialog dismissal uses the same safe response as Escape.
             assert!(dialog.close());
         }
-        until(|| controller.quit_dialog.borrow().is_none());
+        until(|| controller.quit_dialog().is_none());
         assert!(controller.window.is_visible());
         assert_eq!(controller.session.borrow().active(), operation.as_ref());
         assert_eq!(
@@ -731,7 +731,7 @@ pub(super) fn discovery_confirmation_keeps_the_operation() {
     controller.window.destroy();
     settle();
     assert!(
-        controller.quit_dialog.borrow().is_none(),
+        controller.quit_dialog().is_none(),
         "Idle close needs no confirmation"
     );
     assert!(controller.service.take().unwrap().finish_idle().is_ok());

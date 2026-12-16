@@ -1382,7 +1382,7 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
         assert!(!controller.import_log.is_sensitive());
         assert!(!controller.history.open.is_sensitive());
         assert_eq!(controller.request_close(), glib::Propagation::Stop);
-        let qdialog = controller.quit_dialog.borrow().as_ref().unwrap().clone();
+        let qdialog = controller.quit_dialog().unwrap();
         until(|| qdialog.is_mapped());
         settle();
         assert_eq!(
@@ -1399,7 +1399,7 @@ fn desktop_controller_navigation_breakpoints_and_screenshots() {
             Some("Keep assessing")
         );
         assert!(qdialog.close());
-        until(|| controller.quit_dialog.borrow().is_none());
+        until(|| controller.quit_dialog().is_none());
         release_tx.send(()).unwrap();
         until(|| !controller.session.borrow().busy());
         settle();

@@ -89,11 +89,8 @@ fn unsaved_staged_tweaks_prompt_before_back_escape_and_window_close() {
         // 1. Clicking Back prompts before discarding; choosing Keep editing stays on workspace.
         controller.back.emit_clicked();
         let discard_dlg = controller
-            .discard_dialog
-            .borrow()
-            .as_ref()
-            .expect("Back must present discard confirmation")
-            .clone();
+            .discard_dialog()
+            .expect("Back must present discard confirmation");
         until(|| discard_dlg.is_mapped());
         settle();
         assert_eq!(
@@ -101,7 +98,7 @@ fn unsaved_staged_tweaks_prompt_before_back_escape_and_window_close() {
             Some("Discard unsaved changes?")
         );
         button_by_label(&discard_dlg, "Keep editing").emit_clicked();
-        until(|| controller.discard_dialog.borrow().is_none());
+        until(|| controller.discard_dialog().is_none());
         settle();
         assert_eq!(
             controller
@@ -116,16 +113,13 @@ fn unsaved_staged_tweaks_prompt_before_back_escape_and_window_close() {
         // 2. Escape / request_pop_page prompts; choosing Discard & Leave clears staged edits & pops.
         controller.request_pop_page();
         let discard_dlg2 = controller
-            .discard_dialog
-            .borrow()
-            .as_ref()
-            .expect("Escape/pop must present discard confirmation")
-            .clone();
+            .discard_dialog()
+            .expect("Escape/pop must present discard confirmation");
         until(|| discard_dlg2.is_mapped());
         settle();
         button_by_label(&discard_dlg2, "Discard & Leave").emit_clicked();
         until(|| {
-            controller.discard_dialog.borrow().is_none()
+            controller.discard_dialog().is_none()
                 && controller
                     .nav
                     .visible_page()
@@ -169,26 +163,20 @@ fn unsaved_staged_tweaks_prompt_before_back_escape_and_window_close() {
 
         assert_eq!(controller.request_close(), glib::Propagation::Stop);
         let quit_dlg = controller
-            .quit_dialog
-            .borrow()
-            .as_ref()
-            .expect("Window close must prompt when edits are unsaved")
-            .clone();
+            .quit_dialog()
+            .expect("Window close must prompt when edits are unsaved");
         until(|| quit_dlg.is_mapped());
         settle();
         button_by_label(&quit_dlg, "Keep editing").emit_clicked();
-        until(|| controller.quit_dialog.borrow().is_none());
+        until(|| controller.quit_dialog().is_none());
         settle();
         assert!(controller.window.is_visible());
         assert!(controller.settings.has_unsaved_edits());
 
         assert_eq!(controller.request_close(), glib::Propagation::Stop);
         let quit_dlg2 = controller
-            .quit_dialog
-            .borrow()
-            .as_ref()
-            .expect("Window close must prompt again")
-            .clone();
+            .quit_dialog()
+            .expect("Window close must prompt again");
         until(|| quit_dlg2.is_mapped());
         settle();
         button_by_label(&quit_dlg2, "Discard & Quit").emit_clicked();

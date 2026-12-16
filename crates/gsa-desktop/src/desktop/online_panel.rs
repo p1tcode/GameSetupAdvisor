@@ -194,6 +194,28 @@ impl OnlineController {
         });
     }
 
+    pub fn flush_pending_save(&self) {
+        if !self.save_in_flight.get() && self.save_pending.borrow().is_none() {
+            return;
+        }
+        self.save_pending.borrow_mut().take();
+        self.save_in_flight.set(false);
+        let prefs = NetworkPreferences {
+            schema_version: 1,
+            enabled: self.opted_in.get(),
+        };
+        #[cfg(test)]
+        if let Some(hook) = self.save_hook.borrow().clone() {
+            if let Err(err) = hook(prefs) {
+                tracing::warn!(%err, "failed to flush network preference on quit");
+            }
+            return;
+        }
+        if let Err(err) = save_preferences(&prefs) {
+            tracing::warn!(%err, "failed to flush network preference on quit");
+        }
+    }
+
     fn handle_msg(&self, msg: LookupMsg) -> bool {
         let lookup_key = (msg.game_key.clone(), msg.app_id);
         self.in_flight.borrow_mut().remove(&lookup_key);

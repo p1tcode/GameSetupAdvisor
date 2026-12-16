@@ -2,6 +2,7 @@
 mod apply_profile_dialog;
 mod async_guard;
 mod attempt_view;
+mod controller_state;
 mod detail_view;
 mod gamescope_section;
 mod global_profile_view;
@@ -23,6 +24,7 @@ mod tweaks_view;
 mod workspace_rail;
 use adw::prelude::*;
 use attempt_view::AttemptView;
+use controller_state::{CloseGuardState, NavPopOutcome, NavPushAction, WorkspaceNavState};
 use gsa_workspace::*;
 use gtk::{accessible::Property, glib};
 pub use launch_splash::run_launch_splash;
@@ -167,16 +169,15 @@ pub fn run() -> glib::ExitCode {
             window.present();
             return;
         }
-        activated_owner.replace(Some(DesktopController::new(app, label, fallback)));
+        if let Some(prev) =
+            activated_owner.replace(Some(DesktopController::new(app, label, fallback)))
+        {
+            prev.shutdown();
+        }
     });
     let result = app.run_with_args::<&str>(&[]);
     if let Some(controller) = owner.take() {
-        controller.flush_pending_saves();
-        controller.remove_source();
-        controller.history.finish();
-        if let Some(service) = controller.service.take() {
-            service.shutdown();
-        }
+        controller.shutdown();
     }
     result
 }
@@ -690,11 +691,8 @@ pub struct DesktopController {
     prefs_dialog: RefCell<Option<adw::PreferencesDialog>>,
     shortcuts_dialog: RefCell<Option<adw::Dialog>>,
     source: RefCell<Option<glib::SourceId>>,
-    quit_dialog: RefCell<Option<adw::AlertDialog>>,
-    discard_dialog: RefCell<Option<adw::AlertDialog>>,
-    force_close: Cell<bool>,
-    popping_workspace: Cell<bool>,
-    pending_workspace_push: Cell<bool>,
+    close_guard: RefCell<CloseGuardState<adw::AlertDialog>>,
+    nav_state: RefCell<WorkspaceNavState>,
     pending_after_restart: RefCell<Option<PendingAfterRestart>>,
     service_gate: async_guard::RequestGate,
     badge_gate: async_guard::RequestGate,
@@ -1475,11 +1473,8 @@ impl DesktopController {
             prefs_dialog: RefCell::new(None),
             shortcuts_dialog: RefCell::new(None),
             source: RefCell::new(None),
-            quit_dialog: RefCell::new(None),
-            discard_dialog: RefCell::new(None),
-            force_close: Cell::new(false),
-            popping_workspace: Cell::new(false),
-            pending_workspace_push: Cell::new(false),
+            close_guard: RefCell::new(CloseGuardState::default()),
+            nav_state: RefCell::new(WorkspaceNavState::default()),
             pending_after_restart: RefCell::new(None),
             service_gate: async_guard::RequestGate::new(),
             badge_gate: async_guard::RequestGate::new(),
@@ -1863,14 +1858,13 @@ impl DesktopController {
         let weak = Rc::downgrade(&controller);
         controller.workspace_page.connect_hiding(move |_| {
             if let Some(c) = weak.upgrade() {
-                c.popping_workspace.set(true);
+                c.nav_state.borrow_mut().begin_hiding();
             }
         });
         let weak = Rc::downgrade(&controller);
         controller.workspace_page.connect_showing(move |_| {
             if let Some(c) = weak.upgrade() {
-                c.popping_workspace.set(false);
-                c.pending_workspace_push.set(false);
+                c.nav_state.borrow_mut().finish_showing();
             }
         });
         let weak = Rc::downgrade(&controller);
@@ -1884,8 +1878,7 @@ impl DesktopController {
             if popped.tag().as_deref() == Some("workspace")
                 && let Some(c) = weak.upgrade()
             {
-                c.popping_workspace.set(false);
-                if c.pending_workspace_push.take() {
+                if c.nav_state.borrow_mut().on_workspace_popped() == NavPopOutcome::PushDeferred {
                     c.push_workspace();
                     c.focus_workspace();
                     return;
@@ -2003,9 +1996,39 @@ impl DesktopController {
         controller.submit(true);
         controller
     }
+    #[cfg(test)]
+    pub(super) fn quit_dialog(&self) -> Option<adw::AlertDialog> {
+        self.close_guard.borrow().quit_dialog().cloned()
+    }
+    #[cfg(test)]
+    pub(super) fn discard_dialog(&self) -> Option<adw::AlertDialog> {
+        self.close_guard.borrow().discard_dialog().cloned()
+    }
+    #[cfg(test)]
+    pub(super) fn is_popping_workspace(&self) -> bool {
+        self.nav_state.borrow().is_popping()
+    }
+    #[cfg(test)]
+    pub(super) fn has_pending_workspace_push(&self) -> bool {
+        self.nav_state.borrow().has_pending_push()
+    }
     fn remove_source(&self) {
         if let Some(source) = self.source.take() {
             source.remove();
+        }
+    }
+    fn drop_broken_service(&self) {
+        if let Some(svc) = self.service.take() {
+            svc.cancel_active();
+        }
+    }
+    fn shutdown(&self) {
+        self.flush_pending_saves();
+        self.remove_source();
+        self.service_gate.invalidate();
+        self.history.finish();
+        if let Some(service) = self.service.take() {
+            service.shutdown();
         }
     }
     fn has_any_unsaved_edits(&self) -> bool {
@@ -2036,7 +2059,9 @@ impl DesktopController {
             after_pop(self);
             return;
         }
-        if self.discard_dialog.borrow().is_some() || self.quit_dialog.borrow().is_some() {
+        if self.close_guard.borrow().has_active_dialog()
+            || self.close_guard.borrow().is_force_closing()
+        {
             return;
         }
         let focus = gtk::prelude::GtkWindowExt::focus(&self.window).map(|w| w.downgrade());
@@ -2070,7 +2095,7 @@ impl DesktopController {
         let weak = Rc::downgrade(self);
         dialog.connect_closed(move |_| {
             if let Some(c) = weak.upgrade() {
-                c.discard_dialog.take();
+                c.close_guard.borrow_mut().on_dialog_closed();
                 if let Some(focus) = focus.as_ref().and_then(glib::WeakRef::upgrade)
                     && focus.is_visible()
                     && focus.is_sensitive()
@@ -2080,15 +2105,16 @@ impl DesktopController {
                 }
             }
         });
-        self.discard_dialog.replace(Some(dialog.clone()));
-        dialog.present(Some(&self.window));
+        if self.close_guard.borrow_mut().begin_discard(dialog.clone()) {
+            dialog.present(Some(&self.window));
+        }
     }
     fn request_close(self: &Rc<Self>) -> glib::Propagation {
-        if self.force_close.get() {
+        if self.close_guard.borrow().is_force_closing() {
             self.remove_source();
             return glib::Propagation::Proceed;
         }
-        if self.quit_dialog.borrow().is_some() || self.discard_dialog.borrow().is_some() {
+        if self.close_guard.borrow().has_active_dialog() {
             // Repeated close/Ctrl+Q cannot stack confirmations or bypass the first.
             return glib::Propagation::Stop;
         }
@@ -2108,7 +2134,7 @@ impl DesktopController {
                     && let Some(c) = weak.upgrade()
                 {
                     c.remove_source();
-                    c.force_close.set(true);
+                    c.close_guard.borrow_mut().confirm_force_close();
                     if let Some(svc) = c.service.borrow().as_ref() {
                         svc.cancel_active();
                     }
@@ -2122,7 +2148,7 @@ impl DesktopController {
             let weak = Rc::downgrade(self);
             dialog.connect_closed(move |_| {
                 if let Some(c) = weak.upgrade() {
-                    c.quit_dialog.take();
+                    c.close_guard.borrow_mut().on_dialog_closed();
                     if let Some(focus) = focus.as_ref().and_then(glib::WeakRef::upgrade)
                         && focus.is_visible()
                         && focus.is_sensitive()
@@ -2132,8 +2158,9 @@ impl DesktopController {
                     }
                 }
             });
-            self.quit_dialog.replace(Some(dialog.clone()));
-            dialog.present(Some(&self.window));
+            if self.close_guard.borrow_mut().begin_quit(dialog.clone()) {
+                dialog.present(Some(&self.window));
+            }
             return glib::Propagation::Stop;
         }
         let dialog = adw::AlertDialog::builder()
@@ -2148,7 +2175,7 @@ impl DesktopController {
         dialog.connect_response(Some("discard"), move |_, _| {
             if let Some(c) = weak.upgrade() {
                 c.discard_all_unsaved_edits();
-                c.force_close.set(true);
+                c.close_guard.borrow_mut().confirm_force_close();
                 c.remove_source();
                 let c_close = c.clone();
                 glib::idle_add_local_once(move || {
@@ -2159,7 +2186,7 @@ impl DesktopController {
         let weak = Rc::downgrade(self);
         dialog.connect_closed(move |_| {
             if let Some(c) = weak.upgrade() {
-                c.quit_dialog.take();
+                c.close_guard.borrow_mut().on_dialog_closed();
                 if let Some(focus) = focus.as_ref().and_then(glib::WeakRef::upgrade)
                     && focus.is_visible()
                     && focus.is_sensitive()
@@ -2169,8 +2196,9 @@ impl DesktopController {
                 }
             }
         });
-        self.quit_dialog.replace(Some(dialog.clone()));
-        dialog.present(Some(&self.window));
+        if self.close_guard.borrow_mut().begin_quit(dialog.clone()) {
+            dialog.present(Some(&self.window));
+        }
         glib::Propagation::Stop
     }
     fn page_in_stack(&self, tag: &str) -> bool {
@@ -2189,12 +2217,12 @@ impl DesktopController {
             .and_then(|page| page.tag())
             .as_deref()
             == Some("workspace");
-        if self.popping_workspace.get() || (!on_workspace && self.page_in_stack("workspace")) {
-            self.pending_workspace_push.set(true);
-            return;
-        }
-        self.pending_workspace_push.set(false);
-        if !on_workspace {
+        let page_in_stack = !on_workspace && self.page_in_stack("workspace");
+        let action = self
+            .nav_state
+            .borrow_mut()
+            .request_push(on_workspace, page_in_stack);
+        if action == NavPushAction::PushNow {
             self.nav.push_by_tag("workspace");
         }
     }
@@ -2227,7 +2255,7 @@ impl DesktopController {
             .and_then(|page| page.tag())
             .as_deref()
             == Some("workspace")
-            && !self.popping_workspace.get();
+            && !self.nav_state.borrow().is_popping();
         self.push_workspace();
         if already_workspace {
             self.focus_workspace();
@@ -2442,7 +2470,7 @@ impl DesktopController {
             .and_then(|s| s.try_submit(request.clone()));
         if let Err(error) = result {
             if matches!(error, ServiceError::Failed) {
-                self.service.take();
+                self.drop_broken_service();
             }
             self.pending_after_restart.take();
             self.session.borrow_mut().fail_active(error);
@@ -2509,7 +2537,7 @@ impl DesktopController {
             .and_then(|s| s.try_submit(request));
         if let Err(error) = result {
             if matches!(error, ServiceError::Failed) {
-                self.service.take();
+                self.drop_broken_service();
             }
             self.session.borrow_mut().fail_active(error);
             if let Some(mut batch) = self.batch.take() {
@@ -2575,7 +2603,7 @@ impl DesktopController {
                 && c.service_gate.is_current(token)
             {
                 // Always clear the dead service even when idle so the next action respawns it.
-                c.service.take();
+                c.drop_broken_service();
                 if c.session.borrow().busy() {
                     c.handle_service_error(ServiceError::Failed);
                 }
@@ -2634,7 +2662,7 @@ impl DesktopController {
             self.session.borrow_mut().fail_active(error);
             self.render_library();
         }
-        self.service.take();
+        self.drop_broken_service();
         self.render_workspace();
         if let Some(mut batch) = self.batch.take() {
             let summary = batch.abort_on_service_error();
@@ -3146,6 +3174,7 @@ impl DesktopController {
     fn flush_pending_saves(&self) {
         self.prefs_saver.flush();
         self.ignored_saver.flush();
+        self.settings.flush_pending_online_save();
     }
     fn save_preferences(&self) {
         self.prefs_saver.trigger(&self.nav);

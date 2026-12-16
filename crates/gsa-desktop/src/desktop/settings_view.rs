@@ -406,6 +406,10 @@ impl SettingsView {
         self.online.set_opted_in(enabled, host);
     }
 
+    pub fn flush_pending_online_save(&self) {
+        self.online.flush_pending_save();
+    }
+
     pub fn set_on_profile_saved(&self, cb: impl Fn(Option<String>, Option<bool>) + 'static) {
         *self.on_profile_saved.borrow_mut() = Some(Rc::new(cb));
     }

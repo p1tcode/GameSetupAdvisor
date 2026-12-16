@@ -381,8 +381,8 @@ fn desktop_controller_back_pop_followed_immediately_by_prepare_settles_on_new_wo
                     .and_then(|p| p.tag())
                     .as_deref()
                     == Some("workspace")
-                && !controller.popping_workspace.get()
-                && !controller.pending_workspace_push.get()
+                && !controller.is_popping_workspace()
+                && !controller.has_pending_workspace_push()
         });
         // Settle an extra 350ms so any late popped/animation callbacks would have fired.
         let extra = Instant::now() + Duration::from_millis(350);
@@ -414,8 +414,8 @@ fn desktop_controller_back_pop_followed_immediately_by_prepare_settles_on_new_wo
         );
         assert_eq!(controller.workspace_title.title(), "Space Marine 2");
         assert_eq!(controller.workspace_page.title(), "Space Marine 2");
-        assert!(!controller.popping_workspace.get());
-        assert!(!controller.pending_workspace_push.get());
+        assert!(!controller.is_popping_workspace());
+        assert!(!controller.has_pending_workspace_push());
 
         // 3. Exercise the exact mid-pop window (after hiding / visible_page="library", before popped)
         //    by calling prepare(lutris_row) during visible_page_notify while workspace_page is popping.
@@ -442,7 +442,7 @@ fn desktop_controller_back_pop_followed_immediately_by_prepare_settles_on_new_wo
                 {
                     armed.set(false);
                     assert!(
-                        c.popping_workspace.get(),
+                        c.is_popping_workspace(),
                         "workspace_page must be marked mid-pop before popped fires"
                     );
                     c.session
@@ -450,7 +450,7 @@ fn desktop_controller_back_pop_followed_immediately_by_prepare_settles_on_new_wo
                         .intent(SessionIntent::Activate(lutris_key.into()));
                     c.prepare(lutris_row.clone());
                     assert!(
-                        c.pending_workspace_push.get(),
+                        c.has_pending_workspace_push(),
                         "Mid-pop prepare() must defer workspace push until popped completes"
                     );
                     saw_deferred.set(true);
@@ -471,8 +471,8 @@ fn desktop_controller_back_pop_followed_immediately_by_prepare_settles_on_new_wo
                     .and_then(|p| p.tag())
                     .as_deref()
                     == Some("workspace")
-                && !controller.popping_workspace.get()
-                && !controller.pending_workspace_push.get()
+                && !controller.is_popping_workspace()
+                && !controller.has_pending_workspace_push()
         });
         let extra = Instant::now() + Duration::from_millis(350);
         while Instant::now() < extra {
