@@ -451,7 +451,8 @@ impl SettingsView {
     }
 
     fn notify_pending_zero(&self) {
-        if let Some(cb) = self.on_pending_changed.borrow().as_ref() {
+        let cb = self.on_pending_changed.borrow().clone();
+        if let Some(cb) = cb {
             cb(0);
         }
     }
@@ -665,15 +666,15 @@ impl SettingsView {
         let is_manual = installation.launcher == "Manual"
             || installation.kind.to_ascii_lowercase().contains("manual");
         let editable_native = !is_flatpak && !is_manual;
-        let base_cmd = resolve_gsa_run_command();
-        let setup_command = if installation.launcher == "Steam" {
-            format!("{base_cmd} %command%")
+        let is_steam = installation.launcher == "Steam";
+        let setup_command = if is_steam {
+            "gsa-run %command%".to_owned()
         } else {
-            base_cmd
+            "gsa-run".to_owned()
         };
-        let setup_label = (installation.launcher == "Steam")
-            .then(|| "Steam → Properties → General → Launch Options".to_owned());
-        let setup_note = (installation.launcher == "Steam").then(|| {
+        let setup_label =
+            is_steam.then(|| "Steam → Properties → General → Launch Options".to_owned());
+        let setup_note = is_steam.then(|| {
             "Paste this once into Steam Launch Options so GSA profiles apply automatically."
                 .to_owned()
         });
@@ -718,6 +719,22 @@ impl SettingsView {
                 }
             },
         );
+        {
+            let tw_w = tweaks.downgrade();
+            super::run_bg_result(
+                move || Ok(resolve_gsa_run_command()),
+                move |res| {
+                    if let (Ok(base), Some(tw)) = (res, tw_w.upgrade()) {
+                        let full = if is_steam {
+                            format!("{base} %command%")
+                        } else {
+                            base
+                        };
+                        tw.set_setup_command(full);
+                    }
+                },
+            );
+        }
         {
             let tw_w = tweaks.downgrade();
             let tw_token = tweaks.begin_external_load();

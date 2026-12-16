@@ -46,8 +46,8 @@ pub(super) struct HostEnvCache {
 
 impl HostEnvCache {
     fn with_env(&self, cb: impl FnOnce(&HostSystemEnv) + 'static) {
-        if let Some(env) = self.env.borrow().as_ref() {
-            cb(env);
+        if let Some(env) = self.env.borrow().clone() {
+            cb(&env);
             return;
         }
         self.waiters.borrow_mut().push(Box::new(cb));
@@ -58,13 +58,14 @@ impl HostEnvCache {
         glib::MainContext::default().spawn_local(async move {
             let detected = gtk::gio::spawn_blocking(HostSystemEnv::detect)
                 .await
-                .unwrap_or_else(|_| HostSystemEnv::detect());
+                .unwrap_or_default();
             *cache.env.borrow_mut() = Some(detected);
             cache.loading.set(false);
             let pending = std::mem::take(&mut *cache.waiters.borrow_mut());
-            if let Some(env) = cache.env.borrow().as_ref() {
+            let env = cache.env.borrow().clone();
+            if let Some(env) = env {
                 for waiter in pending {
-                    waiter(env);
+                    waiter(&env);
                 }
             }
         });
@@ -96,6 +97,8 @@ type ProfileSavedCallback = Rc<dyn Fn(Option<String>, Option<bool>)>;
 
 type RehydrateSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
+type SharedSetupCommand = Rc<RefCell<String>>;
+
 #[derive(Clone)]
 struct InspectorApplyCtx {
     launcher: String,
@@ -105,7 +108,7 @@ struct InspectorApplyCtx {
     launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
     wrapper_active: bool,
     setup_label: Option<String>,
-    setup_command: Option<String>,
+    setup_command: SharedSetupCommand,
     setup_note: Option<String>,
     is_live: bool,
     editable_native: bool,
@@ -236,18 +239,18 @@ pub(super) fn build(
         .as_ref()
         .is_some_and(|l| l.gsa_wrapper_active);
 
-    let setup_cmd_fallback = view
+    let setup_cmd_from_report = view
         .suggested_launch
         .as_ref()
-        .and_then(|l| l.gsa_setup_command.clone())
-        .unwrap_or_else(|| {
-            let base = resolve_gsa_run_command();
-            if view.installation.launcher == "Steam" {
-                format!("{base} %command%")
-            } else {
-                base
-            }
-        });
+        .and_then(|l| l.gsa_setup_command.clone());
+    let setup_cmd_fallback = setup_cmd_from_report.clone().unwrap_or_else(|| {
+        if view.installation.launcher == "Steam" {
+            "gsa-run %command%".to_owned()
+        } else {
+            "gsa-run".to_owned()
+        }
+    });
+    let setup_cmd_shared: SharedSetupCommand = Rc::new(RefCell::new(setup_cmd_fallback.clone()));
     let setup_label = view
         .suggested_launch
         .as_ref()
@@ -379,22 +382,47 @@ pub(super) fn build(
     }
 
     // 3. Compact gsa-run Status / Setup Strip (also exposes Disable / Restore backup for native launchers)
-    let strip_hydration = if is_live {
-        let (strip, hydration) = build_gsa_status_strip(
+    let (strip_hydration, strip_cmd_lbl) = if is_live {
+        let (strip, hydration, cmd_lbl) = build_gsa_status_strip(
             view,
             wrapper_active,
             is_flatpak,
             is_manual,
             lookup.clone(),
             launcher_target.clone(),
+            setup_cmd_shared.clone(),
             on_reassess.clone(),
             &narrow_advice,
         );
         advice_col.append(&strip);
-        hydration
+        (hydration, cmd_lbl)
     } else {
-        None
+        (None, None)
     };
+    if setup_cmd_from_report.is_none() {
+        let is_steam = view.installation.launcher == "Steam";
+        let shared = setup_cmd_shared.clone();
+        let tw_w = tweaks.downgrade();
+        let lbl_w = strip_cmd_lbl.map(|l| l.downgrade());
+        crate::desktop::run_bg_result(
+            move || Ok(resolve_gsa_run_command()),
+            move |res| {
+                let Ok(base) = res else { return };
+                let full_cmd = if is_steam {
+                    format!("{base} %command%")
+                } else {
+                    base
+                };
+                *shared.borrow_mut() = full_cmd.clone();
+                if let Some(tw) = tw_w.upgrade() {
+                    tw.set_setup_command(full_cmd.clone());
+                }
+                if let Some(lbl) = lbl_w.as_ref().and_then(glib::WeakRef::upgrade) {
+                    lbl.set_label(&display_compact_command(&full_cmd));
+                }
+            },
+        );
+    }
 
     // 4. Recommended Changes & Findings (partitioned by IgnoredRules)
     // Skip CardKind::AntiCheatModHygiene from Recommended Changes when the dedicated
@@ -480,7 +508,7 @@ pub(super) fn build(
         launcher_target: launcher_target.clone(),
         wrapper_active,
         setup_label,
-        setup_command: Some(setup_cmd_fallback),
+        setup_command: setup_cmd_shared,
         setup_note,
         is_live,
         editable_native,
@@ -599,6 +627,7 @@ pub(super) fn build(
                 let ctx_qa = inspector_ctx.clone();
                 let items_qa = active_profile_items;
                 quick_apply_btn.connect_clicked(move |btn| {
+                    let setup_command = ctx_qa.setup_command.borrow().clone();
                     let change_set = ProfileChangeSet::from_recommendations(
                         &ctx_qa.launcher,
                         &ctx_qa.game_title,
@@ -607,7 +636,7 @@ pub(super) fn build(
                         ctx_qa.launcher_target.clone(),
                         ctx_qa.wrapper_active,
                         ctx_qa.setup_label.as_deref(),
-                        ctx_qa.setup_command.as_deref(),
+                        Some(setup_command.as_str()),
                         ctx_qa.setup_note.as_deref(),
                         &items_qa,
                     );
@@ -1298,9 +1327,10 @@ fn build_gsa_status_strip(
     is_manual: bool,
     lookup: Option<gsa_launch::launch_profile::GsaLookupEntry>,
     launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
+    setup_cmd_shared: SharedSetupCommand,
     on_reassess: Option<Rc<dyn Fn()>>,
     narrow_bp: &adw::Breakpoint,
-) -> (gtk::Box, Option<StatusStripHydration>) {
+) -> (gtk::Box, Option<StatusStripHydration>, Option<gtk::Label>) {
     let strip = gtk::Box::new(gtk::Orientation::Vertical, 6);
     strip.add_css_class("gsa-status-strip");
     strip.set_widget_name("gsa-run-status-strip");
@@ -1318,7 +1348,7 @@ fn build_gsa_status_strip(
             "metadata",
         ));
         strip.append(&text_col);
-        return (strip, None);
+        return (strip, None, None);
     }
 
     if is_flatpak {
@@ -1328,7 +1358,7 @@ fn build_gsa_status_strip(
             "metadata",
         ));
         strip.append(&text_col);
-        return (strip, None);
+        return (strip, None, None);
     }
 
     if wrapper_active {
@@ -1513,7 +1543,7 @@ fn build_gsa_status_strip(
             launcher_target,
             on_reassess,
         };
-        return (strip, Some(hydration));
+        return (strip, Some(hydration), None);
     }
 
     strip.add_css_class("gsa-setup");
@@ -1530,18 +1560,7 @@ fn build_gsa_status_strip(
     saved_pill.set_visible(false);
     head_row.append(&saved_pill);
     text_col.append(&head_row);
-    let cmd = view
-        .suggested_launch
-        .as_ref()
-        .and_then(|l| l.gsa_setup_command.clone())
-        .unwrap_or_else(|| {
-            let base = resolve_gsa_run_command();
-            if launcher == "Steam" {
-                format!("{base} %command%")
-            } else {
-                base
-            }
-        });
+    let cmd = setup_cmd_shared.borrow().clone();
 
     let display_cmd = display_compact_command(&cmd);
     let launcher_place = view
@@ -1555,7 +1574,8 @@ fn build_gsa_status_strip(
                 format!("{launcher} launch settings")
             }
         });
-    let copy_box = build_inline_gsa_copy_box(&display_cmd, cmd.clone(), &launcher_place);
+    let (copy_box, cmd_lbl) =
+        build_inline_gsa_copy_box_shared(&display_cmd, setup_cmd_shared.clone(), &launcher_place);
     let launcher_target_present = launcher_target.is_some();
     let (msg_lbl, default_msg) = if let Some(target) = launcher_target {
         let default_msg = format!(
@@ -1576,30 +1596,36 @@ fn build_gsa_status_strip(
         enable_btn.set_valign(gtk::Align::Center);
         enable_btn.set_widget_name("gsa-status-enable-launcher");
         enable_btn.add_css_class("gsa-notice-btn");
-        let review_ctx = StagedReviewContext {
-            launcher: launcher.to_owned(),
-            game_title: Some(view.installation.title.clone()),
-            game_key: Some(view.installation.key.clone()),
-            lookup,
-            launcher_target: Some(target),
-            gsa_wrapper_active: false,
-            setup_label: view
-                .suggested_launch
-                .as_ref()
-                .and_then(|l| l.gsa_setup_label.clone()),
-            setup_command: Some(cmd),
-            setup_note: view
-                .suggested_launch
-                .as_ref()
-                .and_then(|l| l.gsa_setup_note.clone()),
-        };
+        let setup_label_opt = view
+            .suggested_launch
+            .as_ref()
+            .and_then(|l| l.gsa_setup_label.clone());
+        let setup_note_opt = view
+            .suggested_launch
+            .as_ref()
+            .and_then(|l| l.gsa_setup_note.clone());
+        let title_owned = view.installation.title.clone();
+        let key_owned = view.installation.key.clone();
+        let launcher_owned = launcher.to_owned();
+        let setup_cmd_btn = setup_cmd_shared;
         enable_btn.connect_clicked(move |btn| {
+            let review_ctx = StagedReviewContext {
+                launcher: launcher_owned.clone(),
+                game_title: Some(title_owned.clone()),
+                game_key: Some(key_owned.clone()),
+                lookup: lookup.clone(),
+                launcher_target: Some(target.clone()),
+                gsa_wrapper_active: false,
+                setup_label: setup_label_opt.clone(),
+                setup_command: Some(setup_cmd_btn.borrow().clone()),
+                setup_note: setup_note_opt.clone(),
+            };
             let overlay_w = super::super::toast_overlay_for(btn).map(|o| o.downgrade());
             let host_w = btn.downgrade();
             let reassess_cb = on_reassess.clone();
             apply_profile_dialog::present_staged(
                 btn,
-                review_ctx.clone(),
+                review_ctx,
                 StagedProfileDraft::default(),
                 move |outcome| {
                     let target = overlay_w
@@ -1643,10 +1669,19 @@ fn build_gsa_status_strip(
         launcher_target_present,
         display_cmd,
     };
-    (strip, Some(hydration))
+    (strip, Some(hydration), Some(cmd_lbl))
 }
 
+#[cfg(test)]
 fn build_inline_gsa_copy_box(display_cmd: &str, payload: String, launcher_place: &str) -> gtk::Box {
+    build_inline_gsa_copy_box_shared(display_cmd, Rc::new(RefCell::new(payload)), launcher_place).0
+}
+
+fn build_inline_gsa_copy_box_shared(
+    display_cmd: &str,
+    payload: SharedSetupCommand,
+    launcher_place: &str,
+) -> (gtk::Box, gtk::Label) {
     let copy_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     copy_box.add_css_class("gsa-code-block");
     copy_box.add_css_class("gsa-inline-copy");
@@ -1675,7 +1710,8 @@ fn build_inline_gsa_copy_box(display_cmd: &str, payload: String, launcher_place:
         "Copy gsa-run command to paste manually into {launcher_place}"
     )));
     copy_btn.connect_clicked(move |btn| {
-        btn.clipboard().set_text(&payload);
+        let text = payload.borrow().clone();
+        btn.clipboard().set_text(&text);
         show_toast(btn, "Copied gsa-run setup command");
         crate::desktop::safe_announce(
             btn,
@@ -1684,7 +1720,7 @@ fn build_inline_gsa_copy_box(display_cmd: &str, payload: String, launcher_place:
         );
     });
     copy_box.append(&copy_btn);
-    copy_box
+    (copy_box, cmd_lbl)
 }
 
 fn hydrate_gsa_status_strip(
@@ -2387,6 +2423,7 @@ fn build_advice_card(
                 } else {
                     std::slice::from_ref(&profile_item)
                 };
+                let setup_command = ctx_a.setup_command.borrow().clone();
                 let change_set = ProfileChangeSet::from_recommendations(
                     &ctx_a.launcher,
                     &ctx_a.game_title,
@@ -2395,7 +2432,7 @@ fn build_advice_card(
                     ctx_a.launcher_target.clone(),
                     ctx_a.wrapper_active,
                     ctx_a.setup_label.as_deref(),
-                    ctx_a.setup_command.as_deref(),
+                    Some(setup_command.as_str()),
                     ctx_a.setup_note.as_deref(),
                     items_slice,
                 );

@@ -15,7 +15,7 @@ use std::{
     rc::Rc,
 };
 
-type IntentHandler = Rc<RefCell<Option<Box<dyn Fn(SessionIntent)>>>>;
+type IntentHandler = Rc<RefCell<Option<Rc<dyn Fn(SessionIntent)>>>>;
 type RowButtons = Rc<RefCell<BTreeMap<String, glib::WeakRef<gtk::Button>>>>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -166,7 +166,7 @@ impl LibraryFilter {
     }
 }
 
-type SortCallback = RefCell<Option<Box<dyn Fn(LibrarySort)>>>;
+type SortCallback = RefCell<Option<Rc<dyn Fn(LibrarySort)>>>;
 
 struct LibrarySearch {
     top_bar: gtk::Box,
@@ -261,21 +261,21 @@ impl LibrarySearch {
         let filter = Rc::new(RefCell::new(LibraryFilter::default()));
         let criteria = filter.clone();
         let predicate = gtk::CustomFilter::new(move |object| {
-            let row = object
-                .downcast_ref::<glib::BoxedAnyObject>()
-                .expect("installation");
+            let Some(row) = object.downcast_ref::<glib::BoxedAnyObject>() else {
+                return false;
+            };
             criteria.borrow().matches(&row.borrow::<InstallationView>())
         });
         let filtered = gtk::FilterListModel::new(Some(model.clone()), Some(predicate.clone()));
 
         let sort_criteria = filter.clone();
         let sorter = gtk::CustomSorter::new(move |obj_a, obj_b| {
-            let a = obj_a
-                .downcast_ref::<glib::BoxedAnyObject>()
-                .expect("installation a");
-            let b = obj_b
-                .downcast_ref::<glib::BoxedAnyObject>()
-                .expect("installation b");
+            let Some(a) = obj_a.downcast_ref::<glib::BoxedAnyObject>() else {
+                return gtk::Ordering::Equal;
+            };
+            let Some(b) = obj_b.downcast_ref::<glib::BoxedAnyObject>() else {
+                return gtk::Ordering::Equal;
+            };
             let ord = sort_criteria.borrow().compare_rows(
                 &a.borrow::<InstallationView>(),
                 &b.borrow::<InstallationView>(),
@@ -331,7 +331,8 @@ impl LibrarySearch {
                     .unwrap_or_default();
                 search.filter.borrow_mut().sort = sort;
                 search.sorter.changed(gtk::SorterChange::Different);
-                if let Some(cb) = search.sort_callback.borrow().as_ref() {
+                let cb = search.sort_callback.borrow().clone();
+                if let Some(cb) = cb {
                     cb(sort);
                 }
             }
@@ -380,7 +381,9 @@ impl LibrarySearch {
                 with_changes += 1;
             }
         };
-        let model = self.filtered.model().expect("installed games model");
+        let Some(model) = self.filtered.model() else {
+            return;
+        };
         for index in 0..model.n_items() {
             if let Some(game) = model.item(index).and_downcast::<glib::BoxedAnyObject>() {
                 visit(&game.borrow::<InstallationView>());
@@ -402,7 +405,9 @@ impl LibrarySearch {
             let mut count = |row: &InstallationView| {
                 *matches.entry(row.launcher).or_insert(0) += usize::from(filter.matches_terms(row));
             };
-            let model = self.filtered.model().expect("installed games model");
+            let Some(model) = self.filtered.model() else {
+                return;
+            };
             for index in 0..model.n_items() {
                 if let Some(game) = model.item(index).and_downcast::<glib::BoxedAnyObject>() {
                     count(&game.borrow::<InstallationView>());
@@ -1036,7 +1041,9 @@ impl LibraryView {
             let click_handler = handler.clone();
             let cards_setup = cards.clone();
             factory.connect_setup(move |_, item| {
-                let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
+                let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                    return;
+                };
                 item.set_focusable(false);
                 item.set_selectable(false);
                 item.set_activatable(false);
@@ -1045,9 +1052,10 @@ impl LibraryView {
                 let weak_click = item.downgrade();
                 let on_click = click_handler.clone();
                 card.button.connect_clicked(move |btn| {
+                    let cb = on_click.borrow().clone();
                     if let Some(item) = weak_click.upgrade()
                         && let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>()
-                        && let Some(handler) = on_click.borrow().as_ref()
+                        && let Some(handler) = cb
                     {
                         let key = object.borrow::<InstallationView>().key.clone();
                         let scroll_y = btn
@@ -1065,9 +1073,10 @@ impl LibraryView {
                 let weak = item.downgrade();
                 let handler = focus_handler.clone();
                 focus.connect_enter(move |_| {
+                    let cb = handler.borrow().clone();
                     if let Some(item) = weak.upgrade()
                         && let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>()
-                        && let Some(handler) = handler.borrow().as_ref()
+                        && let Some(handler) = cb
                     {
                         handler(SessionIntent::Focus(
                             object.borrow::<InstallationView>().key.clone(),
@@ -1085,16 +1094,16 @@ impl LibraryView {
             let cards_bind = cards.clone();
             let cache_bind = cover_cache.clone();
             factory.connect_bind(move |_, item| {
-                let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
-                let object = item
-                    .item()
-                    .and_downcast::<glib::BoxedAnyObject>()
-                    .expect("installation");
+                let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                    return;
+                };
+                let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>() else {
+                    return;
+                };
                 let installation = object.borrow::<InstallationView>();
-                let button = item
-                    .child()
-                    .and_downcast::<gtk::Button>()
-                    .expect("row button");
+                let Some(button) = item.child().and_downcast::<gtk::Button>() else {
+                    return;
+                };
                 let card = cards_bind.borrow().get(&button).cloned();
                 if let Some(card) = card {
                     let f = criteria.borrow();
@@ -1116,7 +1125,9 @@ impl LibraryView {
             let unbound_buttons = buttons.clone();
             let cards_unbind = cards.clone();
             factory.connect_unbind(move |_, item| {
-                let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
+                let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                    return;
+                };
                 if let Some(button) = item.child().and_downcast::<gtk::Button>() {
                     if let Some(card) = cards_unbind.borrow().get(&button) {
                         card.cover.unbind();
@@ -1139,7 +1150,9 @@ impl LibraryView {
         {
             let cards_teardown = cards.clone();
             factory.connect_teardown(move |_, item| {
-                let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
+                let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                    return;
+                };
                 if let Some(button) = item.child().and_downcast::<gtk::Button>() {
                     cards_teardown.borrow_mut().remove(&button);
                 }
@@ -1290,8 +1303,9 @@ impl LibraryView {
         let rows = search.sorted.clone();
         let adjustment = scroller.vadjustment();
         list.connect_activate(move |_, position| {
+            let cb = activation_handler.borrow().clone();
             if let Some(object) = rows.item(position).and_downcast::<glib::BoxedAnyObject>()
-                && let Some(handler) = activation_handler.borrow().as_ref()
+                && let Some(handler) = cb
             {
                 let key = object.borrow::<InstallationView>().key.clone();
                 handler(SessionIntent::RememberLibrary(ViewAnchor {
@@ -1412,7 +1426,7 @@ impl LibraryView {
     }
 
     pub(super) fn connect_sort_changed(&self, f: impl Fn(LibrarySort) + 'static) {
-        self.search.sort_callback.replace(Some(Box::new(f)));
+        self.search.sort_callback.replace(Some(Rc::new(f)));
     }
 
     pub(super) fn set_onboarding_dismissed(&self, dismissed: bool) {
@@ -1591,7 +1605,7 @@ impl LibraryView {
     }
 
     pub fn connect_intent(&self, handler: impl Fn(SessionIntent) + 'static) {
-        self.handler.replace(Some(Box::new(handler)));
+        self.handler.replace(Some(Rc::new(handler)));
     }
 
     pub(super) fn set_saved(&self, result: Result<LibraryResults, &'static str>) {
@@ -1662,13 +1676,16 @@ impl LibraryView {
             .iter()
             .any(|row| row.launcher == "Steam" && !row.key.contains("-shortcut-"));
         let discovery_generation = session.discovery_generation();
-        let coverage = session.discovery().map(|view| CoverageSnapshot {
-            generation: discovery_generation.expect("discovery generation").0,
-            gaps: view.gaps.clone(),
-            excluded_support_tools: view.excluded_support_tools,
-            withheld_installations: view.withheld_installations,
-            integrations: view.integrations.clone(),
-        });
+        let coverage = session
+            .discovery()
+            .zip(discovery_generation)
+            .map(|(view, generation)| CoverageSnapshot {
+                generation: generation.0,
+                gaps: view.gaps.clone(),
+                excluded_support_tools: view.excluded_support_tools,
+                withheld_installations: view.withheld_installations,
+                integrations: view.integrations.clone(),
+            });
 
         LibraryRenderSnapshot {
             discovery_is_some: session.discovery().is_some(),
@@ -1875,7 +1892,8 @@ impl LibraryView {
                     {
                         dlg.close();
                     }
-                    if let Some(handler) = handler.borrow().as_ref() {
+                    let cb = handler.borrow().clone();
+                    if let Some(handler) = cb {
                         handler(SessionIntent::Activate(key.clone()));
                     }
                 });

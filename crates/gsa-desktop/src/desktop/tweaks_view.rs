@@ -621,9 +621,14 @@ impl TweaksInner {
     pub fn set_on_pending_changed(&self, cb: impl Fn(usize) + 'static) {
         self.on_pending_changed.replace(Some(Rc::new(cb)));
         let changes = self.draft.borrow().change_count();
-        if let Some(f) = self.on_pending_changed.borrow().as_ref() {
+        let f = self.on_pending_changed.borrow().clone();
+        if let Some(f) = f {
             f(changes);
         }
+    }
+
+    pub fn set_setup_command(&self, cmd: String) {
+        self.ctx.borrow_mut().setup_command = Some(cmd);
     }
 
     pub fn set_two_columns(&self, two_cols: bool) {
@@ -1357,7 +1362,8 @@ impl TweaksInner {
         } else {
             "Review & Apply…"
         });
-        if let Some(cb) = self.on_pending_changed.borrow().as_ref() {
+        let cb = self.on_pending_changed.borrow().clone();
+        if let Some(cb) = cb {
             cb(if read_only { 0 } else { changes });
         }
     }

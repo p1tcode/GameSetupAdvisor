@@ -484,7 +484,9 @@ impl WorkspaceRail {
                         }
                         return;
                     }
-                    let sw = sw_opt.expect("checked above");
+                    let Some(sw) = sw_opt else {
+                        return;
+                    };
                     let (store, g_enabled, game_paused, mut next) = match loaded {
                         Ok(v) => v,
                         Err(_) => {

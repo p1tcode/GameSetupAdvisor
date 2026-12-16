@@ -349,7 +349,7 @@ const COPPER_LIGHT: &str = r#"
 "#;
 
 pub(super) struct ThemeState {
-    display: gtk::gdk::Display,
+    display: Option<gtk::gdk::Display>,
     provider: gtk::CssProvider,
     palette: Cell<ThemePalette>,
     palette_buttons: RefCell<Vec<(ThemePalette, glib::WeakRef<gtk::CheckButton>)>>,
@@ -359,20 +359,28 @@ pub(super) struct ThemeState {
 
 impl Drop for ThemeState {
     fn drop(&mut self) {
-        gtk::style_context_remove_provider_for_display(&self.display, &self.provider);
+        if let Some(display) = &self.display {
+            gtk::style_context_remove_provider_for_display(display, &self.provider);
+        }
     }
 }
 
 impl ThemeState {
     pub(super) fn new(display: &gtk::gdk::Display) -> Rc<Self> {
+        Self::new_opt(Some(display))
+    }
+
+    pub(super) fn new_opt(display: Option<&gtk::gdk::Display>) -> Rc<Self> {
         let provider = gtk::CssProvider::new();
-        gtk::style_context_add_provider_for_display(
-            display,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
-        );
+        if let Some(display) = display {
+            gtk::style_context_add_provider_for_display(
+                display,
+                &provider,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            );
+        }
         let state = Rc::new(Self {
-            display: display.clone(),
+            display: display.cloned(),
             provider,
             palette: Cell::new(ThemePalette::default()),
             palette_buttons: RefCell::new(Vec::new()),

@@ -229,7 +229,8 @@ impl GlobalProfilePage {
                 let saved_global = upgraded_tw
                     .as_ref()
                     .and_then(|tw| tw.saved_global_snapshot());
-                if let Some(sync_fn) = sync_rail_on_save.borrow().as_ref() {
+                let sync_fn = sync_rail_on_save.borrow().clone();
+                if let Some(sync_fn) = sync_fn {
                     sync_fn(saved_global.as_ref());
                 }
                 if let (Some(card), Some(tw)) = (recs_card_on_save.upgrade(), upgraded_tw.as_ref())

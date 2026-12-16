@@ -740,14 +740,16 @@ impl DesktopController {
         history_service: Option<history::Service>,
         prefs_path: Option<PathBuf>,
     ) -> Rc<Self> {
-        let display = gtk::gdk::Display::default().expect("initialized display");
-        let provider = gtk::CssProvider::new();
-        provider.load_from_string(include_str!("style.css"));
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
+        let display = gtk::gdk::Display::default();
+        if let Some(display) = &display {
+            let provider = gtk::CssProvider::new();
+            provider.load_from_string(include_str!("style.css"));
+            gtk::style_context_add_provider_for_display(
+                display,
+                &provider,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
         let initial_prefs = prefs_path
             .as_deref()
             .map(DesktopPreferences::load_from)
@@ -761,7 +763,7 @@ impl DesktopController {
                 .map(ignored_rules::IgnoredRules::load_from)
                 .unwrap_or_default(),
         ));
-        let theme = ThemeState::new(&display);
+        let theme = ThemeState::new_opt(display.as_ref());
         theme.set_color_scheme(initial_prefs.resolved_color_scheme());
         theme.set_palette(initial_prefs.resolved_palette());
         let window = adw::ApplicationWindow::builder()
@@ -2888,8 +2890,9 @@ impl DesktopController {
         self.rendered.replace(next);
         self.selected_item.take();
         clear(&self.detail.root);
-        if let Some(view) = viewed.as_ref() {
-            let report = view.attempt().report().expect("viewed report");
+        if let Some(view) = viewed.as_ref()
+            && let Some(report) = view.attempt().report()
+        {
             self.report(report);
             self.settings.root.set_widget_name(
                 if matches!(view, ViewedResult::AttemptEvidence(_)) {

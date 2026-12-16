@@ -20,7 +20,7 @@ struct Pending {
     removing: bool,
 }
 
-type LibraryUpdate = Box<dyn Fn(Result<history::LibraryResults, &'static str>)>;
+type LibraryUpdate = Rc<dyn Fn(Result<history::LibraryResults, &'static str>)>;
 
 pub(super) struct HistoryView {
     pub root: gtk::Box,
@@ -55,7 +55,7 @@ pub(super) struct HistoryView {
     visible: Cell<usize>,
     filter_query: RefCell<String>,
     filter_game: RefCell<Option<String>>,
-    changed: RefCell<Option<Box<dyn Fn()>>>,
+    changed: RefCell<Option<Rc<dyn Fn()>>>,
     library_update: RefCell<Option<LibraryUpdate>>,
     library_reading: Cell<bool>,
     library_dirty: Cell<bool>,
@@ -314,7 +314,7 @@ impl HistoryView {
         &self,
         callback: impl Fn(Result<history::LibraryResults, &'static str>) + 'static,
     ) {
-        self.library_update.replace(Some(Box::new(callback)));
+        self.library_update.replace(Some(Rc::new(callback)));
     }
     pub fn refresh_library(self: &Rc<Self>) {
         if self.library_update.borrow().is_none() {
@@ -336,14 +336,17 @@ impl HistoryView {
                 view.library_reading.set(false);
                 if view.library_dirty.replace(false) {
                     view.refresh_library();
-                } else if let Some(update) = view.library_update.borrow().as_ref() {
-                    update(result);
+                } else {
+                    let update = view.library_update.borrow().clone();
+                    if let Some(update) = update {
+                        update(result);
+                    }
                 }
             }
         });
     }
     pub fn connect_changed(&self, callback: impl Fn() + 'static) {
-        self.changed.replace(Some(Box::new(callback)));
+        self.changed.replace(Some(Rc::new(callback)));
     }
     pub fn set_context(&self, installation: InstallationView, attempt: Option<Arc<AttemptRecord>>) {
         let next = (installation.key.clone(), attempt.as_ref().map(|a| a.token));
@@ -417,7 +420,8 @@ impl HistoryView {
     }
     fn changed(&self) {
         self.sensitivity();
-        if let Some(callback) = self.changed.borrow().as_ref() {
+        let callback = self.changed.borrow().clone();
+        if let Some(callback) = callback {
             callback();
         }
     }

@@ -502,7 +502,14 @@ pub(super) fn summary_text(state: Option<&InstallationSession>) -> String {
         };
     };
     let attempt = viewed.attempt();
-    let report = attempt.report().expect("viewed payload");
+    let Some(report) = attempt.report() else {
+        return [
+            attempt.installation.label(),
+            attempt_metadata(attempt),
+            "Report payload unavailable.".into(),
+        ]
+        .join("\n");
+    };
     let mut parts = Vec::new();
     match viewed {
         ViewedResult::Finalized(_)

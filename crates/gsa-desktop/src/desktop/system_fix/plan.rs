@@ -42,7 +42,7 @@ impl SystemFixKind {
 }
 
 /// Pure-data host environment snapshot used to pick exact distro commands and pre-flight admin apply.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(in crate::desktop) struct HostSystemEnv {
     pub is_flatpak: bool,
     pub is_nixos: bool,
