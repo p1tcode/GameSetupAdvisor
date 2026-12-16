@@ -273,7 +273,8 @@ impl SettingsView {
                 if let Some(win) = w.root().and_then(|r| r.downcast::<gtk::Window>().ok()) {
                     let is_wide = win.width() >= 1160;
                     wide_tw.set(is_wide);
-                    if let Some(tw) = active_tw.borrow().as_ref() {
+                    let tw = active_tw.borrow().clone();
+                    if let Some(tw) = tw {
                         tw.set_two_columns(is_wide);
                     }
                 }
@@ -327,10 +328,11 @@ impl SettingsView {
     }
 
     pub fn set_wide_tweaks(&self, wide: bool) {
-        if self.wide_tweaks.replace(wide) != wide
-            && let Some(tw) = self.active_tweaks.borrow().as_ref()
-        {
-            tw.set_two_columns(wide);
+        if self.wide_tweaks.replace(wide) != wide {
+            let tw = self.active_tweaks.borrow().clone();
+            if let Some(tw) = tw {
+                tw.set_two_columns(wide);
+            }
         }
     }
 
@@ -373,7 +375,8 @@ impl SettingsView {
     }
 
     pub fn restore_staged_draft(&self, draft: gsa_launch::tweak_catalog::StagedProfileDraft) {
-        if let Some(tw) = self.active_tweaks.borrow().as_ref() {
+        let tw = self.active_tweaks.borrow().clone();
+        if let Some(tw) = tw {
             tw.restore_draft(draft);
         }
     }
@@ -383,13 +386,15 @@ impl SettingsView {
     }
 
     pub fn reload_active_tweaks(&self) {
-        if let Some(tw) = self.active_tweaks.borrow().as_ref() {
+        let tw = self.active_tweaks.borrow().clone();
+        if let Some(tw) = tw {
             tw.reload_from_store();
         }
     }
 
     pub fn reload_active_tweaks_after_gamescope(&self) {
-        if let Some(tw) = self.active_tweaks.borrow().as_ref() {
+        let tw = self.active_tweaks.borrow().clone();
+        if let Some(tw) = tw {
             tw.reload_after_external_gamescope();
         }
     }
@@ -439,7 +444,8 @@ impl SettingsView {
     pub fn set_on_pending_changed(&self, cb: impl Fn(usize) + 'static) {
         let cb: Rc<dyn Fn(usize)> = Rc::new(cb);
         *self.on_pending_changed.borrow_mut() = Some(cb.clone());
-        if let Some(tw) = self.active_tweaks.borrow().as_ref() {
+        let tw = self.active_tweaks.borrow().clone();
+        if let Some(tw) = tw {
             tw.set_on_pending_changed(move |n| cb(n));
         }
     }

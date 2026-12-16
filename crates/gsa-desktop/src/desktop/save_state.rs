@@ -112,6 +112,10 @@ impl SaveCoordinator {
     }
 
     #[cfg(test)]
+    pub(super) fn is_in_flight(&self) -> bool {
+        matches!(self.state.get(), SaveFlightState::InFlight { .. })
+    }
+
     pub(super) fn write_lock(&self) -> &Arc<Mutex<u64>> {
         &self.write_lock
     }
@@ -147,6 +151,10 @@ impl<T: Clone + Send + 'static> CoalescedSaver<T> {
     }
 
     pub(super) fn trigger(self: &Rc<Self>, anchor: &impl IsA<gtk::Widget>) {
+        self.trigger_with_weak_anchor(anchor.upcast_ref::<gtk::Widget>().downgrade());
+    }
+
+    fn trigger_with_weak_anchor(self: &Rc<Self>, anchor_w: glib::WeakRef<gtk::Widget>) {
         let Some(path) = self.path.clone() else {
             return;
         };
@@ -156,7 +164,6 @@ impl<T: Clone + Send + 'static> CoalescedSaver<T> {
         let write_lock = self.coord.write_lock.clone();
         let snapshot = self.data.borrow().clone();
         let write_fn = self.write_fn;
-        let anchor_w = anchor.upcast_ref::<gtk::Widget>().downgrade();
         let saver_w = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             let save_res = gtk::gio::spawn_blocking(move || {
@@ -176,10 +183,8 @@ impl<T: Clone + Send + 'static> CoalescedSaver<T> {
             if failed && let Some(anchor) = anchor_w.upgrade() {
                 super::show_toast(&anchor, saver.error_toast);
             }
-            if completion == SaveCompletion::Retrigger
-                && let Some(anchor) = anchor_w.upgrade()
-            {
-                saver.trigger(&anchor);
+            if completion == SaveCompletion::Retrigger {
+                saver.trigger_with_weak_anchor(anchor_w);
             }
         });
     }

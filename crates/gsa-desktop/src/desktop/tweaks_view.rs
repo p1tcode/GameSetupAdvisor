@@ -1324,21 +1324,26 @@ impl TweaksInner {
     }
 
     fn refresh_chrome(&self) {
-        let ctx = self.ctx.borrow();
-        let is_global = ctx.is_global_page;
-        let read_only = ctx.read_only_mode;
-        let gsa_active = ctx.gsa_wrapper_active;
-        drop(ctx);
-        let draft = self.draft.borrow();
-        let saved_g = self.saved_global.borrow();
-        let saved_p = self.saved_game.borrow();
-
-        let (env_count, enabled) = if is_global {
-            let p = draft.preview_global(saved_g.as_ref());
-            (p.env.len(), p.enabled)
-        } else {
-            let p = draft.preview_game(saved_p.as_ref());
-            (p.env.len(), p.enabled)
+        let (is_global, read_only, gsa_active) = {
+            let ctx = self.ctx.borrow();
+            (
+                ctx.is_global_page,
+                ctx.read_only_mode,
+                ctx.gsa_wrapper_active,
+            )
+        };
+        let (env_count, enabled, changes) = {
+            let draft = self.draft.borrow();
+            let saved_g = self.saved_global.borrow();
+            let saved_p = self.saved_game.borrow();
+            let (env_count, enabled) = if is_global {
+                let p = draft.preview_global(saved_g.as_ref());
+                (p.env.len(), p.enabled)
+            } else {
+                let p = draft.preview_game(saved_p.as_ref());
+                (p.env.len(), p.enabled)
+            };
+            (env_count, enabled, draft.change_count())
         };
 
         self.entries_pill
@@ -1351,7 +1356,6 @@ impl TweaksInner {
         self.paused_banner.set_visible(!enabled);
         self.gamescope_paused_banner.set_visible(!enabled);
 
-        let changes = draft.change_count();
         self.pending_bar.set_visible(!read_only && changes > 0);
         self.pending_label.set_label(&format!(
             "{changes} staged change{} (unsaved)",

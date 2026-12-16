@@ -80,11 +80,10 @@ pub fn run() -> glib::ExitCode {
             window.present();
             return;
         }
-        if let Some(prev) =
-            activated_owner.replace(Some(DesktopController::new(app, label, fallback)))
-        {
+        if let Some(prev) = activated_owner.borrow_mut().take() {
             prev.shutdown();
         }
+        activated_owner.replace(Some(DesktopController::new(app, label, fallback)));
     });
     let result = app.run_with_args::<&str>(&[]);
     if let Some(controller) = owner.take() {

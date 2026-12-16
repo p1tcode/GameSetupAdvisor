@@ -1,6 +1,10 @@
 //! Game workspace card for 1-click ProtonDB/PCGamingWiki links, local `umu-protonfixes`
 //! workarounds, and strictly opt-in online lookups with per-session caching.
-use super::{clear, label, show_toast};
+use super::{
+    clear, label,
+    save_state::{SaveCompletion, SaveCoordinator, SaveDispatch},
+    show_toast,
+};
 use crate::{
     collection::{LocalProtonfix, ProtonfixSummary},
     network::{
@@ -43,8 +47,8 @@ pub(super) struct OnlineController {
     opted_in: Cell<bool>,
     user_set_opted_in: Cell<bool>,
     suppress_switch: Cell<bool>,
-    save_in_flight: Cell<bool>,
-    save_pending: RefCell<Option<(bool, Option<glib::WeakRef<gtk::Widget>>)>>,
+    save_coord: SaveCoordinator,
+    save_toast_anchor: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
     #[cfg(test)]
     save_hook: RefCell<Option<SavePrefHook>>,
     active_game_key: RefCell<Option<String>>,
@@ -95,8 +99,8 @@ impl OnlineController {
             opted_in: Cell::new(enabled),
             user_set_opted_in: Cell::new(false),
             suppress_switch: Cell::new(false),
-            save_in_flight: Cell::new(false),
-            save_pending: RefCell::new(None),
+            save_coord: SaveCoordinator::new(),
+            save_toast_anchor: RefCell::new(None),
             #[cfg(test)]
             save_hook: RefCell::new(None),
             active_game_key: RefCell::new(None),
@@ -146,36 +150,42 @@ impl OnlineController {
         self.user_set_opted_in.set(true);
         self.opted_in.set(enabled);
         self.refresh_active_widgets();
-        let host_w = host.map(glib::object::ObjectExt::downgrade);
-        *self.save_pending.borrow_mut() = Some((enabled, host_w));
-        if !self.save_in_flight.get() {
-            self.spawn_next_save();
-        }
+        *self.save_toast_anchor.borrow_mut() = host.map(glib::object::ObjectExt::downgrade);
+        self.spawn_next_save();
     }
 
     fn spawn_next_save(&self) {
-        let Some((enabled, host_w)) = self.save_pending.borrow_mut().take() else {
-            self.save_in_flight.set(false);
+        let SaveDispatch::Start { seq } = self.save_coord.request_save() else {
             return;
         };
-        self.save_in_flight.set(true);
+        let host_w = self.save_toast_anchor.borrow().clone();
         let prefs = NetworkPreferences {
             schema_version: 1,
-            enabled,
+            enabled: self.opted_in.get(),
         };
+        let write_lock = self.save_coord.write_lock().clone();
         #[cfg(test)]
         let save_hook = self.save_hook.borrow().clone();
         let ctrl_w = self.self_weak.clone();
         glib::MainContext::default().spawn_local(async move {
             let res = gtk::gio::spawn_blocking(move || {
-                #[cfg(test)]
-                if let Some(hook) = save_hook {
-                    return hook(prefs);
-                }
-                save_preferences(&prefs).map_err(|e| e.to_string())
+                SaveCoordinator::try_write_sequenced(&write_lock, seq, || {
+                    #[cfg(test)]
+                    if let Some(hook) = save_hook {
+                        return hook(prefs);
+                    }
+                    save_preferences(&prefs).map_err(|e| e.to_string())
+                })
             })
             .await
             .unwrap_or_else(|_| Err("Background preference save failed.".to_owned()));
+            let Some(ctrl) = ctrl_w.upgrade() else {
+                return;
+            };
+            let completion = ctrl.save_coord.complete_save(seq);
+            if completion == SaveCompletion::StaleIgnored {
+                return;
+            }
             if let Err(err) = res
                 && let Some(widget) = host_w.and_then(|w| w.upgrade())
             {
@@ -184,34 +194,32 @@ impl OnlineController {
                     &format!("Could not save network preference: {err}"),
                 );
             }
-            if let Some(ctrl) = ctrl_w.upgrade() {
-                if ctrl.save_pending.borrow().is_some() {
-                    ctrl.spawn_next_save();
-                } else {
-                    ctrl.save_in_flight.set(false);
-                }
+            if completion == SaveCompletion::Retrigger {
+                ctrl.spawn_next_save();
             }
         });
     }
 
     pub fn flush_pending_save(&self) {
-        if !self.save_in_flight.get() && self.save_pending.borrow().is_none() {
+        let Some(seq) = self.save_coord.begin_flush() else {
             return;
-        }
-        self.save_pending.borrow_mut().take();
-        self.save_in_flight.set(false);
+        };
+        self.save_toast_anchor.borrow_mut().take();
         let prefs = NetworkPreferences {
             schema_version: 1,
             enabled: self.opted_in.get(),
         };
         #[cfg(test)]
-        if let Some(hook) = self.save_hook.borrow().clone() {
-            if let Err(err) = hook(prefs) {
-                tracing::warn!(%err, "failed to flush network preference on quit");
-            }
-            return;
-        }
-        if let Err(err) = save_preferences(&prefs) {
+        let save_hook = self.save_hook.borrow().clone();
+        if let Err(err) =
+            SaveCoordinator::try_write_sequenced(self.save_coord.write_lock(), seq, || {
+                #[cfg(test)]
+                if let Some(hook) = save_hook {
+                    return hook(prefs);
+                }
+                save_preferences(&prefs).map_err(|e| e.to_string())
+            })
+        {
             tracing::warn!(%err, "failed to flush network preference on quit");
         }
     }
@@ -1174,19 +1182,19 @@ mod tests {
             // First toggle (ON) starts immediately and blocks inside the first save.
             ctrl.set_opted_in(true, None);
             until(|| first_started_rx.try_recv().is_ok());
-            assert!(ctrl.save_in_flight.get());
+            assert!(ctrl.save_coord.is_in_flight());
 
             // Rapidly flip OFF -> ON -> OFF while the first save is still in flight.
             // Intermediate flips coalesce cleanly so the final write is guaranteed to be OFF.
             ctrl.set_opted_in(false, None);
             ctrl.set_opted_in(true, None);
             ctrl.set_opted_in(false, None);
-            assert!(ctrl.save_in_flight.get());
+            assert!(ctrl.save_coord.is_in_flight());
             assert!(!ctrl.is_opted_in());
 
             // Allow the first save to finish; the coalesced write runs serially afterward.
             release_first_tx.send(()).unwrap();
-            until(|| !ctrl.save_in_flight.get());
+            until(|| !ctrl.save_coord.is_in_flight());
 
             assert_eq!(*persisted.lock().unwrap(), vec![true, false]);
             assert!(!ctrl.is_opted_in());
