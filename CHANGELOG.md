@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-16
+
+### Added
+- **External source & multi-source overlap visibility on Advice cards:** Surfaces prominent `From: …`, `Overlap: … + …`, and amber `Conflict: … vs …` badges plus tinted callout chains showing all active configuration sources (such as GOverlay global/per-game profiles, Steam launch options, Lutris, Heroic, Faugus, and Bottles) directly on Advice and Overlapping Settings cards, as well as inside the `Already good` / no-recommendations summary card when multiple sources affect a game.
+- **Explicit upscaler removal classification:** Removal cards for `PROTON_DLSS_UPGRADE`, `PROTON_XESS_UPGRADE`, and `PROTON_FSR4_*` now explicitly state why removal is suggested (`anti-cheat detected`, `no DLSS/XeSS/FSR 3.1+ DLLs found`, or GPU hardware mismatch) and reserve `High` priority strictly for anti-cheat conflicts.
+
+### Changed
+- **Per-game scoping for upscaler upgrade toggles:** Reclassified `PROTON_DLSS_UPGRADE`, `PROTON_FSR4_UPGRADE`, `PROTON_FSR4_RDNA3_UPGRADE`, and `PROTON_XESS_UPGRADE` as `PerGameOnly` so Global Profile recommendations no longer conflict with per-game DLL checks.
+- **Desktop architecture & UI polish:** Refactored `DesktopController` to use explicit lifecycle/navigation state enums, unified `RequestGate` async staleness guards, a shared coalesced `SaveCoordinator`, and an extracted `preferences_dialog`; enlarged Advice section headings and subtitles; and removed the redundant hover tooltip on library game cards.
+
+### Fixed
+- **Desktop stability & panic elimination:** Removed all remaining non-test `.expect()` calls across workspace crates, fixed `RefCell` callback borrow hazards in `SettingsView`/`TweaksView`, offloaded main-thread `gsa-run` resolution, fixed an `OnlineController` save/flush race, and added regression tests covering UI state transitions, re-entrancy, and multi-source cards.
+
 ## [0.2.6] - 2026-12-16
 
 ### Fixed

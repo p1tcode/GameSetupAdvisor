@@ -2,7 +2,7 @@
 # v$pkgver GitHub release tarball SHA-256) before publishing to AUR.
 # Maintainer: GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues>
 pkgname=gamesetupadvisor
-pkgver=0.2.6
+pkgver=0.2.7
 pkgrel=1
 pkgdesc="Read-only, per-game Linux setup advisor with reversible gsa-run launch profiles"
 arch=('x86_64' 'aarch64')

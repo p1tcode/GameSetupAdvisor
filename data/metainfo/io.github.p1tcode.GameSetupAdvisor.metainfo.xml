@@ -59,6 +59,12 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.7" type="stable" date="2026-12-16">
+      <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.7</url>
+      <description>
+        <p>Surfaced external GOverlay and launcher configuration sources, multi-source overlaps, and conflicting values directly on Advice, Overlapping Settings, and Already good summary cards; scoped Proton upscaler upgrades per-game with explicit removal reasons; and hardened desktop stability with explicit controller state enums, unified async staleness guards, coalesced save coordination, and zero non-test panics.</p>
+      </description>
+    </release>
     <release version="0.2.6" type="stable" date="2026-12-16">
       <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.6</url>
       <description>
