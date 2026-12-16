@@ -1173,3 +1173,53 @@ fn overlapping_and_conflicting_sources_render_outside_details_on_advice_and_over
         );
     });
 }
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn no_advice_summary_notes_when_both_gsa_and_goverlay_affect_the_game() {
+    on_gtk_thread(|| {
+        use gsa_collect::collection::{Wrapper, environment::GoverlayScope};
+
+        let mut capture = gsa_advice::test_fixtures::defaults_clean();
+        capture.launch.chain.wrappers = vec![Wrapper::Goverlay, Wrapper::GsaRun];
+        capture.launch.goverlay_profiles = gsa_advice::test_fixtures::goverlay_profile_example()
+            .launch
+            .goverlay_profiles;
+        capture.launch.goverlay_profiles[0].scope = GoverlayScope::Global;
+        capture.assessment.advice = Some(gsa_advice::advice::assess(&capture, false).unwrap());
+
+        let mut view = ReportView::project(capture, AttemptToken(324)).unwrap();
+        // Ensure zero actionable advice/overlap items so the empty/Already good summary card renders.
+        view.settings
+            .retain(|s| !s.state.actionable() && s.state != FindingState::Overlap);
+        if let Some(launch) = &mut view.suggested_launch {
+            launch.gsa_wrapper_active = true;
+            launch.profile_items.clear();
+        } else {
+            view.suggested_launch = Some(SuggestedLaunch {
+                steam_command: Some("gsa-run %command%".into()),
+                goverlay_env: None,
+                profile_items: Vec::new(),
+                gsa_wrapper_active: true,
+                gsa_setup_label: None,
+                gsa_setup_command: Some("gsa-run %command%".into()),
+                gsa_setup_note: None,
+                launcher_label: None,
+                launcher_command: None,
+                changes: Vec::new(),
+            });
+        }
+
+        let settings = SettingsView::new();
+        settings.render(&view, |_| {});
+        settle();
+
+        let labels = all_labels(&settings.advice_page);
+        assert!(
+            labels.iter().any(|t| {
+                t == "Multiple active sources: This game is affected by both GameSetupAdvisor (gsa-run) and GOverlay · Global profile. Settings from both sources apply at launch."
+            }),
+            "expected multi-source note inside Already good/empty summary card; got {labels:?}"
+        );
+    });
+}

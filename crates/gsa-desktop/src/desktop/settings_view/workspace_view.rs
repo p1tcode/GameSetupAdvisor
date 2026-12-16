@@ -1106,11 +1106,25 @@ pub(super) fn build(
         } else {
             None
         };
+        let ext_sources = view.active_external_config_sources();
+        let active_sources_note = if ext_sources.is_empty() {
+            None
+        } else {
+            let joined = ext_sources.join(" and ");
+            Some(if wrapper_active {
+                format!(
+                    "Multiple active sources: This game is affected by both GameSetupAdvisor (gsa-run) and {joined}. Settings from both sources apply at launch."
+                )
+            } else {
+                format!("External source active: This game is currently configured by {joined}.")
+            })
+        };
         let sw_diag = on_switch_tab.clone();
         render_empty_right(
             &summary_card,
             &empty_summary.0,
             &empty_summary.1,
+            active_sources_note.as_deref(),
             Rc::new(move || sw_diag("diagnostics")),
             actions,
         );
@@ -3006,12 +3020,28 @@ fn render_empty_right(
     card: &gtk::Box,
     title: &str,
     description: &str,
+    active_sources_note: Option<&str>,
     on_open_inspect: Rc<dyn Fn()>,
     actions: WideEmptyActions,
 ) {
     clear(card);
     card.append(&heading(title, "title-3", 2));
     card.append(&label(description, "dim-label"));
+
+    if let Some(note_text) = active_sources_note {
+        let note_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        note_box.add_css_class("gsa-external-source-note");
+        note_box.set_widget_name("gsa-active-sources-note");
+        note_box.set_valign(gtk::Align::Center);
+        let note_icon = gtk::Image::from_icon_name("dialog-information-symbolic");
+        note_icon.set_valign(gtk::Align::Start);
+        note_icon.set_margin_top(2);
+        note_box.append(&note_icon);
+        let note_lbl = label(note_text, "body");
+        note_lbl.set_hexpand(true);
+        note_box.append(&note_lbl);
+        card.append(&note_box);
+    }
 
     let btn_flow = gtk::FlowBox::builder()
         .halign(gtk::Align::Start)

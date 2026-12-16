@@ -602,6 +602,94 @@ impl ReportView {
             .contains(&collection::Wrapper::Goverlay)
     }
 
+    /// Returns deduplicated external configuration sources (outside GSA's own profiles)
+    /// that actively affect this game's launch (e.g., GOverlay or launcher env vars).
+    pub fn active_external_config_sources(&self) -> Vec<&'static str> {
+        use collection::{
+            environment::Source as EnvSource,
+            pacing::{Origin, Selection},
+        };
+
+        if !self.finalizable() {
+            return Vec::new();
+        }
+        let report = &self._captured;
+        let mut out: Vec<&'static str> = Vec::new();
+        let mut push = |label: &'static str| {
+            if !out.contains(&label) {
+                out.push(label);
+            }
+        };
+
+        if self.goverlay_wrapper_active() {
+            push(cards::goverlay_location_label(report));
+        }
+
+        let origin_label = |origin: Origin| -> Option<&'static str> {
+            match origin {
+                Origin::GsaGlobal | Origin::GsaGame => None,
+                Origin::GoverlayConfig => Some(cards::goverlay_location_label(report)),
+                Origin::SteamLaunchOptions => Some("Steam launch options"),
+                Origin::LutrisSystem | Origin::LutrisRunner | Origin::LutrisGame => {
+                    Some("Lutris configuration")
+                }
+                Origin::HeroicGlobal | Origin::HeroicGame => Some("Heroic configuration"),
+                Origin::FaugusEnvironment
+                | Origin::FaugusArguments
+                | Origin::FaugusGlobalSettings
+                | Origin::FaugusGameSettings => Some("Faugus configuration"),
+                Origin::BottlesEnvironment | Origin::BottlesBottle => Some("Bottles configuration"),
+            }
+        };
+
+        for d in &report.configuration.proton {
+            if !matches!(d.selection, Selection::Disabled | Selection::Bypassed)
+                && let Some(label) = d.origin.and_then(origin_label)
+            {
+                push(label);
+            }
+        }
+        for d in &report.configuration.graphics {
+            if !matches!(d.selection, Selection::Disabled | Selection::Bypassed)
+                && let Some(label) = d.origin.and_then(origin_label)
+            {
+                push(label);
+            }
+        }
+        for layer in &report.configuration.pacing {
+            if !layer.declarations.is_empty()
+                && !matches!(layer.selection, Selection::Disabled | Selection::Bypassed)
+                && let Some(label) = layer.origin.and_then(origin_label)
+            {
+                push(label);
+            }
+        }
+        for layer in &report.launch.environment_layers {
+            if layer.values.is_empty() {
+                continue;
+            }
+            let label = match layer.source {
+                EnvSource::GsaGlobal | EnvSource::GsaGame => None,
+                EnvSource::GoverlayConfig => Some(cards::goverlay_location_label(report)),
+                EnvSource::SteamLaunchOptions => Some("Steam launch options"),
+                EnvSource::LutrisSystem | EnvSource::LutrisRunner | EnvSource::LutrisGame => {
+                    Some("Lutris configuration")
+                }
+                EnvSource::HeroicGlobal | EnvSource::HeroicGame => Some("Heroic configuration"),
+                EnvSource::FaugusEnvironment
+                | EnvSource::FaugusArguments
+                | EnvSource::FaugusGlobalSettings
+                | EnvSource::FaugusGameSettings => Some("Faugus configuration"),
+                EnvSource::BottlesEnvironment => Some("Bottles configuration"),
+            };
+            if let Some(label) = label {
+                push(label);
+            }
+        }
+
+        out
+    }
+
     /// Returns detected anti-cheat mod/proxy conflict details when assessment finalized.
     pub fn mod_hygiene(&self) -> Option<&collection::ModHygieneReport> {
         self._captured
@@ -2263,6 +2351,44 @@ pub mod tests {
             view.installation, view.groups, view.settings
         );
         assert!(!visible.contains("PRIVATE-HOME") && !visible.contains("SYNTHETIC_SECRET"));
+    }
+
+    #[test]
+    fn active_external_config_sources_lists_goverlay_and_launcher_sources_excluding_gsa() {
+        use collection::{environment::GoverlayScope, pacing::Selection, proton_config};
+
+        // GSA-only declarations produce no external sources
+        let mut gsa_only = gsa_advice::test_fixtures::defaults_clean();
+        gsa_only.launch.chain.wrappers = vec![Wrapper::GsaRun];
+        proton_config::record(
+            &mut gsa_only.configuration.proton,
+            "PROTON_LOCAL_SHADER_CACHE",
+            "1",
+            "gsa.global",
+            Selection::Configured,
+        );
+        let view = ReportView::project(gsa_only, AttemptToken(12)).unwrap();
+        assert!(view.active_external_config_sources().is_empty());
+
+        // GOverlay wrapper (global profile) + Steam launch options env var
+        let mut combined = gsa_advice::test_fixtures::defaults_clean();
+        combined.launch.chain.wrappers = vec![Wrapper::Goverlay, Wrapper::GsaRun];
+        combined.launch.goverlay_profiles = crate::settings::tests::goverlay_profile_example()
+            .launch
+            .goverlay_profiles;
+        combined.launch.goverlay_profiles[0].scope = GoverlayScope::Global;
+        proton_config::record(
+            &mut combined.configuration.proton,
+            "PROTON_LOG",
+            "1",
+            "steam.launch_options",
+            Selection::Configured,
+        );
+        let view = ReportView::project(combined, AttemptToken(13)).unwrap();
+        assert_eq!(
+            view.active_external_config_sources(),
+            vec!["GOverlay · Global profile", "Steam launch options"]
+        );
     }
 }
 

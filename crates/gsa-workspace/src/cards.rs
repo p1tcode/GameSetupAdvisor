@@ -634,7 +634,7 @@ pub(super) fn origin_location_label(
     }
 }
 
-fn goverlay_location_label(report: &AutomaticReport) -> &'static str {
+pub(crate) fn goverlay_location_label(report: &AutomaticReport) -> &'static str {
     if report.launch.goverlay_profiles.len() == 1 {
         match report.launch.goverlay_profiles[0].scope {
             collection::environment::GoverlayScope::PerGame => "GOverlay · Per-game profile",
