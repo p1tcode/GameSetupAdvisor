@@ -708,3 +708,123 @@ fn pending_changed_and_history_callbacks_allow_reentrant_teardown_without_borrow
         settle();
     });
 }
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn settings_view_reentrant_clear_report_from_pending_changed_and_wide_tweaks_does_not_panic() {
+    on_gtk_thread(|| {
+        use crate::desktop::settings_view::{SettingsView, UnassessedContext};
+
+        let make_ctx = || UnassessedContext {
+            installation: InstallationView {
+                key: "steam-native-2183900-0123456789ab".into(),
+                title: "Space Marine 2".into(),
+                launcher: "Steam",
+                kind: "Native Steam",
+                manual_profile: None,
+                cover: None,
+            },
+            lookup: None,
+            launcher_target: None,
+            on_assess: None,
+            on_detail: None,
+            on_saved: None,
+        };
+
+        // 1. Re-entrantly calling clear_report() inside set_on_pending_changed() while
+        //    active_tweaks was just borrowed must not raise RefCell BorrowMutError.
+        let settings = Rc::new(SettingsView::new());
+        settings.clear_report_with_context(make_ctx());
+        settle();
+
+        let cleared_on_register = Rc::new(Cell::new(false));
+        let cleared_on_register_cb = cleared_on_register.clone();
+        let settings_w = Rc::downgrade(&settings);
+        settings.set_on_pending_changed(move |_| {
+            if !cleared_on_register_cb.replace(true)
+                && let Some(s) = settings_w.upgrade()
+            {
+                s.clear_report();
+            }
+        });
+        assert!(
+            cleared_on_register.get(),
+            "set_on_pending_changed must have triggered re-entrant clear_report()"
+        );
+
+        // 2. Re-populate active_tweaks, then toggle set_wide_tweaks(true) whose rebuild() ->
+        //    refresh_chrome() invokes on_pending_changed -> clear_report() without BorrowMutError.
+        settings.clear_report_with_context(make_ctx());
+        settle();
+
+        let arm_clear = Rc::new(Cell::new(false));
+        let cleared_on_wide = Rc::new(Cell::new(false));
+        let arm_clear_cb = arm_clear.clone();
+        let cleared_on_wide_cb = cleared_on_wide.clone();
+        let settings_w2 = Rc::downgrade(&settings);
+        settings.set_on_pending_changed(move |_| {
+            if arm_clear_cb.get()
+                && !cleared_on_wide_cb.replace(true)
+                && let Some(s) = settings_w2.upgrade()
+            {
+                s.clear_report();
+            }
+        });
+        arm_clear.set(true);
+        settings.set_wide_tweaks(true);
+        assert!(
+            cleared_on_wide.get(),
+            "set_wide_tweaks(true) must safely allow re-entrant clear_report()"
+        );
+        assert!(!settings.has_unsaved_edits());
+    });
+}
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn tweaks_view_refresh_chrome_allows_reentrant_apply_loaded_profiles_without_borrow_panic() {
+    on_gtk_thread(|| {
+        use crate::desktop::tweaks_view::{CatalogFilter, TweaksContext, TweaksView};
+
+        let tweaks = TweaksView::new_with_profiles(
+            None,
+            TweaksContext {
+                is_global_page: false,
+                initial_filter: CatalogFilter::All,
+                launcher: "Steam".into(),
+                game_title: Some("Space Marine 2".into()),
+                game_key: Some("steam-native-2183900-0123456789ab".into()),
+                ..Default::default()
+            },
+            Some((None, None)),
+            |_| {},
+            |_| {},
+        );
+
+        let reentered = Rc::new(Cell::new(false));
+        let reentered_cb = reentered.clone();
+        let tweaks_w = tweaks.downgrade();
+        tweaks.set_on_pending_changed(move |n| {
+            if n > 0
+                && !reentered_cb.replace(true)
+                && let Some(v) = tweaks_w.upgrade()
+            {
+                v.apply_loaded_profiles(None, None);
+            }
+        });
+
+        let staged = tweaks.stage_single_item(&crate::workspace::ProfileItem {
+            name: "PROTON_USE_NTSYNC".into(),
+            value: Some("1".into()),
+            action: crate::workspace::ProfileAction::Enable,
+            scope: crate::workspace::ProfileScopeAdvice::PerGameOnly,
+            scope_reason: "",
+        });
+        assert!(staged);
+        assert!(
+            reentered.get(),
+            "refresh_chrome() must allow re-entrant apply_loaded_profiles(None, None)"
+        );
+        assert!(!tweaks.draft_snapshot().is_empty());
+    });
+}

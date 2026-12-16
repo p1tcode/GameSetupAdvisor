@@ -1200,4 +1200,62 @@ mod tests {
             assert!(!ctrl.is_opted_in());
         });
     }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn flush_pending_save_supersedes_inflight_write_and_ignores_stale_completion() {
+        use std::sync::{Arc, Mutex, mpsc};
+        use std::time::Duration;
+
+        use crate::desktop::tests::{on_gtk_thread, settle, until};
+
+        on_gtk_thread(|| {
+            let ctrl = OnlineController::with_opted_in(false);
+            let persisted = Arc::new(Mutex::new(Vec::<bool>::new()));
+            let (first_started_tx, first_started_rx) = mpsc::channel::<()>();
+            let (release_first_tx, release_first_rx) = mpsc::channel::<()>();
+            let release_first_rx = Arc::new(Mutex::new(release_first_rx));
+            let first_started_tx = Arc::new(Mutex::new(Some(first_started_tx)));
+
+            let persisted_bg = persisted.clone();
+            *ctrl.save_hook.borrow_mut() = Some(Arc::new(move |prefs| {
+                if let Some(tx) = first_started_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                    let _ = release_first_rx.lock().unwrap().recv();
+                }
+                persisted_bg.lock().unwrap().push(prefs.enabled);
+                Ok(())
+            }));
+
+            // 1. Start first save (ON -> seq=1) and block inside save_hook.
+            ctrl.set_opted_in(true, None);
+            until(|| first_started_rx.try_recv().is_ok());
+            assert!(ctrl.save_coord.is_in_flight());
+
+            // 2. Queue OFF while seq=1 is in flight, then flush synchronously.
+            //    Unblock seq=1 from a worker thread so write_lock hands off cleanly
+            //    to flush_pending_save(seq=2) without deadlocking the main thread.
+            ctrl.set_opted_in(false, None);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(25));
+                let _ = release_first_tx.send(());
+            });
+            ctrl.flush_pending_save();
+
+            // 3. Pump main loop: seq=1's completion sees StaleIgnored and never retriggers.
+            settle();
+            assert!(!ctrl.save_coord.is_in_flight());
+            assert!(!ctrl.is_opted_in());
+            assert_eq!(*persisted.lock().unwrap(), vec![true, false]);
+
+            // 4. Any late pre-flush sequenced write (seq=1 <= *last=2) is skipped cleanly.
+            let mut late_ran = false;
+            SaveCoordinator::try_write_sequenced(ctrl.save_coord.write_lock(), 1, || {
+                late_ran = true;
+                Ok(())
+            })
+            .unwrap();
+            assert!(!late_ran);
+        });
+    }
 }
