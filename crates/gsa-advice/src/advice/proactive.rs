@@ -80,6 +80,112 @@ pub fn rule_summary(
     operation: Operation,
     target: &str,
 ) -> Option<(&'static str, &'static str)> {
+    rule_summary_with_basis(rule_id, operation, target, &[])
+}
+
+#[doc(hidden)]
+pub fn rule_summary_with_basis(
+    rule_id: &str,
+    operation: Operation,
+    target: &str,
+    basis: &[String],
+) -> Option<(&'static str, &'static str)> {
+    let basis_has = |needle: &str| basis.iter().any(|b| b.contains(needle));
+    if operation == Operation::RemoveDeclaration {
+        match rule_id {
+            "proton.dlss_upgrade" => {
+                if basis_has("were detected in the game installation") {
+                    return Some((
+                        "Remove PROTON_DLSS_UPGRADE (anti-cheat detected)",
+                        "Anti-cheat files were detected in this game — replacing signed DLSS DLLs can trigger integrity failures or kicks.",
+                    ));
+                }
+                if basis_has("no NVIDIA GPU") {
+                    return Some((
+                        "Remove PROTON_DLSS_UPGRADE (no NVIDIA GPU)",
+                        "No NVIDIA GPU was detected on this system, so PROTON_DLSS_UPGRADE has no effect.",
+                    ));
+                }
+                if basis_has("GTX 10/16-series") {
+                    return Some((
+                        "Remove PROTON_DLSS_UPGRADE (non-RTX GPU)",
+                        "Your detected NVIDIA GPU lacks DLSS Tensor Cores, so DLSS upgrades are not supported.",
+                    ));
+                }
+                if basis_has("found only Streamline Reflex DLLs") {
+                    return Some((
+                        "Remove PROTON_DLSS_UPGRADE (Reflex only — no DLSS DLLs)",
+                        "Completed binary inspection found only Streamline Reflex DLLs and no DLSS super-resolution or frame-generation libraries.",
+                    ));
+                }
+                if basis_has("found no DLSS") {
+                    return Some((
+                        "Remove PROTON_DLSS_UPGRADE (no DLSS DLLs found)",
+                        "Completed binary inspection found no DLSS libraries in this game, while leaving PROTON_DLSS_UPGRADE enabled still copies DLSS files into the prefix.",
+                    ));
+                }
+            }
+            "proton.xess_upgrade" => {
+                if basis_has("were detected in the game installation") {
+                    return Some((
+                        "Remove PROTON_XESS_UPGRADE (anti-cheat detected)",
+                        "Anti-cheat files were detected in this game — replacing signed XeSS DLLs can trigger integrity failures or kicks.",
+                    ));
+                }
+                if basis_has("found no XeSS DLLs") {
+                    return Some((
+                        "Remove PROTON_XESS_UPGRADE (no XeSS DLLs found)",
+                        "Completed binary inspection found no Intel XeSS libraries in this game, while leaving PROTON_XESS_UPGRADE enabled still copies XeSS files into the prefix.",
+                    ));
+                }
+            }
+            "proton.fsr4_upgrade" => {
+                if basis_has("were detected in the game installation") {
+                    return Some((
+                        "Remove FSR 4 upgrade flag (anti-cheat detected)",
+                        "Anti-cheat files were detected in this game — replacing upscaler DLLs can trigger integrity errors or kicks.",
+                    ));
+                }
+                if basis_has("no AMD GPU") {
+                    return Some((
+                        "Remove FSR 4 upgrade flag (no AMD GPU)",
+                        "No AMD GPU was detected on this system, so Proton FSR 4 upgrades have no effect.",
+                    ));
+                }
+                if basis_has("RDNA 2, Steam Deck") {
+                    return Some((
+                        "Remove FSR 4 upgrade flag (unsupported AMD GPU)",
+                        "FSR 4 requires an AMD RDNA 3 or RDNA 4 GPU and is not supported on RDNA 2 or older hardware.",
+                    ));
+                }
+                if basis_has("requires PROTON_FSR4_RDNA3_UPGRADE=1") {
+                    return Some((
+                        "Switch to PROTON_FSR4_RDNA3_UPGRADE=1 (RDNA 3 GPU)",
+                        "AMD RDNA 3 GPUs lack native FP8 WMMA and require PROTON_FSR4_RDNA3_UPGRADE=1 instead of PROTON_FSR4_UPGRADE=1.",
+                    ));
+                }
+                if basis_has("supports native FP8 WMMA") {
+                    return Some((
+                        "Switch to PROTON_FSR4_UPGRADE=1 (RDNA 4 GPU)",
+                        "AMD RDNA 4 GPUs support native FSR 4 via PROTON_FSR4_UPGRADE=1 instead of RDNA 3 emulation.",
+                    ));
+                }
+                if basis_has("found only legacy FSR") {
+                    return Some((
+                        "Remove FSR 4 upgrade flag (legacy FSR only)",
+                        "Completed binary inspection found only legacy FSR 2.x/3.0 DLLs; FSR 4 upgrades require FSR 3.1+ libraries.",
+                    ));
+                }
+                if basis_has("found no upgradable AMD FidelityFX FSR 3.1+") {
+                    return Some((
+                        "Remove FSR 4 upgrade flag (no FSR 3.1+ DLLs found)",
+                        "Completed binary inspection found no upgradable AMD FidelityFX FSR 3.1+ libraries in this game.",
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
     Some(match (rule_id, operation, target) {
         ("proton.ntsync", Operation::Set, _) => (
             "Enable kernel NTSync synchronization",

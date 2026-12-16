@@ -419,7 +419,19 @@ fn profile_items_classify_global_vs_per_game_scope_and_convert_to_apply_operatio
     );
     assert_eq!(
         classify_profile_scope("PROTON_DLSS_UPGRADE", ProfileAction::Enable, &r).0,
-        ProfileScopeAdvice::GlobalDefault
+        ProfileScopeAdvice::PerGameOnly
+    );
+    assert_eq!(
+        classify_profile_scope("PROTON_XESS_UPGRADE", ProfileAction::Enable, &r).0,
+        ProfileScopeAdvice::PerGameOnly
+    );
+    assert_eq!(
+        classify_profile_scope("PROTON_FSR4_UPGRADE", ProfileAction::Enable, &r).0,
+        ProfileScopeAdvice::PerGameOnly
+    );
+    assert_eq!(
+        classify_profile_scope("PROTON_FSR4_RDNA3_UPGRADE", ProfileAction::Enable, &r).0,
+        ProfileScopeAdvice::PerGameOnly
     );
     assert_eq!(
         classify_profile_scope("VKD3D_CONFIG", ProfileAction::Enable, &r).0,
@@ -434,14 +446,14 @@ fn profile_items_classify_global_vs_per_game_scope_and_convert_to_apply_operatio
         ProfileScopeAdvice::PerGameOnly
     );
 
-    // Anti-cheat hints switch upscaler upgrade scope from GlobalDefault to PerGameOnly.
+    // Anti-cheat hints also keep upscaler upgrades PerGameOnly with anti-cheat rationale.
     r.inspection
         .anti_cheat_hints
         .push(gsa_collect::collection::AntiCheatHint::EasyAntiCheat);
-    assert_eq!(
-        classify_profile_scope("PROTON_DLSS_UPGRADE", ProfileAction::Enable, &r).0,
-        ProfileScopeAdvice::PerGameOnly
-    );
+    let (ac_scope, ac_reason) =
+        classify_profile_scope("PROTON_DLSS_UPGRADE", ProfileAction::Enable, &r);
+    assert_eq!(ac_scope, ProfileScopeAdvice::PerGameOnly);
+    assert!(ac_reason.contains("Anti-cheat"));
 
     // Check conversion into ApplyOperation
     let ntsync = ProfileItem {

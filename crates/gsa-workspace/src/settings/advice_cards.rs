@@ -596,7 +596,7 @@ pub(super) fn project(
                     if let Some(value) = &action.value {
                         detail.facts.push(format!("Target: {} · {}", action.target, advice_value(value)));
                     }
-                    DraftPreview { suggested, detail, change: change_summary(report, action, &finding.rule_id, &str::to_owned) }
+                    DraftPreview { suggested, detail, change: change_summary(report, action, &finding.rule_id, &finding.basis, &str::to_owned) }
                 });
             let declaration = report
                 .assessment
@@ -835,14 +835,19 @@ pub(super) fn project(
                 state,
                 priority: if state == FindingState::Conditional
                     && action.is_some_and(|act| {
-                        (matches!(
-                            finding.rule_id.as_str(),
-                            "proton.dlss_upgrade"
-                                | "proton.fsr4_upgrade"
-                                | "proton.xess_upgrade"
-                                | "proton.optiscaler_anticheat"
-                        ) && crate::launch_builder::has_any_anti_cheat(report)
-                            && act.operation == advice::Operation::RemoveDeclaration)
+                        let basis_anticheat = finding
+                            .basis
+                            .iter()
+                            .any(|b| b.contains("were detected in the game installation"));
+                        ((finding.rule_id == "proton.optiscaler_anticheat"
+                            && crate::launch_builder::has_any_anti_cheat(report))
+                            || (matches!(
+                                finding.rule_id.as_str(),
+                                "proton.dlss_upgrade"
+                                    | "proton.fsr4_upgrade"
+                                    | "proton.xess_upgrade"
+                            ) && basis_anticheat))
+                            && act.operation == advice::Operation::RemoveDeclaration
                             || (finding.rule_id == "bodycam.dlss_frame_generation"
                                 && (report.inspection.d3d12_crash_evidence.is_some()
                                     || report
@@ -879,8 +884,15 @@ pub(super) fn project(
                 } else {
                     priority(state, action)
                 },
-                change: action
-                    .map(|action| change_summary(report, action, &finding.rule_id, &display_text)),
+                change: action.map(|action| {
+                    change_summary(
+                        report,
+                        action,
+                        &finding.rule_id,
+                        &finding.basis,
+                        &display_text,
+                    )
+                }),
                 detail,
                 preview: draft,
             });
@@ -1281,5 +1293,92 @@ mod tests {
         let after_view = ReportView::project(after, AttemptToken(2)).expect("project after");
         let (status, _msg) = recheck.verify(Some(&after_view));
         assert_eq!(status, crate::RecheckStatus::Confirmed);
+    }
+
+    #[test]
+    fn upscaler_removal_cards_distinguish_anticheat_from_missing_dlls() {
+        use crate::inspection::FileReport;
+        use gsa_collect::collection::{
+            AntiCheatHint, Area, Binary, ChainStatus, Gpu, Method, Observation, Wrapper,
+            pacing::Selection, proton_config,
+        };
+        use gsa_core::model::{FactKind, GpuVendor};
+
+        let mut r = gsa_advice::test_fixtures::defaults_clean();
+        r.inspection.anti_cheat_hints.clear();
+        r.launch.chain.status = ChainStatus::Supported;
+        r.launch.chain.wrappers = vec![Wrapper::GsaRun];
+        r.evidence.observations.push(Observation {
+            source: "gsa.global".into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some("0".repeat(64)),
+        });
+        r.system.gpus = vec![Gpu {
+            vendor: GpuVendor::Nvidia,
+            pci_device: "2c02".into(),
+            name: None,
+            driver: Some("nvidia".into()),
+            driver_version: Some("620.85.02".into()),
+        }];
+        r.inspection.binaries.push(Binary {
+            area: Area::Game,
+            role: "dlss_component".into(),
+            result: FileReport {
+                slot: 1,
+                identity: None,
+                sha256: None,
+                evidence: None,
+                issue: None,
+            },
+        });
+        r.inspection
+            .anti_cheat_hints
+            .push(AntiCheatHint::EasyAntiCheat);
+        proton_config::record(
+            &mut r.configuration.proton,
+            "PROTON_DLSS_UPGRADE",
+            "1",
+            "gsa.global",
+            Selection::Configured,
+        );
+        proton_config::record(
+            &mut r.configuration.proton,
+            "PROTON_XESS_UPGRADE",
+            "1",
+            "gsa.global",
+            Selection::Configured,
+        );
+        r.assessment.advice = Some(advice::assess(&r, false).expect("assess"));
+
+        let view = ReportView::project(r, AttemptToken(3)).expect("project");
+
+        // DLSS DLLs ARE present + EAC -> High priority anti-cheat reason.
+        let dlss = view
+            .settings
+            .iter()
+            .find(|s| s.control.as_ref().map(|c| c.name) == Some("PROTON_DLSS_UPGRADE"))
+            .expect("dlss card");
+        assert_eq!(dlss.priority, FindingPriority::High);
+        let dlss_change = dlss.change(false).expect("dlss change");
+        assert_eq!(
+            dlss_change.headline,
+            "Remove PROTON_DLSS_UPGRADE (anti-cheat detected)"
+        );
+        assert!(dlss_change.reason.contains("Anti-cheat"));
+
+        // XeSS DLLs are NOT present (even though EAC is present) -> Medium priority missing DLL reason (not High anti-cheat).
+        let xess = view
+            .settings
+            .iter()
+            .find(|s| s.control.as_ref().map(|c| c.name) == Some("PROTON_XESS_UPGRADE"))
+            .expect("xess card");
+        assert_eq!(xess.priority, FindingPriority::Medium);
+        let xess_change = xess.change(false).expect("xess change");
+        assert_eq!(
+            xess_change.headline,
+            "Remove PROTON_XESS_UPGRADE (no XeSS DLLs found)"
+        );
+        assert!(xess_change.reason.contains("no Intel XeSS libraries"));
     }
 }

@@ -228,7 +228,10 @@ pub fn classify_profile_scope(
             ProfileScopeAdvice::GlobalDefault,
             "Good performance default for most games — disable per game if another controller manages it",
         ),
-        "PROTON_DLSS_UPGRADE" | "PROTON_FSR4_UPGRADE" | "PROTON_XESS_UPGRADE" => {
+        "PROTON_DLSS_UPGRADE"
+        | "PROTON_FSR4_UPGRADE"
+        | "PROTON_FSR4_RDNA3_UPGRADE"
+        | "PROTON_XESS_UPGRADE" => {
             if has_anticheat {
                 (
                     ProfileScopeAdvice::PerGameOnly,
@@ -236,8 +239,8 @@ pub fn classify_profile_scope(
                 )
             } else {
                 (
-                    ProfileScopeAdvice::GlobalDefault,
-                    "Good default for single-player games — unset per game for strict anti-cheat titles",
+                    ProfileScopeAdvice::PerGameOnly,
+                    "Enable per game only on titles that bundle matching upscaler DLLs (avoids copying upscaler files into unrelated prefixes)",
                 )
             }
         }

@@ -36,6 +36,7 @@ pub(super) fn change_summary(
     report: &AutomaticReport,
     action: &advice::Action,
     rule_id: &str,
+    basis: &[String],
     display_text: &impl Fn(&str) -> String,
 ) -> SuggestedChange {
     use advice::Operation;
@@ -52,9 +53,12 @@ pub(super) fn change_summary(
         )
     } else if let Some(check) = advice::defaults::Check::from_rule(rule_id) {
         check.summary(action.operation == Operation::Keep)
-    } else if let Some(pair) =
-        advice::proactive::rule_summary(rule_id, action.operation, action.target.as_str())
-    {
+    } else if let Some(pair) = advice::proactive::rule_summary_with_basis(
+        rule_id,
+        action.operation,
+        action.target.as_str(),
+        basis,
+    ) {
         pair
     } else if rule_id == "graphics.vkd3d_descriptor_heap" {
         match action.operation {
