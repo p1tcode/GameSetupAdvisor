@@ -2259,6 +2259,11 @@ fn build_advice_card(
     let pills_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     pills_row.set_halign(gtk::Align::Start);
     pills_row.set_valign(gtk::Align::Center);
+    narrow_bp.add_setter(
+        &pills_row,
+        "orientation",
+        Some(&gtk::Orientation::Vertical.to_value()),
+    );
     let mut has_pill = false;
     let mut scope_pill_ref: Option<gtk::Label> = None;
     if let Some(scope) = item.scope {
@@ -2268,6 +2273,7 @@ fn build_advice_card(
         } else {
             "gsa-neutral"
         });
+        scope_pill.set_halign(gtk::Align::Start);
         scope_pill.set_valign(gtk::Align::Center);
         scope_pill.set_wrap(false);
         pills_row.append(&scope_pill);
@@ -2276,6 +2282,7 @@ fn build_advice_card(
     } else if is_system_fix {
         let sys_pill = label("System setting · Admin required", "gsa-scope-pill");
         sys_pill.add_css_class("gsa-neutral");
+        sys_pill.set_halign(gtk::Align::Start);
         sys_pill.set_valign(gtk::Align::Center);
         sys_pill.set_wrap(false);
         pills_row.append(&sys_pill);
@@ -2283,6 +2290,7 @@ fn build_advice_card(
     } else if is_launcher_toggle {
         let toggle_pill = label("Launcher toggle", "gsa-scope-pill");
         toggle_pill.add_css_class("gsa-neutral");
+        toggle_pill.set_halign(gtk::Align::Start);
         toggle_pill.set_valign(gtk::Align::Center);
         toggle_pill.set_wrap(false);
         toggle_pill.set_tooltip_text(Some(
@@ -2295,12 +2303,35 @@ fn build_advice_card(
     if setting.is_game_specific_advice() {
         let game_pill = label("Game-specific advice", "gsa-scope-pill");
         game_pill.add_css_class("gsa-game-advice");
+        game_pill.set_halign(gtk::Align::Start);
         game_pill.set_valign(gtk::Align::Center);
         game_pill.set_wrap(false);
         game_pill.set_tooltip_text(Some(
             "Title-specific guidance based on known behavior under Proton/Linux. Hardware, drivers, and game patches vary — keep your current setting if it runs stably on your PC.",
         ));
         pills_row.append(&game_pill);
+        has_pill = true;
+    }
+    if !keep
+        && let Some(loc) = setting
+            .control
+            .as_ref()
+            .and_then(|c| c.location)
+            .filter(|l| !l.starts_with("GSA "))
+    {
+        let src_pill = label(&format!("From: {loc}"), "gsa-scope-pill");
+        src_pill.add_css_class("gsa-source-external");
+        src_pill.set_widget_name("gsa-source-pill");
+        src_pill.set_halign(gtk::Align::Start);
+        src_pill.set_valign(gtk::Align::Center);
+        src_pill.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        src_pill.set_single_line_mode(true);
+        src_pill.set_tooltip_text(Some(if loc.starts_with("GOverlay") {
+            "Currently set externally by GOverlay, not by GameSetupAdvisor."
+        } else {
+            "Currently set outside GameSetupAdvisor's launch profiles."
+        }));
+        pills_row.append(&src_pill);
         has_pill = true;
     }
     if has_pill {
@@ -2362,9 +2393,17 @@ fn build_advice_card(
         } else {
             "Set in GOverlay — remove it in GOverlay directly, or use Stage/Apply to override it via gsa-run."
         };
-        let ext_note = label(hint_text, "caption");
-        ext_note.add_css_class("dim-label");
-        card.append(&ext_note);
+        let ext_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        ext_box.add_css_class("gsa-external-source-note");
+        ext_box.set_valign(gtk::Align::Center);
+        let ext_icon = gtk::Image::from_icon_name("dialog-information-symbolic");
+        ext_icon.set_valign(gtk::Align::Start);
+        ext_icon.set_margin_top(2);
+        ext_box.append(&ext_icon);
+        let ext_note = label(hint_text, "body");
+        ext_note.set_hexpand(true);
+        ext_box.append(&ext_note);
+        card.append(&ext_box);
     }
 
     let already_saved_note = if !apply_ctx.wrapper_active

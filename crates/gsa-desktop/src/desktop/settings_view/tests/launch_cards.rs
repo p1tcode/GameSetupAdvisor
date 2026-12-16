@@ -1058,6 +1058,12 @@ fn goverlay_global_removal_card_surfaces_source_and_inline_hint() {
 
         let labels = all_labels(&settings.advice_page);
         assert!(
+            labels
+                .iter()
+                .any(|t| t == "From: GOverlay · Global profile"),
+            "expected prominent top source pill From: GOverlay · Global profile; got {labels:?}"
+        );
+        assert!(
             labels.iter().any(|t| t == "GOverlay · Global profile"),
             "expected Current tile header to display GOverlay · Global profile; got {labels:?}"
         );

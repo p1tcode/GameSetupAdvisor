@@ -1397,11 +1397,20 @@ fn reviewed_comparison(setting: &SettingView, current: &str, suggested: &str) ->
             marker.set_pixel_size(14);
             header.append(&marker);
         }
-        header.append(&label(caption, "gsa-value-caption"));
+        let cap_lbl = label(caption, "gsa-value-caption");
+        cap_lbl.set_valign(gtk::Align::Center);
+        if source_opt.is_some() {
+            cap_lbl.set_hexpand(true);
+            cap_lbl.set_xalign(0.0);
+        }
+        header.append(&cap_lbl);
         if let Some(src) = source_opt {
             let src_lbl = label(src, "gsa-value-source");
-            src_lbl.set_hexpand(true);
-            src_lbl.set_xalign(1.0);
+            if !src.starts_with("GSA ") {
+                src_lbl.add_css_class("gsa-source-external");
+            }
+            src_lbl.set_halign(gtk::Align::End);
+            src_lbl.set_valign(gtk::Align::Center);
             src_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
             src_lbl.set_single_line_mode(true);
             src_lbl.set_tooltip_text(Some(src));

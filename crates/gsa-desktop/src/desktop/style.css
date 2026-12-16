@@ -268,7 +268,20 @@
 .gsa-workspace .gsa-decision .body, .gsa-workspace .gsa-decision .metadata { font-weight: 400; }
 .gsa-workspace .gsa-inline-undo { padding: 6px 10px; border-radius: 8px; background: alpha(@window_fg_color, 0.045); }
 .gsa-workspace .gsa-value-caption { font-size: 9.5pt; font-weight: 600; }
-.gsa-workspace .gsa-value-source { font-size: 9pt; font-weight: 600; color: alpha(@window_fg_color, 0.72); }
+.gsa-workspace .gsa-value-source {
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: 9pt;
+  font-weight: 700;
+  background: alpha(@window_fg_color, 0.10);
+  color: @window_fg_color;
+  border: 1px solid alpha(@window_fg_color, 0.22);
+}
+.gsa-workspace .gsa-value-source.gsa-source-external {
+  background: alpha(#1aa890, 0.20);
+  color: mix(@window_fg_color, #2dc4aa, 0.62);
+  border-color: alpha(#1aa890, 0.45);
+}
 .gsa-workspace .gsa-value-cell.gsa-current, .gsa-workspace .gsa-value-cell.gsa-recommended { padding: 10px 12px; }
 .gsa-workspace .gsa-recommended {
   background: mix(@card_bg_color, @accent_bg_color, 0.18); color: @gsa_action_ink;
@@ -492,6 +505,19 @@
   background: alpha(#9766d9, 0.16);
   color: mix(@window_fg_color, #9766d9, 0.55);
   border-color: alpha(#9766d9, 0.34);
+}
+.gsa-workspace .gsa-scope-pill.gsa-source-external {
+  background: alpha(#1aa890, 0.18);
+  color: mix(@window_fg_color, #2dc4aa, 0.58);
+  border-color: alpha(#1aa890, 0.42);
+  font-weight: 700;
+}
+.gsa-workspace .gsa-external-source-note {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border-left: 3px solid #1aa890;
+  background: alpha(#1aa890, 0.11);
+  color: @window_fg_color;
 }
 
 .gsa-notice-banner {
