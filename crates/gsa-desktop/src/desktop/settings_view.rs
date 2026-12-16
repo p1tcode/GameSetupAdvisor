@@ -1444,9 +1444,14 @@ pub(super) fn value_comparison(setting: &SettingView, preview: bool) -> gtk::Box
         return comparison;
     }
     let (suggested_label, suggested) = setting.comparison(preview);
-    for (index, (name, value)) in [
-        (setting.current_caption(), setting.current.as_str()),
-        (suggested_label, suggested),
+    let current_source = setting.control.as_ref().and_then(|c| c.location);
+    for (index, (name, value, source_opt)) in [
+        (
+            setting.current_caption(),
+            setting.current.as_str(),
+            current_source,
+        ),
+        (suggested_label, suggested, None),
     ]
     .into_iter()
     .enumerate()
@@ -1457,7 +1462,27 @@ pub(super) fn value_comparison(setting: &SettingView, preview: bool) -> gtk::Box
         let cell = gtk::Box::new(gtk::Orientation::Vertical, 6);
         cell.set_hexpand(true);
         cell.add_css_class("gsa-value-cell");
-        cell.append(&label(name, "metadata"));
+        if let Some(src) = source_opt {
+            let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let cap_lbl = label(name, "metadata");
+            cap_lbl.set_hexpand(true);
+            cap_lbl.set_xalign(0.0);
+            cap_lbl.set_valign(gtk::Align::Center);
+            header.append(&cap_lbl);
+            let src_lbl = label(src, "gsa-value-source");
+            if !src.starts_with("GSA ") {
+                src_lbl.add_css_class("gsa-source-external");
+            }
+            src_lbl.set_halign(gtk::Align::End);
+            src_lbl.set_valign(gtk::Align::Center);
+            src_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            src_lbl.set_single_line_mode(true);
+            src_lbl.set_tooltip_text(Some(src));
+            header.append(&src_lbl);
+            cell.append(&header);
+        } else {
+            cell.append(&label(name, "metadata"));
+        }
         cell.append(&label(value, "gsa-value"));
         comparison.append(&cell);
     }

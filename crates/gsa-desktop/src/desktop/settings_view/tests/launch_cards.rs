@@ -1081,3 +1081,95 @@ fn goverlay_global_removal_card_surfaces_source_and_inline_hint() {
         );
     });
 }
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn overlapping_and_conflicting_sources_render_outside_details_on_advice_and_overlap_cards() {
+    on_gtk_thread(|| {
+        use gsa_collect::collection::{
+            Gpu, HostCapabilities, Method, Observation, environment::GoverlayScope,
+            graphics_config, pacing::Selection, proton_config,
+        };
+        use gsa_core::model::{FactKind, GpuVendor};
+
+        let mut capture = gsa_advice::test_fixtures::defaults_clean();
+        capture.system.host_capabilities = Some(HostCapabilities::default());
+        capture.launch.goverlay_profiles = gsa_advice::test_fixtures::goverlay_profile_example()
+            .launch
+            .goverlay_profiles;
+        capture.launch.goverlay_profiles[0].scope = GoverlayScope::Global;
+        capture.evidence.observations.push(Observation {
+            source: "goverlay.selected_config".into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some("0".repeat(64)),
+        });
+        capture.system.gpus = vec![Gpu {
+            vendor: GpuVendor::Nvidia,
+            pci_device: "2c02".into(),
+            name: None,
+            driver: Some("nvidia".into()),
+            driver_version: Some("620.85.02".into()),
+        }];
+        graphics_config::record(
+            &mut capture.configuration.graphics,
+            "MESA_SHADER_CACHE_MAX_SIZE",
+            "12G",
+            "goverlay.selected_config",
+            Selection::Configured,
+        );
+        graphics_config::record(
+            &mut capture.configuration.graphics,
+            "MESA_SHADER_CACHE_MAX_SIZE",
+            "4G",
+            "gsa.global",
+            Selection::Configured,
+        );
+        proton_config::record(
+            &mut capture.configuration.proton,
+            "PROTON_LOCAL_SHADER_CACHE",
+            "1",
+            "goverlay.selected_config",
+            Selection::Configured,
+        );
+        proton_config::record(
+            &mut capture.configuration.proton,
+            "PROTON_LOCAL_SHADER_CACHE",
+            "1",
+            "gsa.global",
+            Selection::Configured,
+        );
+        capture.assessment.advice = Some(gsa_advice::advice::assess(&capture, false).unwrap());
+
+        let view = ReportView::project(capture, AttemptToken(323)).unwrap();
+        let settings = SettingsView::new();
+        settings.render(&view, |_| {});
+        settle();
+
+        let labels = all_labels(&settings.advice_page);
+        assert!(
+            labels
+                .iter()
+                .any(|t| t == "Conflict: GOverlay · Global profile vs GSA · Global profile"),
+            "expected Conflict source pill on advice card; got {labels:?}"
+        );
+        assert!(
+            labels.iter().any(|t| {
+                t == "Conflicting values across 2 sources: GOverlay · Global profile (=12G) → GSA · Global profile (=4G) [active]. Changing or removing it in only one source leaves the other active."
+            }),
+            "expected conflicting-sources callout on advice card; got {labels:?}"
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|t| t == "Overlap: GOverlay · Global profile + GSA · Global profile"),
+            "expected Overlap source pill on overlapping settings card; got {labels:?}"
+        );
+        assert!(
+            labels.iter().any(|t| {
+                t == "Set in 2 sources: GOverlay · Global profile (=1) → GSA · Global profile (=1) [active]. Keep it in one source to avoid confusion."
+            }),
+            "expected overlapping-sources callout on overlap card; got {labels:?}"
+        );
+    });
+}

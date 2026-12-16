@@ -36,7 +36,7 @@ pub fn snapshot_text(snapshot: &snapshots::Snapshot) -> String {
 }
 mod proton;
 mod recheck;
-pub use cards::{CardSummary, ControlView};
+pub use cards::{CardSummary, ControlSource, ControlView};
 pub use launch_builder::{ProfileAction, ProfileItem, ProfileScopeAdvice, SuggestedLaunch};
 pub use links::{WorkspaceLinks, build_links};
 pub use recheck::RecheckStatus;

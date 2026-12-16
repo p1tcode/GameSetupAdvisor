@@ -32,6 +32,7 @@ pub(super) fn settings(
             context: Some(profile.environment_order.label().into()),
             description: profile.environment_order.description(),
             location: None,
+            sources: Vec::new(),
             note: None,
             recommended: None,
         }),
@@ -155,6 +156,7 @@ pub(super) fn settings(
                     context: Some(note.into()),
                     description,
                     location: Some(location),
+                    sources: Vec::new(),
                     note: saved.is_none().then_some("No saved override"),
                     recommended: None,
                 }),
@@ -213,7 +215,7 @@ pub(super) fn settings(
                 description: match key { LauncherControl::GameMode => "Lets this launcher request GameMode's temporary system policies. Saved policy settings are checked separately.",
                     LauncherControl::MangoHud => "Requests the launcher's MangoHud overlay integration. Gamescope can change how the overlay is launched.",
                     LauncherControl::Gamescope => "Requests a Gamescope session around this game. Its resolution, display and frame-limit settings are separate." },
-                location: Some(selected.source.label()), note: None, recommended: None }),
+                location: Some(selected.source.label()), sources: Vec::new(), note: None, recommended: None }),
             detail: EvidenceRow { id: format!("{}:{}:launcher-control:{}", installation.key, token.0, field), title: format!("{} launcher request", key.label()), facts },
         });
     }

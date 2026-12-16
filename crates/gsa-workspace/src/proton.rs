@@ -35,6 +35,9 @@ pub(super) fn merge(
             if usable {
                 control.note = Some(setting.note);
             }
+            if control.sources.is_empty() {
+                control.sources = super::cards::declared_sources(report, key.name());
+            }
             row.detail.facts.extend(setting.facts);
             continue;
         }
@@ -110,6 +113,7 @@ pub(super) fn merge(
                 location: setting
                     .origin
                     .map(|origin| super::cards::origin_location_label(report, origin)),
+                sources: super::cards::declared_sources(report, key.name()),
                 note: None,
                 recommended: None,
             }),

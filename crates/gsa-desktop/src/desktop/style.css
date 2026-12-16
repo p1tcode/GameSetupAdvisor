@@ -512,12 +512,22 @@
   border-color: alpha(#1aa890, 0.42);
   font-weight: 700;
 }
+.gsa-workspace .gsa-scope-pill.gsa-source-conflict {
+  background: alpha(@warning_bg_color, 0.22);
+  color: @gsa_medium_ink;
+  border-color: alpha(@warning_color, 0.50);
+  font-weight: 700;
+}
 .gsa-workspace .gsa-external-source-note {
   padding: 8px 12px;
   border-radius: 8px;
   border-left: 3px solid #1aa890;
   background: alpha(#1aa890, 0.11);
   color: @window_fg_color;
+}
+.gsa-workspace .gsa-external-source-note.gsa-source-conflict {
+  border-left-color: @warning_color;
+  background: alpha(@warning_bg_color, 0.16);
 }
 
 .gsa-notice-banner {

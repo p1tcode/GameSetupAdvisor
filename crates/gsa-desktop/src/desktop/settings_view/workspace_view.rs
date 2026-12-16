@@ -2312,7 +2312,39 @@ fn build_advice_card(
         pills_row.append(&game_pill);
         has_pill = true;
     }
-    if !keep
+    if let Some(ctrl) = setting.control.as_ref().filter(|c| c.has_source_overlap()) {
+        let locs = ctrl.unique_source_locations();
+        let conflict = ctrl.has_source_conflict();
+        let pill_text = if conflict {
+            if locs.len() > 1 {
+                format!("Conflict: {}", locs.join(" vs "))
+            } else {
+                format!("Conflict in: {}", locs[0])
+            }
+        } else if locs.len() > 1 {
+            format!("Overlap: {}", locs.join(" + "))
+        } else {
+            format!("Duplicate in: {}", locs[0])
+        };
+        let src_pill = label(&pill_text, "gsa-scope-pill");
+        src_pill.add_css_class(if conflict {
+            "gsa-source-conflict"
+        } else {
+            "gsa-source-external"
+        });
+        src_pill.set_widget_name("gsa-source-pill");
+        src_pill.set_halign(gtk::Align::Start);
+        src_pill.set_valign(gtk::Align::Center);
+        src_pill.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        src_pill.set_single_line_mode(true);
+        src_pill.set_tooltip_text(Some(if conflict {
+            "Multiple configuration sources define different values for this setting. Only the last source in launch order takes effect."
+        } else {
+            "This setting is defined in multiple configuration sources with the same value."
+        }));
+        pills_row.append(&src_pill);
+        has_pill = true;
+    } else if !keep
         && let Some(loc) = setting
             .control
             .as_ref()
@@ -2375,7 +2407,64 @@ fn build_advice_card(
         card.append(&label(&setting.card_summary(false).description, "body"));
     }
 
-    if !keep
+    if let Some(ctrl) = setting.control.as_ref().filter(|c| c.has_source_overlap()) {
+        let conflict = ctrl.has_source_conflict();
+        let chain: Vec<String> = ctrl
+            .sources
+            .iter()
+            .enumerate()
+            .map(|(idx, s)| {
+                let is_last = idx + 1 == ctrl.sources.len();
+                let val = s
+                    .value
+                    .as_deref()
+                    .map(|v| format!(" (={v})"))
+                    .unwrap_or_default();
+                if is_last {
+                    format!("{}{val} [active]", s.location)
+                } else {
+                    format!("{}{val}", s.location)
+                }
+            })
+            .collect();
+        let hint_text = if conflict {
+            format!(
+                "Conflicting values across {} sources: {}. Changing or removing it in only one source leaves the other active.",
+                ctrl.sources.len(),
+                chain.join(" → ")
+            )
+        } else if setting.state == FindingState::Overlap {
+            format!(
+                "Set in {} sources: {}. Keep it in one source to avoid confusion.",
+                ctrl.sources.len(),
+                chain.join(" → ")
+            )
+        } else {
+            format!(
+                "Set in {} sources: {}. Updating or removing it in only one source leaves the other active.",
+                ctrl.sources.len(),
+                chain.join(" → ")
+            )
+        };
+        let ext_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        ext_box.add_css_class("gsa-external-source-note");
+        if conflict {
+            ext_box.add_css_class("gsa-source-conflict");
+        }
+        ext_box.set_valign(gtk::Align::Center);
+        let ext_icon = gtk::Image::from_icon_name(if conflict {
+            "dialog-warning-symbolic"
+        } else {
+            "dialog-information-symbolic"
+        });
+        ext_icon.set_valign(gtk::Align::Start);
+        ext_icon.set_margin_top(2);
+        ext_box.append(&ext_icon);
+        let ext_note = label(&hint_text, "body");
+        ext_note.set_hexpand(true);
+        ext_box.append(&ext_note);
+        card.append(&ext_box);
+    } else if !keep
         && let Some(pi) = item.profile_item.as_ref()
         && pi.action == ProfileAction::Disable
         && let Some(loc) = setting

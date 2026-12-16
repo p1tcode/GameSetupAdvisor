@@ -1,6 +1,12 @@
 //! Plain-language card summaries. Rule decisions and evidence stay unchanged.
 use super::*;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlSource {
+    pub location: &'static str,
+    pub value: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ControlView {
     pub name: &'static str,
@@ -9,6 +15,8 @@ pub struct ControlView {
     pub context: Option<String>,
     pub description: &'static str,
     pub location: Option<&'static str>,
+    /// All active collected declaration sources for this variable in precedence order.
+    pub sources: Vec<ControlSource>,
     pub note: Option<&'static str>,
     pub recommended: Option<String>,
 }
@@ -18,6 +26,28 @@ impl ControlView {
             || self.name.into(),
             |value| format!("{}={value}", self.name),
         )
+    }
+
+    pub fn has_source_overlap(&self) -> bool {
+        self.sources.len() > 1
+    }
+
+    pub fn has_source_conflict(&self) -> bool {
+        if self.sources.len() < 2 {
+            return false;
+        }
+        let first = &self.sources[0].value;
+        self.sources.iter().skip(1).any(|s| &s.value != first)
+    }
+
+    pub fn unique_source_locations(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        for s in &self.sources {
+            if !out.contains(&s.location) {
+                out.push(s.location);
+            }
+        }
+        out
     }
 }
 
@@ -62,6 +92,17 @@ impl SettingView {
     /// Search the same concise, redacted information displayed on cards.
     pub fn matches_search(&self, query: &str, preview: bool) -> bool {
         let summary = self.card_summary(preview);
+        let source_labels = self
+            .control
+            .as_ref()
+            .map(|c| {
+                c.sources
+                    .iter()
+                    .map(|s| s.location)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
         let text = [
             summary.title,
             summary.value.unwrap_or_default(),
@@ -70,6 +111,7 @@ impl SettingView {
             summary.action.unwrap_or_default(),
             summary.location.into(),
             summary.note.unwrap_or_default().into(),
+            source_labels,
         ]
         .join("\n")
         .to_lowercase();
@@ -402,6 +444,7 @@ pub(super) fn environment_with(
                 .flatten(),
             description,
             location,
+            sources: declared_sources(report, key.name()),
             note: Some(if finalizable(report) {
                 setting.note
             } else {
@@ -501,9 +544,82 @@ pub(super) fn environment_with(
         context: None,
         description,
         location,
+        sources: declared_sources(report, name),
         note: None,
         recommended: None,
     })
+}
+
+pub(super) fn declared_sources(report: &AutomaticReport, name: &str) -> Vec<ControlSource> {
+    use collection::pacing::Selection;
+
+    let mut out = Vec::new();
+    for d in &report.configuration.proton {
+        if d.key.name() == name && !matches!(d.selection, Selection::Disabled | Selection::Bypassed)
+        {
+            let location = d
+                .origin
+                .map_or("Source unverified", |o| origin_location_label(report, o));
+            let value = d
+                .value
+                .as_deref()
+                .and_then(|v| collection::proton_config::literal_for(d.key, v))
+                .map(|v| {
+                    if v.is_empty() {
+                        "empty".to_owned()
+                    } else {
+                        v.to_owned()
+                    }
+                });
+            out.push(ControlSource { location, value });
+        }
+    }
+    if !out.is_empty() {
+        return out;
+    }
+
+    for d in &report.configuration.graphics {
+        if d.key.name() == name && !matches!(d.selection, Selection::Disabled | Selection::Bypassed)
+        {
+            let location = d
+                .origin
+                .map_or("Source unverified", |o| origin_location_label(report, o));
+            let value = d
+                .value
+                .as_deref()
+                .and_then(|v| collection::graphics_config::literal(d.key, v))
+                .map(|v| match v.as_str() {
+                    "<private path>" => "custom path (private)".to_owned(),
+                    "<private path list>" => "path list (private)".to_owned(),
+                    "" => "empty".to_owned(),
+                    _ => v,
+                });
+            out.push(ControlSource { location, value });
+        }
+    }
+    if !out.is_empty() {
+        return out;
+    }
+
+    for layer in &report.launch.environment_layers {
+        for (key, val) in &layer.values {
+            if collection::environment::name(*key) == name {
+                let location = match layer.source {
+                    collection::environment::Source::GoverlayConfig => {
+                        goverlay_location_label(report)
+                    }
+                    collection::environment::Source::GsaGlobal => "GSA · Global profile",
+                    collection::environment::Source::GsaGame => "GSA · Per-game profile",
+                    other => other.label(),
+                };
+                out.push(ControlSource {
+                    location,
+                    value: scalar(val),
+                });
+            }
+        }
+    }
+    out
 }
 
 pub(super) fn origin_location_label(
@@ -624,6 +740,7 @@ pub(super) fn core_control(
         context: None,
         description: "Environment option.",
         location: None,
+        sources: declared_sources(report, collection::environment::name(key)),
         note: None,
         recommended: None,
     });

@@ -831,6 +831,7 @@ pub(super) fn settings(
                 value: usable.then_some(setting.value).flatten(),
                 description: setting.description,
                 location: Some(setting.source),
+                sources: Vec::new(),
                 note: Some(if usable {
                     setting.note
                 } else {
@@ -885,6 +886,7 @@ pub(super) fn settings(
                     context: Some("GOverlay [Config]".into()),
                     description: "Adds gamemoderun to GOverlay's generated Steam launch command.",
                     location: Some(location),
+                    sources: Vec::new(),
                     note: Some(note),
                     recommended: None,
                 }),
@@ -933,6 +935,7 @@ pub(super) fn settings(
                 context: None,
                 description: "Requests the performance power profile while this game runs.",
                 location: Some(location),
+                sources: Vec::new(),
                 note: Some(if usable {
                     control.note(requested)
                 } else {

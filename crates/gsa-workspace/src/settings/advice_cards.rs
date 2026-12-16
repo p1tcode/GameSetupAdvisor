@@ -725,8 +725,11 @@ pub(super) fn project(
                     location: Some(
                         saved_option
                             .and_then(|d| d.origin)
-                            .map_or("Selected launch settings", |o| o.label()),
+                            .map_or("Selected launch settings", |o| {
+                                super::cards::origin_location_label(report, o)
+                            }),
                     ),
+                    sources: super::cards::declared_sources(report, check.key().name()),
                     description: check.key().description(),
                     context: None,
                     note: (state == FindingState::Keep)
@@ -741,6 +744,7 @@ pub(super) fn project(
                     description: key.description(),
                     context: None,
                     location: Some("Selected launch settings"),
+                    sources: super::cards::declared_sources(report, key.name()),
                     note: Some("Unset in the selected launch settings"),
                     recommended: action.map(|_| suggested.clone()),
                 });
@@ -762,6 +766,7 @@ pub(super) fn project(
                     description: key.description(),
                     context: None,
                     location: Some("Selected launch settings"),
+                    sources: super::cards::declared_sources(report, key.name()),
                     note: Some("Unset in the selected launch settings"),
                     recommended,
                 });
@@ -808,6 +813,7 @@ pub(super) fn project(
                         description: pkey.description(),
                         context: None,
                         location: Some("Selected launch settings"),
+                        sources: super::cards::declared_sources(report, pkey.name()),
                         note: saved_val
                             .is_none()
                             .then_some("Unset in the selected launch settings"),
@@ -833,6 +839,7 @@ pub(super) fn project(
                         description: gkey.description(),
                         context: None,
                         location: Some("Selected launch settings"),
+                        sources: super::cards::declared_sources(report, gkey.name()),
                         note: Some("Unset in the selected launch settings"),
                         recommended,
                     });
@@ -1474,6 +1481,118 @@ mod tests {
                 .any(|c| c.contains("GOverlay global profile")
                     && c.contains("shared/global profile")),
             "expected shared-profile condition to name GOverlay global profile, got {conditions:?}"
+        );
+    }
+
+    #[test]
+    fn overlapping_goverlay_and_gsa_sources_surface_on_both_advice_and_overlap_cards() {
+        use gsa_collect::collection::{
+            Gpu, HostCapabilities, Method, Observation, environment::GoverlayScope,
+            graphics_config, pacing::Selection, proton_config,
+        };
+        use gsa_core::model::{FactKind, GpuVendor};
+
+        let mut r = gsa_advice::test_fixtures::defaults_clean();
+        r.system.host_capabilities = Some(HostCapabilities::default());
+        r.launch.goverlay_profiles = crate::settings::tests::goverlay_profile_example()
+            .launch
+            .goverlay_profiles;
+        r.launch.goverlay_profiles[0].scope = GoverlayScope::Global;
+        r.evidence.observations.push(Observation {
+            source: "goverlay.selected_config".into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some("0".repeat(64)),
+        });
+        r.system.gpus = vec![Gpu {
+            vendor: GpuVendor::Nvidia,
+            pci_device: "2c02".into(),
+            name: None,
+            driver: Some("nvidia".into()),
+            driver_version: Some("620.85.02".into()),
+        }];
+        // Conflicting MESA_SHADER_CACHE_MAX_SIZE values across GOverlay and GSA Global
+        graphics_config::record(
+            &mut r.configuration.graphics,
+            "MESA_SHADER_CACHE_MAX_SIZE",
+            "12G",
+            "goverlay.selected_config",
+            Selection::Configured,
+        );
+        graphics_config::record(
+            &mut r.configuration.graphics,
+            "MESA_SHADER_CACHE_MAX_SIZE",
+            "4G",
+            "gsa.global",
+            Selection::Configured,
+        );
+        // Repeated identical PROTON_LOCAL_SHADER_CACHE across GOverlay and GSA Global
+        proton_config::record(
+            &mut r.configuration.proton,
+            "PROTON_LOCAL_SHADER_CACHE",
+            "1",
+            "goverlay.selected_config",
+            Selection::Configured,
+        );
+        proton_config::record(
+            &mut r.configuration.proton,
+            "PROTON_LOCAL_SHADER_CACHE",
+            "1",
+            "gsa.global",
+            Selection::Configured,
+        );
+        r.assessment.advice = Some(advice::assess(&r, false).expect("assess"));
+
+        let view = ReportView::project(r, AttemptToken(5)).expect("project");
+
+        let mesa = view
+            .settings
+            .iter()
+            .find(|s| {
+                matches!(s.kind, CardKind::Advice { .. })
+                    && s.control.as_ref().map(|c| c.name) == Some("MESA_SHADER_CACHE_MAX_SIZE")
+            })
+            .expect("MESA_SHADER_CACHE_MAX_SIZE advice card");
+        let mesa_ctrl = mesa.control.as_ref().expect("mesa control");
+        assert!(mesa_ctrl.has_source_overlap());
+        assert!(mesa_ctrl.has_source_conflict());
+        assert_eq!(
+            mesa_ctrl.sources,
+            vec![
+                ControlSource {
+                    location: "GOverlay · Global profile",
+                    value: Some("12G".into()),
+                },
+                ControlSource {
+                    location: "GSA · Global profile",
+                    value: Some("4G".into()),
+                },
+            ]
+        );
+
+        let local_cache = view
+            .settings
+            .iter()
+            .find(|s| {
+                s.state == FindingState::Overlap
+                    && s.control.as_ref().map(|c| c.name) == Some("PROTON_LOCAL_SHADER_CACHE")
+            })
+            .expect("PROTON_LOCAL_SHADER_CACHE overlap card");
+        let cache_ctrl = local_cache.control.as_ref().expect("cache control");
+        assert!(cache_ctrl.has_source_overlap());
+        assert!(!cache_ctrl.has_source_conflict());
+        assert_eq!(
+            cache_ctrl.sources,
+            vec![
+                ControlSource {
+                    location: "GOverlay · Global profile",
+                    value: Some("1".into()),
+                },
+                ControlSource {
+                    location: "GSA · Global profile",
+                    value: Some("1".into()),
+                },
+            ]
         );
     }
 }
