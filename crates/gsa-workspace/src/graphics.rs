@@ -106,7 +106,7 @@ pub(super) fn settings(
             change: guidance.map(|headline| SuggestedChange { set_value: None, headline, reason: "Manage the saved configuration sources; this is not a graphics performance recommendation.".into(), targets: vec![setting.key.name().into()], steps: None }),
             preview: None,
             control: Some(ControlView { name: setting.key.name(), context: usable.then(|| setting.value.as_deref().and_then(|value| collection::graphics_config::pci_target(report, setting.key, value)).map(|target| target.label)).flatten(), value: usable.then_some(setting.value).flatten().filter(|v| v != "<private path>"),
-                description, location: setting.origin.map(collection::pacing::Origin::label),
+                description, location: setting.origin.map(|origin| super::cards::origin_location_label(report, origin)),
                 note: Some(if usable { setting.note } else { "Assessment incomplete" }), recommended: None }),
             detail: EvidenceRow { id: format!("{}:{}:graphics-setting:{}", installation.key, token.0, setting.key.name()), title: setting.key.name().into(), facts: setting.facts },
         });

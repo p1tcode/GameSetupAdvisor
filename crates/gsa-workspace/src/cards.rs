@@ -381,6 +381,9 @@ pub(super) fn environment_with(
         } else {
             key.description()
         };
+        let location = setting
+            .origin
+            .map(|origin| origin_location_label(report, origin));
         return Some(ControlView {
             name: key.name(),
             context: finalizable(report)
@@ -398,7 +401,7 @@ pub(super) fn environment_with(
                 .then_some(setting.value.clone())
                 .flatten(),
             description,
-            location: setting.origin.map(collection::pacing::Origin::label),
+            location,
             note: Some(if finalizable(report) {
                 setting.note
             } else {
@@ -456,6 +459,34 @@ pub(super) fn environment_with(
             "PROTON_DLSS_UPGRADE",
             "Requests the runner's DLSS replacement files.",
         ),
+        "PROTON_XESS_UPGRADE" => (
+            "PROTON_XESS_UPGRADE",
+            "Requests the runner's Intel XeSS replacement files.",
+        ),
+        "PROTON_FSR4_UPGRADE" => (
+            "PROTON_FSR4_UPGRADE",
+            "Requests AMD FSR 4 upgrade replacement files for FSR 3.1+ games.",
+        ),
+        "PROTON_FSR4_RDNA3_UPGRADE" => (
+            "PROTON_FSR4_RDNA3_UPGRADE",
+            "Requests AMD RDNA 3 FSR 4 emulation files for FSR 3.1+ games.",
+        ),
+        "PROTON_LOCAL_SHADER_CACHE" => (
+            "PROTON_LOCAL_SHADER_CACHE",
+            "Stores compiled shaders per game inside the compatibility prefix.",
+        ),
+        "PROTON_USE_PIPEWIRE" => (
+            "PROTON_USE_PIPEWIRE",
+            "Routes Wine audio directly through PipeWire.",
+        ),
+        "PROTON_USE_NTSYNC" => (
+            "PROTON_USE_NTSYNC",
+            "Enables kernel NTSync synchronization in supporting Proton builds.",
+        ),
+        "PROTON_DXVK_LOWLATENCY" => (
+            "PROTON_DXVK_LOWLATENCY",
+            "Requests DXVK low-latency frame pacing when supported by the runner.",
+        ),
         _ => return None,
     };
     let description = if name == "VKD3D_CONFIG" {
@@ -463,24 +494,7 @@ pub(super) fn environment_with(
     } else {
         description
     };
-    let location = source.and_then(|source| match source {
-        "steam.launch_options" => Some("Steam launch options"),
-        "goverlay.selected_config" => Some(if report.launch.goverlay_profiles.len() == 1 {
-            match report.launch.goverlay_profiles[0].scope {
-                collection::environment::GoverlayScope::PerGame => "GOverlay · Per-game profile",
-                collection::environment::GoverlayScope::Global => "GOverlay · Global profile",
-                collection::environment::GoverlayScope::BesideWrapper => {
-                    "GOverlay · Selected config"
-                }
-            }
-        } else {
-            "GOverlay · Selected config"
-        }),
-        "faugus.environment" | "faugus.launch_arguments" => Some("Faugus configuration"),
-        "lutris.game" | "lutris.system" | "lutris.runner" => Some("Lutris configuration"),
-        "heroic.game" | "heroic.global" => Some("Heroic configuration"),
-        _ => None,
-    });
+    let location = source.and_then(|source| source_location_label(report, source));
     Some(ControlView {
         name,
         value,
@@ -490,6 +504,47 @@ pub(super) fn environment_with(
         note: None,
         recommended: None,
     })
+}
+
+pub(super) fn origin_location_label(
+    report: &AutomaticReport,
+    origin: collection::pacing::Origin,
+) -> &'static str {
+    match origin {
+        collection::pacing::Origin::GoverlayConfig => goverlay_location_label(report),
+        collection::pacing::Origin::GsaGlobal => "GSA · Global profile",
+        collection::pacing::Origin::GsaGame => "GSA · Per-game profile",
+        other => other.label(),
+    }
+}
+
+fn goverlay_location_label(report: &AutomaticReport) -> &'static str {
+    if report.launch.goverlay_profiles.len() == 1 {
+        match report.launch.goverlay_profiles[0].scope {
+            collection::environment::GoverlayScope::PerGame => "GOverlay · Per-game profile",
+            collection::environment::GoverlayScope::Global => "GOverlay · Global profile",
+            collection::environment::GoverlayScope::BesideWrapper => "GOverlay · Selected config",
+        }
+    } else {
+        "GOverlay · Selected config"
+    }
+}
+
+fn source_location_label(report: &AutomaticReport, source: &str) -> Option<&'static str> {
+    match source {
+        "steam.launch_options" | "steam.shortcuts_launch_options" => Some("Steam launch options"),
+        "goverlay.selected_config" => Some(goverlay_location_label(report)),
+        "gsa.global" => Some("GSA · Global profile"),
+        "gsa.game" => Some("GSA · Per-game profile"),
+        "faugus.environment"
+        | "faugus.launch_arguments"
+        | "faugus.global_settings"
+        | "faugus.game_settings" => Some("Faugus configuration"),
+        "lutris.game" | "lutris.system" | "lutris.runner" => Some("Lutris configuration"),
+        "heroic.game" | "heroic.global" => Some("Heroic configuration"),
+        "bottles.environment" | "bottles.bottle" => Some("Bottles configuration"),
+        _ => None,
+    }
 }
 
 pub(super) fn core_control(

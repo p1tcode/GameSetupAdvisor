@@ -983,9 +983,11 @@ pub(super) fn finalize_action(
             {
                 *rollback = rollback.replace(per_game_loc, shared);
             }
-            let note = "This setting is saved in a shared/global profile and affects other games that inherit it.";
-            if !act.conditions.iter().any(|c| c == note) {
-                act.conditions.push(note.into());
+            let note = format!(
+                "This setting is saved in {shared} (a shared/global profile) and affects other games that inherit it."
+            );
+            if !act.conditions.iter().any(|c| c == &note) {
+                act.conditions.push(note);
             }
         }
     }

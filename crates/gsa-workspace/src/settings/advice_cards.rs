@@ -179,25 +179,24 @@ pub(super) fn project(
             let core_value = core_key
                 .and_then(|k| report.launch.facts.environment.get(&k))
                 .and_then(|f| f.value.as_ref());
-            let proton_active_value =
+            let proton_active_decl =
                 collection::proton_config::Key::from_name(target).and_then(|pkey| {
-                    report
-                        .configuration
-                        .proton
-                        .iter()
-                        .rev()
-                        .find(|d| {
-                            d.key == pkey
-                                && !matches!(
-                                    d.selection,
-                                    collection::pacing::Selection::Disabled
-                                        | collection::pacing::Selection::Bypassed
-                                )
-                        })
-                        .and_then(|d| d.value.as_deref())
-                        .and_then(|v| collection::proton_config::literal_for(pkey, v))
-                        .map(str::to_owned)
+                    report.configuration.proton.iter().rev().find(|d| {
+                        d.key == pkey
+                            && !matches!(
+                                d.selection,
+                                collection::pacing::Selection::Disabled
+                                    | collection::pacing::Selection::Bypassed
+                            )
+                    })
                 });
+            let proton_active_value = proton_active_decl
+                .and_then(|d| {
+                    d.value
+                        .as_deref()
+                        .and_then(|v| collection::proton_config::literal_for(d.key, v))
+                })
+                .map(str::to_owned);
             let dxvk_active_value = (target == "DXVK_CONFIG")
                 .then(|| {
                     collection::pacing::active_dxvk_env_tokens(&report.configuration.pacing)
@@ -619,11 +618,14 @@ pub(super) fn project(
                             .get(&format!("goverlay.fgmod.export.{target}"))
                             .and_then(super::cards::scalar)
                     }),
-                declaration.map(|d| d.source.as_str()).or_else(|| {
-                    core_key
-                        .and_then(|k| report.launch.setting_sources.get(&k))
-                        .map(String::as_str)
-                }),
+                declaration
+                    .map(|d| d.source.as_str())
+                    .or_else(|| proton_active_decl.and_then(|d| d.origin).map(|o| o.id()))
+                    .or_else(|| {
+                        core_key
+                            .and_then(|k| report.launch.setting_sources.get(&k))
+                            .map(String::as_str)
+                    }),
             );
             if let Some(control) = &mut control {
                 if core_key == Some(EnvironmentKey::UseWined3d) && finalizable(report) {
@@ -652,7 +654,33 @@ pub(super) fn project(
                         } else if control.name == "VK_LOADER_DRIVERS_DISABLE" {
                             "Remove VK_LOADER_DRIVERS_DISABLE='*' · if disabling all drivers was unintended".into()
                         } else {
-                            format!("Remove {} · check wrapper use first", control.name)
+                            match control.location {
+                                Some("GOverlay · Global profile") => format!(
+                                    "Remove {} from GOverlay global profile",
+                                    control.name
+                                ),
+                                Some("GOverlay · Per-game profile") => format!(
+                                    "Remove {} from GOverlay per-game profile",
+                                    control.name
+                                ),
+                                Some("GOverlay · Selected config") => format!(
+                                    "Remove {} from GOverlay config",
+                                    control.name
+                                ),
+                                Some("GSA · Global profile") => format!(
+                                    "Remove {} from GSA Global profile",
+                                    control.name
+                                ),
+                                Some("GSA · Per-game profile") => format!(
+                                    "Remove {} from GSA per-game profile",
+                                    control.name
+                                ),
+                                Some("Steam launch options") => format!(
+                                    "Remove {} from Steam launch options",
+                                    control.name
+                                ),
+                                _ => format!("Remove {} · check wrapper use first", control.name),
+                            }
                         }
                     }
                     advice::Operation::Keep => {
@@ -1380,5 +1408,72 @@ mod tests {
             "Remove PROTON_XESS_UPGRADE (no XeSS DLLs found)"
         );
         assert!(xess_change.reason.contains("no Intel XeSS libraries"));
+    }
+
+    #[test]
+    fn goverlay_global_mesa_cache_removal_surfaces_goverlay_source_and_recommended_target() {
+        use gsa_collect::collection::{
+            Gpu, HostCapabilities, Method, Observation, environment::GoverlayScope,
+            graphics_config, pacing::Selection,
+        };
+        use gsa_core::model::{FactKind, GpuVendor};
+
+        let mut r = gsa_advice::test_fixtures::defaults_clean();
+        r.system.host_capabilities = Some(HostCapabilities::default());
+        r.launch.goverlay_profiles = crate::settings::tests::goverlay_profile_example()
+            .launch
+            .goverlay_profiles;
+        r.launch.goverlay_profiles[0].scope = GoverlayScope::Global;
+        r.evidence.observations.push(Observation {
+            source: "goverlay.selected_config".into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some("0".repeat(64)),
+        });
+        r.system.gpus = vec![Gpu {
+            vendor: GpuVendor::Nvidia,
+            pci_device: "2c02".into(),
+            name: None,
+            driver: Some("nvidia".into()),
+            driver_version: Some("620.85.02".into()),
+        }];
+        graphics_config::record(
+            &mut r.configuration.graphics,
+            "MESA_SHADER_CACHE_MAX_SIZE",
+            "12G",
+            "goverlay.selected_config",
+            Selection::Configured,
+        );
+        r.assessment.advice = Some(advice::assess(&r, false).expect("assess"));
+
+        let view = ReportView::project(r, AttemptToken(4)).expect("project");
+        let row = view
+            .settings
+            .iter()
+            .find(|s| {
+                matches!(s.kind, CardKind::Advice { .. })
+                    && s.control.as_ref().map(|c| c.name) == Some("MESA_SHADER_CACHE_MAX_SIZE")
+            })
+            .expect("MESA_SHADER_CACHE_MAX_SIZE advice card");
+        let ctrl = row.control.as_ref().expect("control");
+        assert_eq!(ctrl.location, Some("GOverlay · Global profile"));
+        assert_eq!(
+            ctrl.recommended.as_deref(),
+            Some("Remove MESA_SHADER_CACHE_MAX_SIZE from GOverlay global profile")
+        );
+        let conditions = &row
+            .change(false)
+            .expect("change")
+            .steps
+            .as_ref()
+            .expect("steps")
+            .conditions;
+        assert!(
+            conditions
+                .iter()
+                .any(|c| c.contains("GOverlay global profile")
+                    && c.contains("shared/global profile")),
+            "expected shared-profile condition to name GOverlay global profile, got {conditions:?}"
+        );
     }
 }

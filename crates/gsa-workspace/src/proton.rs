@@ -107,7 +107,9 @@ pub(super) fn merge(
                 value: setting.value,
                 context: Some(setting.note.into()),
                 description: key.description(),
-                location: setting.origin.map(collection::pacing::Origin::label),
+                location: setting
+                    .origin
+                    .map(|origin| super::cards::origin_location_label(report, origin)),
                 note: None,
                 recommended: None,
             }),

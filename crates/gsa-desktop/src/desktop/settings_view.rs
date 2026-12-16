@@ -1383,20 +1383,30 @@ fn reviewed_comparison(setting: &SettingView, current: &str, suggested: &str) ->
         ("Recommended", "go-next-symbolic")
     };
     let assignment_prefix = setting.control.as_ref().map(|c| format!("{}=", c.name));
-    for (caption, value, role, symbol) in [
-        ("Current", current, "gsa-current", None),
-        (target, suggested, "gsa-recommended", Some(icon)),
+    let current_source = setting.control.as_ref().and_then(|c| c.location);
+    for (caption, value, role, symbol, source_opt) in [
+        ("Current", current, "gsa-current", None, current_source),
+        (target, suggested, "gsa-recommended", Some(icon), None),
     ] {
         let cell = gtk::Box::new(gtk::Orientation::Vertical, 4);
         cell.add_css_class("gsa-value-cell");
         cell.add_css_class(role);
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         if let Some(symbol) = symbol {
             let marker = gtk::Image::from_icon_name(symbol);
             marker.set_pixel_size(14);
             header.append(&marker);
         }
         header.append(&label(caption, "gsa-value-caption"));
+        if let Some(src) = source_opt {
+            let src_lbl = label(src, "gsa-value-source");
+            src_lbl.set_hexpand(true);
+            src_lbl.set_xalign(1.0);
+            src_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            src_lbl.set_single_line_mode(true);
+            src_lbl.set_tooltip_text(Some(src));
+            header.append(&src_lbl);
+        }
         cell.append(&header);
         let literal = label(value, "gsa-value");
         if current != suggested

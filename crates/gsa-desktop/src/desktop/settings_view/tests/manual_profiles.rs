@@ -599,12 +599,18 @@ pub(super) fn decisions_and_profile_management() {
         .find(|w| w.has_css_class("gsa-advice-card"))
         .expect("Advice recommendation card");
     assert!(card.has_css_class("gsa-medium"));
-    for (role, caption, assignment) in [
-        ("gsa-current", "Current", "PROTON_VKD3D_LOWLATENCY=1"),
+    for (role, expected) in [
+        (
+            "gsa-current",
+            vec![
+                "Current",
+                "Steam launch options",
+                "PROTON_VKD3D_LOWLATENCY=1",
+            ],
+        ),
         (
             "gsa-recommended",
-            "Recommended",
-            "PROTON_VKD3D_LOWLATENCY=0",
+            vec!["Recommended", "PROTON_VKD3D_LOWLATENCY=0"],
         ),
     ] {
         let cell = descendants(&card)
@@ -612,7 +618,7 @@ pub(super) fn decisions_and_profile_management() {
             .find(|w| w.has_css_class(role))
             .unwrap();
         let labels = all_labels(&cell);
-        assert_eq!(labels, [caption, assignment]);
+        assert_eq!(labels, expected);
     }
     let card_labels = all_labels(&card).join("\n");
     for value in [

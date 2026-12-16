@@ -1012,3 +1012,66 @@ fn keep_only_profile_items_hide_stage_all_and_quick_apply_buttons() {
         );
     });
 }
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn goverlay_global_removal_card_surfaces_source_and_inline_hint() {
+    on_gtk_thread(|| {
+        use gsa_collect::collection::{
+            Gpu, HostCapabilities, Method, Observation, environment::GoverlayScope,
+            graphics_config, pacing::Selection,
+        };
+        use gsa_core::model::{FactKind, GpuVendor};
+
+        let mut capture = gsa_advice::test_fixtures::defaults_clean();
+        capture.system.host_capabilities = Some(HostCapabilities::default());
+        capture.launch.goverlay_profiles = gsa_advice::test_fixtures::goverlay_profile_example()
+            .launch
+            .goverlay_profiles;
+        capture.launch.goverlay_profiles[0].scope = GoverlayScope::Global;
+        capture.evidence.observations.push(Observation {
+            source: "goverlay.selected_config".into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some("0".repeat(64)),
+        });
+        capture.system.gpus = vec![Gpu {
+            vendor: GpuVendor::Nvidia,
+            pci_device: "2c02".into(),
+            name: None,
+            driver: Some("nvidia".into()),
+            driver_version: Some("620.85.02".into()),
+        }];
+        graphics_config::record(
+            &mut capture.configuration.graphics,
+            "MESA_SHADER_CACHE_MAX_SIZE",
+            "12G",
+            "goverlay.selected_config",
+            Selection::Configured,
+        );
+        capture.assessment.advice = Some(gsa_advice::advice::assess(&capture, false).unwrap());
+
+        let view = ReportView::project(capture, AttemptToken(322)).unwrap();
+        let settings = SettingsView::new();
+        settings.render(&view, |_| {});
+        settle();
+
+        let labels = all_labels(&settings.advice_page);
+        assert!(
+            labels.iter().any(|t| t == "GOverlay · Global profile"),
+            "expected Current tile header to display GOverlay · Global profile; got {labels:?}"
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|t| t == "Remove MESA_SHADER_CACHE_MAX_SIZE from GOverlay global profile"),
+            "expected Recommended tile to name GOverlay global profile; got {labels:?}"
+        );
+        assert!(
+            labels.iter().any(|t| {
+                t == "Set in GOverlay global profile — remove it in GOverlay to fix all games, or enable gsa-run to override for this game only."
+            }),
+            "expected inline GOverlay guidance note on card; got {labels:?}"
+        );
+    });
+}

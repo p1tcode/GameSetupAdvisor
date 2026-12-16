@@ -2344,6 +2344,29 @@ fn build_advice_card(
         card.append(&label(&setting.card_summary(false).description, "body"));
     }
 
+    if !keep
+        && let Some(pi) = item.profile_item.as_ref()
+        && pi.action == ProfileAction::Disable
+        && let Some(loc) = setting
+            .control
+            .as_ref()
+            .and_then(|c| c.location)
+            .filter(|l| l.starts_with("GOverlay"))
+    {
+        let hint_text = if loc == "GOverlay · Global profile" {
+            if apply_ctx.wrapper_active {
+                "Set in GOverlay global profile — remove it in GOverlay to fix all games; Stage/Apply unsets it via gsa-run for this game only."
+            } else {
+                "Set in GOverlay global profile — remove it in GOverlay to fix all games, or enable gsa-run to override for this game only."
+            }
+        } else {
+            "Set in GOverlay — remove it in GOverlay directly, or use Stage/Apply to override it via gsa-run."
+        };
+        let ext_note = label(hint_text, "caption");
+        ext_note.add_css_class("dim-label");
+        card.append(&ext_note);
+    }
+
     let already_saved_note = if !apply_ctx.wrapper_active
         && !keep
         && item.scope == Some(ProfileScopeAdvice::GlobalDefault)
