@@ -580,17 +580,22 @@ pub(super) fn build(
 
     if !auto_recommended.is_empty() || mod_hygiene_shown {
         let rec_total = auto_recommended.len() + usize::from(mod_hygiene_shown);
+        let auto_header_box = gtk::Box::new(gtk::Orientation::Vertical, 3);
         let header_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let header = heading(
-            &format!("RECOMMENDED CHANGES ({rec_total})"),
-            "caption-heading",
-            2,
+        narrow_advice.add_setter(
+            &header_row,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
         );
+        let header = heading(&format!("RECOMMENDED CHANGES ({rec_total})"), "heading", 2);
         header.add_css_class("gsa-section-accent");
+        header.add_css_class("gsa-advice-section-title");
         header.set_hexpand(true);
         header.set_valign(gtk::Align::Center);
         header_row.append(&header);
 
+        let header_btns = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        header_btns.set_valign(gtk::Align::Center);
         if editable_native && !active_profile_items.is_empty() {
             let stage_all_btn = gtk::Button::with_label("Stage all");
             stage_all_btn.set_widget_name("gsa-stage-all-recommended");
@@ -614,7 +619,7 @@ pub(super) fn build(
                     );
                 }
             });
-            header_row.append(&stage_all_btn);
+            header_btns.append(&stage_all_btn);
 
             if wrapper_active {
                 let quick_apply_btn = gtk::Button::with_label("Quick apply…");
@@ -657,10 +662,18 @@ pub(super) fn build(
                         }
                     });
                 });
-                header_row.append(&quick_apply_btn);
+                header_btns.append(&quick_apply_btn);
             }
+            header_row.append(&header_btns);
         }
-        advice_col.append(&header_row);
+        auto_header_box.append(&header_row);
+        let auto_sub = label(
+            "Apply or stage these directly through GameSetupAdvisor.",
+            "body",
+        );
+        auto_sub.add_css_class("dim-label");
+        auto_header_box.append(&auto_sub);
+        advice_col.append(&auto_header_box);
 
         if mod_hygiene_shown && let Some(hygiene) = view.mod_hygiene() {
             let hygiene_card = build_mod_hygiene_card(
@@ -706,21 +719,22 @@ pub(super) fn build(
     }
 
     if !manual_recommended.is_empty() {
-        let manual_header_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let manual_header_box = gtk::Box::new(gtk::Orientation::Vertical, 3);
         if !auto_recommended.is_empty() || mod_hygiene_shown {
-            manual_header_box.set_margin_top(6);
+            manual_header_box.set_margin_top(8);
         }
         let header = heading(
             &format!("RECOMMENDED MANUAL CHANGES ({})", manual_recommended.len()),
-            "caption-heading",
+            "heading",
             2,
         );
         header.add_css_class("gsa-section-manual");
+        header.add_css_class("gsa-advice-section-title");
         manual_header_box.append(&header);
 
         let sub = label(
             "Apply these in-game or in launcher settings — GSA does not edit game files automatically.",
-            "caption",
+            "body",
         );
         sub.add_css_class("dim-label");
         manual_header_box.append(&sub);

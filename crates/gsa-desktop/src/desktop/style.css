@@ -698,6 +698,11 @@
 .gsa-workspace .gsa-section-manual {
   color: @gsa_medium_ink;
 }
+.gsa-workspace .gsa-advice-section-title {
+  font-size: 1.05em;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
 .gsa-workspace .gsa-section-warning {
   color: @gsa_medium_ink;
 }
