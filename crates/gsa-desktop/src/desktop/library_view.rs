@@ -511,7 +511,6 @@ impl RecycledCard {
         let Some(result) = result else {
             self.result_group.set_visible(false);
             self.button.update_property(&[Property::Description("")]);
-            self.button.set_tooltip_text(None);
             return;
         };
         let title = match result.advice {
@@ -537,7 +536,6 @@ impl RecycledCard {
         let description = format!("{title}. {full}");
         self.button
             .update_property(&[Property::Description(&description)]);
-        self.button.set_tooltip_text(Some(&description));
         self.result_badge.set_label(&title);
         if result.has_changes() {
             self.result_badge.add_css_class("needs-change");
