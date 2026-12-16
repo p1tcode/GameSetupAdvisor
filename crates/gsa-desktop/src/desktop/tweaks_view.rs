@@ -834,6 +834,7 @@ impl TweaksInner {
         let mut first_error: Option<String> = None;
         let saved_g = self.saved_global.borrow().clone();
         let saved_p = self.saved_game.borrow().clone();
+        let is_global_page = self.ctx.borrow().is_global_page;
         let mut draft = self.draft.borrow_mut();
         for item in items {
             let Some(spec) = tweak_catalog::find_spec(&item.name) else {
@@ -900,7 +901,30 @@ impl TweaksInner {
                         }
                     }
                     let res = if to_global {
-                        draft.stage_global_env(saved_g.as_ref(), key, StagedEnvAction::Set(val))
+                        let g_res = draft.stage_global_env(
+                            saved_g.as_ref(),
+                            key,
+                            StagedEnvAction::Set(val.clone()),
+                        );
+                        if g_res.is_ok() && !is_global_page {
+                            let preview_g = draft.preview_global(saved_g.as_ref());
+                            let preview_p = draft.preview_game(saved_p.as_ref());
+                            if preview_g.enabled
+                                && preview_p.enabled
+                                && (preview_p.unset.contains(key)
+                                    || preview_p.custom_env.contains_key(key)
+                                    || preview_p
+                                        .env
+                                        .get(key)
+                                        .is_some_and(|v| Some(v) != preview_g.env.get(key)))
+                            {
+                                draft.stage_game_env(saved_p.as_ref(), key, StagedEnvAction::Clear)
+                            } else {
+                                g_res
+                            }
+                        } else {
+                            g_res
+                        }
                     } else {
                         draft.stage_game_env(saved_p.as_ref(), key, StagedEnvAction::Set(val))
                     };
@@ -929,7 +953,34 @@ impl TweaksInner {
                             val = merged.join(",");
                         }
                         let res = if to_global {
-                            draft.stage_global_env(saved_g.as_ref(), key, StagedEnvAction::Set(val))
+                            let g_res = draft.stage_global_env(
+                                saved_g.as_ref(),
+                                key,
+                                StagedEnvAction::Set(val.clone()),
+                            );
+                            if g_res.is_ok() && !is_global_page {
+                                let preview_g = draft.preview_global(saved_g.as_ref());
+                                let preview_p = draft.preview_game(saved_p.as_ref());
+                                if preview_g.enabled
+                                    && preview_p.enabled
+                                    && (preview_p.unset.contains(key)
+                                        || preview_p.custom_env.contains_key(key)
+                                        || preview_p
+                                            .env
+                                            .get(key)
+                                            .is_some_and(|v| Some(v) != preview_g.env.get(key)))
+                                {
+                                    draft.stage_game_env(
+                                        saved_p.as_ref(),
+                                        key,
+                                        StagedEnvAction::Clear,
+                                    )
+                                } else {
+                                    g_res
+                                }
+                            } else {
+                                g_res
+                            }
                         } else {
                             draft.stage_game_env(saved_p.as_ref(), key, StagedEnvAction::Set(val))
                         };
@@ -940,7 +991,30 @@ impl TweaksInner {
                         }
                     } else {
                         let res = if to_global {
-                            draft.stage_global_env(saved_g.as_ref(), key, StagedEnvAction::Clear)
+                            let g_res = draft.stage_global_env(
+                                saved_g.as_ref(),
+                                key,
+                                StagedEnvAction::Clear,
+                            );
+                            if g_res.is_ok() && !is_global_page {
+                                let preview_g = draft.preview_global(saved_g.as_ref());
+                                let preview_p = draft.preview_game(saved_p.as_ref());
+                                if preview_g.enabled
+                                    && preview_p.enabled
+                                    && (preview_p.env.contains_key(key)
+                                        || preview_p.custom_env.contains_key(key))
+                                {
+                                    draft.stage_game_env(
+                                        saved_p.as_ref(),
+                                        key,
+                                        StagedEnvAction::Clear,
+                                    )
+                                } else {
+                                    g_res
+                                }
+                            } else {
+                                g_res
+                            }
                         } else {
                             draft.stage_game_env(saved_p.as_ref(), key, StagedEnvAction::Unset)
                         };
@@ -958,6 +1032,20 @@ impl TweaksInner {
                             w,
                             StagedWrapperAction::Enable,
                         );
+                        if !is_global_page {
+                            let preview_g = draft.preview_global(saved_g.as_ref());
+                            let preview_p = draft.preview_game(saved_p.as_ref());
+                            if preview_g.enabled
+                                && preview_p.enabled
+                                && preview_p.disable_wrappers.contains(&w)
+                            {
+                                draft.stage_game_wrapper(
+                                    saved_p.as_ref(),
+                                    w,
+                                    StagedWrapperAction::Clear,
+                                );
+                            }
+                        }
                     } else {
                         draft.stage_game_wrapper(saved_p.as_ref(), w, StagedWrapperAction::Enable);
                     }
@@ -965,6 +1053,20 @@ impl TweaksInner {
                 (TweakTarget::Wrapper(w), ProfileAction::Disable) => {
                     if to_global {
                         draft.stage_global_wrapper(saved_g.as_ref(), w, StagedWrapperAction::Clear);
+                        if !is_global_page {
+                            let preview_g = draft.preview_global(saved_g.as_ref());
+                            let preview_p = draft.preview_game(saved_p.as_ref());
+                            if preview_g.enabled
+                                && preview_p.enabled
+                                && preview_p.wrappers.contains(&w)
+                            {
+                                draft.stage_game_wrapper(
+                                    saved_p.as_ref(),
+                                    w,
+                                    StagedWrapperAction::Clear,
+                                );
+                            }
+                        }
                     } else {
                         draft.stage_game_wrapper(saved_p.as_ref(), w, StagedWrapperAction::Disable);
                     }
@@ -3698,6 +3800,66 @@ pub(super) fn is_global_item_satisfied(
     }
 }
 
+/// True when `item` is satisfied in `saved_global` AND not shadowed by an active per-game
+/// override (`unset`, `disable_wrappers`, or a conflicting per-game value).
+pub(super) fn is_global_item_effective_for_game(
+    item: &ProfileItem,
+    saved_global: Option<&GsaLaunchProfile>,
+    saved_game: Option<&GsaLaunchProfile>,
+) -> bool {
+    if !is_global_item_satisfied(item, saved_global) {
+        return false;
+    }
+    let Some(game) = saved_game.filter(|p| p.enabled) else {
+        return true;
+    };
+    let Some(spec) = tweak_catalog::find_spec(&item.name) else {
+        return false;
+    };
+    let effective = gsa_launch::launch_profile::resolve(saved_global, Some(game));
+    let env_matches = |key: &str, val: &str| -> bool {
+        if key == "VKD3D_CONFIG" {
+            let eff_tokens = parse_csv_tokens(effective.env.get(key).map(|e| e.value.as_str()));
+            let expected_tokens = parse_csv_tokens(Some(val));
+            let has_all_expected = expected_tokens
+                .iter()
+                .all(|exp| eff_tokens.iter().any(|t| t == exp));
+            let has_disallowed_dh = eff_tokens.iter().any(|t| {
+                (t == "descriptor_heap" || t == "no_descriptor_heap")
+                    && !expected_tokens.iter().any(|exp| exp == t)
+            });
+            has_all_expected && !has_disallowed_dh
+        } else {
+            effective.env.get(key).is_some_and(|e| e.value == val)
+        }
+    };
+    match (spec.target, item.action) {
+        (TweakTarget::Env(key), ProfileAction::Enable | ProfileAction::Keep) => {
+            let expected = item
+                .value
+                .as_deref()
+                .or_else(|| has_safe_default_on(spec).then_some(spec.default_on));
+            match expected {
+                Some(val) => env_matches(key, val),
+                None => effective.env.contains_key(key),
+            }
+        }
+        (TweakTarget::Wrapper(w), ProfileAction::Enable | ProfileAction::Keep) => {
+            effective.wrappers.iter().any(|rw| rw.wrapper == w)
+        }
+        (TweakTarget::Env(key), ProfileAction::Disable) => {
+            if let Some(val) = item.value.as_deref() {
+                env_matches(key, val)
+            } else {
+                !effective.env.contains_key(key) && !effective.custom_env.contains_key(key)
+            }
+        }
+        (TweakTarget::Wrapper(w), ProfileAction::Disable) => {
+            !effective.wrappers.iter().any(|rw| rw.wrapper == w)
+        }
+    }
+}
+
 /// Aggregate `GlobalDefault` recommendations across all finalized game reports in the session
 /// (strictly read-only; zero extra probing).
 pub(super) fn aggregate_global_recommendations<'a>(
@@ -4777,6 +4939,150 @@ mod tests {
             assert_eq!(
                 view.current_effective_for(spec_w),
                 EffectiveRowState::PerGameUnset
+            );
+        });
+    }
+
+    #[test]
+    fn is_global_item_effective_for_game_detects_per_game_shadowing() {
+        let mut global = GsaLaunchProfile::default();
+        global
+            .env
+            .insert("PROTON_LOCAL_SHADER_CACHE".into(), "1".into());
+        global.wrappers.push(GsaWrapper::GamePerformance);
+
+        let env_item = ProfileItem {
+            name: "PROTON_LOCAL_SHADER_CACHE".into(),
+            value: Some("1".into()),
+            action: ProfileAction::Enable,
+            scope: ProfileScopeAdvice::GlobalDefault,
+            scope_reason: "",
+        };
+        let wrap_item = ProfileItem {
+            name: "game-performance".into(),
+            value: None,
+            action: ProfileAction::Enable,
+            scope: ProfileScopeAdvice::GlobalDefault,
+            scope_reason: "",
+        };
+
+        assert!(is_global_item_effective_for_game(
+            &env_item,
+            Some(&global),
+            None
+        ));
+        assert!(is_global_item_effective_for_game(
+            &wrap_item,
+            Some(&global),
+            None
+        ));
+
+        let mut game = GsaLaunchProfile::default();
+        game.unset.insert("PROTON_LOCAL_SHADER_CACHE".into());
+        game.disable_wrappers.insert(GsaWrapper::GamePerformance);
+        assert!(!is_global_item_effective_for_game(
+            &env_item,
+            Some(&global),
+            Some(&game)
+        ));
+        assert!(!is_global_item_effective_for_game(
+            &wrap_item,
+            Some(&global),
+            Some(&game)
+        ));
+
+        // Paused per-game profile does not shadow Global.
+        game.enabled = false;
+        assert!(is_global_item_effective_for_game(
+            &env_item,
+            Some(&global),
+            Some(&game)
+        ));
+        assert!(is_global_item_effective_for_game(
+            &wrap_item,
+            Some(&global),
+            Some(&game)
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires GTK display (run under xvfb-run)"]
+    fn stage_recommended_clears_per_game_shadow_for_already_saved_global() {
+        on_gtk_thread(|| {
+            let mut global = GsaLaunchProfile::default();
+            global
+                .env
+                .insert("PROTON_LOCAL_SHADER_CACHE".into(), "1".into());
+            global
+                .env
+                .insert("__GL_SHADER_DISK_CACHE_SIZE".into(), "12884901888".into());
+            global.wrappers.push(GsaWrapper::GamePerformance);
+
+            let mut game = GsaLaunchProfile::default();
+            game.unset.insert("PROTON_LOCAL_SHADER_CACHE".into());
+            game.unset.insert("__GL_SHADER_DISK_CACHE_SIZE".into());
+            game.disable_wrappers.insert(GsaWrapper::GamePerformance);
+
+            let ctx = TweaksContext {
+                is_global_page: false,
+                game_key: Some("steam-native-2406770-9f2e07348c95".into()),
+                game_title: Some("Bodycam".into()),
+                launcher: "Steam".into(),
+                gsa_wrapper_active: true,
+                ..Default::default()
+            };
+            let view = TweaksView::new_with_profiles(
+                None,
+                ctx,
+                Some((Some(global), Some(game))),
+                |_| {},
+                |_| {},
+            );
+            let items = vec![
+                ProfileItem {
+                    name: "PROTON_LOCAL_SHADER_CACHE".into(),
+                    value: Some("1".into()),
+                    action: ProfileAction::Enable,
+                    scope: ProfileScopeAdvice::GlobalDefault,
+                    scope_reason: "",
+                },
+                ProfileItem {
+                    name: "__GL_SHADER_DISK_CACHE_SIZE".into(),
+                    value: Some("12884901888".into()),
+                    action: ProfileAction::Enable,
+                    scope: ProfileScopeAdvice::GlobalDefault,
+                    scope_reason: "",
+                },
+                ProfileItem {
+                    name: "game-performance".into(),
+                    value: None,
+                    action: ProfileAction::Enable,
+                    scope: ProfileScopeAdvice::GlobalDefault,
+                    scope_reason: "",
+                },
+            ];
+            let staged = view.stage_recommended(&items);
+            assert_eq!(
+                staged, 3,
+                "stage_recommended must stage per-game clears for shadowed Global defaults"
+            );
+            let (g_ops, p_ops) = view.draft.borrow().to_apply_operations();
+            assert!(g_ops.is_empty());
+            assert_eq!(p_ops.len(), 3);
+            assert!(
+                p_ops.contains(&gsa_launch::launch_profile::ApplyOperation::ClearEnv {
+                    key: "PROTON_LOCAL_SHADER_CACHE".into()
+                })
+            );
+            assert!(
+                p_ops.contains(&gsa_launch::launch_profile::ApplyOperation::ClearEnv {
+                    key: "__GL_SHADER_DISK_CACHE_SIZE".into()
+                })
+            );
+            assert!(
+                p_ops.contains(&gsa_launch::launch_profile::ApplyOperation::ClearWrapper {
+                    wrapper: GsaWrapper::GamePerformance
+                })
             );
         });
     }

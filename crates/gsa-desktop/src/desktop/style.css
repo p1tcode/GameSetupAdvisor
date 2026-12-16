@@ -695,6 +695,9 @@
 .gsa-workspace .gsa-section-accent {
   color: @gsa_action_ink;
 }
+.gsa-workspace .gsa-section-manual {
+  color: @gsa_medium_ink;
+}
 .gsa-workspace .gsa-section-warning {
   color: @gsa_medium_ink;
 }

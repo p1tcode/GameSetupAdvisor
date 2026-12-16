@@ -1743,6 +1743,7 @@ pub fn build_apply_plan(
     }
 
     let mut global_changes = Vec::new();
+    let mut resolved_global: Option<GsaLaunchProfile> = None;
     let (global_path, global_profile) = if !global_ops.is_empty() {
         let existed = store.load_global()?;
         let had_file = existed.is_some();
@@ -1754,6 +1755,7 @@ pub fn build_apply_plan(
             &mut global_changes,
         )?;
         profile.validate()?;
+        resolved_global = Some(profile.clone());
         if had_file && global_changes.is_empty() {
             (None, None)
         } else {
@@ -1763,18 +1765,34 @@ pub fn build_apply_plan(
         (None, None)
     };
 
+    let existed_game = store.load_game(game_id)?;
     let mut game_changes = Vec::new();
     let mut game_delete = false;
-    let (game_path, game_profile) = if !per_game_ops.is_empty() {
-        let existed = store.load_game(game_id)?;
-        let had_file = existed.is_some();
-        let mut profile = existed.unwrap_or_default();
+    let (game_path, game_profile) = if !per_game_ops.is_empty()
+        || (existed_game.is_some() && resolved_global.as_ref().is_some_and(|g| g.enabled))
+    {
+        let had_file = existed_game.is_some();
+        let mut profile = existed_game.unwrap_or_default();
         apply_ops_to_profile(
             &mut profile,
             per_game_ops,
             ProfileScope::PerGame,
             &mut game_changes,
         )?;
+        if profile.enabled
+            && let Some(next_global) = resolved_global.as_ref().filter(|g| g.enabled)
+        {
+            let unshadow_ops =
+                collect_per_game_unshadow_ops(global_ops, per_game_ops, next_global, &profile);
+            if !unshadow_ops.is_empty() {
+                apply_ops_to_profile(
+                    &mut profile,
+                    &unshadow_ops,
+                    ProfileScope::PerGame,
+                    &mut game_changes,
+                )?;
+            }
+        }
         profile.validate()?;
         let path = store.game_path(game_id)?;
         if profile.is_empty() && profile.enabled && !profile.show_launch_splash {
@@ -1785,7 +1803,7 @@ pub fn build_apply_plan(
             } else {
                 (None, None)
             }
-        } else if had_file && game_changes.is_empty() {
+        } else if game_changes.is_empty() {
             (None, None)
         } else {
             (Some(path), Some(profile))
@@ -1804,6 +1822,88 @@ pub fn build_apply_plan(
         game_delete,
         game_changes,
     })
+}
+
+/// When Global operations are applied in the context of a specific game, clear any
+/// per-game `unset`, `disable_wrappers`, or conflicting override for keys/wrappers
+/// not explicitly edited by `per_game_ops`, so the Global settings take effect for
+/// that game instead of silently producing an empty no-op plan.
+fn collect_per_game_unshadow_ops(
+    global_ops: &[ApplyOperation],
+    per_game_ops: &[ApplyOperation],
+    next_global: &GsaLaunchProfile,
+    game_profile: &GsaLaunchProfile,
+) -> Vec<ApplyOperation> {
+    let mut explicit_env: BTreeSet<&str> = BTreeSet::new();
+    let mut explicit_wrappers: BTreeSet<GsaWrapper> = BTreeSet::new();
+    for op in per_game_ops {
+        match op {
+            ApplyOperation::SetEnv { key, .. }
+            | ApplyOperation::RemoveEnv { key }
+            | ApplyOperation::ClearEnv { key } => {
+                explicit_env.insert(key.as_str());
+            }
+            ApplyOperation::EnableWrapper { wrapper }
+            | ApplyOperation::DisableWrapper { wrapper }
+            | ApplyOperation::ClearWrapper { wrapper } => {
+                explicit_wrappers.insert(*wrapper);
+            }
+            ApplyOperation::SetProfileEnabled { .. }
+            | ApplyOperation::SetGamescope(_)
+            | ApplyOperation::ClearGamescope => {}
+        }
+    }
+
+    let mut unshadow = Vec::new();
+    let mut seen_env: BTreeSet<&str> = BTreeSet::new();
+    let mut seen_wrappers: BTreeSet<GsaWrapper> = BTreeSet::new();
+    for op in global_ops {
+        match op {
+            ApplyOperation::SetEnv { key, .. } => {
+                if explicit_env.contains(key.as_str()) || !seen_env.insert(key.as_str()) {
+                    continue;
+                }
+                let shadows = game_profile.unset.contains(key)
+                    || game_profile.custom_env.contains_key(key)
+                    || game_profile
+                        .env
+                        .get(key)
+                        .is_some_and(|v| Some(v) != next_global.env.get(key));
+                if shadows {
+                    unshadow.push(ApplyOperation::ClearEnv { key: key.clone() });
+                }
+            }
+            ApplyOperation::RemoveEnv { key } | ApplyOperation::ClearEnv { key } => {
+                if explicit_env.contains(key.as_str()) || !seen_env.insert(key.as_str()) {
+                    continue;
+                }
+                if game_profile.env.contains_key(key) || game_profile.custom_env.contains_key(key) {
+                    unshadow.push(ApplyOperation::ClearEnv { key: key.clone() });
+                }
+            }
+            ApplyOperation::EnableWrapper { wrapper } => {
+                if explicit_wrappers.contains(wrapper) || !seen_wrappers.insert(*wrapper) {
+                    continue;
+                }
+                if game_profile.disable_wrappers.contains(wrapper) {
+                    unshadow.push(ApplyOperation::ClearWrapper { wrapper: *wrapper });
+                }
+            }
+            ApplyOperation::DisableWrapper { wrapper }
+            | ApplyOperation::ClearWrapper { wrapper } => {
+                if explicit_wrappers.contains(wrapper) || !seen_wrappers.insert(*wrapper) {
+                    continue;
+                }
+                if game_profile.wrappers.contains(wrapper) {
+                    unshadow.push(ApplyOperation::ClearWrapper { wrapper: *wrapper });
+                }
+            }
+            ApplyOperation::SetProfileEnabled { .. }
+            | ApplyOperation::SetGamescope(_)
+            | ApplyOperation::ClearGamescope => {}
+        }
+    }
+    unshadow
 }
 
 fn apply_ops_to_profile(
@@ -4124,5 +4224,112 @@ mod tests {
         let idx_keys: BTreeSet<&str> = idx_obj.keys().map(String::as_str).collect();
         let idx_known: BTreeSet<&str> = KNOWN_INDEX_FIELDS.iter().copied().collect();
         assert_eq!(idx_keys, idx_known, "KNOWN_INDEX_FIELDS out of sync");
+    }
+
+    #[test]
+    fn build_apply_plan_clears_per_game_unsets_and_disabled_wrappers_shadowing_global() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+        let game_id = "steam-native-2406770-9f2e07348c95";
+
+        let mut global = GsaLaunchProfile::default();
+        global
+            .env
+            .insert("PROTON_LOCAL_SHADER_CACHE".into(), "1".into());
+        global
+            .env
+            .insert("__GL_SHADER_DISK_CACHE_SIZE".into(), "12884901888".into());
+        global.env.insert("PROTON_DLSS_UPGRADE".into(), "1".into());
+        global.wrappers.push(GsaWrapper::GamePerformance);
+        store.save_global(&global).unwrap();
+
+        let mut game = GsaLaunchProfile::default();
+        game.env
+            .insert("DXVK_CONFIG".into(), "dxgi.syncInterval=0".into());
+        game.unset.insert("PROTON_LOCAL_SHADER_CACHE".into());
+        game.unset.insert("__GL_SHADER_DISK_CACHE_SIZE".into());
+        game.unset.insert("PROTON_DLSS_UPGRADE".into());
+        game.disable_wrappers.insert(GsaWrapper::GamePerformance);
+        store.save_game(game_id, &game).unwrap();
+
+        let global_ops = vec![
+            ApplyOperation::SetEnv {
+                key: "PROTON_LOCAL_SHADER_CACHE".into(),
+                value: "1".into(),
+            },
+            ApplyOperation::SetEnv {
+                key: "__GL_SHADER_DISK_CACHE_SIZE".into(),
+                value: "12884901888".into(),
+            },
+            ApplyOperation::EnableWrapper {
+                wrapper: GsaWrapper::GamePerformance,
+            },
+        ];
+        let plan = build_apply_plan(&store, game_id, &global_ops, &[]).unwrap();
+        assert!(
+            plan.global_path.is_none(),
+            "global.json already has all settings and should not be rewritten"
+        );
+        assert!(
+            plan.game_path.is_some(),
+            "per-game profile must be updated to clear shadowing unsets/disable_wrappers"
+        );
+        assert!(!plan.game_delete);
+        let preview = preview_apply_plan(&plan);
+        assert!(preview.contains("clear per-game override for PROTON_LOCAL_SHADER_CACHE"));
+        assert!(preview.contains("clear per-game override for __GL_SHADER_DISK_CACHE_SIZE"));
+        assert!(preview.contains("clear per-game override for wrapper game-performance"));
+
+        apply_plan(&store, &plan).unwrap();
+
+        let eff = store.load_effective(Some(game_id)).unwrap();
+        assert_eq!(eff.env["PROTON_LOCAL_SHADER_CACHE"].value, "1");
+        assert_eq!(eff.env["__GL_SHADER_DISK_CACHE_SIZE"].value, "12884901888");
+        assert!(
+            eff.wrappers
+                .iter()
+                .any(|w| w.wrapper == GsaWrapper::GamePerformance)
+        );
+        // Untouched per-game overrides stay intact.
+        assert_eq!(eff.env["DXVK_CONFIG"].value, "dxgi.syncInterval=0");
+        assert!(eff.unset.contains("PROTON_DLSS_UPGRADE"));
+
+        // Explicit per_game_ops on the same key must NOT be clobbered by un-shadowing.
+        let keep_unset_plan = build_apply_plan(
+            &store,
+            game_id,
+            &[ApplyOperation::SetEnv {
+                key: "PROTON_DLSS_UPGRADE".into(),
+                value: "1".into(),
+            }],
+            &[ApplyOperation::RemoveEnv {
+                key: "PROTON_DLSS_UPGRADE".into(),
+            }],
+        )
+        .unwrap();
+        assert!(keep_unset_plan.game_path.is_none());
+        let saved_game = store.load_game(game_id).unwrap().unwrap();
+        assert!(saved_game.unset.contains("PROTON_DLSS_UPGRADE"));
+
+        // When clearing blockers leaves the per-game file completely empty, delete it cleanly.
+        let empty_id = "steam-native-2406771-aaaa1111bbbb";
+        let mut only_blocker = GsaLaunchProfile::default();
+        only_blocker
+            .unset
+            .insert("PROTON_LOCAL_SHADER_CACHE".into());
+        store.save_game(empty_id, &only_blocker).unwrap();
+        let delete_plan = build_apply_plan(
+            &store,
+            empty_id,
+            &[ApplyOperation::SetEnv {
+                key: "PROTON_LOCAL_SHADER_CACHE".into(),
+                value: "1".into(),
+            }],
+            &[],
+        )
+        .unwrap();
+        assert!(delete_plan.game_delete);
+        apply_plan(&store, &delete_plan).unwrap();
+        assert!(store.load_game(empty_id).unwrap().is_none());
     }
 }

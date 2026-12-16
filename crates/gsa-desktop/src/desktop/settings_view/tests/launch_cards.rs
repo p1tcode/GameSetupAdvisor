@@ -939,3 +939,76 @@ fn disable_gsa_run_and_restore_backup_run_via_spawn_blocking_and_reassess() {
         settle();
     });
 }
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn keep_only_profile_items_hide_stage_all_and_quick_apply_buttons() {
+    on_gtk_thread(|| {
+        let mut capture = crate::desktop::tests::rich_steam_report();
+        capture.assessment.advice = Some(gsa_advice::advice::assess(&capture, false).unwrap());
+        let mut view = ReportView::project(capture, AttemptToken(321)).unwrap();
+        view.suggested_launch = Some(SuggestedLaunch {
+            steam_command: Some(
+                "PROTON_LOCAL_SHADER_CACHE=1 game-performance gsa-run %command%".into(),
+            ),
+            goverlay_env: Some("PROTON_LOCAL_SHADER_CACHE=1".into()),
+            profile_items: vec![
+                ProfileItem {
+                    name: "PROTON_LOCAL_SHADER_CACHE".into(),
+                    value: Some("1".into()),
+                    action: ProfileAction::Keep,
+                    scope: ProfileScopeAdvice::GlobalDefault,
+                    scope_reason: "Already active",
+                },
+                ProfileItem {
+                    name: "game-performance".into(),
+                    value: None,
+                    action: ProfileAction::Keep,
+                    scope: ProfileScopeAdvice::GlobalDefault,
+                    scope_reason: "Already active",
+                },
+            ],
+            gsa_wrapper_active: true,
+            gsa_setup_label: None,
+            gsa_setup_command: Some("gsa-run %command%".into()),
+            gsa_setup_note: None,
+            launcher_label: Some("Steam Launch Options".into()),
+            launcher_command: Some(
+                "PROTON_LOCAL_SHADER_CACHE=1 game-performance gsa-run %command%".into(),
+            ),
+            changes: vec![
+                "Verified baseline: keep PROTON_LOCAL_SHADER_CACHE=1".into(),
+                "Verified baseline: keep game-performance wrapper".into(),
+            ],
+        });
+
+        let settings = SettingsView::new();
+        settings.render(&view, |_| {});
+        settle();
+
+        assert!(
+            all_labels(&settings.advice_page)
+                .iter()
+                .any(|t| t.starts_with("RECOMMENDED MANUAL CHANGES")),
+            "expected RECOMMENDED MANUAL CHANGES header for non-stageable recommendations"
+        );
+        assert!(
+            !descendants(&settings.advice_page)
+                .into_iter()
+                .any(|w| w.widget_name() == "gsa-stage-all-recommended"),
+            "Stage all must stay hidden when only Keep baseline items exist"
+        );
+        assert!(
+            !descendants(&settings.advice_page)
+                .into_iter()
+                .any(|w| w.widget_name() == "gsa-compact-quick-apply"),
+            "Quick apply must stay hidden when only Keep baseline items exist"
+        );
+        assert!(
+            !descendants(&settings.advice_page)
+                .into_iter()
+                .any(|w| w.widget_name() == "inspector-stage-unavailable"),
+            "Manual recommendations must not render a misleading disabled Stage button"
+        );
+    });
+}

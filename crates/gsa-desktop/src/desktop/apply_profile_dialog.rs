@@ -3475,4 +3475,101 @@ mod tests {
             settle();
         });
     }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn recommendation_dialog_previews_per_game_unshadow_when_global_already_has_items() {
+        use crate::desktop::tests::{descendants, on_gtk_thread, settle, until};
+
+        on_gtk_thread(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = GsaProfileStore::with_root(tmp.path().join("launch"));
+            let game_key = "steam-native-2406770-9f2e07348c95";
+
+            let mut global = GsaLaunchProfile::default();
+            global
+                .env
+                .insert("PROTON_LOCAL_SHADER_CACHE".into(), "1".into());
+            global.wrappers.push(GsaWrapper::GamePerformance);
+            store.save_global(&global).unwrap();
+
+            let mut game = GsaLaunchProfile::default();
+            game.env
+                .insert("DXVK_CONFIG".into(), "dxgi.syncInterval=0".into());
+            game.unset.insert("PROTON_LOCAL_SHADER_CACHE".into());
+            game.disable_wrappers.insert(GsaWrapper::GamePerformance);
+            store.save_game(game_key, &game).unwrap();
+
+            let window = adw::Window::builder()
+                .default_width(900)
+                .default_height(700)
+                .build();
+            window.present();
+            until(|| window.is_mapped());
+            settle();
+
+            let items = vec![
+                ProfileItem {
+                    name: "PROTON_LOCAL_SHADER_CACHE".into(),
+                    value: Some("1".into()),
+                    action: ProfileAction::Enable,
+                    scope: ProfileScopeAdvice::GlobalDefault,
+                    scope_reason: "",
+                },
+                ProfileItem {
+                    name: "game-performance".into(),
+                    value: None,
+                    action: ProfileAction::Enable,
+                    scope: ProfileScopeAdvice::GlobalDefault,
+                    scope_reason: "",
+                },
+            ];
+            let change_set = ProfileChangeSet::from_recommendations(
+                "Steam", "Bodycam", game_key, None, None, true, None, None, None, &items,
+            );
+            let dlg = open_change_set_with_store(store.clone(), change_set, None, |_| {});
+            dlg.present(Some(&window));
+            until(|| dlg.is_mapped());
+            settle();
+
+            let confirm = descendants(&dlg)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-apply-confirm")
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .expect("apply button");
+            let preview = descendants(&dlg)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-apply-preview")
+                .and_then(|w| w.downcast::<gtk::Label>().ok())
+                .expect("preview label");
+
+            until(|| !preview.label().is_empty() && confirm.is_sensitive());
+            let txt = preview.label().to_string();
+            assert!(
+                txt.contains("clear per-game override for PROTON_LOCAL_SHADER_CACHE"),
+                "expected preview to clear per-game unset, got: {txt}"
+            );
+            assert!(
+                txt.contains("clear per-game override for wrapper game-performance"),
+                "expected preview to clear per-game disabled wrapper, got: {txt}"
+            );
+            assert!(confirm.is_sensitive());
+
+            confirm.emit_clicked();
+            until(|| !dlg.is_mapped());
+            settle();
+
+            let eff = store.load_effective(Some(game_key)).unwrap();
+            assert_eq!(eff.env["PROTON_LOCAL_SHADER_CACHE"].value, "1");
+            assert!(
+                eff.wrappers
+                    .iter()
+                    .any(|w| w.wrapper == GsaWrapper::GamePerformance)
+            );
+            assert_eq!(eff.env["DXVK_CONFIG"].value, "dxgi.syncInterval=0");
+
+            window.close();
+            settle();
+        });
+    }
 }

@@ -115,6 +115,7 @@ struct InspectorApplyCtx {
     on_reassess: Option<Rc<dyn Fn()>>,
     on_profile_saved: Option<ProfileSavedCallback>,
     rehydrate_inactive: RehydrateSlot,
+    on_switch_tab: Rc<dyn Fn(&'static str)>,
 }
 
 pub(super) struct WorkspaceAdvice {
@@ -432,17 +433,6 @@ pub(super) fn build(
 
     let actionable_count = recommended.len() + overlaps.len() + usize::from(mod_hygiene_shown);
 
-    let selected: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(
-        mod_hygiene_shown
-            .then_some(mod_hygiene_setting.as_ref())
-            .flatten()
-            .or_else(|| recommended.first())
-            .or_else(|| overlaps.first())
-            .map(|s| s.detail.id.clone()),
-    ));
-    let mut lists: Vec<(gtk::ListBox, Vec<String>, Option<gtk::Expander>)> = Vec::new();
-    let mut global_card_hydrations: Vec<GlobalCardHydration> = Vec::new();
-
     let to_item = |setting: &SettingView| InspectorItem {
         setting: setting.clone(),
         scope: matching_profile_scope(view, setting),
@@ -450,6 +440,35 @@ pub(super) fn build(
         can_recheck: setting.state != FindingState::Keep && view.can_recheck(&setting.detail.id),
         token: view.token,
     };
+
+    let mut auto_recommended: Vec<InspectorItem> = Vec::new();
+    let mut manual_recommended: Vec<InspectorItem> = Vec::new();
+    for setting in &recommended {
+        let item = to_item(setting);
+        let is_system_fix = item
+            .setting
+            .change(false)
+            .and_then(|c| SystemFixKind::from_targets(&c.targets))
+            .is_some();
+        let is_automated = item.profile_item.is_some() || is_system_fix;
+        if is_automated {
+            auto_recommended.push(item);
+        } else {
+            manual_recommended.push(item);
+        }
+    }
+
+    let selected: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(
+        mod_hygiene_shown
+            .then_some(mod_hygiene_setting.as_ref())
+            .flatten()
+            .or_else(|| auto_recommended.first().map(|i| &i.setting))
+            .or_else(|| manual_recommended.first().map(|i| &i.setting))
+            .or_else(|| overlaps.first())
+            .map(|s| s.detail.id.clone()),
+    ));
+    let mut lists: Vec<(gtk::ListBox, Vec<String>, Option<gtk::Expander>)> = Vec::new();
+    let mut global_card_hydrations: Vec<GlobalCardHydration> = Vec::new();
 
     let rehydrate_inactive: RehydrateSlot = Rc::new(RefCell::new(None));
     let inspector_ctx = Rc::new(InspectorApplyCtx {
@@ -471,11 +490,13 @@ pub(super) fn build(
         on_reassess: on_reassess.clone(),
         on_profile_saved: on_profile_saved.clone(),
         rehydrate_inactive: rehydrate_inactive.clone(),
+        on_switch_tab: on_switch_tab.clone(),
     });
     let recheck_action = recheck.as_ref().map(|(action, _)| action.clone());
     let assess_btn_ref = recheck.as_ref().map(|(_, btn)| *btn);
 
-    // Compute non-ignored profile items once so Quick Apply and "Stage all" both honor ignored rules.
+    // Compute non-ignored actionable profile items once so Quick Apply and "Stage all" both
+    // honor ignored rules and never offer verified "Already good" (Keep) baselines as changes.
     let active_profile_items: Vec<ProfileItem> = view
         .suggested_launch
         .as_ref()
@@ -485,10 +506,11 @@ pub(super) fn build(
                 .profile_items
                 .iter()
                 .filter(|item| {
-                    !ignored_ref.is_ignored(
-                        &view.installation.key,
-                        &rule_key_for_profile_item_name(&item.name),
-                    )
+                    item.action != ProfileAction::Keep
+                        && !ignored_ref.is_ignored(
+                            &view.installation.key,
+                            &rule_key_for_profile_item_name(&item.name),
+                        )
                 })
                 .cloned()
                 .collect()
@@ -527,8 +549,8 @@ pub(super) fn build(
         None
     };
 
-    if !recommended.is_empty() || mod_hygiene_shown {
-        let rec_total = recommended.len() + usize::from(mod_hygiene_shown);
+    if !auto_recommended.is_empty() || mod_hygiene_shown {
+        let rec_total = auto_recommended.len() + usize::from(mod_hygiene_shown);
         let header_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let header = heading(
             &format!("RECOMMENDED CHANGES ({rec_total})"),
@@ -632,10 +654,9 @@ pub(super) fn build(
             advice_col.append(&hygiene_card);
         }
 
-        for setting in &recommended {
-            let item = to_item(setting);
+        for item in &auto_recommended {
             let (card, global_hydration) = build_advice_card(
-                &item,
+                item,
                 recheck_action.as_ref(),
                 assess_btn_ref,
                 &inspector_ctx,
@@ -647,7 +668,49 @@ pub(super) fn build(
                 global_card_hydrations.push(h);
             }
             card_ids.push((
-                setting.detail.id.clone(),
+                item.setting.detail.id.clone(),
+                card.upcast_ref::<gtk::Widget>().downgrade(),
+            ));
+            advice_col.append(&card);
+        }
+    }
+
+    if !manual_recommended.is_empty() {
+        let manual_header_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        if !auto_recommended.is_empty() || mod_hygiene_shown {
+            manual_header_box.set_margin_top(6);
+        }
+        let header = heading(
+            &format!("RECOMMENDED MANUAL CHANGES ({})", manual_recommended.len()),
+            "caption-heading",
+            2,
+        );
+        header.add_css_class("gsa-section-manual");
+        manual_header_box.append(&header);
+
+        let sub = label(
+            "Apply these in-game or in launcher settings — GSA does not edit game files automatically.",
+            "caption",
+        );
+        sub.add_css_class("dim-label");
+        manual_header_box.append(&sub);
+        advice_col.append(&manual_header_box);
+
+        for item in &manual_recommended {
+            let (card, global_hydration) = build_advice_card(
+                item,
+                recheck_action.as_ref(),
+                assess_btn_ref,
+                &inspector_ctx,
+                &open,
+                &selected,
+                &narrow_advice,
+            );
+            if let Some(h) = global_hydration {
+                global_card_hydrations.push(h);
+            }
+            card_ids.push((
+                item.setting.detail.id.clone(),
                 card.upcast_ref::<gtk::Widget>().downgrade(),
             ));
             advice_col.append(&card);
@@ -786,9 +849,10 @@ pub(super) fn build(
                         let global_enabled = saved_global.as_ref().is_some_and(|p| p.enabled);
                         for h in card_hydrations_rc.iter() {
                             let satisfied = global_enabled
-                                && crate::desktop::tweaks_view::is_global_item_satisfied(
+                                && crate::desktop::tweaks_view::is_global_item_effective_for_game(
                                     &h.item,
                                     saved_global.as_ref(),
+                                    saved_game.as_ref(),
                                 );
                             if satisfied {
                                 covered_by_global += 1;
@@ -845,9 +909,10 @@ pub(super) fn build(
                             for it in &qa.all_items {
                                 if global_enabled
                                     && it.scope == ProfileScopeAdvice::GlobalDefault
-                                    && crate::desktop::tweaks_view::is_global_item_satisfied(
+                                    && crate::desktop::tweaks_view::is_global_item_effective_for_game(
                                         it,
                                         saved_global.as_ref(),
+                                        saved_game.as_ref(),
                                     )
                                 {
                                     saved_global_hits += 1;
@@ -1997,10 +2062,11 @@ fn matching_profile_item(view: &ReportView, setting: &SettingView) -> Option<Pro
         .profile_items
         .iter()
         .find(|item| {
-            control_name == Some(item.name.as_str())
-                || targets
-                    .iter()
-                    .any(|t| t == &item.name || t.contains(&item.name))
+            item.action != ProfileAction::Keep
+                && (control_name == Some(item.name.as_str())
+                    || targets
+                        .iter()
+                        .any(|t| t == &item.name || t.contains(&item.name)))
         })
         .cloned()
 }
@@ -2431,32 +2497,22 @@ fn build_advice_card(
             }
             sys_box.set_visible(true);
         });
-    } else if !keep {
-        // Show a disabled Stage button with an explanatory tooltip on a sensitive
-        // wrapper box (GTK4 does not show tooltips directly on insensitive widgets)
-        // so non-stageable recommendations clearly explain why instead of omitting Stage.
-        let stage_reason = if is_launcher_toggle {
-            if !apply_ctx.wrapper_active {
-                "Targets your launcher's built-in GameMode toggle, which GSA cannot stage directly. Enable gsa-run for this game to manage CPU power wrappers through your GSA profile, or toggle GameMode in your launcher and click Recheck."
-            } else {
-                "Targets your launcher's built-in GameMode toggle — change it in your launcher settings and click Recheck."
-            }
-        } else if !apply_ctx.editable_native && item.profile_item.is_some() {
-            "Staging is only available on live assessments for supported native launchers."
-        } else if setting.area == SetupArea::Game {
-            "In-game setting — GSA cannot stage game config edits automatically. Change this in-game or see Details for manual steps."
-        } else {
-            "Cannot be staged into a GSA launch profile automatically — apply this change manually (see Details)."
-        };
-        let stage_wrap = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        stage_wrap.set_valign(gtk::Align::Center);
-        stage_wrap.set_tooltip_text(Some(stage_reason));
-        let disabled_stage = gtk::Button::with_label("Stage");
-        disabled_stage.set_widget_name("inspector-stage-unavailable");
-        disabled_stage.add_css_class("gsa-action-btn");
-        disabled_stage.set_sensitive(false);
-        stage_wrap.append(&disabled_stage);
-        left_actions.append(&stage_wrap);
+    } else if !keep
+        && apply_ctx.wrapper_active
+        && change_opt.is_some_and(|c| c.targets.iter().any(|t| t == "gamescope.upscaler_filter"))
+    {
+        has_left_action = true;
+        let open_gs_btn = gtk::Button::with_label("Open Gamescope");
+        open_gs_btn.set_widget_name("inspector-open-gamescope");
+        open_gs_btn.add_css_class("gsa-action-btn");
+        open_gs_btn.set_tooltip_text(Some(
+            "Jump to the Gamescope tab to change or turn off the upscaler filter (-F)",
+        ));
+        let switch_tab = apply_ctx.on_switch_tab.clone();
+        open_gs_btn.connect_clicked(move |_| {
+            switch_tab("gamescope");
+        });
+        left_actions.append(&open_gs_btn);
     }
 
     if let (Some(run), Some(assess_btn)) = (recheck.filter(|_| item.can_recheck), assess) {

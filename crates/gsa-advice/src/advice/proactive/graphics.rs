@@ -586,9 +586,15 @@ pub(super) fn eval_gamescope_nvidia_upscale_fifo(
         gsa_collect::collection::pacing::active_dxvk_env_tokens(&report.configuration.pacing);
     let can_use_dxvk = dxvk_applicable && existing_dxvk.is_some();
 
-    finding.basis.push(format!(
-        "An NVIDIA GPU was detected with {gs_summary}, and neither --immediate-flips nor DXVK dxgi.syncInterval=0 is configured."
-    ));
+    if dxvk_applicable {
+        finding.basis.push(format!(
+            "An NVIDIA GPU was detected with {gs_summary}, and neither --immediate-flips nor DXVK dxgi.syncInterval=0 is configured."
+        ));
+    } else {
+        finding.basis.push(format!(
+            "An NVIDIA GPU was detected with {gs_summary}, and --immediate-flips is not configured (DXVK dxgi.syncInterval=0 does not apply to this renderer)."
+        ));
+    }
 
     if can_use_dxvk {
         let mut tokens: Vec<String> = existing_dxvk
