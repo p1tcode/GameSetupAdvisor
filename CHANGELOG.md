@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-16
+
+### Fixed
+- **Per-game override un-shadowing in Quick Apply and Stage:** When a recommended `GlobalDefault` setting is already saved in `global.json` but blocked by a per-game `unset`, `disable_wrappers`, or conflicting override, `build_apply_plan` and `TweaksView::stage_recommended` now automatically clear the shadowing per-game entries (and delete the per-game file if it becomes empty) instead of reporting `"No profile file changes needed — selected settings are already saved."` Inactive-wrapper Global hydration also verifies the effective merged profile before marking a recommendation `"In Global Profile"`.
+- **No `Keep` baseline items in Quick Apply / Stage all:** Filtered verified `"Already good"` (`ProfileAction::Keep`) baseline items out of `active_profile_items` and `matching_profile_item` so **Stage all** and **Quick apply…** only appear when actionable GSA profile changes remain.
+- **Separate `RECOMMENDED MANUAL CHANGES` section:** Split manual recommendations (in-game `.ini` settings, launcher-internal toggles, and Gamescope-vs-VSync advisories) into their own `RECOMMENDED MANUAL CHANGES` section without misleading disabled `Stage` buttons, and added an **Open Gamescope** shortcut on the NVIDIA Gamescope upscaler warning when `gsa-run` is active.
+- **Gamescope NVIDIA upscaler basis wording:** Clarified the collected basis text on D3D12 and native Linux titles where `DXVK_CONFIG=dxgi.syncInterval=0` does not apply.
+
 ## [0.2.5] - 2026-12-15
 
 ### Added

@@ -59,6 +59,12 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.6" type="stable" date="2026-12-16">
+      <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.6</url>
+      <description>
+        <p>Fixed Quick Apply and Stage reporting no changes when per-game unsets or disabled wrappers shadowed an already-saved Global default, prevented verified Already good baseline items from keeping Stage all and Quick apply visible, split non-stageable recommendations into a dedicated Recommended Manual Changes section without misleading disabled Stage buttons, and added an Open Gamescope shortcut on the NVIDIA Gamescope upscaler warning.</p>
+      </description>
+    </release>
     <release version="0.2.5" type="stable" date="2026-12-15">
       <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.5</url>
       <description>
