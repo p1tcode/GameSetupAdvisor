@@ -11,6 +11,7 @@ mod launcher_actions;
 mod library_view;
 mod online_panel;
 mod profile_switch;
+mod save_state;
 mod session_log_dialog;
 mod settings_view;
 mod system_fix;
@@ -56,24 +57,15 @@ impl Default for DesktopPreferences {
     }
 }
 
+const MAX_PREFERENCES_BYTES: u64 = 64 * 1024;
+
 impl DesktopPreferences {
     pub fn load_from(path: &Path) -> Self {
-        let Ok(meta) = std::fs::symlink_metadata(path) else {
-            return Self::default();
-        };
-        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 64 * 1024 {
-            return Self::default();
-        }
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
-            .unwrap_or_default()
+        save_state::load_bounded_json(path, MAX_PREFERENCES_BYTES)
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
-        let body = serde_json::to_string_pretty(self)
-            .map_err(|e| format!("serialize preferences: {e}"))?;
-        gsa_storage::atomic::write_private_file(path, body.as_bytes())
+        save_state::save_private_json(path, self, "preferences")
     }
 
     fn resolved_color_scheme(&self) -> adw::ColorScheme {
@@ -690,18 +682,10 @@ pub struct DesktopController {
     /// Kept alive for the window lifetime so theme signals and CSS provider cleanup stay scoped.
     #[cfg_attr(not(test), allow(dead_code))]
     theme: Rc<ThemeState>,
-    prefs: RefCell<DesktopPreferences>,
-    prefs_path: Option<PathBuf>,
-    prefs_save_in_flight: Cell<bool>,
-    prefs_save_dirty: Cell<bool>,
-    prefs_save_seq: Cell<u64>,
-    prefs_save_lock: std::sync::Arc<std::sync::Mutex<u64>>,
+    prefs: Rc<RefCell<DesktopPreferences>>,
+    prefs_saver: Rc<save_state::CoalescedSaver<DesktopPreferences>>,
     ignored_rules: Rc<RefCell<ignored_rules::IgnoredRules>>,
-    ignored_rules_path: Option<PathBuf>,
-    ignored_save_in_flight: Cell<bool>,
-    ignored_save_dirty: Cell<bool>,
-    ignored_save_seq: Cell<u64>,
-    ignored_save_lock: std::sync::Arc<std::sync::Mutex<u64>>,
+    ignored_saver: Rc<save_state::CoalescedSaver<ignored_rules::IgnoredRules>>,
     prefs_dialog: RefCell<Option<adw::PreferencesDialog>>,
     shortcuts_dialog: RefCell<Option<adw::Dialog>>,
     source: RefCell<Option<glib::SourceId>>,
@@ -1433,6 +1417,22 @@ impl DesktopController {
         toast_overlay.set_child(Some(&nav));
         window.set_content(Some(&toast_overlay));
 
+        let prefs = Rc::new(RefCell::new(initial_prefs));
+        let prefs_saver = save_state::CoalescedSaver::new(
+            prefs.clone(),
+            prefs_path,
+            DesktopPreferences::save_to,
+            "Could not save preferences.",
+            "failed to flush desktop preferences on quit",
+        );
+        let ignored_saver = save_state::CoalescedSaver::new(
+            ignored_rules.clone(),
+            ignored_rules_path,
+            ignored_rules::IgnoredRules::save_to,
+            "Could not save ignored rules.",
+            "failed to flush ignored rules on quit",
+        );
+
         let controller = Rc::new(Self {
             window,
             nav,
@@ -1467,18 +1467,10 @@ impl DesktopController {
             session: RefCell::new(WorkspaceSession::default()),
             batch: RefCell::new(None),
             theme,
-            prefs: RefCell::new(initial_prefs),
-            prefs_path,
-            prefs_save_in_flight: Cell::new(false),
-            prefs_save_dirty: Cell::new(false),
-            prefs_save_seq: Cell::new(0),
-            prefs_save_lock: std::sync::Arc::new(std::sync::Mutex::new(0)),
+            prefs,
+            prefs_saver,
             ignored_rules: ignored_rules.clone(),
-            ignored_rules_path,
-            ignored_save_in_flight: Cell::new(false),
-            ignored_save_dirty: Cell::new(false),
-            ignored_save_seq: Cell::new(0),
-            ignored_save_lock: std::sync::Arc::new(std::sync::Mutex::new(0)),
+            ignored_saver,
             prefs_dialog: RefCell::new(None),
             shortcuts_dialog: RefCell::new(None),
             source: RefCell::new(None),
@@ -3152,122 +3144,14 @@ impl DesktopController {
             .collect()
     }
     fn flush_pending_saves(&self) {
-        if (self.prefs_save_dirty.replace(false) || self.prefs_save_in_flight.get())
-            && let Some(path) = self.prefs_path.as_ref()
-        {
-            let seq = self.prefs_save_seq.get().wrapping_add(1);
-            self.prefs_save_seq.set(seq);
-            let mut last = self
-                .prefs_save_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if seq > *last {
-                *last = seq;
-                if let Err(err) = self.prefs.borrow().save_to(path) {
-                    tracing::warn!(%err, "failed to flush desktop preferences on quit");
-                }
-            }
-        }
-        if (self.ignored_save_dirty.replace(false) || self.ignored_save_in_flight.get())
-            && let Some(path) = self.ignored_rules_path.as_ref()
-        {
-            let seq = self.ignored_save_seq.get().wrapping_add(1);
-            self.ignored_save_seq.set(seq);
-            let mut last = self
-                .ignored_save_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if seq > *last {
-                *last = seq;
-                if let Err(err) = self.ignored_rules.borrow().save_to(path) {
-                    tracing::warn!(%err, "failed to flush ignored rules on quit");
-                }
-            }
-        }
+        self.prefs_saver.flush();
+        self.ignored_saver.flush();
     }
-    fn save_preferences(self: &Rc<Self>) {
-        let Some(path) = self.prefs_path.clone() else {
-            return;
-        };
-        if self.prefs_save_in_flight.get() {
-            self.prefs_save_dirty.set(true);
-            return;
-        }
-        self.prefs_save_in_flight.set(true);
-        self.prefs_save_dirty.set(false);
-        let seq = self.prefs_save_seq.get().wrapping_add(1);
-        self.prefs_save_seq.set(seq);
-        let lock = self.prefs_save_lock.clone();
-        let prefs = self.prefs.borrow().clone();
-        let weak = Rc::downgrade(self);
-        glib::MainContext::default().spawn_local(async move {
-            let save_res = gtk::gio::spawn_blocking(move || {
-                let mut last = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if seq <= *last {
-                    return Ok(());
-                }
-                *last = seq;
-                prefs.save_to(&path)
-            })
-            .await;
-            if let Some(c) = weak.upgrade() {
-                c.prefs_save_in_flight.set(false);
-                let failed = match save_res {
-                    Ok(Ok(())) => false,
-                    Ok(Err(_)) | Err(_) => true,
-                };
-                if failed {
-                    show_toast(&c.window, "Could not save preferences.");
-                }
-                if c.prefs_save_dirty.replace(false) {
-                    c.save_preferences();
-                }
-            }
-        });
+    fn save_preferences(&self) {
+        self.prefs_saver.trigger(&self.nav);
     }
-    fn save_ignored_rules(self: &Rc<Self>) {
-        let Some(path) = self.ignored_rules_path.clone() else {
-            return;
-        };
-        if self.ignored_save_in_flight.get() {
-            self.ignored_save_dirty.set(true);
-            return;
-        }
-        self.ignored_save_in_flight.set(true);
-        self.ignored_save_dirty.set(false);
-        let seq = self.ignored_save_seq.get().wrapping_add(1);
-        self.ignored_save_seq.set(seq);
-        let lock = self.ignored_save_lock.clone();
-        let rules = self.ignored_rules.borrow().clone();
-        let weak = Rc::downgrade(self);
-        glib::MainContext::default().spawn_local(async move {
-            let save_res = gtk::gio::spawn_blocking(move || {
-                let mut last = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if seq <= *last {
-                    return Ok(());
-                }
-                *last = seq;
-                rules.save_to(&path)
-            })
-            .await;
-            if let Some(c) = weak.upgrade() {
-                c.ignored_save_in_flight.set(false);
-                let failed = match save_res {
-                    Ok(Ok(())) => false,
-                    Ok(Err(_)) | Err(_) => true,
-                };
-                if failed {
-                    show_toast(&c.window, "Could not save ignored rules.");
-                }
-                if c.ignored_save_dirty.replace(false) {
-                    c.save_ignored_rules();
-                }
-            }
-        });
+    fn save_ignored_rules(&self) {
+        self.ignored_saver.trigger(&self.nav);
     }
     fn on_ignored_rules_changed(self: &Rc<Self>) {
         self.save_ignored_rules();

@@ -53,25 +53,13 @@ pub(super) fn default_ignored_rules_path() -> Option<PathBuf> {
 
 impl IgnoredRules {
     pub(super) fn load_from(path: &Path) -> Self {
-        let Ok(meta) = std::fs::symlink_metadata(path) else {
-            return Self::default();
-        };
-        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_IGNORED_RULES_BYTES
-        {
-            return Self::default();
-        }
-        let Ok(raw) = std::fs::read_to_string(path) else {
-            return Self::default();
-        };
-        let mut parsed: Self = serde_json::from_str(&raw).unwrap_or_default();
+        let mut parsed: Self = super::save_state::load_bounded_json(path, MAX_IGNORED_RULES_BYTES);
         parsed.sanitize();
         parsed
     }
 
     pub(super) fn save_to(&self, path: &Path) -> Result<(), String> {
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| format!("Could not serialize ignored rules: {e}"))?;
-        gsa_storage::atomic::write_private_file(path, json.as_bytes())
+        super::save_state::save_private_json(path, self, "ignored rules")
     }
 
     pub(super) fn is_ignored(&self, game_key: &str, rule_key: &str) -> bool {
