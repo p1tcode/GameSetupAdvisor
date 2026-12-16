@@ -4,6 +4,7 @@
 //! and surfaces host-wide global recommendations aggregated from assessed games.
 use super::{
     apply_profile_dialog::{self, ApplyDialogOutcome, ProfileChangeSet, StagedReviewContext},
+    async_guard::{RequestGate, spawn_gated_result},
     clear,
     detail_view::DetailContent,
     expander, heading,
@@ -58,7 +59,7 @@ pub(super) struct GlobalProfilePage {
     resolved_gsa_cmd: Rc<RefCell<String>>,
     recs_card: gtk::Box,
     last_summary: Rc<RefCell<GlobalAdviceSummary>>,
-    refresh_seq: Rc<Cell<u64>>,
+    refresh_gate: RequestGate,
     on_assess_all: Rc<dyn Fn()>,
     ignore_hooks: GlobalIgnoreHooks,
 }
@@ -184,10 +185,12 @@ impl GlobalProfilePage {
         }
         readiness_card.append(&copy_steam_btn);
 
+        let refresh_gate = RequestGate::new();
         {
             let cmd_slot = resolved_gsa_cmd.clone();
             let title_w = readiness_title.downgrade();
-            super::run_bg_result(
+            spawn_gated_result(
+                &refresh_gate,
                 move || Ok(resolve_gsa_run_command()),
                 move |res| {
                     if let Ok(gsa_cmd) = res {
@@ -935,7 +938,7 @@ impl GlobalProfilePage {
             resolved_gsa_cmd,
             recs_card,
             last_summary,
-            refresh_seq: Rc::new(Cell::new(0)),
+            refresh_gate,
             on_assess_all: on_assess_all_rc,
             ignore_hooks,
         }
@@ -975,11 +978,13 @@ impl GlobalProfilePage {
         global_advice: GlobalAdviceSummary,
         initial_filter: CatalogFilter,
     ) {
+        let token = self.refresh_gate.issue();
         {
             let cmd_slot = self.resolved_gsa_cmd.clone();
             let title_w = self.readiness_title.downgrade();
             let detail_w = self.readiness_detail.downgrade();
             let summary_bg = host_summary;
+            let gate_cmd = self.refresh_gate.clone();
             let current_display = display_compact_command(&cmd_slot.borrow());
             self.readiness_title
                 .set_label(&format!("gsa-run wrapper command: {current_display}"));
@@ -995,6 +1000,9 @@ impl GlobalProfilePage {
             super::run_bg_result(
                 move || Ok(resolve_gsa_run_command()),
                 move |res| {
+                    if !gate_cmd.is_current(token) {
+                        return;
+                    }
                     let Ok(gsa_cmd) = res else { return };
                     *cmd_slot.borrow_mut() = gsa_cmd.clone();
                     let gsa_cmd_display = display_compact_command(&gsa_cmd);
@@ -1030,6 +1038,7 @@ impl GlobalProfilePage {
             self.tweaks.saved_global_snapshot(),
             None,
         );
+        let tw_token = self.tweaks.begin_external_load();
         if global_advice.assessed_games == 0 {
             render_global_recs_card(
                 &self.recs_card,
@@ -1041,9 +1050,7 @@ impl GlobalProfilePage {
             );
         }
 
-        let seq = self.refresh_seq.get().wrapping_add(1);
-        self.refresh_seq.set(seq);
-        let refresh_seq = self.refresh_seq.clone();
+        let gate_load = self.refresh_gate.clone();
         let badge_w = self.nav_tweaks_badge.downgrade();
         let dot_w = self.nav_gamescope_dot.downgrade();
         let sw_w = self.profile_active_switch.downgrade();
@@ -1060,7 +1067,7 @@ impl GlobalProfilePage {
             || GsaProfileStore::from_environment().and_then(|s| s.load_global()),
             move |result| {
                 let saved_global = result.ok().flatten();
-                if refresh_seq.get() != seq {
+                if !gate_load.is_current(token) {
                     return;
                 }
                 let unapplied_count = advice_bg.unapplied_items(saved_global.as_ref()).len();
@@ -1083,7 +1090,7 @@ impl GlobalProfilePage {
                 if let Some(dot) = dot_w.upgrade() {
                     dot.set_visible(gs_active);
                 }
-                tweaks.apply_loaded_profiles(saved_global.clone(), None);
+                tweaks.apply_loaded_profiles_if_current(tw_token, saved_global.clone(), None);
                 if let Some(card) = recs_w.upgrade() {
                     render_global_recs_card(
                         &card,

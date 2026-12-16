@@ -1,6 +1,8 @@
 //! Native GTK4/Adwaita dialog and transactional pipeline for applying launch profile edits
 //! (Global defaults -> per-game overrides) and managing saved profiles.
-use super::{expander, label, preferences_group, show_toast, show_undo_toast};
+use super::{
+    async_guard::RequestGate, expander, label, preferences_group, show_toast, show_undo_toast,
+};
 use crate::{
     launch_profile::{
         ApplyOperation, GsaApplyOutcome, GsaApplyPlan, GsaLaunchProfile, GsaLookupEntry,
@@ -1034,7 +1036,7 @@ pub(super) fn open_change_set_with_store(
     let bulk_global_w = bulk_global_row_opt.as_ref().map(adw::SwitchRow::downgrade);
     let bulk_game_w = bulk_game_row_opt.as_ref().map(adw::SwitchRow::downgrade);
 
-    let recompute_seq = Rc::new(Cell::new(0u64));
+    let recompute_gate = RequestGate::new();
     let applying = Rc::new(Cell::new(false));
 
     let recompute: Rc<dyn Fn()> = {
@@ -1050,7 +1052,7 @@ pub(super) fn open_change_set_with_store(
         let l_target_rc = launcher_target_rc.clone();
         let l_enable_w = enable_launcher_w.clone();
         let l_global_w = launcher_global_w.clone();
-        let seq_rc = recompute_seq.clone();
+        let gate_rc = recompute_gate.clone();
         let applying_rc = applying.clone();
         let grow_rc = grow_dialog_to_fit.clone();
         Rc::new(move || {
@@ -1126,8 +1128,7 @@ pub(super) fn open_change_set_with_store(
                 true
             }) && (!global_ops.is_empty() || !game_ops.is_empty());
 
-            let seq = seq_rc.get().wrapping_add(1);
-            seq_rc.set(seq);
+            let token = gate_rc.issue();
             *plan_slot.borrow_mut() = None;
 
             if !profile_wanted && !launcher_wanted {
@@ -1150,7 +1151,7 @@ pub(super) fn open_change_set_with_store(
             let store_bg = (*store_rc).clone();
             let key_bg = (*game_key_rc).clone();
             let target_bg = (*l_target_rc).clone();
-            let seq_done = seq_rc.clone();
+            let gate_done = gate_rc.clone();
             let applying_done = applying_rc.clone();
             let preview_done = preview_w.clone();
             let err_done = error_w.clone();
@@ -1184,7 +1185,7 @@ pub(super) fn open_change_set_with_store(
                 .await
                 .unwrap_or_else(|_| (None, None, Err("Background preview failed.".to_owned())));
 
-                if seq_done.get() != seq || applying_done.get() {
+                if !gate_done.is_current(token) || applying_done.get() {
                     return;
                 }
                 let (Some(preview_lbl), Some(err_lbl), Some(apply_b)) = (
@@ -1326,7 +1327,7 @@ pub(super) fn open_change_set_with_store(
         let cancel_w = cancel_btn.downgrade();
         let content_w = content.downgrade();
         let dlg_w = dialog.downgrade();
-        let seq_rc = recompute_seq;
+        let gate_rc = recompute_gate;
         let applying_rc = applying;
         let toast_overlay_w = toast_anchor
             .as_ref()
@@ -1361,7 +1362,7 @@ pub(super) fn open_change_set_with_store(
             }
 
             applying_rc.set(true);
-            seq_rc.set(seq_rc.get().wrapping_add(1));
+            gate_rc.invalidate();
             if let Some(d) = dlg_w.upgrade() {
                 d.set_can_close(false);
             }
@@ -1533,7 +1534,7 @@ struct ManagerCtx {
     current_game_title: Option<String>,
     discovered_titles: Rc<BTreeMap<String, String>>,
     on_changed: Rc<dyn Fn()>,
-    generation: Rc<Cell<u64>>,
+    gate: RequestGate,
     mutating: Rc<Cell<bool>>,
     body_w: glib::WeakRef<gtk::Box>,
     dialog_w: glib::WeakRef<adw::Dialog>,
@@ -1643,7 +1644,7 @@ pub(super) fn open_manager_with_store_and_titles(
         current_game_title: current_game_title.map(str::to_owned),
         discovered_titles: Rc::new(discovered_titles),
         on_changed: Rc::new(on_changed),
-        generation: Rc::new(Cell::new(0)),
+        gate: RequestGate::new(),
         mutating: Rc::new(Cell::new(false)),
         body_w: body.downgrade(),
         dialog_w: dialog.downgrade(),
@@ -1665,8 +1666,7 @@ fn spawn_rebuild_manager_body_then(
     ctx: &ManagerCtx,
     on_rebuilt: Option<ManagerRebuiltCallback>,
 ) {
-    let next_gen = ctx.generation.get().wrapping_add(1);
-    ctx.generation.set(next_gen);
+    let token = ctx.gate.issue();
     let store = (*ctx.store).clone();
     let ctx_c = ctx.clone();
     let body_w = body.downgrade();
@@ -1677,7 +1677,7 @@ fn spawn_rebuild_manager_body_then(
                 global: Err("Background profile load failed.".to_owned()),
                 games: Err("Background profile load failed.".to_owned()),
             });
-        if ctx_c.generation.get() != next_gen {
+        if !ctx_c.gate.is_current(token) {
             return;
         }
         let body_opt = body_w.upgrade();

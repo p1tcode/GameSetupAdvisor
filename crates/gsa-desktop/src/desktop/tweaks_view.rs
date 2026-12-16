@@ -3,6 +3,7 @@
 //! and zero-side-effect staging into a pinned Pending Changes bar.
 use super::{
     apply_profile_dialog::{self, ApplyDialogOutcome, ProfileChangeSet, StagedReviewContext},
+    async_guard::{RequestGate, RequestToken},
     clear,
     detail_view::{CatalogTweakDetail, DetailContent},
     expander,
@@ -239,7 +240,7 @@ pub(super) struct TweaksInner {
     store: Rc<Option<GsaProfileStore>>,
     #[cfg_attr(not(test), allow(dead_code))]
     has_store_override: bool,
-    load_seq: Rc<Cell<u64>>,
+    load_gate: RequestGate,
     user_changed_filter: Rc<Cell<bool>>,
     ctx: Rc<RefCell<TweaksContext>>,
     saved_global: Rc<RefCell<Option<GsaLaunchProfile>>>,
@@ -477,7 +478,7 @@ impl TweaksView {
             error_label,
             store,
             has_store_override,
-            load_seq: Rc::new(Cell::new(0)),
+            load_gate: RequestGate::new(),
             user_changed_filter: Rc::new(Cell::new(false)),
             ctx: Rc::new(RefCell::new(initial_ctx)),
             saved_global: Rc::new(RefCell::new(None)),
@@ -638,7 +639,7 @@ impl TweaksInner {
 
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_context(&self, ctx: TweaksContext) {
-        self.load_seq.set(self.load_seq.get().wrapping_add(1));
+        self.load_gate.invalidate();
         self.user_changed_filter.set(false);
         let initial_filter = ctx.initial_filter;
         self.ctx.replace(ctx);
@@ -660,7 +661,7 @@ impl TweaksInner {
         saved_global: Option<GsaLaunchProfile>,
         saved_game: Option<GsaLaunchProfile>,
     ) {
-        self.load_seq.set(self.load_seq.get().wrapping_add(1));
+        self.load_gate.invalidate();
         self.user_changed_filter.set(false);
         let initial_filter = ctx.initial_filter;
         self.ctx.replace(ctx);
@@ -676,7 +677,28 @@ impl TweaksInner {
         saved_global: Option<GsaLaunchProfile>,
         saved_game: Option<GsaLaunchProfile>,
     ) {
-        self.load_seq.set(self.load_seq.get().wrapping_add(1));
+        self.load_gate.invalidate();
+        self.apply_loaded_profiles_internal(
+            saved_global,
+            saved_game,
+            !self.user_changed_filter.get(),
+        );
+    }
+
+    pub fn begin_external_load(&self) -> RequestToken {
+        self.load_gate.issue()
+    }
+
+    pub fn apply_loaded_profiles_if_current(
+        &self,
+        token: RequestToken,
+        saved_global: Option<GsaLaunchProfile>,
+        saved_game: Option<GsaLaunchProfile>,
+    ) {
+        if !self.load_gate.is_current(token) {
+            return;
+        }
+        self.load_gate.invalidate();
         self.apply_loaded_profiles_internal(
             saved_global,
             saved_game,
@@ -736,8 +758,7 @@ impl TweaksInner {
     }
 
     fn reload_from_store_async(&self, allow_fallback: bool, on_done: Option<Box<dyn FnOnce()>>) {
-        let seq = self.load_seq.get().wrapping_add(1);
-        self.load_seq.set(seq);
+        let token = self.load_gate.issue();
         let store_opt = (*self.store).clone();
         let game_key = self.ctx.borrow().game_key.clone();
         let v_w = self.weak();
@@ -754,7 +775,7 @@ impl TweaksInner {
             .ok()
             .flatten();
             if let Some(v) = v_w.upgrade()
-                && v.load_seq.get() == seq
+                && v.load_gate.is_current(token)
                 && let Some((g, p)) = loaded
             {
                 let fallback = allow_fallback && !v.user_changed_filter.get();

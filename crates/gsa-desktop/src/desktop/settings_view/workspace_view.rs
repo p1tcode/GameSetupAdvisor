@@ -4,6 +4,7 @@ use super::{
 };
 use crate::desktop::{
     apply_profile_dialog::{self, ProfileChangeSet, StagedReviewContext},
+    async_guard::RequestGate,
     clear, code_preview_block,
     detail_view::DetailContent,
     expander, heading,
@@ -762,7 +763,7 @@ pub(super) fn build(
         let card_hydrations_rc = Rc::new(global_card_hydrations);
         let qa_hydration_rc = Rc::new(quick_apply_hydration);
         let strip_hydration_rc = Rc::new(RefCell::new(strip_hydration));
-        let hydration_seq = Rc::new(std::cell::Cell::new(0u64));
+        let hydration_gate = RequestGate::new();
 
         let run_hydration: Rc<dyn Fn(bool)> = {
             let tw_w = tw_w.clone();
@@ -772,10 +773,14 @@ pub(super) fn build(
             let card_hydrations_rc = card_hydrations_rc.clone();
             let qa_hydration_rc = qa_hydration_rc.clone();
             let strip_hydration_rc = strip_hydration_rc.clone();
-            let seq_rc = hydration_seq.clone();
+            let gate_rc = hydration_gate.clone();
             Rc::new(move |initial: bool| {
-                let seq = seq_rc.get().wrapping_add(1);
-                seq_rc.set(seq);
+                let token = gate_rc.issue();
+                let tw_token = if initial {
+                    tw_w.upgrade().map(|tw| tw.begin_external_load())
+                } else {
+                    None
+                };
                 let tw_w = tw_w.clone();
                 let game_key_bg = game_key_bg.clone();
                 let active_target_bg = active_target_bg.clone();
@@ -783,7 +788,7 @@ pub(super) fn build(
                 let card_hydrations_rc = card_hydrations_rc.clone();
                 let qa_hydration_rc = qa_hydration_rc.clone();
                 let strip_hydration_rc = strip_hydration_rc.clone();
-                let seq_done = seq_rc.clone();
+                let gate_done = gate_rc.clone();
                 glib::MainContext::default().spawn_local(async move {
                     let loaded = gtk::gio::spawn_blocking(move || {
                         let store =
@@ -830,7 +835,7 @@ pub(super) fn build(
                         )
                     })
                     .await;
-                    if seq_done.get() != seq {
+                    if !gate_done.is_current(token) {
                         return;
                     }
                     let Ok((
@@ -969,8 +974,8 @@ pub(super) fn build(
                             }
                         }
                     }
-                    if initial && let Some(tw) = tw_w.upgrade() {
-                        tw.apply_loaded_profiles(saved_global, saved_game.clone());
+                    if let (Some(tw_tok), Some(tw)) = (tw_token, tw_w.upgrade()) {
+                        tw.apply_loaded_profiles_if_current(tw_tok, saved_global, saved_game.clone());
                     }
                     if initial {
                         let strip_opt = strip_hydration_rc.borrow().as_ref().cloned();

@@ -1,5 +1,6 @@
 //! Native presentation. Only owned workspace projections cross into widget properties.
 mod apply_profile_dialog;
+mod async_guard;
 mod attempt_view;
 mod detail_view;
 mod gamescope_section;
@@ -695,9 +696,9 @@ pub struct DesktopController {
     popping_workspace: Cell<bool>,
     pending_workspace_push: Cell<bool>,
     pending_after_restart: RefCell<Option<PendingAfterRestart>>,
-    service_generation: Cell<u64>,
-    badge_refresh_seq: Cell<u64>,
-    recs_refresh_seq: Cell<u64>,
+    service_gate: async_guard::RequestGate,
+    badge_gate: async_guard::RequestGate,
+    recs_gate: async_guard::RequestGate,
 }
 
 enum PendingAfterRestart {
@@ -1480,9 +1481,9 @@ impl DesktopController {
             popping_workspace: Cell::new(false),
             pending_workspace_push: Cell::new(false),
             pending_after_restart: RefCell::new(None),
-            service_generation: Cell::new(0),
-            badge_refresh_seq: Cell::new(0),
-            recs_refresh_seq: Cell::new(0),
+            service_gate: async_guard::RequestGate::new(),
+            badge_gate: async_guard::RequestGate::new(),
+            recs_gate: async_guard::RequestGate::new(),
         });
         controller_slot.replace(Some(Rc::downgrade(&controller)));
         {
@@ -2555,15 +2556,14 @@ impl DesktopController {
         else {
             return;
         };
-        let generation = self.service_generation.get().wrapping_add(1);
-        self.service_generation.set(generation);
+        let token = self.service_gate.issue();
         let weak_ev = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             while let Ok(event) = events_rx.recv().await {
                 let Some(c) = weak_ev.upgrade() else {
                     break;
                 };
-                if c.service_generation.get() != generation {
+                if !c.service_gate.is_current(token) {
                     break;
                 }
                 if let Some(svc) = c.service.borrow_mut().as_mut() {
@@ -2572,7 +2572,7 @@ impl DesktopController {
                 c.handle_job_event(event);
             }
             if let Some(c) = weak_ev.upgrade()
-                && c.service_generation.get() == generation
+                && c.service_gate.is_current(token)
             {
                 // Always clear the dead service even when idle so the next action respawns it.
                 c.service.take();
@@ -2587,7 +2587,7 @@ impl DesktopController {
                 let Some(c) = weak_pr.upgrade() else {
                     break;
                 };
-                if c.service_generation.get() != generation {
+                if !c.service_gate.is_current(token) {
                     break;
                 }
                 if c.session.borrow_mut().apply_progress(progress) {
@@ -3715,11 +3715,10 @@ impl DesktopController {
         dialog.present(Some(&self.window));
     }
     fn refresh_global_profile_badge(self: &Rc<Self>) {
-        let seq = self.badge_refresh_seq.get().wrapping_add(1);
-        self.badge_refresh_seq.set(seq);
         let weak = Rc::downgrade(self);
-        glib::MainContext::default().spawn_local(async move {
-            let snapshot = gtk::gio::spawn_blocking(|| {
+        async_guard::spawn_gated(
+            &self.badge_gate,
+            || {
                 let store = gsa_launch::launch_profile::GsaProfileStore::from_environment().ok();
                 let global = store.as_ref().and_then(|s| s.load_global().ok().flatten());
                 let game_ids = store
@@ -3750,47 +3749,43 @@ impl DesktopController {
                     }
                 }
                 (global, has_any_game_profile, badges)
-            })
-            .await
-            .unwrap_or_default();
-
-            let Some(c) = weak.upgrade() else {
-                return;
-            };
-            if c.badge_refresh_seq.get() != seq {
-                return;
-            }
-            let (global, has_any_game_profile, badges) = snapshot;
-            let global_active = global.as_ref().is_some_and(|p| p.enabled);
-            let count = if global_active {
-                global
-                    .as_ref()
-                    .map_or(0, |p| p.env.len() + p.custom_env.len() + p.wrappers.len())
-            } else {
-                0
-            };
-            let gs_enabled = global_active
-                && global
-                    .as_ref()
-                    .and_then(|p| p.gamescope.as_ref())
-                    .is_some_and(|g| g.enabled == Some(true));
-            let gs_defaults = global_active
-                && global
-                    .as_ref()
-                    .and_then(|p| p.gamescope.as_ref())
-                    .is_some_and(|g| !g.is_empty());
-            c.library.set_global_profile_count(count);
-            c.library
-                .set_global_gamescope_status(gs_enabled, gs_defaults);
-            c.library
-                .set_onboarding_available(global.is_none() && !has_any_game_profile);
-            c.library.set_profile_badges(badges);
-            c.refresh_global_recommendations_bar(global.as_ref());
-            if let Some(inst) = c.session.borrow().selected() {
-                c.workspace_rail.refresh_profile_state(&inst.key);
-                c.workspace_rail.refresh_gamescope_state(&inst.key);
-            }
-        });
+            },
+            move |snapshot| {
+                let Some(c) = weak.upgrade() else {
+                    return;
+                };
+                let (global, has_any_game_profile, badges) = snapshot;
+                let global_active = global.as_ref().is_some_and(|p| p.enabled);
+                let count = if global_active {
+                    global
+                        .as_ref()
+                        .map_or(0, |p| p.env.len() + p.custom_env.len() + p.wrappers.len())
+                } else {
+                    0
+                };
+                let gs_enabled = global_active
+                    && global
+                        .as_ref()
+                        .and_then(|p| p.gamescope.as_ref())
+                        .is_some_and(|g| g.enabled == Some(true));
+                let gs_defaults = global_active
+                    && global
+                        .as_ref()
+                        .and_then(|p| p.gamescope.as_ref())
+                        .is_some_and(|g| !g.is_empty());
+                c.library.set_global_profile_count(count);
+                c.library
+                    .set_global_gamescope_status(gs_enabled, gs_defaults);
+                c.library
+                    .set_onboarding_available(global.is_none() && !has_any_game_profile);
+                c.library.set_profile_badges(badges);
+                c.refresh_global_recommendations_bar(global.as_ref());
+                if let Some(inst) = c.session.borrow().selected() {
+                    c.workspace_rail.refresh_profile_state(&inst.key);
+                    c.workspace_rail.refresh_gamescope_state(&inst.key);
+                }
+            },
+        );
     }
     fn collect_global_advice(
         &self,
@@ -3849,10 +3844,9 @@ impl DesktopController {
         self: &Rc<Self>,
         saved_global: Option<&gsa_launch::launch_profile::GsaLaunchProfile>,
     ) {
-        let seq = self.recs_refresh_seq.get().wrapping_add(1);
-        self.recs_refresh_seq.set(seq);
         let (_, _, _, _, advice) = self.collect_global_advice();
         if let Some(g) = saved_global {
+            self.recs_gate.invalidate();
             let unapplied = advice.unapplied_items(Some(g));
             let names: Vec<String> = unapplied.iter().map(|a| a.item.name.clone()).collect();
             self.library
@@ -3860,30 +3854,27 @@ impl DesktopController {
             return;
         }
         let weak = Rc::downgrade(self);
-        glib::MainContext::default().spawn_local(async move {
-            let loaded = gtk::gio::spawn_blocking(|| {
+        async_guard::spawn_gated(
+            &self.recs_gate,
+            || {
                 gsa_launch::launch_profile::GsaProfileStore::from_environment()
                     .ok()
                     .and_then(|s| s.load_global().ok().flatten())
-            })
-            .await
-            .ok()
-            .flatten();
-            let Some(c) = weak.upgrade() else {
-                return;
-            };
-            if c.recs_refresh_seq.get() != seq {
-                return;
-            }
-            let (_, _, _, _, fresh_advice) = c.collect_global_advice();
-            let unapplied = fresh_advice.unapplied_items(loaded.as_ref());
-            let names: Vec<String> = unapplied.iter().map(|a| a.item.name.clone()).collect();
-            c.library.set_global_recommendations(
-                unapplied.len(),
-                fresh_advice.assessed_games,
-                &names,
-            );
-        });
+            },
+            move |loaded| {
+                let Some(c) = weak.upgrade() else {
+                    return;
+                };
+                let (_, _, _, _, fresh_advice) = c.collect_global_advice();
+                let unapplied = fresh_advice.unapplied_items(loaded.as_ref());
+                let names: Vec<String> = unapplied.iter().map(|a| a.item.name.clone()).collect();
+                c.library.set_global_recommendations(
+                    unapplied.len(),
+                    fresh_advice.assessed_games,
+                    &names,
+                );
+            },
+        );
     }
     fn refresh_global_profile_page(&self) {
         let (host_rel, host_summary, host_gpus, host_wrappers, global_advice) =

@@ -716,6 +716,7 @@ impl SettingsView {
         );
         {
             let tw_w = tweaks.downgrade();
+            let tw_token = tweaks.begin_external_load();
             let key_bg = installation.key.clone();
             glib::MainContext::default().spawn_local(async move {
                 let loaded = gtk::gio::spawn_blocking(move || {
@@ -731,7 +732,7 @@ impl SettingsView {
                 if let Some(tw) = tw_w.upgrade()
                     && let Some((g, p)) = loaded
                 {
-                    tw.apply_loaded_profiles(g, p);
+                    tw.apply_loaded_profiles_if_current(tw_token, g, p);
                 }
             });
         }

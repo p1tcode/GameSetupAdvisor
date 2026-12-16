@@ -6,6 +6,7 @@
 //! before or after Assess), and the primary **Assess Setup** button at the bottom.
 use super::{
     apply_profile_dialog::{self, ProfileChangeSet, StagedReviewContext},
+    async_guard::{RequestGate, spawn_gated},
     label,
     library_view::covers::{CoverCache, CoverSlot},
     profile_switch::ProfileSwitchGuard,
@@ -16,10 +17,7 @@ use gsa_collect::launcher_setup::LauncherTarget;
 use gsa_launch::launch_profile::{ApplyOperation, GsaLookupEntry, GsaProfileStore};
 use gsa_workspace::InstallationView;
 use gtk::{accessible::Property, glib};
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Default)]
 struct ActiveGameCtx {
@@ -51,8 +49,8 @@ pub(super) struct WorkspaceRail {
     gamescope_row: gtk::Box,
     gamescope_switch: gtk::Switch,
     gs_guard: ProfileSwitchGuard,
-    profile_refresh_seq: Rc<Cell<u64>>,
-    gs_refresh_seq: Rc<Cell<u64>>,
+    profile_gate: RequestGate,
+    gs_gate: RequestGate,
     game_ctx: Rc<RefCell<Option<ActiveGameCtx>>>,
 }
 
@@ -280,14 +278,14 @@ impl WorkspaceRail {
 
         let active_guard = ProfileSwitchGuard::new();
         let gs_guard = ProfileSwitchGuard::new();
-        let profile_refresh_seq: Rc<Cell<u64>> = Rc::new(Cell::new(0));
-        let gs_refresh_seq: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+        let profile_gate = RequestGate::new();
+        let gs_gate = RequestGate::new();
         let game_ctx: Rc<RefCell<Option<ActiveGameCtx>>> = Rc::new(RefCell::new(None));
 
         // Wire always-live Profile active toggle
         {
             let guard = active_guard.clone();
-            let seq_rc = profile_refresh_seq.clone();
+            let gate_rc = profile_gate.clone();
             let ctx_rc = game_ctx.clone();
             let on_saved_cb = Rc::new(on_profile_active_saved);
             profile_active_switch.connect_state_set(move |switch, active| {
@@ -325,7 +323,7 @@ impl WorkspaceRail {
                 let flight_id = guard.begin_flight_for(switch, Some(&ctx.game_key));
                 let sw_w = switch.downgrade();
                 let guard_done = guard.clone();
-                let seq_done = seq_rc.clone();
+                let gate_done = gate_rc.clone();
                 let cb_done = on_saved_cb.clone();
                 let ctx_done = ctx_rc.clone();
                 let saved_key = ctx.game_key.clone();
@@ -336,7 +334,7 @@ impl WorkspaceRail {
                     summary,
                     move |res| {
                         let guard_cb = guard_done.clone();
-                        let seq_cb = seq_done.clone();
+                        let gate_cb = gate_done.clone();
                         let cb_done2 = cb_done.clone();
                         let ctx_done2 = ctx_done.clone();
                         let ctx_active = ctx_done.clone();
@@ -349,7 +347,7 @@ impl WorkspaceRail {
                                 spawn_refresh_profile_state(
                                     s.downgrade(),
                                     guard_cb,
-                                    seq_cb,
+                                    &gate_cb,
                                     ctx_done2,
                                     cur,
                                 );
@@ -380,7 +378,7 @@ impl WorkspaceRail {
                                             spawn_refresh_profile_state(
                                                 s.downgrade(),
                                                 guard_cb.clone(),
-                                                seq_cb.clone(),
+                                                &gate_cb,
                                                 ctx_done2.clone(),
                                                 &cur,
                                             );
@@ -395,7 +393,7 @@ impl WorkspaceRail {
                                                 spawn_refresh_profile_state(
                                                     s.downgrade(),
                                                     guard_cb.clone(),
-                                                    seq_cb.clone(),
+                                                    &gate_cb,
                                                     ctx_done2.clone(),
                                                     &cur,
                                                 );
@@ -418,7 +416,7 @@ impl WorkspaceRail {
         // Wire always-live Gamescope toggle
         {
             let guard = gs_guard.clone();
-            let seq_rc = gs_refresh_seq.clone();
+            let gate_rc = gs_gate.clone();
             let ctx_rc = game_ctx.clone();
             let on_wrap_w = gamescope_on_wrap.downgrade();
             let on_saved_cb = Rc::new(on_gamescope_saved);
@@ -439,7 +437,7 @@ impl WorkspaceRail {
                 let flight_id = guard.begin_flight_for(switch, Some(&ctx.game_key));
                 let sw_w = switch.downgrade();
                 let guard_done = guard.clone();
-                let seq_done = seq_rc.clone();
+                let gate_done = gate_rc.clone();
                 let wrap_done = on_wrap_w.clone();
                 let cb_done = on_saved_cb.clone();
                 let ctx_done = ctx_rc.clone();
@@ -479,7 +477,7 @@ impl WorkspaceRail {
                                 sw.downgrade(),
                                 wrap_done.clone(),
                                 guard_done.clone(),
-                                seq_done.clone(),
+                                &gate_done,
                                 ctx_done.clone(),
                                 &cur,
                             );
@@ -540,7 +538,7 @@ impl WorkspaceRail {
                         summary,
                         move |res| {
                             let guard_cb = guard_done.clone();
-                            let seq_cb = seq_done.clone();
+                            let gate_cb = gate_done.clone();
                             let wrap_done2 = wrap_done.clone();
                             let cb_done2 = cb_done.clone();
                             let ctx_done2 = ctx_done.clone();
@@ -555,7 +553,7 @@ impl WorkspaceRail {
                                         s.downgrade(),
                                         wrap_done2,
                                         guard_cb,
-                                        seq_cb,
+                                        &gate_cb,
                                         ctx_done2,
                                         cur,
                                     );
@@ -594,7 +592,7 @@ impl WorkspaceRail {
                                                     s.downgrade(),
                                                     wrap_done2.clone(),
                                                     guard_cb.clone(),
-                                                    seq_cb.clone(),
+                                                    &gate_cb,
                                                     ctx_done2.clone(),
                                                     &cur,
                                                 );
@@ -613,7 +611,7 @@ impl WorkspaceRail {
                                                         s.downgrade(),
                                                         wrap_done2.clone(),
                                                         guard_cb.clone(),
-                                                        seq_cb.clone(),
+                                                        &gate_cb,
                                                         ctx_done2.clone(),
                                                         &cur,
                                                     );
@@ -653,8 +651,8 @@ impl WorkspaceRail {
             gamescope_row,
             gamescope_switch,
             gs_guard,
-            profile_refresh_seq,
-            gs_refresh_seq,
+            profile_gate,
+            gs_gate,
             game_ctx,
         }
     }
@@ -779,7 +777,7 @@ impl WorkspaceRail {
         spawn_refresh_profile_state(
             self.profile_active_switch.downgrade(),
             self.active_guard.clone(),
-            self.profile_refresh_seq.clone(),
+            &self.profile_gate,
             self.game_ctx.clone(),
             game_key,
         );
@@ -790,7 +788,7 @@ impl WorkspaceRail {
             self.gamescope_switch.downgrade(),
             self.gamescope_on_wrap.downgrade(),
             self.gs_guard.clone(),
-            self.gs_refresh_seq.clone(),
+            &self.gs_gate,
             self.game_ctx.clone(),
             game_key,
         );
@@ -800,73 +798,67 @@ impl WorkspaceRail {
 fn spawn_refresh_profile_state(
     sw_w: glib::WeakRef<gtk::Switch>,
     guard: ProfileSwitchGuard,
-    seq_cell: Rc<Cell<u64>>,
+    gate: &RequestGate,
     ctx_slot: Rc<RefCell<Option<ActiveGameCtx>>>,
     game_key: &str,
 ) {
-    let seq = seq_cell.get().wrapping_add(1);
-    seq_cell.set(seq);
     if guard.is_in_flight_for(game_key) {
+        gate.invalidate();
         return;
     }
     let key = game_key.to_owned();
-    glib::MainContext::default().spawn_local(async move {
-        let key_bg = key.clone();
-        let is_enabled = gtk::gio::spawn_blocking(move || read_game_profile_enabled(&key_bg))
-            .await
-            .unwrap_or(true);
-        if seq_cell.get() != seq {
-            return;
-        }
-        if guard.is_in_flight_for(&key) {
-            return;
-        }
-        if ctx_slot.borrow().as_ref().is_none_or(|c| c.game_key != key) {
-            return;
-        }
-        let Some(sw) = sw_w.upgrade() else {
-            return;
-        };
-        guard.set_synced(&sw, is_enabled);
-    });
+    let key_bg = key.clone();
+    spawn_gated(
+        gate,
+        move || read_game_profile_enabled(&key_bg),
+        move |is_enabled| {
+            if guard.is_in_flight_for(&key) {
+                return;
+            }
+            if ctx_slot.borrow().as_ref().is_none_or(|c| c.game_key != key) {
+                return;
+            }
+            let Some(sw) = sw_w.upgrade() else {
+                return;
+            };
+            guard.set_synced(&sw, is_enabled);
+        },
+    );
 }
 
 fn spawn_refresh_gamescope_state(
     sw_w: glib::WeakRef<gtk::Switch>,
     on_w: glib::WeakRef<gtk::Box>,
     guard: ProfileSwitchGuard,
-    seq_cell: Rc<Cell<u64>>,
+    gate: &RequestGate,
     ctx_slot: Rc<RefCell<Option<ActiveGameCtx>>>,
     game_key: &str,
 ) {
-    let seq = seq_cell.get().wrapping_add(1);
-    seq_cell.set(seq);
     if guard.is_in_flight_for(game_key) {
+        gate.invalidate();
         return;
     }
     let key = game_key.to_owned();
-    glib::MainContext::default().spawn_local(async move {
-        let key_bg = key.clone();
-        let is_on = gtk::gio::spawn_blocking(move || read_effective_gamescope_enabled(&key_bg))
-            .await
-            .unwrap_or(false);
-        if seq_cell.get() != seq {
-            return;
-        }
-        if guard.is_in_flight_for(&key) {
-            return;
-        }
-        if ctx_slot.borrow().as_ref().is_none_or(|c| c.game_key != key) {
-            return;
-        }
-        let Some(sw) = sw_w.upgrade() else {
-            return;
-        };
-        guard.set_synced(&sw, is_on);
-        if let Some(on_wrap) = on_w.upgrade() {
-            on_wrap.set_visible(is_on);
-        }
-    });
+    let key_bg = key.clone();
+    spawn_gated(
+        gate,
+        move || read_effective_gamescope_enabled(&key_bg),
+        move |is_on| {
+            if guard.is_in_flight_for(&key) {
+                return;
+            }
+            if ctx_slot.borrow().as_ref().is_none_or(|c| c.game_key != key) {
+                return;
+            }
+            let Some(sw) = sw_w.upgrade() else {
+                return;
+            };
+            guard.set_synced(&sw, is_on);
+            if let Some(on_wrap) = on_w.upgrade() {
+                on_wrap.set_visible(is_on);
+            }
+        },
+    );
 }
 
 fn read_game_profile_enabled(game_key: &str) -> bool {

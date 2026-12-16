@@ -1,3 +1,4 @@
+use crate::desktop::async_guard::RequestGate;
 use adw::prelude::*;
 use gsa_workspace::InstallationView;
 use gtk::{gdk, gdk_pixbuf::PixbufLoader, gio, glib};
@@ -248,6 +249,7 @@ pub(in crate::desktop) struct CoverSlot {
     picture: gtk::Picture,
     bound_key: Rc<RefCell<Option<String>>>,
     cancel: Rc<RefCell<Option<gio::Cancellable>>>,
+    gate: RequestGate,
 }
 
 impl CoverSlot {
@@ -272,6 +274,7 @@ impl CoverSlot {
             picture,
             bound_key: Rc::new(RefCell::new(None)),
             cancel: Rc::new(RefCell::new(None)),
+            gate: RequestGate::new(),
         }
     }
 
@@ -305,10 +308,12 @@ impl CoverSlot {
             picture,
             bound_key: Rc::new(RefCell::new(None)),
             cancel: Rc::new(RefCell::new(None)),
+            gate: RequestGate::new(),
         }
     }
 
     pub fn unbind(&self) {
+        self.gate.invalidate();
         if let Some(c) = self.cancel.borrow_mut().take() {
             c.cancel();
         }
@@ -319,6 +324,7 @@ impl CoverSlot {
     }
 
     pub fn bind(&self, game: &InstallationView, cache: &Rc<RefCell<CoverCache>>) {
+        let token = self.gate.issue();
         if let Some(c) = self.cancel.borrow_mut().take() {
             c.cancel();
         }
@@ -370,6 +376,7 @@ impl CoverSlot {
         *self.cancel.borrow_mut() = Some(cancel.clone());
         let expected_key = game.key.clone();
         let bound_key = self.bound_key.clone();
+        let gate = self.gate.clone();
         let weak_pic = self.picture.downgrade();
         let weak_mono = self.monogram.downgrade();
         let cache_rc = Rc::downgrade(cache);
@@ -393,7 +400,9 @@ impl CoverSlot {
                     .borrow_mut()
                     .insert(expected_key.clone(), src_for_cache, texture.clone());
             }
-            if bound_key.borrow().as_deref() != Some(expected_key.as_str()) {
+            if !gate.is_current(token)
+                || bound_key.borrow().as_deref() != Some(expected_key.as_str())
+            {
                 return;
             }
             if let Some(picture) = weak_pic.upgrade() {
