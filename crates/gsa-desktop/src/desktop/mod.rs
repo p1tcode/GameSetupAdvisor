@@ -12,6 +12,7 @@ mod launch_splash;
 mod launcher_actions;
 mod library_view;
 mod online_panel;
+mod preferences_dialog;
 mod profile_switch;
 mod save_state;
 mod session_log_dialog;
@@ -29,107 +30,17 @@ use gsa_workspace::*;
 use gtk::{accessible::Property, glib};
 pub use launch_splash::run_launch_splash;
 pub use library_view::LibraryView;
-use serde::{Deserialize, Serialize};
+pub(super) use preferences_dialog::DesktopPreferences;
+#[cfg(test)]
+use preferences_dialog::about_dialog;
+use preferences_dialog::{about_button, appearance, default_preferences_path, palette_key};
 use std::{
     cell::{Cell, RefCell},
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
 use theme::{ThemePalette, ThemeState};
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub(super) struct DesktopPreferences {
-    pub color_scheme: String,
-    pub palette: String,
-    pub library_sort: String,
-    pub default_tweaks_filter: String,
-    pub onboarding_dismissed: bool,
-}
-
-impl Default for DesktopPreferences {
-    fn default() -> Self {
-        Self {
-            color_scheme: "system".to_owned(),
-            palette: palette_key(ThemePalette::MidnightTelemetry).to_owned(),
-            library_sort: library_view::LibrarySort::TitleAsc.key().to_owned(),
-            default_tweaks_filter: "recommended_active".to_owned(),
-            onboarding_dismissed: false,
-        }
-    }
-}
-
-const MAX_PREFERENCES_BYTES: u64 = 64 * 1024;
-
-impl DesktopPreferences {
-    pub fn load_from(path: &Path) -> Self {
-        save_state::load_bounded_json(path, MAX_PREFERENCES_BYTES)
-    }
-
-    pub fn save_to(&self, path: &Path) -> Result<(), String> {
-        save_state::save_private_json(path, self, "preferences")
-    }
-
-    fn resolved_color_scheme(&self) -> adw::ColorScheme {
-        match self.color_scheme.as_str() {
-            "light" => adw::ColorScheme::ForceLight,
-            "dark" => adw::ColorScheme::ForceDark,
-            _ => adw::ColorScheme::Default,
-        }
-    }
-
-    fn set_color_scheme(&mut self, scheme: adw::ColorScheme) {
-        self.color_scheme = match scheme {
-            adw::ColorScheme::ForceLight => "light",
-            adw::ColorScheme::ForceDark => "dark",
-            _ => "system",
-        }
-        .to_owned();
-    }
-
-    fn resolved_palette(&self) -> ThemePalette {
-        palette_from_key(&self.palette)
-    }
-
-    fn resolved_sort(&self) -> library_view::LibrarySort {
-        library_view::LibrarySort::from_key(&self.library_sort)
-    }
-
-    fn resolved_tweaks_filter(&self) -> tweaks_view::CatalogFilter {
-        match self.default_tweaks_filter.as_str() {
-            "compatible" => tweaks_view::CatalogFilter::Compatible,
-            "all" => tweaks_view::CatalogFilter::All,
-            _ => tweaks_view::CatalogFilter::RecommendedAndActive,
-        }
-    }
-}
-
-fn default_preferences_path() -> Option<PathBuf> {
-    gsa_storage::xdg_config_home()
-        .ok()
-        .map(|base| base.join(gsa_storage::TOOL_ID).join("desktop.json"))
-}
-
-const fn palette_key(palette: ThemePalette) -> &'static str {
-    match palette {
-        ThemePalette::MidnightTelemetry => "midnight-telemetry",
-        ThemePalette::ConsoleNavy => "console-navy",
-        ThemePalette::CachyOsTeal => "cachyos-teal",
-        ThemePalette::ObsidianCopper => "obsidian-copper",
-        ThemePalette::AdwaitaNeutral => "adwaita-neutral",
-    }
-}
-
-fn palette_from_key(key: &str) -> ThemePalette {
-    match key {
-        "console-navy" => ThemePalette::ConsoleNavy,
-        "cachyos-teal" => ThemePalette::CachyOsTeal,
-        "obsidian-copper" => ThemePalette::ObsidianCopper,
-        "adwaita-neutral" => ThemePalette::AdwaitaNeutral,
-        _ => ThemePalette::MidnightTelemetry,
-    }
-}
 
 pub fn run() -> glib::ExitCode {
     gtk::gdk::set_allowed_backends("wayland,x11");
@@ -429,169 +340,6 @@ pub(super) fn empty_state(
     container
 }
 
-fn appearance(
-    backend: &str,
-    backend_fallback: bool,
-    theme: &Rc<ThemeState>,
-    on_scheme: impl Fn(adw::ColorScheme) + Clone + 'static,
-    on_palette: impl Fn(ThemePalette) + Clone + 'static,
-) -> gtk::MenuButton {
-    let menu = gtk::MenuButton::builder()
-        .icon_name("applications-graphics-symbolic")
-        .tooltip_text("Appearance and display")
-        .build();
-    menu.update_property(&[Property::Label("Appearance")]);
-    let popover = gtk::Popover::new();
-    let content = column();
-    content.set_spacing(10);
-    content.append(&label(
-        "Appearance preferences are saved automatically.",
-        "metadata",
-    ));
-    let manager = adw::StyleManager::default();
-    let scheme_heading = label("Appearance mode", "gsa-theme-section");
-    content.append(&scheme_heading);
-    let system = gtk::CheckButton::with_label("System");
-    let light = gtk::CheckButton::with_label("Light");
-    let dark = gtk::CheckButton::with_label("Dark");
-    light.set_group(Some(&system));
-    dark.set_group(Some(&system));
-    match manager.color_scheme() {
-        adw::ColorScheme::ForceLight | adw::ColorScheme::PreferLight => light.set_active(true),
-        adw::ColorScheme::ForceDark | adw::ColorScheme::PreferDark => dark.set_active(true),
-        _ => system.set_active(true),
-    }
-    for (choice, scheme) in [
-        (&system, adw::ColorScheme::Default),
-        (&light, adw::ColorScheme::ForceLight),
-        (&dark, adw::ColorScheme::ForceDark),
-    ] {
-        content.append(choice);
-        theme.register_scheme_button(scheme, choice);
-        let theme = Rc::downgrade(theme);
-        let on_scheme = on_scheme.clone();
-        choice.connect_toggled(move |choice| {
-            if choice.is_active()
-                && let Some(theme) = theme.upgrade()
-                && !theme.is_syncing()
-            {
-                theme.set_color_scheme(scheme);
-                on_scheme(scheme);
-            }
-        });
-    }
-    let fallback = label(
-        "System preference unavailable\nSystem is using the light fallback. Choose Light or Dark to override it.",
-        "body",
-    );
-    fallback.set_visible(system.is_active() && !manager.system_supports_color_schemes());
-    let weak = fallback.downgrade();
-    let system_choice = system.downgrade();
-    manager.connect_system_supports_color_schemes_notify(move |manager| {
-        if let (Some(fallback), Some(system)) = (weak.upgrade(), system_choice.upgrade()) {
-            fallback.set_visible(system.is_active() && !manager.system_supports_color_schemes());
-        }
-    });
-    let weak = fallback.downgrade();
-    system.connect_toggled(move |system| {
-        if let Some(fallback) = weak.upgrade() {
-            fallback.set_visible(
-                system.is_active() && !adw::StyleManager::default().system_supports_color_schemes(),
-            );
-        }
-    });
-    content.append(&fallback);
-
-    content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    content.append(&label("Color theme", "gsa-theme-section"));
-    let mut palette_group: Option<gtk::CheckButton> = None;
-    let active_palette = theme.palette();
-    for palette in ThemePalette::ALL {
-        let choice = gtk::CheckButton::new();
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        row.set_valign(gtk::Align::Center);
-        let swatch = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        swatch.set_valign(gtk::Align::Center);
-        swatch.add_css_class("gsa-theme-swatch");
-        swatch.add_css_class(palette.swatch_class());
-        row.append(&swatch);
-        let caption = label(palette.label(), "body");
-        caption.set_wrap(false);
-        row.append(&caption);
-        choice.set_child(Some(&row));
-        choice.update_property(&[Property::Label(palette.label())]);
-        if let Some(group) = &palette_group {
-            choice.set_group(Some(group));
-        } else {
-            palette_group = Some(choice.clone());
-        }
-        if palette == active_palette {
-            choice.set_active(true);
-        }
-        theme.register_palette_button(palette, &choice);
-        let theme = Rc::downgrade(theme);
-        let on_palette = on_palette.clone();
-        choice.connect_toggled(move |choice| {
-            if choice.is_active()
-                && let Some(theme) = theme.upgrade()
-                && !theme.is_syncing()
-            {
-                theme.set_palette(palette);
-                on_palette(palette);
-            }
-        });
-        content.append(&choice);
-    }
-
-    content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    content.append(&label(backend, "metadata"));
-    if backend_fallback {
-        content.append(&label(
-            "Wayland could not be opened. Using X11.",
-            "metadata",
-        ));
-    }
-    popover.set_child(Some(&content));
-    menu.set_popover(Some(&popover));
-    menu
-}
-
-fn about_dialog() -> adw::AboutDialog {
-    let icon = gtk::gdk::Display::default()
-        .filter(|display| {
-            gtk::IconTheme::for_display(display).has_icon("io.github.p1tcode.GameSetupAdvisor")
-        })
-        .map_or(
-            "input-gaming-symbolic",
-            |_| "io.github.p1tcode.GameSetupAdvisor",
-        );
-    adw::AboutDialog::builder()
-        .application_name("GameSetupAdvisor")
-        .application_icon(icon)
-        .developer_name("GameSetupAdvisor contributors")
-        .version(env!("CARGO_PKG_VERSION"))
-        .comments("Understand your Linux game's settings and review documented guidance.")
-        .website(env!("CARGO_PKG_REPOSITORY"))
-        .issue_url("https://github.com/p1tcode/GameSetupAdvisor/issues")
-        .license_type(gtk::License::MitX11)
-        .build()
-}
-
-fn about_button(window: &adw::ApplicationWindow) -> gtk::Button {
-    let about = gtk::Button::builder()
-        .icon_name("help-about-symbolic")
-        .tooltip_text("About GameSetupAdvisor")
-        .build();
-    about.update_property(&[Property::Label("About GameSetupAdvisor")]);
-    let parent = window.downgrade();
-    about.connect_clicked(move |_| {
-        if let Some(parent) = parent.upgrade() {
-            about_dialog().present(Some(&parent));
-        }
-    });
-    about
-}
-
 fn find_widget_by_name(widget: &impl IsA<gtk::Widget>, name: &str) -> Option<gtk::Widget> {
     if widget.widget_name() == name {
         return Some(widget.upcast_ref::<gtk::Widget>().clone());
@@ -703,6 +451,843 @@ enum PendingAfterRestart {
     Intent(SessionIntent),
     Batch,
 }
+
+type ControllerSlot = Rc<RefCell<Option<std::rc::Weak<DesktopController>>>>;
+
+struct AppearanceEnv<'a> {
+    backend: &'a str,
+    fallback: bool,
+    theme: &'a Rc<ThemeState>,
+    controller_slot: &'a ControllerSlot,
+}
+
+struct LibraryPageWidgets {
+    page: adw::NavigationPage,
+    library: LibraryView,
+    library_attempt: AttemptView,
+    refresh: gtk::Button,
+    prefs_btn: gtk::Button,
+    appearance: gtk::MenuButton,
+    about: gtk::Button,
+}
+
+struct WorkspacePageWidgets {
+    page: adw::NavigationPage,
+    workspace_rail: workspace_rail::WorkspaceRail,
+    workspace_title: adw::WindowTitle,
+    back: gtk::Button,
+    banners: gtk::Box,
+    banners_scroll: gtk::ScrolledWindow,
+    availability: adw::Banner,
+    outcome: gtk::Box,
+    settings: settings_view::SettingsView,
+    detail: detail_view::DetailView,
+    history: Rc<history_view::HistoryView>,
+    assess: gtk::Button,
+    compact_assess: gtk::Button,
+    launch_game: gtk::Button,
+    open_folder: gtk::Button,
+    saved_overrides: gtk::Button,
+    more_menu: gtk::MenuButton,
+    more_popover: gtk::Popover,
+    more_prefs_btn: gtk::Button,
+    more_shortcuts_btn: gtk::Button,
+    import_log: gtk::Button,
+    collection_details: gtk::Button,
+    attempt: AttemptView,
+    appearance: gtk::MenuButton,
+    about: gtk::Button,
+    compact_about: gtk::Button,
+}
+
+struct WireSignalWidgets {
+    lib_prefs_btn: gtk::Button,
+    lib_appearance: gtk::MenuButton,
+    lib_about: gtk::Button,
+    ws_saved_overrides: gtk::Button,
+    ws_more_prefs_btn: gtk::Button,
+    ws_more_shortcuts_btn: gtk::Button,
+    ws_appearance: gtk::MenuButton,
+    ws_about: gtk::Button,
+    ws_compact_about: gtk::Button,
+}
+
+fn preference_callbacks(
+    controller_slot: &ControllerSlot,
+) -> (
+    impl Fn(adw::ColorScheme) + Clone + 'static,
+    impl Fn(ThemePalette) + Clone + 'static,
+) {
+    let slot_s = controller_slot.clone();
+    let on_scheme = move |scheme: adw::ColorScheme| {
+        if let Some(c) = slot_s.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
+            c.prefs.borrow_mut().set_color_scheme(scheme);
+            c.save_preferences();
+        }
+    };
+    let slot_p = controller_slot.clone();
+    let on_palette = move |palette: ThemePalette| {
+        if let Some(c) = slot_p.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
+            c.prefs.borrow_mut().palette = palette_key(palette).to_owned();
+            c.save_preferences();
+        }
+    };
+    (on_scheme, on_palette)
+}
+
+fn build_library_page(
+    window: &adw::ApplicationWindow,
+    env: &AppearanceEnv<'_>,
+    initial_prefs: &DesktopPreferences,
+    ignored_rules: &Rc<RefCell<ignored_rules::IgnoredRules>>,
+) -> LibraryPageWidgets {
+    let refresh = gtk::Button::builder()
+        .icon_name("view-refresh-symbolic")
+        .tooltip_text("Refresh library")
+        .build();
+    refresh.update_property(&[Property::Label("Refresh library")]);
+
+    let (on_scheme_pref, on_palette_pref) = preference_callbacks(env.controller_slot);
+    let library_appearance = appearance(
+        env.backend,
+        env.fallback,
+        env.theme,
+        on_scheme_pref,
+        on_palette_pref,
+    );
+    let library_about = about_button(window);
+    let prefs_btn = gtk::Button::builder()
+        .icon_name("preferences-system-symbolic")
+        .tooltip_text("Preferences (Ctrl+,)")
+        .build();
+    prefs_btn.set_widget_name("library-preferences");
+    prefs_btn.update_property(&[Property::Label("Preferences")]);
+
+    let library = LibraryView::new();
+    library.set_ignored_rules(ignored_rules.clone());
+    library.set_sort(initial_prefs.resolved_sort());
+    library.set_onboarding_dismissed(initial_prefs.onboarding_dismissed);
+    library.attach_chrome_controls(&refresh, &prefs_btn, &library_appearance, &library_about);
+
+    // Quiet minimal top window bar on wide screens (window controls only — all navigation,
+    // filters, refresh, and settings live cleanly in the Left Navigation Rail).
+    // On narrow screens (<= 760sp), reveals a sidebar drawer toggle + compact title.
+    let library_header = adw::HeaderBar::new();
+    library_header.add_css_class("gsa-quiet-header");
+    let library_sidebar_toggle = gtk::ToggleButton::builder()
+        .icon_name("sidebar-show-symbolic")
+        .tooltip_text("Toggle library navigation sidebar")
+        .visible(false)
+        .build();
+    library_sidebar_toggle.set_widget_name("library-sidebar-toggle");
+    library_sidebar_toggle.update_property(&[Property::Label("Library navigation")]);
+    library
+        .split
+        .bind_property("show-sidebar", &library_sidebar_toggle, "active")
+        .bidirectional()
+        .sync_create()
+        .build();
+    library_header.pack_start(&library_sidebar_toggle);
+    let library_compact_title = adw::WindowTitle::new("GameSetupAdvisor", "");
+    library_compact_title.set_visible(false);
+    library_header.set_title_widget(Some(&library_compact_title));
+
+    let library_attempt = AttemptView::new();
+    library.prepend_status(&library_attempt.root);
+    let library_toolbar = adw::ToolbarView::new();
+    library_toolbar.add_top_bar(&library_header);
+    library_toolbar.set_content(Some(&library.root));
+    let library_bp_bin = adw::BreakpointBin::builder()
+        .width_request(320)
+        .height_request(200)
+        .hexpand(true)
+        .vexpand(true)
+        .child(&library_toolbar)
+        .build();
+    let library_narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        760.0,
+        adw::LengthUnit::Sp,
+    ));
+    library_narrow.add_setter(&library_sidebar_toggle, "visible", Some(&true.to_value()));
+    library_narrow.add_setter(&library_compact_title, "visible", Some(&true.to_value()));
+    library_bp_bin.add_breakpoint(library_narrow);
+    let page = adw::NavigationPage::builder()
+        .title("Library")
+        .tag("library")
+        .child(&library_bp_bin)
+        .build();
+
+    LibraryPageWidgets {
+        page,
+        library,
+        library_attempt,
+        refresh,
+        prefs_btn,
+        appearance: library_appearance,
+        about: library_about,
+    }
+}
+
+fn build_workspace_page(
+    window: &adw::ApplicationWindow,
+    env: &AppearanceEnv<'_>,
+    initial_prefs: &DesktopPreferences,
+    history_service: Option<history::Service>,
+    library_attempt_actions: &gtk::Box,
+) -> WorkspacePageWidgets {
+    let back = gtk::Button::builder()
+        .icon_name("go-previous-symbolic")
+        .tooltip_text("Game library")
+        .visible(false)
+        .build();
+    back.update_property(&[Property::Label("Library")]);
+
+    let import_log = gtk::Button::with_label("Import Proton log…");
+    import_log.set_widget_name("import-proton-log");
+    import_log.add_css_class("flat");
+    import_log.set_sensitive(false);
+    import_log.set_tooltip_text(Some("Optional: add context from an existing local Proton log. Assess works without a log; no game is launched and no settings are changed."));
+
+    let history = history_view::HistoryView::with_service(window, history_service);
+    history.detach_controls();
+    history.save.add_css_class("flat");
+    history.open.add_css_class("flat");
+    history.status.set_margin_top(4);
+    history.status.set_margin_start(8);
+    history.status.set_margin_end(8);
+
+    let collection_details = gtk::Button::with_label("Collection details");
+    collection_details.set_widget_name("collection-details");
+    collection_details.add_css_class("flat");
+    collection_details.set_tooltip_text(Some(
+        "Inspect assessment status, guard diagnostics, and collection summary",
+    ));
+    collection_details.set_sensitive(false);
+
+    let launch_game = gtk::Button::with_label("Launch Game");
+    launch_game.set_widget_name("workspace-launch-game");
+    launch_game.add_css_class("flat");
+    launch_game.set_tooltip_text(Some("Launch this game via Steam"));
+    launch_game.update_property(&[Property::Label("Launch Game")]);
+    launch_game.set_sensitive(false);
+
+    let open_folder = gtk::Button::with_label("Open Game Folder");
+    open_folder.set_widget_name("workspace-open-folder");
+    open_folder.add_css_class("flat");
+    open_folder.set_tooltip_text(Some("Open this game's installation folder"));
+    open_folder.update_property(&[Property::Label("Open Game Folder")]);
+    open_folder.set_sensitive(false);
+
+    let saved_overrides = gtk::Button::with_label("Saved per-game overrides…");
+    saved_overrides.set_widget_name("workspace-saved-overrides");
+    saved_overrides.add_css_class("flat");
+    saved_overrides.set_tooltip_text(Some(
+        "Inspect, toggle, or delete saved Global and per-game GSA launch profiles",
+    ));
+
+    let more_prefs_btn = gtk::Button::with_label("Preferences…");
+    more_prefs_btn.set_widget_name("workspace-more-preferences");
+    more_prefs_btn.add_css_class("flat");
+    more_prefs_btn.set_tooltip_text(Some("Open Preferences (Ctrl+,)"));
+
+    let more_shortcuts_btn = gtk::Button::with_label("Keyboard Shortcuts");
+    more_shortcuts_btn.set_widget_name("workspace-more-shortcuts");
+    more_shortcuts_btn.add_css_class("flat");
+    more_shortcuts_btn.set_tooltip_text(Some("View keyboard shortcuts (Ctrl+?)"));
+
+    let more_profile_active_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    more_profile_active_row.set_margin_start(6);
+    more_profile_active_row.set_margin_end(6);
+    more_profile_active_row.set_margin_top(2);
+    more_profile_active_row.set_margin_bottom(2);
+    let more_pa_lbl = label("Profile active", "body");
+    more_pa_lbl.set_hexpand(true);
+    more_pa_lbl.set_valign(gtk::Align::Center);
+    let more_pa_switch = gtk::Switch::new();
+    more_pa_switch.set_valign(gtk::Align::Center);
+    more_pa_switch.set_widget_name("workspace-more-profile-active");
+    more_pa_switch.update_property(&[Property::Label("Apply GSA launch profile for this game")]);
+    more_profile_active_row.append(&more_pa_lbl);
+    more_profile_active_row.append(&more_pa_switch);
+
+    let more_profile_sep = gtk::Separator::new(gtk::Orientation::Horizontal);
+    let more_content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    more_content.set_margin_top(8);
+    more_content.set_margin_bottom(8);
+    more_content.set_margin_start(8);
+    more_content.set_margin_end(8);
+    more_content.append(&more_profile_active_row);
+    more_content.append(&more_profile_sep);
+    more_content.append(&launch_game);
+    more_content.append(&open_folder);
+    more_content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    more_content.append(&import_log);
+    more_content.append(&history.save);
+    more_content.append(&history.open);
+    more_content.append(&saved_overrides);
+    more_content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    more_content.append(&collection_details);
+    more_content.append(&more_prefs_btn);
+    more_content.append(&more_shortcuts_btn);
+    more_content.append(&history.status);
+
+    let more_popover = gtk::Popover::new();
+    more_popover.set_child(Some(&more_content));
+    let more_menu = gtk::MenuButton::builder()
+        .icon_name("view-more-horizontal-symbolic")
+        .tooltip_text("More actions")
+        .popover(&more_popover)
+        .build();
+    more_menu.update_property(&[Property::Label("More")]);
+    more_menu.set_widget_name("workspace-more-menu");
+
+    let workspace = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    workspace.set_hexpand(true);
+    workspace.set_vexpand(true);
+
+    let banners = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    banners.set_hexpand(true);
+
+    let availability = adw::Banner::builder()
+        .title("Installation unavailable — Choose Refresh library and select the installation again. Your earlier result, if shown, is unchanged.")
+        .use_markup(false)
+        .revealed(false)
+        .build();
+    banners.append(&availability);
+    let mut attempt = AttemptView::new();
+    attempt.set_quiet_on_clean_success(true);
+    {
+        let collection_details = collection_details.downgrade();
+        attempt.use_details_button(move || {
+            if let Some(button) = collection_details.upgrade() {
+                button.emit_clicked();
+            }
+        });
+    }
+    attempt.root.set_margin_start(16);
+    attempt.root.set_margin_end(16);
+    attempt.root.set_margin_top(10);
+    banners.append(&attempt.root);
+    let outcome = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    outcome.set_widget_name("report-summary");
+    outcome.set_margin_start(16);
+    outcome.set_margin_end(16);
+    outcome.set_margin_top(6);
+    outcome.set_visible(false);
+    banners.append(&outcome);
+
+    let banners_clamp = adw::Clamp::builder()
+        .maximum_size(980)
+        .tightening_threshold(780)
+        .child(&banners)
+        .build();
+    let banners_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .propagate_natural_height(true)
+        .min_content_height(0)
+        .hexpand(true)
+        .vexpand(false)
+        .focusable(false)
+        .child(&banners_clamp)
+        .build();
+    banners_scroll.set_widget_name("workspace-banners-scroll");
+    let sync_banners = {
+        let banners_scroll = banners_scroll.downgrade();
+        let banners = banners.downgrade();
+        let availability = availability.downgrade();
+        let attempt_root = attempt.root.downgrade();
+        let outcome = outcome.downgrade();
+        move || {
+            if let (Some(scroll), Some(banners), Some(avail), Some(att), Some(out)) = (
+                banners_scroll.upgrade(),
+                banners.upgrade(),
+                availability.upgrade(),
+                attempt_root.upgrade(),
+                outcome.upgrade(),
+            ) {
+                sync_banners_state(&scroll, &banners, &avail, &att, &out);
+            }
+        }
+    };
+    sync_banners();
+    {
+        let sync = sync_banners.clone();
+        availability.connect_revealed_notify(move |_| sync());
+    }
+    {
+        let sync = sync_banners.clone();
+        attempt.root.connect_visible_notify(move |_| sync());
+    }
+    outcome.connect_visible_notify(move |_| sync_banners());
+    workspace.append(&banners_scroll);
+
+    let settings = settings_view::SettingsView::new();
+    settings.set_default_tweaks_filter(initial_prefs.resolved_tweaks_filter());
+    settings.root.set_vexpand(true);
+    workspace.append(&settings.root);
+    let detail = detail_view::DetailView::new();
+
+    // Option A Left Navigation Rail (holds back, cover/title, 4 tabs, gsa-run status,
+    // always-live Profile active + Gamescope toggles, and Assess).
+    let rail_back_slot = env.controller_slot.clone();
+    let rail_assess_slot = env.controller_slot.clone();
+    let rail_gs_slot = env.controller_slot.clone();
+    let rail_active_slot = env.controller_slot.clone();
+    let workspace_rail = workspace_rail::WorkspaceRail::new(
+        &settings.stack,
+        move || {
+            if let Some(c) = rail_back_slot
+                .borrow()
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+            {
+                c.request_pop_page();
+            }
+        },
+        move || {
+            if let Some(c) = rail_assess_slot
+                .borrow()
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+            {
+                c.submit(false);
+            }
+        },
+        move |gamescope_target| {
+            if let Some(c) = rail_gs_slot
+                .borrow()
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+            {
+                c.refresh_global_profile_badge();
+                if let Some((target_key, was_wrapper_active)) = gamescope_target
+                    && !c.session.borrow().library_visible()
+                    && c.visible_page_tag().as_deref() == Some("workspace")
+                    && c.session
+                        .borrow()
+                        .selected()
+                        .is_some_and(|s| s.key == target_key)
+                {
+                    c.settings.reload_active_tweaks_after_gamescope();
+                    if was_wrapper_active
+                        && !c.settings.has_unsaved_edits()
+                        && !c.session.borrow().busy()
+                        && !c.history.busy()
+                        && c.batch.borrow().is_none()
+                    {
+                        c.submit_intent(SessionIntent::Assess);
+                    }
+                }
+            }
+        },
+        move |active_target| {
+            if let Some(c) = rail_active_slot
+                .borrow()
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+            {
+                c.refresh_global_profile_badge();
+                if let Some(target_key) = active_target
+                    && !c.session.borrow().library_visible()
+                    && c.visible_page_tag().as_deref() == Some("workspace")
+                    && c.session
+                        .borrow()
+                        .selected()
+                        .is_some_and(|s| s.key == target_key)
+                {
+                    c.settings.reload_active_tweaks();
+                }
+            }
+        },
+    );
+    workspace_rail
+        .profile_active_row()
+        .bind_property("visible", &more_profile_active_row, "visible")
+        .sync_create()
+        .build();
+    workspace_rail
+        .profile_active_row()
+        .bind_property("visible", &more_profile_sep, "visible")
+        .sync_create()
+        .build();
+    workspace_rail
+        .profile_active_switch()
+        .bind_property("active", &more_pa_switch, "active")
+        .bidirectional()
+        .sync_create()
+        .build();
+    workspace_rail
+        .profile_active_switch()
+        .bind_property("sensitive", &more_pa_switch, "sensitive")
+        .sync_create()
+        .build();
+    {
+        let pending_slot = env.controller_slot.clone();
+        settings.set_on_pending_changed(move |count| {
+            if let Some(c) = pending_slot
+                .borrow()
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+            {
+                c.workspace_rail.set_tweaks_staged_count(count);
+            }
+        });
+    }
+    {
+        let saved_slot = env.controller_slot.clone();
+        settings.set_on_profile_saved(move |target_key, launcher_state| {
+            if let Some(c) = saved_slot
+                .borrow()
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+            {
+                c.refresh_global_profile_badge();
+                let is_current = target_key.as_deref().is_none_or(|k| {
+                    !c.session.borrow().library_visible()
+                        && c.visible_page_tag().as_deref() == Some("workspace")
+                        && c.session.borrow().selected().is_some_and(|s| s.key == k)
+                });
+                if is_current && let Some(active) = launcher_state {
+                    c.workspace_rail.set_wrapper_active(active);
+                }
+            }
+        });
+    }
+    let assess = workspace_rail.assess_btn.clone();
+    assess.set_sensitive(false);
+
+    let (on_scheme_pref, on_palette_pref) = preference_callbacks(env.controller_slot);
+    let workspace_appearance = appearance(
+        env.backend,
+        env.fallback,
+        env.theme,
+        on_scheme_pref,
+        on_palette_pref,
+    );
+    let workspace_about = about_button(window);
+    workspace_appearance.set_visible(false);
+    workspace_about.set_visible(false);
+    let workspace_about_slot = adw::Bin::builder().child(&workspace_about).build();
+
+    let workspace_title = adw::WindowTitle::new("", "");
+    workspace_title.set_visible(false);
+
+    let view_switcher_bar = adw::ViewSwitcherBar::builder()
+        .stack(&settings.stack)
+        .reveal(false)
+        .visible(false)
+        .build();
+    view_switcher_bar.set_widget_name("workspace-view-switcher-bar");
+
+    // Quiet minimal top window header on wide screens (window controls only; no tabs or nav clutter).
+    // On narrow screens (<= 760sp), the rail collapses and this header reveals compact Back + Title.
+    let workspace_header = adw::HeaderBar::new();
+    workspace_header.set_show_back_button(false);
+    workspace_header.set_show_title(true);
+    workspace_header.add_css_class("gsa-quiet-header");
+    workspace_header.set_title_widget(Some(&workspace_title));
+    workspace_header.pack_start(&back);
+    workspace_header.pack_end(&workspace_about_slot);
+    workspace_header.pack_end(&workspace_appearance);
+    workspace_header.pack_end(&more_menu);
+
+    let compact_assess = gtk::Button::with_label("Assess");
+    compact_assess.add_css_class("suggested-action");
+    assess
+        .bind_property("label", &compact_assess, "label")
+        .sync_create()
+        .build();
+    assess
+        .bind_property("sensitive", &compact_assess, "sensitive")
+        .sync_create()
+        .build();
+    assess
+        .bind_property("tooltip-text", &compact_assess, "tooltip-text")
+        .sync_create()
+        .build();
+    let assess_ref = assess.downgrade();
+    compact_assess.connect_clicked(move |_| {
+        if let Some(a) = assess_ref.upgrade() {
+            a.emit_clicked();
+        }
+    });
+
+    let compact_about = about_button(window);
+    compact_about.set_visible(false);
+
+    let compact_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    compact_bar.set_halign(gtk::Align::Center);
+    compact_bar.set_margin_top(6);
+    compact_bar.set_margin_bottom(6);
+    compact_bar.set_margin_start(12);
+    compact_bar.set_margin_end(12);
+    compact_bar.set_visible(false);
+    compact_bar.append(&compact_assess);
+    compact_bar.append(&compact_about);
+
+    let workspace_split = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    workspace_split.set_hexpand(true);
+    workspace_split.set_vexpand(true);
+    workspace_split.append(&workspace_rail.root);
+    workspace_split.append(&workspace);
+
+    let workspace_toolbar = adw::ToolbarView::new();
+    workspace_toolbar.add_top_bar(&workspace_header);
+    workspace_toolbar.add_bottom_bar(&compact_bar);
+    workspace_toolbar.add_bottom_bar(&view_switcher_bar);
+    workspace_toolbar.set_content(Some(&workspace_split));
+    let page = adw::NavigationPage::builder()
+        .title("Workspace")
+        .tag("workspace")
+        .child(&workspace_toolbar)
+        .build();
+
+    let add_narrow_rail_setters = |bp: &adw::Breakpoint| {
+        bp.add_setter(&workspace_rail.root, "visible", Some(&false.to_value()));
+        bp.add_setter(&workspace_about_slot, "visible", Some(&false.to_value()));
+        bp.add_setter(&back, "visible", Some(&true.to_value()));
+        bp.add_setter(&workspace_title, "visible", Some(&true.to_value()));
+        bp.add_setter(&compact_bar, "visible", Some(&true.to_value()));
+        bp.add_setter(&view_switcher_bar, "visible", Some(&true.to_value()));
+        bp.add_setter(&view_switcher_bar, "reveal", Some(&true.to_value()));
+        bp.add_setter(
+            &settings.diag_stack_page,
+            "title",
+            Some(&"Diagnostics".to_value()),
+        );
+    };
+    let narrow_tabs = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        760.0,
+        adw::LengthUnit::Sp,
+    ));
+    add_narrow_rail_setters(&narrow_tabs);
+    let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        680.0,
+        adw::LengthUnit::Sp,
+    ));
+    add_narrow_rail_setters(&compact);
+    compact.add_setter(
+        &attempt.actions,
+        "orientation",
+        Some(&gtk::Orientation::Vertical.to_value()),
+    );
+    compact.add_setter(
+        library_attempt_actions,
+        "orientation",
+        Some(&gtk::Orientation::Vertical.to_value()),
+    );
+    let narrow_header = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        560.0,
+        adw::LengthUnit::Sp,
+    ));
+    add_narrow_rail_setters(&narrow_header);
+    narrow_header.add_setter(&workspace_about_slot, "visible", Some(&false.to_value()));
+    narrow_header.add_setter(
+        &attempt.actions,
+        "orientation",
+        Some(&gtk::Orientation::Vertical.to_value()),
+    );
+    narrow_header.add_setter(
+        library_attempt_actions,
+        "orientation",
+        Some(&gtk::Orientation::Vertical.to_value()),
+    );
+    let wide_tweaks_bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MinWidth,
+        1160.0,
+        adw::LengthUnit::Sp,
+    ));
+    window.add_breakpoint(narrow_tabs);
+    window.add_breakpoint(compact);
+    window.add_breakpoint(narrow_header);
+    window.add_breakpoint(wide_tweaks_bp.clone());
+    {
+        let wide_slot = env.controller_slot.clone();
+        window.connect_current_breakpoint_notify(move |win| {
+            let is_wide = win.current_breakpoint().as_ref() == Some(&wide_tweaks_bp);
+            let slot = wide_slot.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(c) = slot.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
+                    c.settings.set_wide_tweaks(is_wide);
+                }
+            });
+        });
+    }
+
+    WorkspacePageWidgets {
+        page,
+        workspace_rail,
+        workspace_title,
+        back,
+        banners,
+        banners_scroll,
+        availability,
+        outcome,
+        settings,
+        detail,
+        history,
+        assess,
+        compact_assess,
+        launch_game,
+        open_folder,
+        saved_overrides,
+        more_menu,
+        more_popover,
+        more_prefs_btn,
+        more_shortcuts_btn,
+        import_log,
+        collection_details,
+        attempt,
+        appearance: workspace_appearance,
+        about: workspace_about,
+        compact_about,
+    }
+}
+
+fn attach_backdrop_guard(window: &adw::ApplicationWindow) {
+    // Prevent double-clicking on an AdwDialog's dimmed backdrop (which libadwaita
+    // wraps in a GtkWindowHandle with CSS name `dimming`) from maximizing the main window,
+    // and allow single-clicking outside read-only informational dialogs to dismiss them.
+    // Because modal AdwDialogs hold a GTK grab, capture controllers must be attached to
+    // the AdwDialog itself rather than the ancestor ApplicationWindow.
+    const BACKDROP_GUARD_NAME: &str = "gsa-backdrop-dblclick-guard";
+    window.connect_visible_dialog_notify(|win| {
+        let Some(dlg) = win.visible_dialog() else {
+            return;
+        };
+        let controllers = dlg.observe_controllers();
+        let already_guarded = (0..controllers.n_items()).any(|i| {
+            controllers
+                .item(i)
+                .and_then(|o| o.downcast::<gtk::EventController>().ok())
+                .is_some_and(|c| c.name().as_deref() == Some(BACKDROP_GUARD_NAME))
+        });
+        if already_guarded {
+            return;
+        }
+        let informational = matches!(
+            dlg.widget_name().as_str(),
+            "detail-view-dialog"
+                | "library-coverage-dialog"
+                | "collection-details-dialog"
+                | "keyboard-shortcuts-dialog"
+        ) || dlg.is::<adw::AboutDialog>();
+        let guard = gtk::GestureClick::new();
+        guard.set_name(Some(BACKDROP_GUARD_NAME));
+        guard.set_button(gtk::gdk::BUTTON_PRIMARY);
+        guard.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let press_pos: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
+        let is_dimming = |d: &adw::Dialog, x: f64, y: f64| {
+            d.pick(x, y, gtk::PickFlags::DEFAULT).is_some_and(|picked| {
+                picked.is::<gtk::WindowHandle>() && picked.css_name() == "dimming"
+            })
+        };
+        {
+            let dlg_w = dlg.downgrade();
+            let press_pos = press_pos.clone();
+            guard.connect_pressed(move |gesture, n_press, x, y| {
+                let Some(d) = dlg_w.upgrade() else {
+                    press_pos.set(None);
+                    return;
+                };
+                if is_dimming(&d, x, y) {
+                    if n_press >= 2 {
+                        press_pos.set(None);
+                        gesture.set_state(gtk::EventSequenceState::Claimed);
+                    } else if informational && n_press == 1 {
+                        press_pos.set(Some((x, y)));
+                    } else {
+                        press_pos.set(None);
+                    }
+                } else {
+                    press_pos.set(None);
+                }
+            });
+        }
+        if informational {
+            let dlg_w = dlg.downgrade();
+            guard.connect_released(move |gesture, n_press, x, y| {
+                let Some((px, py)) = press_pos.take() else {
+                    return;
+                };
+                if n_press == 1
+                    && (x - px).hypot(y - py) <= 6.0
+                    && let Some(d) = dlg_w.upgrade()
+                    && d.can_close()
+                    && is_dimming(&d, x, y)
+                {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    d.close();
+                }
+            });
+        }
+        dlg.add_controller(guard);
+    });
+}
+
+fn build_global_profile_page(
+    controller_slot: &ControllerSlot,
+) -> global_profile_view::GlobalProfilePage {
+    let gp_back_slot = controller_slot.clone();
+    let gp_detail_slot = controller_slot.clone();
+    let gp_saved_slot = controller_slot.clone();
+    let gp_titles_slot = controller_slot.clone();
+    let gp_assess_slot = controller_slot.clone();
+    global_profile_view::GlobalProfilePage::new(
+        move || {
+            if let Some(c) = gp_back_slot
+                .borrow()
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+            {
+                c.request_pop_page();
+            }
+        },
+        move |content| {
+            if let Some(c) = gp_detail_slot
+                .borrow()
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+            {
+                c.show_detail(content);
+            }
+        },
+        move |_| {
+            if let Some(c) = gp_saved_slot
+                .borrow()
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+            {
+                c.refresh_global_profile_badge();
+                if !c.settings.has_unsaved_edits() {
+                    c.rendered.borrow_mut().take();
+                }
+            }
+        },
+        move || {
+            gp_titles_slot
+                .borrow()
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+                .map(|c| c.discovered_titles_map())
+                .unwrap_or_default()
+        },
+        move || {
+            if let Some(c) = gp_assess_slot
+                .borrow()
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+            {
+                c.request_pop_page_then(|ctrl| ctrl.start_batch());
+            }
+        },
+    )
+}
 impl DesktopController {
     pub fn new(app: &adw::Application, backend: &str, fallback: bool) -> Rc<Self> {
         Self::with_service(app, backend, fallback, WorkspaceService::spawn().ok())
@@ -776,643 +1361,28 @@ impl DesktopController {
             .build();
         window.add_css_class("gsa-workspace");
 
-        let back = gtk::Button::builder()
-            .icon_name("go-previous-symbolic")
-            .tooltip_text("Game library")
-            .visible(false)
-            .build();
-        back.update_property(&[Property::Label("Library")]);
-        let refresh = gtk::Button::builder()
-            .icon_name("view-refresh-symbolic")
-            .tooltip_text("Refresh library")
-            .build();
-        refresh.update_property(&[Property::Label("Refresh library")]);
-
-        let import_log = gtk::Button::with_label("Import Proton log…");
-        import_log.set_widget_name("import-proton-log");
-        import_log.add_css_class("flat");
-        import_log.set_sensitive(false);
-        import_log.set_tooltip_text(Some("Optional: add context from an existing local Proton log. Assess works without a log; no game is launched and no settings are changed."));
-
-        let controller_slot: Rc<RefCell<Option<std::rc::Weak<Self>>>> = Rc::new(RefCell::new(None));
-        let on_scheme_pref = {
-            let slot = controller_slot.clone();
-            move |scheme: adw::ColorScheme| {
-                if let Some(c) = slot.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
-                    c.prefs.borrow_mut().set_color_scheme(scheme);
-                    c.save_preferences();
-                }
-            }
-        };
-        let on_palette_pref = {
-            let slot = controller_slot.clone();
-            move |palette: ThemePalette| {
-                if let Some(c) = slot.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
-                    c.prefs.borrow_mut().palette = palette_key(palette).to_owned();
-                    c.save_preferences();
-                }
-            }
-        };
-        let library_appearance = appearance(
+        let controller_slot: ControllerSlot = Rc::new(RefCell::new(None));
+        let env = AppearanceEnv {
             backend,
             fallback,
-            &theme,
-            on_scheme_pref.clone(),
-            on_palette_pref.clone(),
-        );
-        let library_about = about_button(&window);
-        let library_prefs = gtk::Button::builder()
-            .icon_name("preferences-system-symbolic")
-            .tooltip_text("Preferences (Ctrl+,)")
-            .build();
-        library_prefs.set_widget_name("library-preferences");
-        library_prefs.update_property(&[Property::Label("Preferences")]);
-
-        let library = LibraryView::new();
-        library.set_ignored_rules(ignored_rules.clone());
-        library.set_sort(initial_prefs.resolved_sort());
-        library.set_onboarding_dismissed(initial_prefs.onboarding_dismissed);
-        library.attach_chrome_controls(
-            &refresh,
-            &library_prefs,
-            &library_appearance,
-            &library_about,
-        );
-
-        // Quiet minimal top window bar on wide screens (window controls only — all navigation,
-        // filters, refresh, and settings live cleanly in the Left Navigation Rail).
-        // On narrow screens (<= 760sp), reveals a sidebar drawer toggle + compact title.
-        let library_header = adw::HeaderBar::new();
-        library_header.add_css_class("gsa-quiet-header");
-        let library_sidebar_toggle = gtk::ToggleButton::builder()
-            .icon_name("sidebar-show-symbolic")
-            .tooltip_text("Toggle library navigation sidebar")
-            .visible(false)
-            .build();
-        library_sidebar_toggle.set_widget_name("library-sidebar-toggle");
-        library_sidebar_toggle.update_property(&[Property::Label("Library navigation")]);
-        library
-            .split
-            .bind_property("show-sidebar", &library_sidebar_toggle, "active")
-            .bidirectional()
-            .sync_create()
-            .build();
-        library_header.pack_start(&library_sidebar_toggle);
-        let library_compact_title = adw::WindowTitle::new("GameSetupAdvisor", "");
-        library_compact_title.set_visible(false);
-        library_header.set_title_widget(Some(&library_compact_title));
-
-        let library_attempt = AttemptView::new();
-        library.prepend_status(&library_attempt.root);
-        let library_toolbar = adw::ToolbarView::new();
-        library_toolbar.add_top_bar(&library_header);
-        library_toolbar.set_content(Some(&library.root));
-        let library_bp_bin = adw::BreakpointBin::builder()
-            .width_request(320)
-            .height_request(200)
-            .hexpand(true)
-            .vexpand(true)
-            .child(&library_toolbar)
-            .build();
-        let library_narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            760.0,
-            adw::LengthUnit::Sp,
-        ));
-        library_narrow.add_setter(&library_sidebar_toggle, "visible", Some(&true.to_value()));
-        library_narrow.add_setter(&library_compact_title, "visible", Some(&true.to_value()));
-        library_bp_bin.add_breakpoint(library_narrow);
-        let library_page = adw::NavigationPage::builder()
-            .title("Library")
-            .tag("library")
-            .child(&library_bp_bin)
-            .build();
-
-        let history = history_view::HistoryView::with_service(&window, history_service);
-        history.detach_controls();
-        history.save.add_css_class("flat");
-        history.open.add_css_class("flat");
-        history.status.set_margin_top(4);
-        history.status.set_margin_start(8);
-        history.status.set_margin_end(8);
-
-        let collection_details = gtk::Button::with_label("Collection details");
-        collection_details.set_widget_name("collection-details");
-        collection_details.add_css_class("flat");
-        collection_details.set_tooltip_text(Some(
-            "Inspect assessment status, guard diagnostics, and collection summary",
-        ));
-        collection_details.set_sensitive(false);
-
-        let launch_game = gtk::Button::with_label("Launch Game");
-        launch_game.set_widget_name("workspace-launch-game");
-        launch_game.add_css_class("flat");
-        launch_game.set_tooltip_text(Some("Launch this game via Steam"));
-        launch_game.update_property(&[Property::Label("Launch Game")]);
-        launch_game.set_sensitive(false);
-
-        let open_folder = gtk::Button::with_label("Open Game Folder");
-        open_folder.set_widget_name("workspace-open-folder");
-        open_folder.add_css_class("flat");
-        open_folder.set_tooltip_text(Some("Open this game's installation folder"));
-        open_folder.update_property(&[Property::Label("Open Game Folder")]);
-        open_folder.set_sensitive(false);
-
-        let saved_overrides = gtk::Button::with_label("Saved per-game overrides…");
-        saved_overrides.set_widget_name("workspace-saved-overrides");
-        saved_overrides.add_css_class("flat");
-        saved_overrides.set_tooltip_text(Some(
-            "Inspect, toggle, or delete saved Global and per-game GSA launch profiles",
-        ));
-
-        let more_prefs_btn = gtk::Button::with_label("Preferences…");
-        more_prefs_btn.set_widget_name("workspace-more-preferences");
-        more_prefs_btn.add_css_class("flat");
-        more_prefs_btn.set_tooltip_text(Some("Open Preferences (Ctrl+,)"));
-
-        let more_shortcuts_btn = gtk::Button::with_label("Keyboard Shortcuts");
-        more_shortcuts_btn.set_widget_name("workspace-more-shortcuts");
-        more_shortcuts_btn.add_css_class("flat");
-        more_shortcuts_btn.set_tooltip_text(Some("View keyboard shortcuts (Ctrl+?)"));
-
-        let more_profile_active_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        more_profile_active_row.set_margin_start(6);
-        more_profile_active_row.set_margin_end(6);
-        more_profile_active_row.set_margin_top(2);
-        more_profile_active_row.set_margin_bottom(2);
-        let more_pa_lbl = label("Profile active", "body");
-        more_pa_lbl.set_hexpand(true);
-        more_pa_lbl.set_valign(gtk::Align::Center);
-        let more_pa_switch = gtk::Switch::new();
-        more_pa_switch.set_valign(gtk::Align::Center);
-        more_pa_switch.set_widget_name("workspace-more-profile-active");
-        more_pa_switch
-            .update_property(&[Property::Label("Apply GSA launch profile for this game")]);
-        more_profile_active_row.append(&more_pa_lbl);
-        more_profile_active_row.append(&more_pa_switch);
-
-        let more_profile_sep = gtk::Separator::new(gtk::Orientation::Horizontal);
-        let more_content = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        more_content.set_margin_top(8);
-        more_content.set_margin_bottom(8);
-        more_content.set_margin_start(8);
-        more_content.set_margin_end(8);
-        more_content.append(&more_profile_active_row);
-        more_content.append(&more_profile_sep);
-        more_content.append(&launch_game);
-        more_content.append(&open_folder);
-        more_content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        more_content.append(&import_log);
-        more_content.append(&history.save);
-        more_content.append(&history.open);
-        more_content.append(&saved_overrides);
-        more_content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        more_content.append(&collection_details);
-        more_content.append(&more_prefs_btn);
-        more_content.append(&more_shortcuts_btn);
-        more_content.append(&history.status);
-
-        let more_popover = gtk::Popover::new();
-        more_popover.set_child(Some(&more_content));
-        let more_menu = gtk::MenuButton::builder()
-            .icon_name("view-more-horizontal-symbolic")
-            .tooltip_text("More actions")
-            .popover(&more_popover)
-            .build();
-        more_menu.update_property(&[Property::Label("More")]);
-        more_menu.set_widget_name("workspace-more-menu");
-
-        let workspace = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        workspace.set_hexpand(true);
-        workspace.set_vexpand(true);
-
-        let banners = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        banners.set_hexpand(true);
-
-        let availability = adw::Banner::builder()
-            .title("Installation unavailable — Choose Refresh library and select the installation again. Your earlier result, if shown, is unchanged.")
-            .use_markup(false)
-            .revealed(false)
-            .build();
-        banners.append(&availability);
-        let mut attempt = AttemptView::new();
-        attempt.set_quiet_on_clean_success(true);
-        {
-            let collection_details = collection_details.downgrade();
-            attempt.use_details_button(move || {
-                if let Some(button) = collection_details.upgrade() {
-                    button.emit_clicked();
-                }
-            });
-        }
-        attempt.root.set_margin_start(16);
-        attempt.root.set_margin_end(16);
-        attempt.root.set_margin_top(10);
-        banners.append(&attempt.root);
-        let outcome = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        outcome.set_widget_name("report-summary");
-        outcome.set_margin_start(16);
-        outcome.set_margin_end(16);
-        outcome.set_margin_top(6);
-        outcome.set_visible(false);
-        banners.append(&outcome);
-
-        let banners_clamp = adw::Clamp::builder()
-            .maximum_size(980)
-            .tightening_threshold(780)
-            .child(&banners)
-            .build();
-        let banners_scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vscrollbar_policy(gtk::PolicyType::Automatic)
-            .propagate_natural_height(true)
-            .min_content_height(0)
-            .hexpand(true)
-            .vexpand(false)
-            .focusable(false)
-            .child(&banners_clamp)
-            .build();
-        banners_scroll.set_widget_name("workspace-banners-scroll");
-        let sync_banners = {
-            let banners_scroll = banners_scroll.downgrade();
-            let banners = banners.downgrade();
-            let availability = availability.downgrade();
-            let attempt_root = attempt.root.downgrade();
-            let outcome = outcome.downgrade();
-            move || {
-                if let (Some(scroll), Some(banners), Some(avail), Some(att), Some(out)) = (
-                    banners_scroll.upgrade(),
-                    banners.upgrade(),
-                    availability.upgrade(),
-                    attempt_root.upgrade(),
-                    outcome.upgrade(),
-                ) {
-                    sync_banners_state(&scroll, &banners, &avail, &att, &out);
-                }
-            }
+            theme: &theme,
+            controller_slot: &controller_slot,
         };
-        sync_banners();
-        {
-            let sync = sync_banners.clone();
-            availability.connect_revealed_notify(move |_| sync());
-        }
-        {
-            let sync = sync_banners.clone();
-            attempt.root.connect_visible_notify(move |_| sync());
-        }
-        outcome.connect_visible_notify(move |_| sync_banners());
-        workspace.append(&banners_scroll);
-
-        let settings = settings_view::SettingsView::new();
-        settings.set_default_tweaks_filter(initial_prefs.resolved_tweaks_filter());
-        settings.root.set_vexpand(true);
-        workspace.append(&settings.root);
-        let detail = detail_view::DetailView::new();
-
-        // Option A Left Navigation Rail (holds back, cover/title, 4 tabs, gsa-run status,
-        // always-live Profile active + Gamescope toggles, and Assess).
-        let rail_back_slot = controller_slot.clone();
-        let rail_assess_slot = controller_slot.clone();
-        let rail_gs_slot = controller_slot.clone();
-        let rail_active_slot = controller_slot.clone();
-        let workspace_rail = workspace_rail::WorkspaceRail::new(
-            &settings.stack,
-            move || {
-                if let Some(c) = rail_back_slot
-                    .borrow()
-                    .as_ref()
-                    .and_then(std::rc::Weak::upgrade)
-                {
-                    c.request_pop_page();
-                }
-            },
-            move || {
-                if let Some(c) = rail_assess_slot
-                    .borrow()
-                    .as_ref()
-                    .and_then(std::rc::Weak::upgrade)
-                {
-                    c.submit(false);
-                }
-            },
-            move |gamescope_target| {
-                if let Some(c) = rail_gs_slot
-                    .borrow()
-                    .as_ref()
-                    .and_then(std::rc::Weak::upgrade)
-                {
-                    c.refresh_global_profile_badge();
-                    if let Some((target_key, was_wrapper_active)) = gamescope_target
-                        && !c.session.borrow().library_visible()
-                        && c.visible_page_tag().as_deref() == Some("workspace")
-                        && c.session
-                            .borrow()
-                            .selected()
-                            .is_some_and(|s| s.key == target_key)
-                    {
-                        c.settings.reload_active_tweaks_after_gamescope();
-                        if was_wrapper_active
-                            && !c.settings.has_unsaved_edits()
-                            && !c.session.borrow().busy()
-                            && !c.history.busy()
-                            && c.batch.borrow().is_none()
-                        {
-                            c.submit_intent(SessionIntent::Assess);
-                        }
-                    }
-                }
-            },
-            move |active_target| {
-                if let Some(c) = rail_active_slot
-                    .borrow()
-                    .as_ref()
-                    .and_then(std::rc::Weak::upgrade)
-                {
-                    c.refresh_global_profile_badge();
-                    if let Some(target_key) = active_target
-                        && !c.session.borrow().library_visible()
-                        && c.visible_page_tag().as_deref() == Some("workspace")
-                        && c.session
-                            .borrow()
-                            .selected()
-                            .is_some_and(|s| s.key == target_key)
-                    {
-                        c.settings.reload_active_tweaks();
-                    }
-                }
-            },
+        let lib_w = build_library_page(&window, &env, &initial_prefs, &ignored_rules);
+        let ws_w = build_workspace_page(
+            &window,
+            &env,
+            &initial_prefs,
+            history_service,
+            &lib_w.library_attempt.actions,
         );
-        workspace_rail
-            .profile_active_row()
-            .bind_property("visible", &more_profile_active_row, "visible")
-            .sync_create()
-            .build();
-        workspace_rail
-            .profile_active_row()
-            .bind_property("visible", &more_profile_sep, "visible")
-            .sync_create()
-            .build();
-        workspace_rail
-            .profile_active_switch()
-            .bind_property("active", &more_pa_switch, "active")
-            .bidirectional()
-            .sync_create()
-            .build();
-        workspace_rail
-            .profile_active_switch()
-            .bind_property("sensitive", &more_pa_switch, "sensitive")
-            .sync_create()
-            .build();
-        {
-            let pending_slot = controller_slot.clone();
-            settings.set_on_pending_changed(move |count| {
-                if let Some(c) = pending_slot
-                    .borrow()
-                    .as_ref()
-                    .and_then(std::rc::Weak::upgrade)
-                {
-                    c.workspace_rail.set_tweaks_staged_count(count);
-                }
-            });
-        }
-        {
-            let saved_slot = controller_slot.clone();
-            settings.set_on_profile_saved(move |target_key, launcher_state| {
-                if let Some(c) = saved_slot
-                    .borrow()
-                    .as_ref()
-                    .and_then(std::rc::Weak::upgrade)
-                {
-                    c.refresh_global_profile_badge();
-                    let is_current = target_key.as_deref().is_none_or(|k| {
-                        !c.session.borrow().library_visible()
-                            && c.visible_page_tag().as_deref() == Some("workspace")
-                            && c.session.borrow().selected().is_some_and(|s| s.key == k)
-                    });
-                    if is_current && let Some(active) = launcher_state {
-                        c.workspace_rail.set_wrapper_active(active);
-                    }
-                }
-            });
-        }
-        let assess = workspace_rail.assess_btn.clone();
-        assess.set_sensitive(false);
-
-        let workspace_appearance =
-            appearance(backend, fallback, &theme, on_scheme_pref, on_palette_pref);
-        let workspace_about = about_button(&window);
-        workspace_appearance.set_visible(false);
-        workspace_about.set_visible(false);
-        let workspace_about_slot = adw::Bin::builder().child(&workspace_about).build();
-
-        let workspace_title = adw::WindowTitle::new("", "");
-        workspace_title.set_visible(false);
-
-        let view_switcher_bar = adw::ViewSwitcherBar::builder()
-            .stack(&settings.stack)
-            .reveal(false)
-            .visible(false)
-            .build();
-        view_switcher_bar.set_widget_name("workspace-view-switcher-bar");
-
-        // Quiet minimal top window header on wide screens (window controls only; no tabs or nav clutter).
-        // On narrow screens (<= 760sp), the rail collapses and this header reveals compact Back + Title.
-        let workspace_header = adw::HeaderBar::new();
-        workspace_header.set_show_back_button(false);
-        workspace_header.set_show_title(true);
-        workspace_header.add_css_class("gsa-quiet-header");
-        workspace_header.set_title_widget(Some(&workspace_title));
-        workspace_header.pack_start(&back);
-        workspace_header.pack_end(&workspace_about_slot);
-        workspace_header.pack_end(&workspace_appearance);
-        workspace_header.pack_end(&more_menu);
-
-        let compact_assess = gtk::Button::with_label("Assess");
-        compact_assess.add_css_class("suggested-action");
-        assess
-            .bind_property("label", &compact_assess, "label")
-            .sync_create()
-            .build();
-        assess
-            .bind_property("sensitive", &compact_assess, "sensitive")
-            .sync_create()
-            .build();
-        assess
-            .bind_property("tooltip-text", &compact_assess, "tooltip-text")
-            .sync_create()
-            .build();
-        let assess_ref = assess.downgrade();
-        compact_assess.connect_clicked(move |_| {
-            if let Some(a) = assess_ref.upgrade() {
-                a.emit_clicked();
-            }
-        });
-
-        let compact_about = about_button(&window);
-        compact_about.set_visible(false);
-
-        let compact_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        compact_bar.set_halign(gtk::Align::Center);
-        compact_bar.set_margin_top(6);
-        compact_bar.set_margin_bottom(6);
-        compact_bar.set_margin_start(12);
-        compact_bar.set_margin_end(12);
-        compact_bar.set_visible(false);
-        compact_bar.append(&compact_assess);
-        compact_bar.append(&compact_about);
-
-        let workspace_split = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        workspace_split.set_hexpand(true);
-        workspace_split.set_vexpand(true);
-        workspace_split.append(&workspace_rail.root);
-        workspace_split.append(&workspace);
-
-        let workspace_toolbar = adw::ToolbarView::new();
-        workspace_toolbar.add_top_bar(&workspace_header);
-        workspace_toolbar.add_bottom_bar(&compact_bar);
-        workspace_toolbar.add_bottom_bar(&view_switcher_bar);
-        workspace_toolbar.set_content(Some(&workspace_split));
-        let workspace_page = adw::NavigationPage::builder()
-            .title("Workspace")
-            .tag("workspace")
-            .child(&workspace_toolbar)
-            .build();
-
-        let add_narrow_rail_setters = |bp: &adw::Breakpoint| {
-            bp.add_setter(&workspace_rail.root, "visible", Some(&false.to_value()));
-            bp.add_setter(&workspace_about_slot, "visible", Some(&false.to_value()));
-            bp.add_setter(&back, "visible", Some(&true.to_value()));
-            bp.add_setter(&workspace_title, "visible", Some(&true.to_value()));
-            bp.add_setter(&compact_bar, "visible", Some(&true.to_value()));
-            bp.add_setter(&view_switcher_bar, "visible", Some(&true.to_value()));
-            bp.add_setter(&view_switcher_bar, "reveal", Some(&true.to_value()));
-            bp.add_setter(
-                &settings.diag_stack_page,
-                "title",
-                Some(&"Diagnostics".to_value()),
-            );
-        };
-        let narrow_tabs = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            760.0,
-            adw::LengthUnit::Sp,
-        ));
-        add_narrow_rail_setters(&narrow_tabs);
-        let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            680.0,
-            adw::LengthUnit::Sp,
-        ));
-        add_narrow_rail_setters(&compact);
-        compact.add_setter(
-            &attempt.actions,
-            "orientation",
-            Some(&gtk::Orientation::Vertical.to_value()),
-        );
-        compact.add_setter(
-            &library_attempt.actions,
-            "orientation",
-            Some(&gtk::Orientation::Vertical.to_value()),
-        );
-        let narrow_header = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            560.0,
-            adw::LengthUnit::Sp,
-        ));
-        add_narrow_rail_setters(&narrow_header);
-        narrow_header.add_setter(&workspace_about_slot, "visible", Some(&false.to_value()));
-        narrow_header.add_setter(
-            &attempt.actions,
-            "orientation",
-            Some(&gtk::Orientation::Vertical.to_value()),
-        );
-        narrow_header.add_setter(
-            &library_attempt.actions,
-            "orientation",
-            Some(&gtk::Orientation::Vertical.to_value()),
-        );
-        let wide_tweaks_bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MinWidth,
-            1160.0,
-            adw::LengthUnit::Sp,
-        ));
-        window.add_breakpoint(narrow_tabs);
-        window.add_breakpoint(compact);
-        window.add_breakpoint(narrow_header);
-        window.add_breakpoint(wide_tweaks_bp.clone());
-        {
-            let wide_slot = controller_slot.clone();
-            window.connect_current_breakpoint_notify(move |win| {
-                let is_wide = win.current_breakpoint().as_ref() == Some(&wide_tweaks_bp);
-                let slot = wide_slot.clone();
-                glib::idle_add_local_once(move || {
-                    if let Some(c) = slot.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
-                        c.settings.set_wide_tweaks(is_wide);
-                    }
-                });
-            });
-        }
+        let global_profile = build_global_profile_page(&controller_slot);
 
         let nav = adw::NavigationView::new();
         nav.set_pop_on_escape(false);
-        nav.add(&library_page);
-
-        let gp_back_slot = controller_slot.clone();
-        let gp_detail_slot = controller_slot.clone();
-        let gp_saved_slot = controller_slot.clone();
-        let gp_titles_slot = controller_slot.clone();
-        let gp_assess_slot = controller_slot.clone();
-        let global_profile = global_profile_view::GlobalProfilePage::new(
-            move || {
-                if let Some(c) = gp_back_slot
-                    .borrow()
-                    .as_ref()
-                    .and_then(std::rc::Weak::upgrade)
-                {
-                    c.request_pop_page();
-                }
-            },
-            move |content| {
-                if let Some(c) = gp_detail_slot
-                    .borrow()
-                    .as_ref()
-                    .and_then(std::rc::Weak::upgrade)
-                {
-                    c.show_detail(content);
-                }
-            },
-            move |_| {
-                if let Some(c) = gp_saved_slot
-                    .borrow()
-                    .as_ref()
-                    .and_then(std::rc::Weak::upgrade)
-                {
-                    c.refresh_global_profile_badge();
-                    if !c.settings.has_unsaved_edits() {
-                        c.rendered.borrow_mut().take();
-                    }
-                }
-            },
-            move || {
-                gp_titles_slot
-                    .borrow()
-                    .as_ref()
-                    .and_then(std::rc::Weak::upgrade)
-                    .map(|c| c.discovered_titles_map())
-                    .unwrap_or_default()
-            },
-            move || {
-                if let Some(c) = gp_assess_slot
-                    .borrow()
-                    .as_ref()
-                    .and_then(std::rc::Weak::upgrade)
-                {
-                    c.request_pop_page_then(|ctrl| ctrl.start_batch());
-                }
-            },
-        );
+        nav.add(&lib_w.page);
         nav.add(&global_profile.page);
-        nav.add(&workspace_page);
+        nav.add(&ws_w.page);
 
         let toast_overlay = adw::ToastOverlay::new();
         toast_overlay.set_child(Some(&nav));
@@ -1434,33 +1404,45 @@ impl DesktopController {
             "failed to flush ignored rules on quit",
         );
 
+        let signal_widgets = WireSignalWidgets {
+            lib_prefs_btn: lib_w.prefs_btn,
+            lib_appearance: lib_w.appearance,
+            lib_about: lib_w.about,
+            ws_saved_overrides: ws_w.saved_overrides,
+            ws_more_prefs_btn: ws_w.more_prefs_btn,
+            ws_more_shortcuts_btn: ws_w.more_shortcuts_btn,
+            ws_appearance: ws_w.appearance,
+            ws_about: ws_w.about,
+            ws_compact_about: ws_w.compact_about,
+        };
+
         let controller = Rc::new(Self {
             window,
             nav,
             global_profile,
-            workspace_page,
-            workspace_rail,
-            workspace_title,
-            back: back.clone(),
-            library,
-            banners,
-            banners_scroll,
-            availability,
-            outcome,
-            settings,
-            detail,
-            history,
-            assess,
-            compact_assess,
-            launch_game,
-            open_folder,
-            more_menu,
-            more_popover,
-            import_log,
-            collection_details,
-            refresh,
-            attempt,
-            library_attempt,
+            workspace_page: ws_w.page,
+            workspace_rail: ws_w.workspace_rail,
+            workspace_title: ws_w.workspace_title,
+            back: ws_w.back,
+            library: lib_w.library,
+            banners: ws_w.banners,
+            banners_scroll: ws_w.banners_scroll,
+            availability: ws_w.availability,
+            outcome: ws_w.outcome,
+            settings: ws_w.settings,
+            detail: ws_w.detail,
+            history: ws_w.history,
+            assess: ws_w.assess,
+            compact_assess: ws_w.compact_assess,
+            launch_game: ws_w.launch_game,
+            open_folder: ws_w.open_folder,
+            more_menu: ws_w.more_menu,
+            more_popover: ws_w.more_popover,
+            import_log: ws_w.import_log,
+            collection_details: ws_w.collection_details,
+            refresh: lib_w.refresh,
+            attempt: ws_w.attempt,
+            library_attempt: lib_w.library_attempt,
             rendered: RefCell::new(None),
             summary: RefCell::new(String::new()),
             selected_item: RefCell::new(None),
@@ -1483,101 +1465,105 @@ impl DesktopController {
             recs_gate: async_guard::RequestGate::new(),
         });
         controller_slot.replace(Some(Rc::downgrade(&controller)));
+        controller.wire_signals(&ignored_rules, &signal_widgets);
+        controller.register_actions(app);
+        controller.refresh_global_profile_badge();
+        controller.attach_service_streams();
+        controller.window.present();
+        controller.submit(true);
+        controller
+    }
+    fn wire_signals(
+        self: &Rc<Self>,
+        ignored_rules: &Rc<RefCell<ignored_rules::IgnoredRules>>,
+        widgets: &WireSignalWidgets,
+    ) {
         {
-            let weak_ignored = Rc::downgrade(&controller);
-            controller
-                .settings
+            let weak_ignored = Rc::downgrade(self);
+            self.settings
                 .set_ignored_rules(ignored_rules.clone(), move || {
                     if let Some(c) = weak_ignored.upgrade() {
                         c.on_ignored_rules_changed();
                     }
                 });
-            let weak_ignored_g = Rc::downgrade(&controller);
-            controller
-                .global_profile
-                .set_ignored_rules(ignored_rules, move || {
+            let weak_ignored_g = Rc::downgrade(self);
+            self.global_profile
+                .set_ignored_rules(ignored_rules.clone(), move || {
                     if let Some(c) = weak_ignored_g.upgrade() {
                         c.on_ignored_rules_changed();
                     }
                 });
         }
-        controller.refresh_global_profile_badge();
-        let weak = Rc::downgrade(&controller);
-        library_prefs.connect_clicked(move |_| {
+        let weak = Rc::downgrade(self);
+        widgets.lib_prefs_btn.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.show_preferences();
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller.library.connect_sort_changed(move |sort| {
+        let weak = Rc::downgrade(self);
+        self.library.connect_sort_changed(move |sort| {
             if let Some(c) = weak.upgrade() {
                 c.prefs.borrow_mut().library_sort = sort.key().to_owned();
                 c.save_preferences();
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller.library.connect_onboarding_dismissed(move || {
+        let weak = Rc::downgrade(self);
+        self.library.connect_onboarding_dismissed(move || {
             if let Some(c) = weak.upgrade() {
                 c.prefs.borrow_mut().onboarding_dismissed = true;
                 c.save_preferences();
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller.library.global_profile.connect_clicked(move |_| {
+        let weak = Rc::downgrade(self);
+        self.library.global_profile.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.open_global_profile(global_profile_view::GlobalProfileTab::Tweaks);
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller
-            .library
-            .global_gamescope
-            .connect_clicked(move |_| {
-                if let Some(c) = weak.upgrade() {
-                    c.open_global_profile(global_profile_view::GlobalProfileTab::Gamescope);
-                }
-            });
-        let weak = Rc::downgrade(&controller);
-        controller
-            .library
-            .steam_bulk_setup
-            .connect_clicked(move |_| {
-                if let Some(c) = weak.upgrade() {
-                    let titles = c.discovered_titles_map();
-                    let executor_for_load = c
-                        .service
-                        .borrow()
-                        .as_ref()
-                        .map(|svc| svc.steam_bulk_executor());
-                    let executor_for_apply = executor_for_load.clone();
-                    let owner = Rc::downgrade(&c);
-                    launcher_actions::present_steam_bulk_dialog(
-                        &c.window,
-                        Some(c.library.root.upcast_ref()),
-                        Some(c.library.steam_bulk_setup.upcast_ref()),
-                        move || {
-                            let candidates = executor_for_load
-                                .as_ref()
-                                .map(SteamBulkExecutor::candidates)
-                                .unwrap_or_default();
-                            launcher_actions::collect_steam_bulk_state(candidates, &titles)
-                        },
-                        move |keys| {
-                            let executor = executor_for_apply
-                                .as_ref()
-                                .ok_or_else(|| "Workspace service is unavailable.".to_owned())?;
-                            executor.enable_bulk(&keys)
-                        },
-                        move || {
-                            if let Some(c) = owner.upgrade() {
-                                c.refresh_global_profile_badge();
-                            }
-                        },
-                    );
-                }
-            });
-        let weak = Rc::downgrade(&controller);
-        saved_overrides.connect_clicked(move |_| {
+        let weak = Rc::downgrade(self);
+        self.library.global_gamescope.connect_clicked(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.open_global_profile(global_profile_view::GlobalProfileTab::Gamescope);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.library.steam_bulk_setup.connect_clicked(move |_| {
+            if let Some(c) = weak.upgrade() {
+                let titles = c.discovered_titles_map();
+                let executor_for_load = c
+                    .service
+                    .borrow()
+                    .as_ref()
+                    .map(|svc| svc.steam_bulk_executor());
+                let executor_for_apply = executor_for_load.clone();
+                let owner = Rc::downgrade(&c);
+                launcher_actions::present_steam_bulk_dialog(
+                    &c.window,
+                    Some(c.library.root.upcast_ref()),
+                    Some(c.library.steam_bulk_setup.upcast_ref()),
+                    move || {
+                        let candidates = executor_for_load
+                            .as_ref()
+                            .map(SteamBulkExecutor::candidates)
+                            .unwrap_or_default();
+                        launcher_actions::collect_steam_bulk_state(candidates, &titles)
+                    },
+                    move |keys| {
+                        let executor = executor_for_apply
+                            .as_ref()
+                            .ok_or_else(|| "Workspace service is unavailable.".to_owned())?;
+                        executor.enable_bulk(&keys)
+                    },
+                    move || {
+                        if let Some(c) = owner.upgrade() {
+                            c.refresh_global_profile_badge();
+                        }
+                    },
+                );
+            }
+        });
+        let weak = Rc::downgrade(self);
+        widgets.ws_saved_overrides.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.more_popover.popdown();
                 let current = c.session.borrow().selected().cloned();
@@ -1597,44 +1583,44 @@ impl DesktopController {
                 );
             }
         });
-        let weak = Rc::downgrade(&controller);
-        more_prefs_btn.connect_clicked(move |_| {
+        let weak = Rc::downgrade(self);
+        widgets.ws_more_prefs_btn.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.more_popover.popdown();
                 c.show_preferences();
             }
         });
-        let weak = Rc::downgrade(&controller);
-        more_shortcuts_btn.connect_clicked(move |_| {
+        let weak = Rc::downgrade(self);
+        widgets.ws_more_shortcuts_btn.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.more_popover.popdown();
                 c.show_shortcuts();
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller.library.assess_all.connect_clicked(move |_| {
+        let weak = Rc::downgrade(self);
+        self.library.assess_all.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.start_batch();
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller.library.assess_stop.connect_clicked(move |_| {
+        let weak = Rc::downgrade(self);
+        self.library.assess_stop.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.stop_batch();
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller.library.history.connect_clicked(move |_| {
+        let weak = Rc::downgrade(self);
+        self.library.history.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.history.open_all();
             }
         });
-        let lib_app = library_appearance.downgrade();
-        let lib_abt = library_about.downgrade();
-        let ws_app = workspace_appearance.downgrade();
-        let ws_abt = workspace_about.downgrade();
-        let cmp_abt = compact_about.downgrade();
-        controller.nav.connect_visible_page_notify(move |nav| {
+        let lib_app = widgets.lib_appearance.downgrade();
+        let lib_abt = widgets.lib_about.downgrade();
+        let ws_app = widgets.ws_appearance.downgrade();
+        let ws_abt = widgets.ws_about.downgrade();
+        let cmp_abt = widgets.ws_compact_about.downgrade();
+        self.nav.connect_visible_page_notify(move |nav| {
             let tag = nav.visible_page().and_then(|page| page.tag());
             let on_library = tag.as_deref().is_none_or(|t| t == "library");
             let on_workspace = tag.as_deref() == Some("workspace");
@@ -1654,21 +1640,21 @@ impl DesktopController {
                 w.set_visible(on_workspace);
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller.history.connect_changed(move || {
+        let weak = Rc::downgrade(self);
+        self.history.connect_changed(move || {
             if let Some(c) = weak.upgrade() {
                 c.sensitivity();
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller.history.connect_library(move |result| {
+        let weak = Rc::downgrade(self);
+        self.history.connect_library(move |result| {
             if let Some(c) = weak.upgrade() {
                 c.library.set_saved(result);
                 c.render_library();
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller.library.connect_intent(move |intent| {
+        let weak = Rc::downgrade(self);
+        self.library.connect_intent(move |intent| {
             if let Some(c) = weak.upgrade() {
                 let activate = matches!(intent, SessionIntent::Activate(_));
                 if activate {
@@ -1683,8 +1669,8 @@ impl DesktopController {
                 }
             }
         });
-        for view in [&controller.attempt, &controller.library_attempt] {
-            let weak = Rc::downgrade(&controller);
+        for view in [&self.attempt, &self.library_attempt] {
+            let weak = Rc::downgrade(self);
             view.connect_intent(move |intent| {
                 if let Some(c) = weak.upgrade() {
                     c.remember_reading();
@@ -1696,72 +1682,61 @@ impl DesktopController {
                 }
             });
         }
-        let weak = Rc::downgrade(&controller);
-        controller
-            .library
-            .global_recs_review
-            .connect_clicked(move |_| {
-                if let Some(c) = weak.upgrade() {
-                    c.open_global_profile(global_profile_view::GlobalProfileTab::Tweaks);
-                }
-            });
-        let weak = Rc::downgrade(&controller);
-        controller.launch_game.connect_clicked(move |_| {
+        let weak = Rc::downgrade(self);
+        self.library.global_recs_review.connect_clicked(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.open_global_profile(global_profile_view::GlobalProfileTab::Tweaks);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.launch_game.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.more_popover.popdown();
                 c.launch_selected_game();
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller.open_folder.connect_clicked(move |_| {
+        let weak = Rc::downgrade(self);
+        self.open_folder.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.more_popover.popdown();
                 c.open_selected_game_folder();
             }
         });
-        controller.window.connect_default_width_notify({
-            let weak = Rc::downgrade(&controller);
-            move |w| {
-                if let Some(c) = weak.upgrade() {
-                    c.settings.set_wide_tweaks(w.width() >= 1160);
-                }
-            }
-        });
-        let weak = Rc::downgrade(&controller);
-        controller.import_log.connect_clicked(move |_| {
+        let weak = Rc::downgrade(self);
+        self.import_log.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.more_popover.popdown();
                 c.choose_log();
             }
         });
-        let weak_popover = controller.more_popover.downgrade();
-        controller.history.open.connect_clicked(move |_| {
+        let weak_popover = self.more_popover.downgrade();
+        self.history.open.connect_clicked(move |_| {
             if let Some(popover) = weak_popover.upgrade() {
                 popover.popdown();
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller.collection_details.connect_clicked(move |_| {
+        let weak = Rc::downgrade(self);
+        self.collection_details.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.more_popover.popdown();
                 c.show_collection_details();
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller.refresh.connect_clicked(move |_| {
+        let weak = Rc::downgrade(self);
+        self.refresh.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.submit(true);
             }
         });
-        let weak = Rc::downgrade(&controller);
-        back.connect_clicked(move |_| {
+        let weak = Rc::downgrade(self);
+        self.back.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.request_pop_page();
             }
         });
         let escape_ctrl = gtk::EventControllerKey::new();
         escape_ctrl.set_propagation_phase(gtk::PropagationPhase::Bubble);
-        let weak = Rc::downgrade(&controller);
+        let weak = Rc::downgrade(self);
         escape_ctrl.connect_key_pressed(move |_, key, _, state| {
             let no_mods = !state.intersects(
                 gtk::gdk::ModifierType::CONTROL_MASK
@@ -1778,105 +1753,28 @@ impl DesktopController {
             }
             glib::Propagation::Proceed
         });
-        controller.nav.add_controller(escape_ctrl);
-        // Prevent double-clicking on an AdwDialog's dimmed backdrop (which libadwaita
-        // wraps in a GtkWindowHandle with CSS name `dimming`) from maximizing the main window,
-        // and allow single-clicking outside read-only informational dialogs to dismiss them.
-        // Because modal AdwDialogs hold a GTK grab, capture controllers must be attached to
-        // the AdwDialog itself rather than the ancestor ApplicationWindow.
-        const BACKDROP_GUARD_NAME: &str = "gsa-backdrop-dblclick-guard";
-        controller.window.connect_visible_dialog_notify(|win| {
-            let Some(dlg) = win.visible_dialog() else {
-                return;
-            };
-            let controllers = dlg.observe_controllers();
-            let already_guarded = (0..controllers.n_items()).any(|i| {
-                controllers
-                    .item(i)
-                    .and_then(|o| o.downcast::<gtk::EventController>().ok())
-                    .is_some_and(|c| c.name().as_deref() == Some(BACKDROP_GUARD_NAME))
-            });
-            if already_guarded {
-                return;
-            }
-            let informational = matches!(
-                dlg.widget_name().as_str(),
-                "detail-view-dialog"
-                    | "library-coverage-dialog"
-                    | "collection-details-dialog"
-                    | "keyboard-shortcuts-dialog"
-            ) || dlg.is::<adw::AboutDialog>();
-            let guard = gtk::GestureClick::new();
-            guard.set_name(Some(BACKDROP_GUARD_NAME));
-            guard.set_button(gtk::gdk::BUTTON_PRIMARY);
-            guard.set_propagation_phase(gtk::PropagationPhase::Capture);
-            let press_pos: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
-            let is_dimming = |d: &adw::Dialog, x: f64, y: f64| {
-                d.pick(x, y, gtk::PickFlags::DEFAULT).is_some_and(|picked| {
-                    picked.is::<gtk::WindowHandle>() && picked.css_name() == "dimming"
-                })
-            };
-            {
-                let dlg_w = dlg.downgrade();
-                let press_pos = press_pos.clone();
-                guard.connect_pressed(move |gesture, n_press, x, y| {
-                    let Some(d) = dlg_w.upgrade() else {
-                        press_pos.set(None);
-                        return;
-                    };
-                    if is_dimming(&d, x, y) {
-                        if n_press >= 2 {
-                            press_pos.set(None);
-                            gesture.set_state(gtk::EventSequenceState::Claimed);
-                        } else if informational && n_press == 1 {
-                            press_pos.set(Some((x, y)));
-                        } else {
-                            press_pos.set(None);
-                        }
-                    } else {
-                        press_pos.set(None);
-                    }
-                });
-            }
-            if informational {
-                let dlg_w = dlg.downgrade();
-                guard.connect_released(move |gesture, n_press, x, y| {
-                    let Some((px, py)) = press_pos.take() else {
-                        return;
-                    };
-                    if n_press == 1
-                        && (x - px).hypot(y - py) <= 6.0
-                        && let Some(d) = dlg_w.upgrade()
-                        && d.can_close()
-                        && is_dimming(&d, x, y)
-                    {
-                        gesture.set_state(gtk::EventSequenceState::Claimed);
-                        d.close();
-                    }
-                });
-            }
-            dlg.add_controller(guard);
-        });
-        let weak = Rc::downgrade(&controller);
-        controller.workspace_page.connect_hiding(move |_| {
+        self.nav.add_controller(escape_ctrl);
+        attach_backdrop_guard(&self.window);
+        let weak = Rc::downgrade(self);
+        self.workspace_page.connect_hiding(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.nav_state.borrow_mut().begin_hiding();
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller.workspace_page.connect_showing(move |_| {
+        let weak = Rc::downgrade(self);
+        self.workspace_page.connect_showing(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.nav_state.borrow_mut().finish_showing();
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller.workspace_page.connect_shown(move |_| {
+        let weak = Rc::downgrade(self);
+        self.workspace_page.connect_shown(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.focus_workspace();
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller.nav.connect_popped(move |_, popped| {
+        let weak = Rc::downgrade(self);
+        self.nav.connect_popped(move |_, popped| {
             if popped.tag().as_deref() == Some("workspace")
                 && let Some(c) = weak.upgrade()
             {
@@ -1893,13 +1791,15 @@ impl DesktopController {
                 c.library.restore(&anchor);
             }
         });
-        let weak = Rc::downgrade(&controller);
-        controller.window.connect_close_request(move |_| {
+        let weak = Rc::downgrade(self);
+        self.window.connect_close_request(move |_| {
             weak.upgrade()
                 .map_or(glib::Propagation::Proceed, |c| c.request_close())
         });
+    }
+    fn register_actions(self: &Rc<Self>, app: &adw::Application) {
         let quit = gtk::gio::SimpleAction::new("quit", None);
-        let weak = Rc::downgrade(&controller);
+        let weak = Rc::downgrade(self);
         quit.connect_activate(move |_, _| {
             if let Some(c) = weak.upgrade() {
                 c.window.close();
@@ -1909,7 +1809,7 @@ impl DesktopController {
         app.set_accels_for_action("app.quit", &["<Control>q"]);
 
         let focus_search = gtk::gio::SimpleAction::new("focus-search", None);
-        let weak = Rc::downgrade(&controller);
+        let weak = Rc::downgrade(self);
         focus_search.connect_activate(move |_, _| {
             if let Some(c) = weak.upgrade() {
                 c.shortcut_focus_search();
@@ -1919,7 +1819,7 @@ impl DesktopController {
         app.set_accels_for_action("app.focus-search", &["<Control>f"]);
 
         let refresh_or_assess = gtk::gio::SimpleAction::new("refresh-or-assess", None);
-        let weak = Rc::downgrade(&controller);
+        let weak = Rc::downgrade(self);
         refresh_or_assess.connect_activate(move |_, _| {
             if let Some(c) = weak.upgrade() {
                 c.shortcut_refresh_or_assess();
@@ -1929,7 +1829,7 @@ impl DesktopController {
         app.set_accels_for_action("app.refresh-or-assess", &["<Control>r", "F5"]);
 
         let nav_back = gtk::gio::SimpleAction::new("nav-back", None);
-        let weak = Rc::downgrade(&controller);
+        let weak = Rc::downgrade(self);
         nav_back.connect_activate(move |_, _| {
             if let Some(c) = weak.upgrade()
                 && !c.has_modal_dialog()
@@ -1942,7 +1842,7 @@ impl DesktopController {
         app.set_accels_for_action("app.nav-back", &["<Alt>Left"]);
 
         let save_or_apply = gtk::gio::SimpleAction::new("save-or-apply", None);
-        let weak = Rc::downgrade(&controller);
+        let weak = Rc::downgrade(self);
         save_or_apply.connect_activate(move |_, _| {
             if let Some(c) = weak.upgrade() {
                 c.shortcut_save_or_apply();
@@ -1952,7 +1852,7 @@ impl DesktopController {
         app.set_accels_for_action("app.save-or-apply", &["<Control>s"]);
 
         let open_prefs = gtk::gio::SimpleAction::new("preferences", None);
-        let weak = Rc::downgrade(&controller);
+        let weak = Rc::downgrade(self);
         open_prefs.connect_activate(move |_, _| {
             if let Some(c) = weak.upgrade() {
                 c.show_preferences();
@@ -1962,7 +1862,7 @@ impl DesktopController {
         app.set_accels_for_action("app.preferences", &["<Control>comma"]);
 
         let open_shortcuts = gtk::gio::SimpleAction::new("shortcuts", None);
-        let weak = Rc::downgrade(&controller);
+        let weak = Rc::downgrade(self);
         open_shortcuts.connect_activate(move |_, _| {
             if let Some(c) = weak.upgrade() {
                 c.show_shortcuts();
@@ -1982,7 +1882,7 @@ impl DesktopController {
         ] {
             let act_name = format!("tab-{idx}");
             let tab_action = gtk::gio::SimpleAction::new(&act_name, None);
-            let weak = Rc::downgrade(&controller);
+            let weak = Rc::downgrade(self);
             tab_action.connect_activate(move |_, _| {
                 if let Some(c) = weak.upgrade() {
                     c.shortcut_switch_tab(idx);
@@ -1992,11 +1892,6 @@ impl DesktopController {
             let detailed = format!("app.{act_name}");
             app.set_accels_for_action(&detailed, &[accel]);
         }
-
-        controller.attach_service_streams();
-        controller.window.present();
-        controller.submit(true);
-        controller
     }
     #[cfg(test)]
     pub(super) fn quit_dialog(&self) -> Option<adw::AlertDialog> {
@@ -3323,428 +3218,6 @@ impl DesktopController {
             },
             _ => {}
         }
-    }
-    fn show_preferences(self: &Rc<Self>) {
-        if self.prefs_dialog.borrow().is_some() || self.has_modal_dialog() {
-            return;
-        }
-        let dialog = adw::PreferencesDialog::builder()
-            .title("Preferences")
-            .build();
-        dialog.set_widget_name("desktop-preferences-dialog");
-
-        let page = adw::PreferencesPage::builder()
-            .title("General")
-            .icon_name("preferences-system-symbolic")
-            .build();
-
-        // Appearance & Theme
-        let appearance_group = adw::PreferencesGroup::builder()
-            .title("Appearance")
-            .description("Theme and color preferences saved to desktop.json.")
-            .build();
-
-        let scheme_model = gtk::StringList::new(&["System", "Light", "Dark"]);
-        let scheme_row = adw::ComboRow::builder()
-            .title("Color scheme")
-            .model(&scheme_model)
-            .build();
-        let cur_scheme = match self.prefs.borrow().color_scheme.as_str() {
-            "light" => 1u32,
-            "dark" => 2u32,
-            _ => 0u32,
-        };
-        scheme_row.set_selected(cur_scheme);
-        {
-            let weak = Rc::downgrade(self);
-            scheme_row.connect_selected_notify(move |row| {
-                let Some(c) = weak.upgrade() else {
-                    return;
-                };
-                let scheme = match row.selected() {
-                    1 => adw::ColorScheme::ForceLight,
-                    2 => adw::ColorScheme::ForceDark,
-                    _ => adw::ColorScheme::Default,
-                };
-                c.theme.set_color_scheme(scheme);
-                c.prefs.borrow_mut().set_color_scheme(scheme);
-                c.save_preferences();
-            });
-        }
-        appearance_group.add(&scheme_row);
-
-        let palette_labels: Vec<&str> = ThemePalette::ALL.iter().map(|p| p.label()).collect();
-        let palette_model = gtk::StringList::new(&palette_labels);
-        let palette_row = adw::ComboRow::builder()
-            .title("Color palette")
-            .model(&palette_model)
-            .build();
-        let cur_palette = self.prefs.borrow().resolved_palette();
-        let pal_idx = ThemePalette::ALL
-            .iter()
-            .position(|p| *p == cur_palette)
-            .unwrap_or(0) as u32;
-        palette_row.set_selected(pal_idx);
-        {
-            let weak = Rc::downgrade(self);
-            palette_row.connect_selected_notify(move |row| {
-                let Some(c) = weak.upgrade() else {
-                    return;
-                };
-                let palette = ThemePalette::ALL
-                    .get(row.selected() as usize)
-                    .copied()
-                    .unwrap_or_default();
-                c.theme.set_palette(palette);
-                c.prefs.borrow_mut().palette = palette_key(palette).to_owned();
-                c.save_preferences();
-            });
-        }
-        appearance_group.add(&palette_row);
-        page.add(&appearance_group);
-
-        // Library & Tweaks defaults
-        let defaults_group = preferences_group("Library & Defaults", None);
-
-        let sort_labels: Vec<&str> = library_view::LibrarySort::ALL
-            .iter()
-            .map(|s| s.label())
-            .collect();
-        let sort_model = gtk::StringList::new(&sort_labels);
-        let sort_row = adw::ComboRow::builder()
-            .title("Library sort order")
-            .model(&sort_model)
-            .build();
-        let cur_sort = self.prefs.borrow().resolved_sort();
-        let sort_idx = library_view::LibrarySort::ALL
-            .iter()
-            .position(|s| *s == cur_sort)
-            .unwrap_or(0) as u32;
-        sort_row.set_selected(sort_idx);
-        {
-            let weak = Rc::downgrade(self);
-            sort_row.connect_selected_notify(move |row| {
-                let Some(c) = weak.upgrade() else {
-                    return;
-                };
-                let sort = library_view::LibrarySort::ALL
-                    .get(row.selected() as usize)
-                    .copied()
-                    .unwrap_or_default();
-                c.library.set_sort(sort);
-                c.prefs.borrow_mut().library_sort = sort.key().to_owned();
-                c.save_preferences();
-            });
-        }
-        defaults_group.add(&sort_row);
-
-        let tweaks_filter_model = gtk::StringList::new(&["Active", "Compatible", "All"]);
-        let tweaks_filter_row = adw::ComboRow::builder()
-            .title("Default Tweaks filter")
-            .model(&tweaks_filter_model)
-            .build();
-        let cur_tf = match self.prefs.borrow().default_tweaks_filter.as_str() {
-            "compatible" => 1u32,
-            "all" => 2u32,
-            _ => 0u32,
-        };
-        tweaks_filter_row.set_selected(cur_tf);
-        {
-            let weak = Rc::downgrade(self);
-            tweaks_filter_row.connect_selected_notify(move |row| {
-                let Some(c) = weak.upgrade() else {
-                    return;
-                };
-                let (key, filter) = match row.selected() {
-                    1 => ("compatible", tweaks_view::CatalogFilter::Compatible),
-                    2 => ("all", tweaks_view::CatalogFilter::All),
-                    _ => (
-                        "recommended_active",
-                        tweaks_view::CatalogFilter::RecommendedAndActive,
-                    ),
-                };
-                c.prefs.borrow_mut().default_tweaks_filter = key.to_owned();
-                c.settings.set_default_tweaks_filter(filter);
-                c.save_preferences();
-            });
-        }
-        defaults_group.add(&tweaks_filter_row);
-
-        let guide_row = adw::SwitchRow::builder()
-            .title("Show getting-started guide")
-            .subtitle("Displays the gsa-run onboarding banner in the Library until dismissed.")
-            .use_markup(false)
-            .active(!self.prefs.borrow().onboarding_dismissed)
-            .build();
-        {
-            let weak = Rc::downgrade(self);
-            guide_row.connect_active_notify(move |row| {
-                let Some(c) = weak.upgrade() else {
-                    return;
-                };
-                let dismissed = !row.is_active();
-                c.prefs.borrow_mut().onboarding_dismissed = dismissed;
-                c.library.set_onboarding_dismissed(dismissed);
-                c.save_preferences();
-            });
-        }
-        defaults_group.add(&guide_row);
-        page.add(&defaults_group);
-
-        // Online lookups (synced with NetworkPreferences via OnlineController)
-        let network_group = preferences_group("Online Lookups", None);
-        let online_row = adw::SwitchRow::builder()
-            .title("Allow ProtonDB / Protonfixes checks")
-            .subtitle("Only contacted when you click Check Online Sources inside a game.")
-            .use_markup(false)
-            .active(self.settings.online_opted_in())
-            .build();
-        {
-            let weak = Rc::downgrade(self);
-            online_row.connect_active_notify(move |row| {
-                let Some(c) = weak.upgrade() else {
-                    return;
-                };
-                let enabled = row.is_active();
-                c.settings
-                    .set_online_opted_in(enabled, Some(c.window.upcast_ref()));
-            });
-        }
-        network_group.add(&online_row);
-        page.add(&network_group);
-
-        // Launch Wrapper (gsa-run) — Launch summary popup + Preview
-        let launch_group = preferences_group("Launch Wrapper (gsa-run)", None);
-        let splash_row = action_row(
-            "Launch summary popup",
-            Some(
-                "Briefly show active gsa-run variables and wrappers as a game starts (~3s, auto-closes).",
-            ),
-        );
-        splash_row.set_widget_name("global-splash-card");
-
-        let preview_btn = gtk::Button::with_label("Preview");
-        preview_btn.add_css_class("flat");
-        preview_btn.set_valign(gtk::Align::Center);
-        preview_btn.set_widget_name("global-splash-preview");
-        preview_btn.update_property(&[Property::Description("Preview launch summary popup")]);
-        preview_btn.set_tooltip_text(Some(
-            "Preview the launch summary popup with your current Global Launch Profile",
-        ));
-        preview_btn.connect_clicked(move |btn| {
-            let btn_w = btn.downgrade();
-            btn.set_sensitive(false);
-            glib::MainContext::default().spawn_local(async move {
-                let eff = gtk::gio::spawn_blocking(|| {
-                    gsa_launch::launch_profile::GsaProfileStore::from_environment()
-                        .and_then(|s| s.load_effective(None))
-                        .unwrap_or_default()
-                })
-                .await
-                .unwrap_or_default();
-                let Some(btn) = btn_w.upgrade() else {
-                    return;
-                };
-                btn.set_sensitive(true);
-                let preview_receipt = gsa_launch::launch_profile::GsaLaunchReceipt {
-                    schema_version: gsa_launch::launch_profile::RECEIPT_SCHEMA_VERSION,
-                    timestamp_ms: 0,
-                    mode: "preview".into(),
-                    profile_id: None,
-                    env: eff.env,
-                    custom_env: eff.custom_env,
-                    unset: eff.unset,
-                    wrappers: eff.wrappers,
-                    skipped_wrappers: Vec::new(),
-                    gamescope_args: eff
-                        .gamescope
-                        .as_ref()
-                        .map(|g| g.to_argv())
-                        .unwrap_or_default(),
-                    gamescope_scope: eff.gamescope.as_ref().map(|g| g.scope),
-                };
-                launch_splash::present_preview(
-                    &btn,
-                    "Preview · Global Launch Profile",
-                    &preview_receipt,
-                );
-            });
-        });
-
-        let splash_switch = gtk::Switch::new();
-        splash_switch.set_valign(gtk::Align::Center);
-        splash_switch.set_sensitive(false);
-        splash_switch.set_widget_name("global-splash-switch");
-        splash_switch.update_property(&[Property::Label("Launch summary popup")]);
-        let suppress_splash = Rc::new(Cell::new(false));
-        {
-            let sw_w = splash_switch.downgrade();
-            let sup_w = suppress_splash.clone();
-            glib::MainContext::default().spawn_local(async move {
-                let splash_initial = gtk::gio::spawn_blocking(|| {
-                    gsa_launch::launch_profile::GsaProfileStore::from_environment()
-                        .and_then(|s| s.load_global())
-                        .ok()
-                        .flatten()
-                        .is_some_and(|g| g.show_launch_splash)
-                })
-                .await
-                .unwrap_or(false);
-                if let Some(sw) = sw_w.upgrade() {
-                    sup_w.set(true);
-                    sw.set_active(splash_initial);
-                    sw.set_state(splash_initial);
-                    sup_w.set(false);
-                    sw.set_sensitive(true);
-                }
-            });
-        }
-        {
-            let suppress_c = suppress_splash.clone();
-            let weak_dlg = dialog.downgrade();
-            let weak_ctrl = Rc::downgrade(self);
-            splash_switch.connect_state_set(move |sw, active| {
-                if suppress_c.get() {
-                    return glib::Propagation::Proceed;
-                }
-                let sw_w = sw.downgrade();
-                let suppress_done = suppress_c.clone();
-                let dlg_done = weak_dlg.clone();
-                let ctrl_done = weak_ctrl.clone();
-                sw.set_sensitive(false);
-                glib::MainContext::default().spawn_local(async move {
-                    let res = gtk::gio::spawn_blocking(move || {
-                        gsa_launch::launch_profile::GsaProfileStore::from_environment().and_then(
-                            |store| {
-                                let mut profile = store.load_global()?.unwrap_or_else(
-                                    gsa_launch::launch_profile::GsaLaunchProfile::new_empty,
-                                );
-                                profile.show_launch_splash = active;
-                                store.save_global(&profile)?;
-                                Ok(())
-                            },
-                        )
-                    })
-                    .await
-                    .unwrap_or_else(|_| Err("Background save failed.".to_owned()));
-                    let Some(sw) = sw_w.upgrade() else {
-                        return;
-                    };
-                    sw.set_sensitive(true);
-                    match res {
-                        Ok(()) => {
-                            suppress_done.set(true);
-                            sw.set_state(active);
-                            suppress_done.set(false);
-                            if let Some(c) = ctrl_done.upgrade() {
-                                c.global_profile.tweaks.reload_from_store();
-                                c.refresh_global_profile_badge();
-                            }
-                            if let Some(d) = dlg_done.upgrade() {
-                                let toast = adw::Toast::builder()
-                                    .title(if active {
-                                        "Enabled gsa-run launch summary popup"
-                                    } else {
-                                        "Disabled gsa-run launch summary popup"
-                                    })
-                                    .timeout(2)
-                                    .use_markup(false)
-                                    .build();
-                                d.add_toast(toast);
-                            }
-                        }
-                        Err(err) => {
-                            suppress_done.set(true);
-                            sw.set_active(!active);
-                            sw.set_state(!active);
-                            suppress_done.set(false);
-                            if let Some(d) = dlg_done.upgrade() {
-                                let toast = adw::Toast::builder()
-                                    .title(format!("Could not update setting: {err}"))
-                                    .timeout(3)
-                                    .use_markup(false)
-                                    .build();
-                                d.add_toast(toast);
-                            }
-                        }
-                    }
-                });
-                glib::Propagation::Stop
-            });
-        }
-        splash_row.add_suffix(&preview_btn);
-        splash_row.add_suffix(&splash_switch);
-        launch_group.add(&splash_row);
-        page.add(&launch_group);
-
-        dialog.add(&page);
-        let weak = Rc::downgrade(self);
-        dialog.connect_closed(move |_| {
-            if let Some(c) = weak.upgrade() {
-                c.prefs_dialog.take();
-            }
-        });
-        self.prefs_dialog.replace(Some(dialog.clone()));
-        dialog.present(Some(&self.window));
-    }
-    fn show_shortcuts(self: &Rc<Self>) {
-        if self.shortcuts_dialog.borrow().is_some() || self.has_modal_dialog() {
-            return;
-        }
-        let dialog = adw::Dialog::builder()
-            .title("Keyboard Shortcuts")
-            .content_width(520)
-            .content_height(520)
-            .build();
-        dialog.set_widget_name("keyboard-shortcuts-dialog");
-
-        let header = adw::HeaderBar::new();
-        let toolbar = adw::ToolbarView::new();
-        toolbar.add_top_bar(&header);
-
-        let nav_group = preferences_group("Navigation & Search", None);
-        for (title, accel) in [
-            ("Focus search", "<Control>f"),
-            ("Refresh library or assess game", "<Control>r"),
-            ("Back to previous page", "<Alt>Left"),
-            ("Switch workspace tabs 1–4", "<Control>1"),
-            ("Preferences", "<Control>comma"),
-            ("Keyboard shortcuts", "<Control>question"),
-            ("Quit", "<Control>q"),
-        ] {
-            let row = action_row(title, None);
-            let lbl = gtk::ShortcutLabel::new(accel);
-            lbl.set_valign(gtk::Align::Center);
-            row.add_suffix(&lbl);
-            nav_group.add(&row);
-        }
-
-        let edit_group = preferences_group("Profiles & Assessments", None);
-        for (title, accel) in [
-            ("Apply staged tweaks or save assessment", "<Control>s"),
-            ("Close page / cancel", "Escape"),
-        ] {
-            let row = action_row(title, None);
-            let lbl = gtk::ShortcutLabel::new(accel);
-            lbl.set_valign(gtk::Align::Center);
-            row.add_suffix(&lbl);
-            edit_group.add(&row);
-        }
-
-        let body = column();
-        body.append(&nav_group);
-        body.append(&edit_group);
-        toolbar.set_content(Some(&scroll(&clamp(&body))));
-        dialog.set_child(Some(&toolbar));
-
-        let weak = Rc::downgrade(self);
-        dialog.connect_closed(move |_| {
-            if let Some(c) = weak.upgrade() {
-                c.shortcuts_dialog.take();
-            }
-        });
-        self.shortcuts_dialog.replace(Some(dialog.clone()));
-        dialog.present(Some(&self.window));
     }
     fn refresh_global_profile_badge(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
