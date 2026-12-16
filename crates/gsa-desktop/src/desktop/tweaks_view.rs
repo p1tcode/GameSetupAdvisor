@@ -5113,4 +5113,157 @@ mod tests {
             );
         });
     }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn unassessed_tweaks_initial_load_does_not_overwrite_newer_reload() {
+        use crate::desktop::settings_view::{SettingsView, UnassessedContext};
+        use crate::desktop::tests::{descendants, on_gtk_thread, settle, until};
+
+        const SUBPROC_ENV: &str = "GSA_TEST_UNASSESSED_LOAD_SUBPROC";
+        if std::env::var_os(SUBPROC_ENV).is_none() {
+            let tmp = tempfile::tempdir().unwrap();
+            let exe = std::env::current_exe().expect("current test exe");
+            let out = std::process::Command::new(exe)
+                .env("XDG_CONFIG_HOME", tmp.path())
+                .env("GSA_CONFIG_DIR", tmp.path())
+                .env(SUBPROC_ENV, "1")
+                .args([
+                    "--exact",
+                    "--ignored",
+                    "desktop::tweaks_view::tests::unassessed_tweaks_initial_load_does_not_overwrite_newer_reload",
+                    "--nocapture",
+                ])
+                .output()
+                .expect("spawn isolated XDG subprocess");
+            assert!(
+                out.status.success(),
+                "subprocess failed: stdout={}, stderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+
+        on_gtk_thread(|| {
+            let store = GsaProfileStore::from_environment().expect("isolated GsaProfileStore");
+            let game_key = "steam-native-2183900-0123456789ab";
+
+            let mut newer_global = GsaLaunchProfile::default();
+            newer_global
+                .env
+                .insert("PROTON_USE_NTSYNC".into(), "1".into());
+            newer_global
+                .env
+                .insert("PROTON_ENABLE_WAYLAND".into(), "1".into());
+            let mut newer_game = GsaLaunchProfile::default();
+            newer_game.env.insert("DXVK_HUD".into(), "fps".into());
+            store.save_global(&newer_global).unwrap();
+            store.save_game(game_key, &newer_game).unwrap();
+
+            let view = TweaksView::new_with_profiles(
+                Some(store.clone()),
+                TweaksContext {
+                    is_global_page: false,
+                    initial_filter: CatalogFilter::All,
+                    launcher: "Steam".into(),
+                    game_title: Some("Space Marine 2".into()),
+                    game_key: Some(game_key.into()),
+                    ..Default::default()
+                },
+                Some((None, None)),
+                |_| {},
+                |_| {},
+            );
+
+            // 1. Simulate clear_report_with_context capturing an external load token, then
+            //    immediately calling reload_from_store_async -> newer reload wins, stale
+            //    initial payload is dropped by RequestGate, and on_done still executes.
+            let stale_token = view.begin_external_load();
+            let reload_done = Rc::new(Cell::new(false));
+            let reload_done_cb = reload_done.clone();
+            view.reload_from_store_async(false, Some(Box::new(move || reload_done_cb.set(true))));
+            until(|| reload_done.get());
+
+            assert_eq!(
+                view.saved_global.borrow().as_ref().map(|p| &p.env),
+                Some(&newer_global.env)
+            );
+            assert_eq!(
+                view.saved_game.borrow().as_ref().map(|p| &p.env),
+                Some(&newer_game.env)
+            );
+
+            let mut stale_global = GsaLaunchProfile::default();
+            stale_global.env.insert("PROTON_USE_SDL".into(), "1".into());
+            let mut stale_game = GsaLaunchProfile::default();
+            stale_game
+                .env
+                .insert("MESA_SHADER_CACHE_DISABLE".into(), "true".into());
+            view.apply_loaded_profiles_if_current(
+                stale_token,
+                Some(stale_global),
+                Some(stale_game),
+            );
+            assert_eq!(
+                view.saved_global.borrow().as_ref().map(|p| &p.env),
+                Some(&newer_global.env),
+                "stale external load token must not overwrite newer reload"
+            );
+            assert_eq!(
+                view.saved_game.borrow().as_ref().map(|p| &p.env),
+                Some(&newer_game.env),
+                "stale external load token must not overwrite newer game reload"
+            );
+
+            // 2. When reload_from_store_async is itself superseded before completion, its
+            //    stale payload is dropped while its on_done callback STILL executes.
+            let superseded_done = Rc::new(Cell::new(false));
+            let superseded_done_cb = superseded_done.clone();
+            view.reload_from_store_async(
+                false,
+                Some(Box::new(move || superseded_done_cb.set(true))),
+            );
+            view.apply_loaded_profiles(None, None);
+            until(|| superseded_done.get());
+            settle();
+            assert!(view.saved_global.borrow().is_none());
+            assert!(view.saved_game.borrow().is_none());
+
+            // 3. Full SettingsView::clear_report_with_context followed immediately by
+            //    SettingsView::reload_active_tweaks() settles cleanly with disk state.
+            let settings = SettingsView::new();
+            let steam_inst = gsa_workspace::InstallationView {
+                key: game_key.into(),
+                title: "Space Marine 2".into(),
+                launcher: "Steam",
+                kind: "Native Steam",
+                manual_profile: None,
+                cover: None,
+            };
+            settings.clear_report_with_context(UnassessedContext {
+                installation: steam_inst,
+                lookup: None,
+                launcher_target: None,
+                on_assess: None,
+                on_detail: None,
+                on_saved: None,
+            });
+            settings.reload_active_tweaks();
+            until(|| {
+                descendants(&settings.root)
+                    .into_iter()
+                    .find(|w| w.widget_name() == "gsa-entries-counter")
+                    .and_then(|w| w.downcast::<gtk::Label>().ok())
+                    .is_some_and(|lbl| lbl.text() == "1 / 64 env")
+            });
+            settle();
+            let counter = descendants(&settings.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-entries-counter")
+                .and_then(|w| w.downcast::<gtk::Label>().ok())
+                .expect("gsa-entries-counter pill");
+            assert_eq!(counter.text(), "1 / 64 env");
+        });
+    }
 }

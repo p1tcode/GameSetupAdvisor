@@ -653,3 +653,112 @@ fn clicking_scrolled_library_card_preserves_scroll_position() {
         settle();
     });
 }
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn cover_slot_rapid_rebind_to_same_key_drops_stale_decode() {
+    on_gtk_thread(|| {
+        use crate::desktop::library_view::covers::{CoverCache, CoverSlot};
+        use gtk::gdk_pixbuf::{Colorspace, Pixbuf};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cover_dir = tmp.path().join("appcache/librarycache/730");
+        std::fs::create_dir_all(&cover_dir).unwrap();
+        let portrait = Pixbuf::new(Colorspace::Rgb, false, 8, 600, 900).unwrap();
+        portrait.fill(0x224466ff);
+        let jpg_bytes = portrait.save_to_bufferv("jpeg", &[]).unwrap();
+        std::fs::write(cover_dir.join("library_600x900.jpg"), &jpg_bytes).unwrap();
+
+        let game_record = crate::collection::Game {
+            key: "steam-native-730-0123456789ab".into(),
+            title: "Counter-Strike 2".into(),
+            instance: Instance {
+                id: "steam-native".into(),
+                launcher: Launcher::Steam,
+                installation: InstallationKind::Native,
+                policy: IntegrationPolicy::Enabled,
+                detected: true,
+                format: "steam-vdf".into(),
+            },
+            installation: tmp.path().to_path_buf(),
+            launcher_root: tmp.path().to_path_buf(),
+            config_root: tmp.path().to_path_buf(),
+            index: tmp.path().to_path_buf(),
+            local_id: "730".into(),
+            executable: None,
+            build: None,
+            support_tool: false,
+            library_index: None,
+        };
+        let cover_src = crate::collection::artwork::CoverSource::for_game(&game_record)
+            .expect("valid Steam cover source");
+
+        let game_with_cover = InstallationView {
+            key: "steam-native-730-0123456789ab".into(),
+            title: "Counter-Strike 2".into(),
+            launcher: "Steam",
+            kind: "Native",
+            manual_profile: None,
+            cover: Some(cover_src),
+        };
+        let game_without_cover = InstallationView {
+            key: "steam-native-730-0123456789ab".into(),
+            title: "Counter-Strike 2".into(),
+            launcher: "Steam",
+            kind: "Native",
+            manual_profile: None,
+            cover: None,
+        };
+
+        let slot = CoverSlot::new();
+        let window = adw::Window::builder()
+            .default_width(240)
+            .default_height(340)
+            .content(&slot.box_)
+            .build();
+        window.present();
+        until(|| window.is_mapped());
+        settle();
+
+        let picture = descendants(&slot.box_)
+            .into_iter()
+            .find_map(|w| w.downcast::<gtk::Picture>().ok())
+            .expect("CoverSlot gtk::Picture");
+        let monogram = descendants(&slot.box_)
+            .into_iter()
+            .find_map(|w| w.downcast::<gtk::Label>().ok())
+            .filter(|l| l.has_css_class("gsa-cover-monogram"))
+            .expect("CoverSlot monogram gtk::Label");
+
+        // 1. Bind to key A (async decode), unbind() (invalidates RequestGate), and rebind to
+        //    same key A with no cover before the first async decode applies -> stale token
+        //    update must be dropped cleanly even though bound_key is still key A.
+        let cache = Rc::new(RefCell::new(CoverCache::default()));
+        slot.bind(&game_with_cover, &cache);
+        slot.unbind();
+        slot.bind(&game_without_cover, &cache);
+        settle();
+        assert!(
+            picture.paintable().is_none(),
+            "stale decode must not apply texture after unbind + rebind to key A"
+        );
+        assert!(!picture.is_visible());
+        assert!(monogram.is_visible());
+
+        // 2. Bind to key A (uncached), unbind(), and rebind to key A (with cover) before the
+        //    first decode applies -> second token applies cleanly once decoded.
+        let fresh_cache = Rc::new(RefCell::new(CoverCache::default()));
+        slot.bind(&game_with_cover, &fresh_cache);
+        slot.unbind();
+        slot.bind(&game_with_cover, &fresh_cache);
+        until(|| picture.is_visible() && picture.paintable().is_some());
+        settle();
+        assert!(picture.is_visible());
+        assert!(picture.paintable().is_some());
+        assert!(!monogram.is_visible());
+        assert_eq!(fresh_cache.borrow().len(), 1);
+
+        window.close();
+        settle();
+    });
+}

@@ -509,3 +509,202 @@ fn desktop_controller_back_pop_followed_immediately_by_prepare_settles_on_new_wo
         assert!(controller.service.take().unwrap().finish_idle().is_ok());
     });
 }
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn pending_changed_and_history_callbacks_allow_reentrant_teardown_without_borrow_panic() {
+    on_gtk_thread(|| {
+        use crate::desktop::{
+            history_view::HistoryView,
+            settings_view::{SettingsView, UnassessedContext},
+            tweaks_view::{CatalogFilter, TweaksContext, TweaksView},
+        };
+        use crate::workspace::history;
+        use std::time::UNIX_EPOCH;
+
+        // 1. TweaksView::set_on_pending_changed re-entrantly mutates set_on_pending_changed
+        //    and calls teardown() without RefCell BorrowMutError.
+        let tweaks = TweaksView::new_with_profiles(
+            None,
+            TweaksContext {
+                is_global_page: false,
+                initial_filter: CatalogFilter::All,
+                launcher: "Steam".into(),
+                game_title: Some("Space Marine 2".into()),
+                game_key: Some("steam-native-2183900-0123456789ab".into()),
+                ..Default::default()
+            },
+            Some((None, None)),
+            |_| {},
+            |_| {},
+        );
+        let stage_one = |view: &TweaksView, name: &str| {
+            view.stage_single_item(&crate::workspace::ProfileItem {
+                name: name.into(),
+                value: Some("1".into()),
+                action: crate::workspace::ProfileAction::Enable,
+                scope: crate::workspace::ProfileScopeAdvice::PerGameOnly,
+                scope_reason: "",
+            })
+        };
+
+        let first_tw_calls = Rc::new(Cell::new(0usize));
+        let second_tw_calls = Rc::new(Cell::new(0usize));
+        let tweaks_weak = tweaks.downgrade();
+        let first_tw_calls_cb = first_tw_calls.clone();
+        let second_tw_calls_cb = second_tw_calls.clone();
+        let replaced_once = Rc::new(Cell::new(false));
+        tweaks.set_on_pending_changed(move |_| {
+            first_tw_calls_cb.set(first_tw_calls_cb.get() + 1);
+            if !replaced_once.replace(true)
+                && let Some(v) = tweaks_weak.upgrade()
+            {
+                let v_teardown = v.downgrade();
+                let second_cb = second_tw_calls_cb.clone();
+                v.set_on_pending_changed(move |count| {
+                    second_cb.set(second_cb.get() + 1);
+                    if count > 0
+                        && let Some(inner) = v_teardown.upgrade()
+                    {
+                        inner.teardown();
+                    }
+                });
+            }
+        });
+        assert!(stage_one(&tweaks, "PROTON_USE_NTSYNC"));
+        assert_eq!(first_tw_calls.get(), 1);
+        assert_eq!(second_tw_calls.get(), 2);
+        // After teardown() cleared on_pending_changed, subsequent staging does not panic or invoke cleared cb.
+        assert!(stage_one(&tweaks, "PROTON_ENABLE_WAYLAND"));
+        assert_eq!(second_tw_calls.get(), 2);
+
+        // 2. SettingsView::set_on_pending_changed re-entrantly calls set_on_pending_changed and
+        //    clear_report() (which calls prev.teardown() and notify_pending_zero()) cleanly.
+        let settings = SettingsView::new();
+        settings.clear_report_with_context(UnassessedContext {
+            installation: InstallationView {
+                key: "steam-native-2183900-0123456789ab".into(),
+                title: "Space Marine 2".into(),
+                launcher: "Steam",
+                kind: "Native Steam",
+                manual_profile: None,
+                cover: None,
+            },
+            lookup: None,
+            launcher_target: None,
+            on_assess: None,
+            on_detail: None,
+            on_saved: None,
+        });
+        settle();
+
+        let settings_rc = Rc::new(settings);
+        let settings_cb_ref = Rc::downgrade(&settings_rc);
+        let settings_counts = Rc::new(RefCell::new(Vec::<usize>::new()));
+        let settings_counts_cb = settings_counts.clone();
+        let did_reentrant_clear = Rc::new(Cell::new(false));
+        let did_clear_flag = did_reentrant_clear.clone();
+        settings_rc.set_on_pending_changed(move |n| {
+            settings_counts_cb.borrow_mut().push(n);
+            if n > 0
+                && !did_clear_flag.replace(true)
+                && let Some(s) = settings_cb_ref.upgrade()
+            {
+                let inner_counts = settings_counts_cb.clone();
+                s.set_on_pending_changed(move |m| {
+                    inner_counts.borrow_mut().push(m);
+                });
+                s.clear_report();
+            }
+        });
+        let ntsync_sw = descendants(&settings_rc.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-ctrl-PROTON_USE_NTSYNC")
+            .and_then(|w| w.downcast::<gtk::Switch>().ok())
+            .expect("PROTON_USE_NTSYNC switch");
+        ntsync_sw.activate();
+        settle();
+        assert!(did_reentrant_clear.get());
+        assert!(!settings_rc.has_unsaved_edits());
+        assert_eq!(settings_counts.borrow().last().copied(), Some(0));
+
+        // 3. HistoryView::connect_changed and HistoryView::connect_library allow re-entrant
+        //    callback replacement without BorrowMutError.
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::testing(temp.path().join("data"), temp.path().join("state"));
+        let window = adw::Window::builder()
+            .default_width(800)
+            .default_height(600)
+            .build();
+        let history_view =
+            HistoryView::with_service(&window, Some(history::Service::with_store(store).unwrap()));
+
+        let changed_first = Rc::new(Cell::new(0usize));
+        let changed_second = Rc::new(Cell::new(0usize));
+        let hv_w = Rc::downgrade(&history_view);
+        let changed_first_cb = changed_first.clone();
+        let changed_second_cb = changed_second.clone();
+        history_view.connect_changed(move || {
+            changed_first_cb.set(changed_first_cb.get() + 1);
+            if let Some(hv) = hv_w.upgrade() {
+                let second_cb = changed_second_cb.clone();
+                hv.connect_changed(move || {
+                    second_cb.set(second_cb.get() + 1);
+                });
+            }
+        });
+
+        let failed_attempt = std::sync::Arc::new(AttemptRecord {
+            token: AttemptToken(901),
+            number: 901,
+            owner_key: "steam-native-2183900-0123456789ab".into(),
+            installation: InstallationView {
+                key: "steam-native-2183900-0123456789ab".into(),
+                title: "Space Marine 2".into(),
+                launcher: "Steam",
+                kind: "Native Steam",
+                manual_profile: None,
+                cover: None,
+            },
+            started_wall: UNIX_EPOCH,
+            started_monotonic: Instant::now(),
+            stage: None,
+            duration: Some(Duration::from_secs(1)),
+            elapsed: "00:01".into(),
+            outcome: Some(AttemptOutcome::ServiceFailure(ServiceError::Failed)),
+        });
+        history_view.set_context(failed_attempt.installation.clone(), Some(failed_attempt));
+        history_view.save_current();
+        assert_eq!(changed_first.get(), 1);
+        assert_eq!(changed_second.get(), 0);
+
+        history_view.save_current();
+        assert_eq!(changed_first.get(), 1);
+        assert_eq!(changed_second.get(), 1);
+
+        let lib_first = Rc::new(Cell::new(0usize));
+        let lib_second = Rc::new(Cell::new(0usize));
+        let hv_lib_w = Rc::downgrade(&history_view);
+        let lib_first_cb = lib_first.clone();
+        let lib_second_cb = lib_second.clone();
+        history_view.connect_library(move |_| {
+            lib_first_cb.set(lib_first_cb.get() + 1);
+            if let Some(hv) = hv_lib_w.upgrade() {
+                let second_cb = lib_second_cb.clone();
+                hv.connect_library(move |_| {
+                    second_cb.set(second_cb.get() + 1);
+                });
+            }
+        });
+        history_view.refresh_library();
+        until(|| lib_first.get() == 1);
+        history_view.refresh_library();
+        until(|| lib_second.get() == 1);
+        assert_eq!(lib_first.get(), 1);
+        assert_eq!(lib_second.get(), 1);
+
+        history_view.finish();
+        window.close();
+        settle();
+    });
+}

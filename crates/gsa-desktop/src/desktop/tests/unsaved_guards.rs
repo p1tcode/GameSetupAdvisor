@@ -599,3 +599,150 @@ fn ignored_rules_preserve_staged_tweaks_on_workspace_and_global_profile() {
         assert!(controller.service.take().unwrap().finish_idle().is_ok());
     });
 }
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn close_and_discard_guards_do_not_stack_and_preserve_state_across_cancel() {
+    on_gtk_thread(|| {
+        struct StaticBackend;
+        impl Backend for StaticBackend {
+            fn discover(
+                &mut self,
+                observer: &mut AnalysisObserver<'_>,
+            ) -> Result<DiscoveryReport, ServiceError> {
+                observer(AnalysisStage::DiscoveringGames);
+                Ok(multi_launcher_discovery())
+            }
+            fn assess(
+                &mut self,
+                _key: &str,
+                observer: &mut AnalysisObserver<'_>,
+            ) -> Result<AutomaticReport, ServiceError> {
+                observer(AnalysisStage::CheckingGame);
+                Ok(rich_steam_report())
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let history = history::Service::with_store(Store::testing(
+            temp.path().join("data"),
+            temp.path().join("state"),
+        ))
+        .unwrap();
+        let service = WorkspaceService::with_backend(StaticBackend).unwrap();
+        let app = adw::Application::builder()
+            .application_id("io.github.p1tcode.GameSetupAdvisor.CloseDiscardGuardStackTest")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let controller = DesktopController::with_test_services(
+            &app,
+            "Display backend: X11",
+            false,
+            Some(service),
+            Some(history),
+        );
+
+        until(|| {
+            controller.window.is_mapped()
+                && !controller.session.borrow().busy()
+                && controller.session.borrow().discovery().is_some()
+        });
+        settle();
+
+        let steam_card = descendants(&controller.library.root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| {
+                b.has_css_class("gsa-game-card")
+                    && all_labels(b).iter().any(|t| t == "Space Marine 2")
+            })
+            .expect("Steam game card");
+        steam_card.emit_clicked();
+        until(|| controller.visible_page_tag().as_deref() == Some("workspace"));
+        controller.assess.emit_clicked();
+        until(|| !controller.session.borrow().busy() && controller.rendered.borrow().is_some());
+        settle();
+
+        controller.settings.switch_tab("tweaks");
+        settle();
+        let ntsync_sw = descendants(&controller.settings.root)
+            .into_iter()
+            .find(|w| w.widget_name() == "gsa-ctrl-PROTON_USE_NTSYNC")
+            .and_then(|w| w.downcast::<gtk::Switch>().ok())
+            .expect("PROTON_USE_NTSYNC switch");
+        ntsync_sw.activate();
+        settle();
+        assert!(controller.settings.has_unsaved_edits());
+        let staged_before = controller
+            .settings
+            .staged_draft_snapshot()
+            .expect("staged draft");
+
+        // 1. Open discard_dialog via Back -> wait mapped + settle per libadwaita 1.5 rules.
+        controller.back.emit_clicked();
+        let discard_dlg = controller
+            .discard_dialog()
+            .expect("Back must open discard_dialog");
+        until(|| discard_dlg.is_mapped());
+        settle();
+
+        // While discard_dialog is mapped, trigger request_close() and another request_pop_page():
+        // CloseGuardState must block stacking (quit_dialog stays None, discard_dialog unchanged).
+        assert_eq!(controller.request_close(), glib::Propagation::Stop);
+        assert!(controller.quit_dialog().is_none());
+        assert_eq!(controller.discard_dialog().as_ref(), Some(&discard_dlg));
+        controller.request_pop_page();
+        assert!(controller.quit_dialog().is_none());
+        assert_eq!(controller.discard_dialog().as_ref(), Some(&discard_dlg));
+
+        // Dismiss discard_dialog via "Keep editing" and wait for full unmap before next dialog.
+        button_by_label(&discard_dlg, "Keep editing").emit_clicked();
+        until(|| !discard_dlg.is_mapped() && controller.discard_dialog().is_none());
+        settle();
+        assert!(controller.window.is_visible());
+        assert_eq!(controller.visible_page_tag().as_deref(), Some("workspace"));
+        assert!(controller.settings.has_unsaved_edits());
+        assert_eq!(
+            controller.settings.staged_draft_snapshot().as_ref(),
+            Some(&staged_before)
+        );
+
+        // 2. Subsequent request_close() opens quit_dialog; while quit_dialog is mapped,
+        //    Back/request_pop_page() cannot stack discard_dialog on top.
+        assert_eq!(controller.request_close(), glib::Propagation::Stop);
+        let quit_dlg = controller
+            .quit_dialog()
+            .expect("request_close must open quit_dialog after discard_dialog closed");
+        until(|| quit_dlg.is_mapped());
+        settle();
+        controller.back.emit_clicked();
+        assert!(controller.discard_dialog().is_none());
+        assert_eq!(controller.quit_dialog().as_ref(), Some(&quit_dlg));
+
+        // Dismiss quit_dialog via "Keep editing" -> state and staged edits remain intact.
+        button_by_label(&quit_dlg, "Keep editing").emit_clicked();
+        until(|| !quit_dlg.is_mapped() && controller.quit_dialog().is_none());
+        settle();
+        assert!(controller.window.is_visible());
+        assert!(controller.settings.has_unsaved_edits());
+        assert_eq!(
+            controller.settings.staged_draft_snapshot().as_ref(),
+            Some(&staged_before)
+        );
+
+        // 3. Second request_close() -> "Discard & Quit" closes cleanly.
+        assert_eq!(controller.request_close(), glib::Propagation::Stop);
+        let quit_dlg2 = controller
+            .quit_dialog()
+            .expect("second request_close must open quit_dialog");
+        until(|| quit_dlg2.is_mapped());
+        settle();
+        button_by_label(&quit_dlg2, "Discard & Quit").emit_clicked();
+        until(|| !controller.window.is_visible());
+
+        controller.remove_source();
+        controller.history.finish();
+        assert!(controller.service.take().unwrap().finish_idle().is_ok());
+    });
+}
