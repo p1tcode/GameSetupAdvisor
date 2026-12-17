@@ -74,11 +74,11 @@ pub(super) fn eval_ntsync(
         if proton_enabled(facts, PKey::NoEsync) {
             conflicts.push("PROTON_NO_ESYNC".to_owned());
         }
-        for key in ["WINEFSYNC", "WINEESYNC"] {
+        for key in ["WINEFSYNC", "WINEESYNC", "WINE_DISABLE_FAST_SYNC"] {
             if let Some(decl) = context.environment.get(key)
                 && let Value::Integer(n) = decl.value
             {
-                if n != 0 {
+                if n != 0 && key != "WINE_DISABLE_FAST_SYNC" {
                     forced_wine_sync = true;
                 }
                 conflicts.push(key.to_owned());
@@ -124,12 +124,22 @@ pub(super) fn eval_ntsync(
                     .into(),
             );
             if use_on {
+                let mut conditions = Vec::new();
+                if is_flatpak(report) {
+                    conditions.push(
+                        "Flatpak installation: requires /dev/ntsync device access in the sandbox permissions.",
+                    );
+                } else if is_snap(report) {
+                    conditions.push(
+                        "Snap installation: strict Snap confinement may block /dev/ntsync access.",
+                    );
+                }
                 return Some(action(
                     Operation::Keep,
                     "PROTON_USE_NTSYNC",
                     None,
                     "Keep PROTON_USE_NTSYNC=1. Kernel ntsync and runner support are both present.",
-                    &[],
+                    &conditions,
                     None,
                 ));
             }
@@ -139,7 +149,11 @@ pub(super) fn eval_ntsync(
             ];
             if is_flatpak(report) {
                 conditions.push(
-                    "Flatpak installation: requires ntsync device access in the sandbox permissions.",
+                    "Flatpak installation: requires /dev/ntsync device access in the sandbox permissions.",
+                );
+            } else if is_snap(report) {
+                conditions.push(
+                    "Snap installation: strict Snap confinement may block /dev/ntsync access.",
                 );
             }
             return Some(set_env_action(
@@ -237,6 +251,19 @@ pub(super) fn eval_wayland(
                 "Wayland desktop session detected and native Wine Wayland is enabled; note that PROTON_ENABLE_WAYLAND disables Steam Overlay."
                     .into(),
             );
+            let mut conditions = vec![
+                "Disables Steam Overlay while Proton runs directly on Wayland.",
+                "Remove this flag if you need Steam Overlay or notice cursor/launcher compatibility issues.",
+            ];
+            if is_flatpak(report) {
+                conditions.push(
+                    "Flatpak installation: requires Wayland socket permission in the sandbox.",
+                );
+            } else if is_snap(report) {
+                conditions.push(
+                    "Snap installation: requires Wayland interface access in Snap confinement.",
+                );
+            }
             return Some(action(
                 Operation::Keep,
                 keep_target,
@@ -244,10 +271,7 @@ pub(super) fn eval_wayland(
                 &format!(
                     "Keep {keep_target}=1 for native Wayland display. Disables Steam Overlay."
                 ),
-                &[
-                    "Disables Steam Overlay while Proton runs directly on Wayland.",
-                    "Remove this flag if you need Steam Overlay or notice cursor/launcher compatibility issues.",
-                ],
+                &conditions,
                 None,
             ));
         }
@@ -271,14 +295,17 @@ pub(super) fn eval_hdr(
     let wayland_on = proton_enabled(facts, PKey::EnableWayland)
         || (proton_enabled(facts, PKey::UseWayland)
             && runner_supports(report, "PROTON_USE_WAYLAND") != Some(false));
-    let in_gamescope = in_gamescope(report);
-    if in_gamescope || (session == "wayland" && wayland_on) {
+    let in_gamescope_hdr = in_gamescope_hdr(report);
+    if in_gamescope_hdr || (session == "wayland" && wayland_on) {
         return None;
     }
     let location = edit_location(report)?;
-    if session == "wayland" && runner_supports(report, "PROTON_ENABLE_WAYLAND") == Some(true) {
+    if session == "wayland"
+        && !in_gamescope(report)
+        && runner_supports(report, "PROTON_ENABLE_WAYLAND") == Some(true)
+    {
         finding.basis.push(
-            "PROTON_ENABLE_HDR=1 is configured on Wayland without PROTON_ENABLE_WAYLAND=1 or Gamescope."
+            "PROTON_ENABLE_HDR=1 is configured on Wayland without PROTON_ENABLE_WAYLAND=1 or Gamescope --hdr-enabled."
                 .into(),
         );
         let mut conditions = vec![
@@ -288,6 +315,9 @@ pub(super) fn eval_hdr(
         if is_flatpak(report) {
             conditions
                 .push("Flatpak installation: requires Wayland socket permission in the sandbox.");
+        } else if is_snap(report) {
+            conditions
+                .push("Snap installation: requires Wayland interface access in Snap confinement.");
         }
         return Some(set_env_action(
             report,
@@ -297,7 +327,7 @@ pub(super) fn eval_hdr(
             &conditions,
         ));
     }
-    if session == "x11" {
+    if session == "x11" && !in_gamescope(report) {
         finding.basis.push(
             "PROTON_ENABLE_HDR=1 is configured, but the collected session is X11 without Gamescope."
                 .into(),
@@ -397,11 +427,7 @@ pub(super) fn eval_wow64_and_laa_many(
 
     // 2. Warn against PROTON_USE_WOW64=1 when anti-cheat is present, or offer low-priority
     //    opt-in for 32-bit titles without anti-cheat when the runner supports it.
-    if game_binary_scan_complete(report)
-        && has_32bit
-        && !has_64bit
-        && runner_supports(report, "PROTON_USE_WOW64") == Some(true)
-    {
+    if game_binary_scan_complete(report) && facts.has_32bit_exe && !facts.has_64bit_exe {
         if facts.has_anti_cheat {
             if proton_enabled(facts, PKey::UseWow64) {
                 let mut finding = super::super::finding_base(rule, report, context, catalog);
@@ -419,7 +445,8 @@ pub(super) fn eval_wow64_and_laa_many(
                 );
                 results.push((finding, Some(act)));
             }
-        } else if proton_enabled(facts, PKey::UseWow64) || !proton_enabled(facts, PKey::NvidiaLibs)
+        } else if runner_supports(report, "PROTON_USE_WOW64") == Some(true)
+            && (proton_enabled(facts, PKey::UseWow64) || !proton_enabled(facts, PKey::NvidiaLibs))
         {
             let mut finding = super::super::finding_base(rule, report, context, catalog);
             finding.basis.push(
@@ -480,8 +507,8 @@ pub(super) fn eval_pipewire(
             None,
         ));
     }
-    // CachyOS / Proton-CachyOS already enables PipeWire audio by default; do not nag when unset.
-    if facts.is_cachyos_host_or_runner {
+    // Proton-CachyOS already enables PipeWire audio by default; do not nag when unset.
+    if facts.is_cachyos_runner {
         return None;
     }
     finding.basis.push(
@@ -495,6 +522,10 @@ pub(super) fn eval_pipewire(
     if is_flatpak(report) {
         conditions.push(
             "Flatpak installation: requires PipeWire or PulseAudio socket access in the sandbox.",
+        );
+    } else if is_snap(report) {
+        conditions.push(
+            "Snap installation: requires audio-playback/PipeWire interface access in Snap confinement.",
         );
     }
     Some(set_env_action(

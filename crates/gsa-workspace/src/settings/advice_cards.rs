@@ -332,9 +332,9 @@ pub(super) fn project(
                     .telemetry
                     .as_ref()
                     .and_then(|t| {
-                        t.game_fs_type
+                        t.prefix_fs_type
                             .and_then(fs_name)
-                            .or_else(|| t.prefix_fs_type.and_then(fs_name))
+                            .or_else(|| t.game_fs_type.and_then(fs_name))
                     })
                     .map_or_else(
                         || "Windows filesystem".into(),

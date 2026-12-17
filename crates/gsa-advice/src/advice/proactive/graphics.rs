@@ -89,7 +89,7 @@ pub(super) fn eval_nvidia_shader_cache_many(
 
     // 3. Recommend bounded 12 GiB NVIDIA cache (__GL_SHADER_DISK_CACHE_SIZE=12884901888)
     //    unless __GL_SHADER_DISK_CACHE_SIZE or PROTON_LOCAL_SHADER_CACHE=1 is already configured.
-    if has_nvidia {
+    if facts.nvidia_dgpu_active {
         let size_configured = graphics_setting(facts, GKey::NvidiaCacheSize).is_some_and(|s| {
             s.value
                 .as_deref()
@@ -118,6 +118,9 @@ pub(super) fn eval_nvidia_shader_cache_many(
                 conditions.push(
                     "Flatpak installation: applies inside the Flatpak sandbox NVIDIA runtime directory.",
                 );
+            } else if is_snap(report) {
+                conditions
+                    .push("Snap installation: applies inside the Snap sandbox cache directory.");
             }
             let act = set_env_str_action(
                 report,
@@ -283,7 +286,7 @@ pub(super) fn eval_shader_cache_size(
     }
 
     // Do not nag about Mesa cache size on hybrid laptops when targeting the NVIDIA dGPU.
-    if facts.is_hybrid_gpu && facts.nvidia_dgpu_targeted {
+    if facts.is_hybrid_gpu && facts.nvidia_dgpu_active {
         return None;
     }
 
@@ -441,7 +444,9 @@ pub(super) fn eval_amd_vulkan_icd(
                 &[
                     "Mesa RADV is the only AMD Vulkan driver installed here, so forcing AMD_VULKAN_ICD is unnecessary.",
                 ],
-                Some(&format!("Unset or remove AMD_VULKAN_ICD from {location}.")),
+                Some(&format!(
+                    "Restore AMD_VULKAN_ICD={raw_val} in {location} to undo this change."
+                )),
             ));
         }
         return Some(remove_env_action(
@@ -457,7 +462,7 @@ pub(super) fn eval_amd_vulkan_icd(
             format!(
                 "Set AMD_VULKAN_ICD=RADV in {location} (Tweaks tab → Apply). Existing global and per-game gsa-run settings stay intact."
             ),
-            format!("Unset or remove AMD_VULKAN_ICD from {location}."),
+            format!("Restore AMD_VULKAN_ICD={raw_val} in {location} to undo this change."),
         )
     } else if report.integration.launcher == Launcher::Steam {
         let instr = if uses_goverlay_per_game(report) {
@@ -554,7 +559,7 @@ pub(super) fn eval_gamescope_nvidia_upscale_fifo(
     facts: &FactView<'_>,
     finding: &mut Finding,
 ) -> Option<Action> {
-    if !facts.has_nvidia {
+    if !facts.nvidia_dgpu_active {
         return None;
     }
     let location = edit_location(report)?;

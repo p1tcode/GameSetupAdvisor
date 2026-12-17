@@ -280,7 +280,7 @@ pub(super) fn eval_dlss_upgrade(
         return None;
     }
 
-    if dlss_present && has_nvidia && supported == Some(true) {
+    if dlss_present && facts.nvidia_dgpu_active && supported == Some(true) {
         if has_rtx20_plus {
             finding.basis.push(
                 "Game bundles DLSS super-resolution/frame-generation libraries, an NVIDIA RTX 20+ GPU is present, no anti-cheat markers were found, and the selected Proton script supports PROTON_DLSS_UPGRADE."

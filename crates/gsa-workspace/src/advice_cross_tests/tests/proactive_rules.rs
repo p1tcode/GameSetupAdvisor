@@ -43,6 +43,7 @@ fn proactive_rules_cover_ntsync_wayland_upscalers_anticheat_dead_flags_dxvk_and_
         mangohud_installed: true,
         gamescope_installed: true,
     });
+    r.launch.facts.runner.family = crate::model::ComponentFamily::CachyosProton;
     r.runner.capabilities = Some(RunnerCapabilities {
         script_scanned: true,
         supported_vars: vec![
@@ -129,9 +130,10 @@ fn proactive_rules_cover_ntsync_wayland_upscalers_anticheat_dead_flags_dxvk_and_
     ));
     assert!(has_set("cpu.power_wrapper", "game-performance"));
 
-    // Non-CachyOS host gets optional opt-in PipeWire advice with mic warning.
+    // Non-Proton-CachyOS runner gets optional opt-in PipeWire advice with mic warning.
     let mut r_arch = r.clone();
     r_arch.system.host_capabilities.as_mut().unwrap().distro = Some(DistroFamily::Arch);
+    r_arch.launch.facts.runner.family = crate::model::ComponentFamily::GeProton;
     let assessed_arch = assess(&r_arch, false).unwrap();
     let pw = assessed_arch
         .findings

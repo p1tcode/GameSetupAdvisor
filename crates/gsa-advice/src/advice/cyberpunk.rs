@@ -78,13 +78,9 @@ fn configured_gpu<'a>(
     {
         return None;
     }
-    let mut selectors = settings.iter().filter(|s| {
-        !s.disabled
-            && !matches!(
-                s.key,
-                Key::Vkd3dConfig | Key::MesaCache | Key::Software | Key::Vkd3dCache
-            )
-    });
+    let mut selectors = settings
+        .iter()
+        .filter(|s| !s.disabled && super::graphics::is_gpu_selector_or_visibility_key(s.key));
     let (gpu, basis) = if let Some(s) = selectors.next() {
         if selectors.next().is_some()
             || !s.resolved

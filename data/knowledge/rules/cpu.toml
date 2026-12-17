@@ -29,4 +29,4 @@ target = "cpu.sched_ext"
 basis = "{details}."
 instruction = "Prefer leaving CPU scheduling to sched_ext (using only game-performance for power profiles if installed) instead of combining GameMode or ananicy-cpp."
 conditions = ["Keep GameMode only for non-scheduler tweaks like screensaver inhibition if you specifically need it."]
-rollback = "Re-enable GameMode in {location} if you turn off sched_ext later."
+rollback = "Re-enable GameMode or ananicy-cpp if you turn off sched_ext later."

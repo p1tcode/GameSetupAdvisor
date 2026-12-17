@@ -5,6 +5,21 @@ use gsa_collect::collection::{
 };
 use gsa_core::model::{EnvironmentKey, GraphicsApi};
 
+pub(super) fn is_gpu_selector_or_visibility_key(key: Key) -> bool {
+    matches!(
+        key,
+        Key::DriPrime
+            | Key::MesaDevice
+            | Key::GlxVendor
+            | Key::NvidiaOffload
+            | Key::VulkanFiles
+            | Key::VulkanLegacyFiles
+            | Key::VulkanAddFiles
+            | Key::VulkanDisable
+            | Key::VulkanSelect
+    )
+}
+
 pub fn key_for_rule(rule: &str) -> Option<Key> {
     match rule {
         "graphics.mesa_shader_cache" => Some(Key::MesaCache),
@@ -133,9 +148,7 @@ pub(super) fn stale_selector(
     // Removing one selector should not silently expose an earlier assignment or
     // alter another collected device-selection/visibility policy.
     if facts.graphics_settings().iter().any(|other| {
-        other.key != setting.key
-            && !other.disabled
-            && !matches!(other.key, Key::MesaCache | Key::Software | Key::Vkd3dCache)
+        other.key != setting.key && !other.disabled && is_gpu_selector_or_visibility_key(other.key)
     }) {
         return None;
     }

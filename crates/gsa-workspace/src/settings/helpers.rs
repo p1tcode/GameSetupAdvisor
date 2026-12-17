@@ -139,7 +139,7 @@ pub(super) fn change_summary(
             ),
             (Operation::RemoveDeclaration, "cs2.per_game_proton_declarations") => (
                 "Remove unused Proton options",
-                "These options do not configure native CS2. Check wrapper use first.",
+                "These Windows/Proton options do not apply to native Linux games. Check wrapper use first.",
             ),
             (Operation::RemoveDeclaration, "PROTON_ENABLE_NVAPI") => (
                 "Remove the legacy NVAPI option",

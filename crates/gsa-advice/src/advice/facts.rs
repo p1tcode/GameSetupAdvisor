@@ -31,6 +31,7 @@ pub(crate) struct FactView<'a> {
     pub has_intel: bool,
     pub is_hybrid_gpu: bool,
     pub nvidia_dgpu_targeted: bool,
+    pub nvidia_dgpu_active: bool,
     pub has_anti_cheat: bool,
     pub has_32bit_exe: bool,
     pub has_64bit_exe: bool,
@@ -40,6 +41,7 @@ pub(crate) struct FactView<'a> {
     pub amdvlk_or_pro_present: bool,
     pub only_radv_installed: bool,
     pub is_cachyos_host_or_runner: bool,
+    pub is_cachyos_runner: bool,
     pub has_gamemode: bool,
     pub has_game_performance: bool,
     pub has_mangohud: bool,
@@ -140,14 +142,19 @@ impl<'a> FactView<'a> {
 
         let prime_offload_on =
             env_truthy_in(&graphics_settings, &graphics_index, GKey::NvidiaOffload);
-        let filter_nvidia = env_value_in(
-            &graphics_settings,
-            &graphics_index,
-            &proton_settings,
-            &proton_index,
-            "DXVK_FILTER_DEVICE_NAME",
-        )
-        .is_some_and(|v| v.to_ascii_lowercase().contains("nvidia"))
+        let context_env_has = |key: &str, needle: &str| {
+            context
+                .environment
+                .get(key)
+                .is_some_and(|decl| match &decl.value {
+                    super::Value::Tokens(tokens) => tokens
+                        .iter()
+                        .any(|t| t.to_ascii_lowercase().contains(needle)),
+                    _ => false,
+                })
+        };
+        let filter_nvidia = context_env_has("DXVK_FILTER_DEVICE_NAME", "nvidia")
+            || context_env_has("__VK_LAYER_NV_optimus", "nvidia")
             || env_value_in(
                 &graphics_settings,
                 &graphics_index,
@@ -161,6 +168,38 @@ impl<'a> FactView<'a> {
             });
         let nvidia_dgpu_targeted =
             has_nvidia && (!is_hybrid_gpu || prime_offload_on || filter_nvidia);
+        let non_nvidia_selector = !prime_offload_on
+            && !filter_nvidia
+            && (context_env_has("DXVK_FILTER_DEVICE_NAME", "amd")
+                || context_env_has("DXVK_FILTER_DEVICE_NAME", "radeon")
+                || context_env_has("DXVK_FILTER_DEVICE_NAME", "intel")
+                || context_env_has("__VK_LAYER_NV_optimus", "non_nvidia")
+                || env_value_in(
+                    &graphics_settings,
+                    &graphics_index,
+                    &proton_settings,
+                    &proton_index,
+                    "MESA_VK_DEVICE_SELECT",
+                )
+                .is_some_and(|v| {
+                    let low = v.to_ascii_lowercase();
+                    low.contains("1002:")
+                        || low.contains("8086:")
+                        || low.contains("amd")
+                        || low.contains("intel")
+                })
+                || env_value_in(
+                    &graphics_settings,
+                    &graphics_index,
+                    &proton_settings,
+                    &proton_index,
+                    "DRI_PRIME",
+                )
+                .is_some_and(|v| {
+                    let low = v.to_ascii_lowercase();
+                    low.contains("1002:") || low.contains("8086:")
+                }));
+        let nvidia_dgpu_active = has_nvidia && (!is_hybrid_gpu || !non_nvidia_selector);
 
         let has_anti_cheat = !report.inspection.anti_cheat_hints.is_empty()
             || report
@@ -204,9 +243,15 @@ impl<'a> FactView<'a> {
         let only_radv_installed = radv_present && !amdvlk_or_pro_present;
 
         let host_caps = report.system.host_capabilities.as_ref();
+        let is_cachyos_runner = report.launch.facts.runner.family == ComponentFamily::CachyosProton
+            || report
+                .runner
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.name.to_ascii_lowercase().contains("cachyos"));
         let is_cachyos_host_or_runner = host_caps
             .is_some_and(|c| c.distro == Some(DistroFamily::Cachyos))
-            || report.launch.facts.runner.family == ComponentFamily::CachyosProton
+            || is_cachyos_runner
             || report
                 .system
                 .kernel
@@ -269,12 +314,26 @@ impl<'a> FactView<'a> {
             || launcher_mangohud
             || tool_mangohud
             || pacing_mangohud;
+        let launcher_gamescope = report.launch.launcher_configuration.as_ref().and_then(|c| {
+            c.controls
+                .iter()
+                .rev()
+                .find(|ctrl| ctrl.key == launcher_config::LauncherControl::Gamescope)
+                .and_then(|ctrl| ctrl.value)
+        }) == Some(true);
+        let tool_gamescope = report
+            .configuration
+            .tools
+            .get("gamescope.launcher_requested")
+            == Some(&SettingValue::Boolean(true));
         let has_gamescope = report.launch.chain.wrappers.contains(&Wrapper::Gamescope)
             || report
                 .launch
                 .chain
                 .steam_wrapper_argument
-                .is_some_and(|a| a.wrapper() == Wrapper::Gamescope);
+                .is_some_and(|a| a.wrapper() == Wrapper::Gamescope)
+            || launcher_gamescope
+            || tool_gamescope;
 
         let ananicy_observed = report
             .inspection
@@ -288,9 +347,13 @@ impl<'a> FactView<'a> {
             .is_some_and(|c| c.falcond.is_some() || c.observed.contains(&Controller::Falcond));
 
         let is_flatpak = report.integration.installation == InstallationKind::Flatpak;
+        let is_sandboxed = matches!(
+            report.integration.installation,
+            InstallationKind::Flatpak | InstallationKind::Snap
+        );
         let mut missing_wrappers = Vec::new();
         if let Some(caps) = host_caps
-            && !is_flatpak
+            && !is_sandboxed
         {
             if has_gamemode && !caps.gamemoderun_installed {
                 missing_wrappers.push("gamemoderun");
@@ -344,6 +407,7 @@ impl<'a> FactView<'a> {
             has_intel,
             is_hybrid_gpu,
             nvidia_dgpu_targeted,
+            nvidia_dgpu_active,
             has_anti_cheat,
             has_32bit_exe,
             has_64bit_exe,
@@ -353,6 +417,7 @@ impl<'a> FactView<'a> {
             amdvlk_or_pro_present,
             only_radv_installed,
             is_cachyos_host_or_runner,
+            is_cachyos_runner,
             has_gamemode,
             has_game_performance,
             has_mangohud,

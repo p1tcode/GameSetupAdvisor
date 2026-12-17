@@ -160,13 +160,13 @@ pub fn rule_summary_with_basis(
                 }
                 if basis_has("requires PROTON_FSR4_RDNA3_UPGRADE=1") {
                     return Some((
-                        "Switch to PROTON_FSR4_RDNA3_UPGRADE=1 (RDNA 3 GPU)",
+                        "Remove PROTON_FSR4_UPGRADE (RDNA 3 requires PROTON_FSR4_RDNA3_UPGRADE=1)",
                         "AMD RDNA 3 GPUs lack native FP8 WMMA and require PROTON_FSR4_RDNA3_UPGRADE=1 instead of PROTON_FSR4_UPGRADE=1.",
                     ));
                 }
                 if basis_has("supports native FP8 WMMA") {
                     return Some((
-                        "Switch to PROTON_FSR4_UPGRADE=1 (RDNA 4 GPU)",
+                        "Remove PROTON_FSR4_RDNA3_UPGRADE (RDNA 4 supports PROTON_FSR4_UPGRADE=1)",
                         "AMD RDNA 4 GPUs support native FSR 4 via PROTON_FSR4_UPGRADE=1 instead of RDNA 3 emulation.",
                     ));
                 }
@@ -576,8 +576,21 @@ fn is_flatpak(report: &AutomaticReport) -> bool {
     report.integration.installation == InstallationKind::Flatpak
 }
 
+fn is_snap(report: &AutomaticReport) -> bool {
+    report.integration.installation == InstallationKind::Snap
+}
+
+fn is_sandboxed(report: &AutomaticReport) -> bool {
+    is_flatpak(report) || is_snap(report)
+}
+
 fn in_gamescope(report: &AutomaticReport) -> bool {
     report.launch.chain.wrappers.contains(&Wrapper::Gamescope)
+        || report
+            .launch
+            .chain
+            .steam_wrapper_argument
+            .is_some_and(|a| a.wrapper() == Wrapper::Gamescope)
         || report
             .configuration
             .tools
@@ -595,6 +608,22 @@ fn in_gamescope(report: &AutomaticReport) -> bool {
                     .and_then(|ctrl| ctrl.value)
                     == Some(true)
             })
+}
+
+fn in_gamescope_hdr(report: &AutomaticReport) -> bool {
+    if !in_gamescope(report) {
+        return false;
+    }
+    if report.launch.chain.gamescope.is_empty() {
+        // Launcher checkbox or unparsed Gamescope toggle: flags were not collected,
+        // so preserve conservative assumption that Gamescope may handle HDR.
+        return true;
+    }
+    report.launch.chain.gamescope.iter().any(|g| {
+        g.flags
+            .iter()
+            .any(|f| f == "--hdr-enabled" || f.starts_with("--hdr-enabled="))
+    })
 }
 
 fn declaration_origin(
@@ -698,6 +727,21 @@ fn uses_goverlay_per_game(report: &AutomaticReport) -> bool {
         && report.launch.goverlay_profiles[0].scope
             == gsa_collect::collection::environment::GoverlayScope::PerGame
         && report.launch.goverlay_profiles[0].selected.tweaks_enabled
+}
+
+pub(super) fn wrapper_edit_location(report: &AutomaticReport) -> Option<&'static str> {
+    edit_location(report)?;
+    if uses_gsa_run(report) {
+        return Some("GSA launch profile");
+    }
+    match report.integration.launcher {
+        Launcher::Steam => edit_location(report),
+        Launcher::Lutris => Some("Lutris → Configure this game → System options → Command prefix"),
+        Launcher::Heroic => Some("Heroic → Game settings → Advanced → Wrapper"),
+        Launcher::Faugus => Some("Faugus → Edit game → Launch arguments"),
+        Launcher::Bottles => Some("Bottles → Bottle Preferences → Command arguments"),
+        Launcher::Itch | Launcher::Manual => None,
+    }
 }
 
 pub(super) fn edit_location(report: &AutomaticReport) -> Option<&'static str> {
@@ -1220,10 +1264,17 @@ mod tests {
                 act.instruction
             );
             let rb = act.rollback.as_deref().unwrap();
-            assert_eq!(
-                rb,
-                format!("Unset or remove {} from GSA launch profile.", act.target)
-            );
+            if rule_id == "graphics.amd_vulkan_icd" {
+                assert_eq!(
+                    rb,
+                    "Restore AMD_VULKAN_ICD=AMDVLK in GSA launch profile to undo this change."
+                );
+            } else {
+                assert_eq!(
+                    rb,
+                    format!("Unset or remove {} from GSA launch profile.", act.target)
+                );
+            }
         }
 
         // Without gsa-run (and without GOverlay per-game), Steam still uses before %command%
@@ -1242,6 +1293,189 @@ mod tests {
                 .unwrap()
                 .instruction
                 .contains("before %command%")
+        );
+    }
+
+    #[test]
+    fn wrapper_edit_location_and_hybrid_and_hdr_and_pipewire_guards() {
+        use gsa_collect::collection::{
+            GamescopeInvocation, Gpu, HostCapabilities, InstallationKind, Launcher, Method,
+            Observation, Wrapper, graphics_config, launcher_config, pacing::Selection,
+            proton_config,
+        };
+        use gsa_core::model::{ComponentFamily, FactKind, GpuVendor};
+
+        // 1. Non-Steam Lutris wrapper recommendation points to Command prefix, not Environment variables
+        let mut r = crate::test_fixtures::defaults_clean();
+        r.integration.launcher = Launcher::Lutris;
+        if let Some(exec) = r.runner.execution.as_mut() {
+            exec.source = Some("lutris.library.runner".into());
+        }
+        r.launch.launcher_configuration = Some(launcher_config::LauncherConfiguration {
+            wine: None,
+            complete: true,
+            launch_unresolved: false,
+            controls: Vec::new(),
+            environment_order: launcher_config::EnvironmentOrder::LutrisCascade,
+        });
+        r.evidence.observations.push(Observation {
+            source: "lutris.library_index".into(),
+            method: Method::Index,
+            kind: FactKind::Configured,
+            sha256: Some("4".repeat(64)),
+        });
+        r.evidence.observations.push(Observation {
+            source: "lutris.game".into(),
+            method: Method::Configuration,
+            kind: FactKind::Configured,
+            sha256: Some("5".repeat(64)),
+        });
+        r.system.host_capabilities = Some(HostCapabilities {
+            distro: Some(DistroFamily::Arch),
+            game_performance_installed: true,
+            ..Default::default()
+        });
+        let assessed = crate::advice::assess(&r, false).unwrap();
+        let f_pwr = assessed
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "cpu.power_wrapper")
+            .expect("cpu.power_wrapper on Lutris");
+        let instr = &f_pwr.action.as_ref().unwrap().instruction;
+        assert!(
+            instr.contains("Command prefix"),
+            "expected Lutris wrapper instruction to mention Command prefix; got: {instr}"
+        );
+        assert!(
+            !instr.contains("Environment variables"),
+            "Lutris wrapper must not instruct adding CLI wrappers in Environment variables: {instr}"
+        );
+
+        // 2. SteamOS and Snap Steam do not recommend host gamemoderun / game-performance
+        r.integration.launcher = Launcher::Steam;
+        r.integration.installation = InstallationKind::Snap;
+        let assessed_snap = crate::advice::assess(&r, false).unwrap();
+        assert!(
+            !assessed_snap
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "cpu.power_wrapper"),
+            "Snap Steam must not recommend host game-performance"
+        );
+        r.integration.installation = InstallationKind::Native;
+        r.system.host_capabilities = Some(HostCapabilities {
+            distro: Some(DistroFamily::Steamos),
+            gamemoderun_installed: true,
+            ..Default::default()
+        });
+        let assessed_steamos = crate::advice::assess(&r, false).unwrap();
+        assert!(
+            !assessed_steamos
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "cpu.power_wrapper"),
+            "SteamOS must not recommend gamemoderun"
+        );
+
+        // 3. CachyOS host running GE-Proton (not Proton-CachyOS) still offers proton.pipewire
+        let mut r_pw = crate::test_fixtures::defaults_clean();
+        r_pw.system.host_capabilities = Some(HostCapabilities {
+            distro: Some(DistroFamily::Cachyos),
+            pipewire_present: true,
+            ..Default::default()
+        });
+        r_pw.launch.facts.runner.family = ComponentFamily::GeProton;
+        r_pw.runner.selection.as_mut().unwrap().name = "GE-Proton10-1".into();
+        r_pw.runner.capabilities = Some(gsa_collect::collection::RunnerCapabilities {
+            script_scanned: true,
+            supported_vars: vec!["PROTON_USE_PIPEWIRE".into()],
+        });
+        let assessed_pw = crate::advice::assess(&r_pw, false).unwrap();
+        assert!(
+            assessed_pw
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "proton.pipewire"),
+            "CachyOS host running GE-Proton should still offer proton.pipewire"
+        );
+
+        // 4. Hybrid laptop explicitly targeting AMD iGPU does not get NVIDIA cache warnings
+        let mut r_hyb = crate::test_fixtures::defaults_clean();
+        r_hyb.system.host_capabilities = Some(HostCapabilities::default());
+        r_hyb.system.gpus = vec![
+            Gpu {
+                vendor: GpuVendor::Amd,
+                pci_device: "15bf".into(),
+                name: None,
+                driver: Some("amdgpu".into()),
+                driver_version: None,
+            },
+            Gpu {
+                vendor: GpuVendor::Nvidia,
+                pci_device: "28a0".into(),
+                name: None,
+                driver: Some("nvidia".into()),
+                driver_version: Some("595.45".into()),
+            },
+        ];
+        graphics_config::record(
+            &mut r_hyb.configuration.graphics,
+            "MESA_VK_DEVICE_SELECT",
+            "1002:15bf",
+            "steam.launch_options",
+            Selection::Configured,
+        );
+        let assessed_hyb = crate::advice::assess(&r_hyb, false).unwrap();
+        assert!(
+            !assessed_hyb.findings.iter().any(|f| {
+                f.rule_id == "graphics.nvidia_shader_cache"
+                    && f.action
+                        .as_ref()
+                        .is_some_and(|a| a.target == "__GL_SHADER_DISK_CACHE_SIZE")
+            }),
+            "hybrid laptop explicitly targeting AMD iGPU should not nag for __GL_SHADER_DISK_CACHE_SIZE"
+        );
+
+        // 5. PROTON_ENABLE_HDR inside Gamescope WITHOUT --hdr-enabled is NOT treated as HDR-ready
+        let mut r_hdr = crate::test_fixtures::defaults_clean();
+        r_hdr.system.session = Some("wayland".into());
+        r_hdr.launch.chain.wrappers = vec![Wrapper::Gamescope];
+        r_hdr.launch.chain.gamescope = vec![GamescopeInvocation {
+            wrapper_index: 0,
+            source: "steam.launch_options".into(),
+            limits: Vec::new(),
+            mangoapp_requested: false,
+            flags: vec!["-W".into(), "3840".into(), "-H".into(), "2160".into()],
+        }];
+        proton_config::record(
+            &mut r_hdr.configuration.proton,
+            "PROTON_ENABLE_HDR",
+            "1",
+            "steam.launch_options",
+            Selection::Configured,
+        );
+        assert!(!in_gamescope_hdr(&r_hdr));
+        r_hdr.launch.chain.gamescope[0]
+            .flags
+            .push("--hdr-enabled".into());
+        assert!(in_gamescope_hdr(&r_hdr));
+
+        // 6. Stale DRI_PRIME is not silenced by unrelated graphics vars like MESA_SHADER_CACHE_MAX_SIZE
+        let mut r_stale = crate::test_fixtures::stale_selector_example();
+        graphics_config::record(
+            &mut r_stale.configuration.graphics,
+            "MESA_SHADER_CACHE_MAX_SIZE",
+            "12G",
+            "steam.launch_options",
+            Selection::Configured,
+        );
+        let assessed_stale = crate::advice::assess(&r_stale, false).unwrap();
+        assert!(
+            assessed_stale
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "graphics.stale_dri_prime" && f.action.is_some()),
+            "unrelated MESA_SHADER_CACHE_MAX_SIZE must not silence graphics.stale_dri_prime"
         );
     }
 

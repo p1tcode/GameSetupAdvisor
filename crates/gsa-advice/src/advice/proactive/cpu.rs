@@ -5,7 +5,7 @@ pub(super) fn eval_power_wrapper(
     finding: &mut Finding,
 ) -> Option<Action> {
     let host_caps = report.system.host_capabilities.as_ref()?;
-    let location = edit_location(report)?;
+    let location = wrapper_edit_location(report)?;
     let launcher_gamemode = report.launch.launcher_configuration.as_ref().and_then(|c| {
         c.controls
             .iter()
@@ -127,7 +127,7 @@ pub(super) fn eval_power_wrapper(
             && (gsa_run_supported_launcher
                 || uses_gsa_run(report)
                 || !host_caps.gamemoderun_installed)
-            && !is_flatpak(report)
+            && !is_sandboxed(report)
         {
             finding.basis.push(
                 "The game-performance wrapper is installed on this host and no CPU power wrapper is currently configured for this game."
@@ -162,15 +162,18 @@ pub(super) fn eval_power_wrapper(
         }
     }
 
-    // 3. Otherwise recommend gamemoderun when installed, not Bazzite, and neither competing
+    // 3. Otherwise recommend gamemoderun when installed, not Bazzite/SteamOS, and neither competing
     //    controllers nor sched_ext are managing CPU policies.
     if host_caps.gamemoderun_installed
-        && host_caps.distro != Some(DistroFamily::Bazzite)
+        && !matches!(
+            host_caps.distro,
+            Some(DistroFamily::Bazzite | DistroFamily::Steamos)
+        )
         && !has_game_perf
         && !ananicy_observed
         && !falcond_observed
         && !host_caps.sched_ext_active
-        && !is_flatpak(report)
+        && !is_sandboxed(report)
     {
         if report.integration.launcher == Launcher::Steam || uses_gsa_run(report) {
             if !has_gamemode {
