@@ -54,6 +54,7 @@ pub fn is_proactive_rule(rule_id: &str) -> bool {
             | "proton.outdated_runner"
             | "proton.stale_prefix_version"
             | "proton.missing_wrapper"
+            | "proton.missing_steam_runtime"
             | "pacing.conflicting_fps_caps"
             | "graphics.nvidia_shader_cache"
             | "graphics.shader_cache_size"
@@ -227,6 +228,10 @@ pub fn rule_summary_with_basis(
             "Enable Wayland driver for Proton HDR",
             "PROTON_ENABLE_HDR=1 needs PROTON_ENABLE_WAYLAND=1 (or Gamescope --hdr-enabled) to expose HDR output to the game.",
         ),
+        ("proton.hdr_prerequisites", Operation::RemoveDeclaration, "ENABLE_HDR_WSI") => (
+            "Remove obsolete ENABLE_HDR_WSI",
+            "Mesa 25.1+ and NVIDIA 595+ support native Wayland HDR color management without vk_hdr_layer.",
+        ),
         ("proton.hdr_prerequisites", Operation::RemoveDeclaration, _) => (
             "Remove PROTON_ENABLE_HDR on X11",
             "Proton HDR output requires a Wayland session or Gamescope and has no effect on plain X11.",
@@ -395,6 +400,10 @@ pub fn rule_summary_with_basis(
             "Install or remove missing launch wrapper",
             "A requested wrapper binary (GameMode, MangoHud, Gamescope, or game-performance) was not found on PATH.",
         ),
+        ("proton.missing_steam_runtime", _, _) => (
+            "Install required Steam Linux Runtime",
+            "The selected compatibility tool depends on a Steam Linux Runtime that is not installed in your Steam library.",
+        ),
         ("graphics.vulkan_icd_health", _, _) => (
             "Check hardware Vulkan driver installation",
             "No hardware Vulkan ICD (or missing 32-bit Vulkan ICD) was found for DXVK/VKD3D translation.",
@@ -532,6 +541,7 @@ pub fn rule_target_name(rule_id: &str) -> Option<(&'static str, &'static str)> {
         "proton.outdated_runner" => ("Outdated Proton version", "proton.runner_version"),
         "proton.stale_prefix_version" => ("Stale Wine prefix version", "proton.prefix_version"),
         "proton.missing_wrapper" => ("Missing launch wrapper binary", "launch.wrapper"),
+        "proton.missing_steam_runtime" => ("Steam Linux Runtime dependency", "steam.linux_runtime"),
         _ => return None,
     })
 }
@@ -1110,7 +1120,7 @@ fn evaluate_single(
     match rule_id {
         "proton.ntsync" => eval_ntsync(report, context, facts, finding),
         "proton.wayland" => eval_wayland(report, facts, finding),
-        "proton.hdr_prerequisites" => eval_hdr(report, facts, finding),
+        "proton.hdr_prerequisites" => eval_hdr(report, context, facts, finding),
         "proton.dlss_upgrade" => eval_dlss_upgrade(report, facts, finding),
         "proton.fsr4_upgrade" => eval_fsr4_upgrade(report, facts, finding),
         "proton.xess_upgrade" => eval_xess_upgrade(report, facts, finding),

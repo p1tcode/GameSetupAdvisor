@@ -102,3 +102,35 @@ basis = "Requested wrapper(s) not found on host PATH: {details}."
 instruction = "Install {details} through your distro package manager, or remove it from {location} so launches do not fail."
 conditions = ["Verify the command runs from a normal terminal before re-enabling it."]
 rollback = "Re-add the wrapper command once the package is installed."
+
+[[sources]]
+id = "K047"
+url = "https://github.com/ValveSoftware/steam-runtime/blob/63a2b0050a4466a92b5c314eef1e0de93c5f53f4/README.md"
+revision = "63a2b0050a4466a92b5c314eef1e0de93c5f53f4"
+checked = "2026-12-17"
+strength = "a"
+scope = "Valve Steam Linux Runtime container dependencies (scout 1.0, soldier 2.0, sniper 3.0, steamrt4 4.0) declared in compatibility tool manifests and Steam app settings."
+
+[[rules]]
+id = "proton.missing_steam_runtime"
+version = 1
+target = "steam.linux_runtime"
+priority = 96
+title = "Install required Steam Linux Runtime container"
+rationale = "The selected Proton or compatibility tool declares a required Steam Linux Runtime ({actual}) that was not found in your Steam library. Launching without it commonly fails immediately or crashes at startup."
+limitations = ["Checks installed Steam library manifests on disk; Steam may still download the runtime on first launch if online."]
+sources = ["K047"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-17"
+[rules.review.source_revisions]
+K047 = "63a2b0050a4466a92b5c314eef1e0de93c5f53f4"
+
+[[rules.branches]]
+when = { op = "missing_steam_runtime" }
+operation = "trial"
+target = "steam.linux_runtime"
+basis = "Required runtime {actual} (App ID {details}) was not found in your Steam library."
+instruction = "Open Steam → Library (enable Tools in the filter) and install {actual} (App ID {details}), or verify its files before launching."
+conditions = ["Steam downloads runtimes into your Steam library folders; wait for the download to finish before testing."]
+rollback = "No launch option was changed; switch compatibility tools in Steam if you no longer need this runtime."

@@ -353,7 +353,20 @@ pub(super) fn project(
             } else if finding.rule_id == "pacing.conflicting_fps_caps" {
                 "Multiple FPS limiters active".into()
             } else if finding.rule_id == "proton.local_protonfix_overlap" {
-                "Overlaps local Protonfix".into()
+                finding
+                    .basis
+                    .iter()
+                    .find_map(|b| b.strip_prefix("Built-in local Protonfixes already touch: "))
+                    .map(|vars| format!("Overlaps Protonfix: {}", vars.trim_end_matches('.')))
+                    .unwrap_or_else(|| "Overlaps local Protonfix".into())
+            } else if finding.rule_id == "proton.missing_steam_runtime" {
+                report
+                    .runner
+                    .execution
+                    .as_ref()
+                    .and_then(|e| e.steam_runtime.as_ref())
+                    .map(|rt| format!("{} not installed", rt.runtime.name()))
+                    .unwrap_or_else(|| "Required Steam Linux Runtime not installed".into())
             } else if finding.rule_id == "proton.outdated_runner" {
                 match &report.launch.facts.runner.version {
                     gsa_core::versions::VersionLabel::Parsed(v) => format!("Proton {}", v.raw),
@@ -895,6 +908,7 @@ pub(super) fn project(
                                         .game_declarations
                                         .get("bodycam.saved.rhi_thread_crashes")
                                         == Some(&SettingValue::Boolean(true))))
+                            || finding.rule_id == "proton.missing_steam_runtime"
                             || (finding.rule_id == "proton.ntsync"
                                 && act.operation == advice::Operation::RemoveDeclaration
                                 && (act.target == "PROTON_NO_NTSYNC"
@@ -1598,6 +1612,74 @@ mod tests {
                     value: Some("1".into()),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn missing_steam_runtime_is_high_priority_and_protonfix_overlap_lists_vars() {
+        let mut r = gsa_advice::test_fixtures::defaults_clean();
+        r.runner.execution.as_mut().unwrap().steam_runtime = Some(collection::RuntimeSelection {
+            runtime: collection::SteamRuntime::Sniper,
+            source: "runner.toolmanifest".into(),
+            installation_found: false,
+        });
+        r.runner.local_protonfixes.push(collection::LocalProtonfix {
+            source_kind: "umu".into(),
+            app_id: 1091500,
+            workarounds: collection::ProtonfixSummary {
+                has_fix: true,
+                vkd3d_config_tokens: vec!["no_upload_hvv".into()],
+                env_vars: vec![collection::ProtonfixEnvVar {
+                    key: "VKD3D_CONFIG".into(),
+                    value: "no_upload_hvv".into(),
+                }],
+                ..Default::default()
+            },
+        });
+        collection::graphics_config::record(
+            &mut r.configuration.graphics,
+            "VKD3D_CONFIG",
+            "no_upload_hvv",
+            "steam.launch_options",
+            collection::pacing::Selection::Configured,
+        );
+        r.assessment
+            .advice_context
+            .as_mut()
+            .unwrap()
+            .environment
+            .insert(
+                "VKD3D_CONFIG".into(),
+                advice::Declaration {
+                    value: advice::Value::Tokens(vec!["no_upload_hvv".into()]),
+                    source: "steam.launch_options".into(),
+                    kind: FactKind::Configured,
+                },
+            );
+        r.assessment.advice = Some(advice::assess(&r, false).expect("assess"));
+        let view = ReportView::project(r, AttemptToken(6)).expect("project");
+
+        let rt = view
+            .settings
+            .iter()
+            .find(|s| s.title == "Steam Linux Runtime dependency")
+            .expect("missing steam runtime card");
+        assert_eq!(rt.priority, FindingPriority::High);
+        assert!(
+            rt.current.contains("Steam Linux Runtime 3.0 (sniper)"),
+            "expected runtime name in current, got: {}",
+            rt.current
+        );
+
+        let pfix = view
+            .settings
+            .iter()
+            .find(|s| s.title == "Protonfixes overlap")
+            .expect("protonfix overlap card");
+        assert!(
+            pfix.current.contains("VKD3D_CONFIG"),
+            "expected overlapping variable name in current, got: {}",
+            pfix.current
         );
     }
 }

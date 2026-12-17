@@ -618,3 +618,173 @@ fn leftover_debug_flags_uses_consolidated_facts_has_mangohud() {
         hud_configured.basis
     );
 }
+
+#[test]
+fn missing_steam_runtime_ntsync_rlimit_dxvk3_fps_cap_and_enable_hdr_wsi_guards() {
+    use gsa_collect::collection::{RuntimeSelection, SteamRuntime};
+
+    // 1. proton.missing_steam_runtime fires when Steam runtime dependency is not installed
+    let mut r_rt = ReportBuilder::windows_steam(701).build();
+    r_rt.runner.execution.as_mut().unwrap().steam_runtime = Some(RuntimeSelection {
+        runtime: SteamRuntime::Sniper,
+        source: "runner.toolmanifest".into(),
+        installation_found: false,
+    });
+    let out_rt = assess(&r_rt, false).unwrap();
+    let rt_finding = find_rule(&out_rt, "proton.missing_steam_runtime")
+        .expect("missing Sniper runtime should fire proton.missing_steam_runtime");
+    assert!(
+        rt_finding
+            .basis
+            .iter()
+            .any(|b| b.contains("Steam Linux Runtime 3.0 (sniper)") && b.contains("1628350")),
+        "expected runtime name and App ID in basis: {:?}",
+        rt_finding.basis
+    );
+    r_rt.runner
+        .execution
+        .as_mut()
+        .unwrap()
+        .steam_runtime
+        .as_mut()
+        .unwrap()
+        .installation_found = true;
+    assert!(
+        find_rule(
+            &assess(&r_rt, false).unwrap(),
+            "proton.missing_steam_runtime"
+        )
+        .is_none(),
+        "installed Steam Linux Runtime must not fire"
+    );
+
+    // 2. cpu.rlimit_nofile is suppressed when /dev/ntsync is available on the host
+    let mut r_lim = ReportBuilder::windows_steam(702)
+        .with_telemetry(HostTelemetry {
+            rlimit_nofile: Some(RlimitNofile {
+                soft: Some(1024),
+                hard: Some(4096),
+            }),
+            ..Default::default()
+        })
+        .with_host_capabilities(HostCapabilities {
+            ntsync_device: true,
+            ..Default::default()
+        })
+        .build();
+    assert!(
+        find_rule(&assess(&r_lim, false).unwrap(), "cpu.rlimit_nofile").is_none(),
+        "cpu.rlimit_nofile should be suppressed when host has /dev/ntsync"
+    );
+    r_lim
+        .system
+        .host_capabilities
+        .as_mut()
+        .unwrap()
+        .ntsync_device = false;
+    assert!(
+        find_rule(&assess(&r_lim, false).unwrap(), "cpu.rlimit_nofile").is_some(),
+        "cpu.rlimit_nofile should fire when /dev/ntsync is absent"
+    );
+
+    // 3. pacing.conflicting_fps_caps ignores DXVK_FRAME_RATE on DXVK 3.x+
+    let mut r_fps = ReportBuilder::windows_steam(703).build();
+    r_fps.configuration.pacing.push(PacingLayer {
+        source: PacingSource::MangoExplicit,
+        origin: None,
+        preset: None,
+        selection: Selection::Configured,
+        declarations: vec![PacingDecl {
+            option: OptionKey::MangoFpsLimit,
+            value: PacingVal::Rates(vec![120.0]),
+            section: 1,
+            scope: gsa_collect::collection::pacing::Scope::MatchingExecutable,
+        }],
+        issue: None,
+    });
+    r_fps.configuration.pacing.push(PacingLayer {
+        source: PacingSource::DxvkEnvironment,
+        origin: None,
+        preset: None,
+        selection: Selection::Configured,
+        declarations: vec![PacingDecl {
+            option: OptionKey::DxvkFpsEnvironment,
+            value: PacingVal::Rates(vec![60.0]),
+            section: 1,
+            scope: gsa_collect::collection::pacing::Scope::Global,
+        }],
+        issue: None,
+    });
+    r_fps.runner.components = vec![Metadata {
+        component: Component::Dxvk,
+        revision: Revision::try_from("1".repeat(40)).unwrap(),
+        tag: Some(Tag {
+            major: 3,
+            minor: 1,
+            patch: Some(0),
+            commits_after_tag: None,
+        }),
+        checkout: Checkout::Recorded,
+    }];
+    assert!(
+        find_rule(
+            &assess(&r_fps, false).unwrap(),
+            "pacing.conflicting_fps_caps"
+        )
+        .is_none(),
+        "DXVK 3.x ignores DXVK_FRAME_RATE and must not trigger conflicting FPS caps"
+    );
+    r_fps.runner.components[0].tag.as_mut().unwrap().major = 2;
+    assert!(
+        find_rule(
+            &assess(&r_fps, false).unwrap(),
+            "pacing.conflicting_fps_caps"
+        )
+        .is_some(),
+        "DXVK 2.x still honors DXVK_FRAME_RATE and should trigger conflicting FPS caps"
+    );
+
+    // 4. ENABLE_HDR_WSI=1 on Wayland is flagged for removal on Mesa >= 25.1 / NVIDIA >= 595,
+    //    and preserved on older drivers.
+    let mut r_wsi = ReportBuilder::windows_steam(704).build();
+    r_wsi.system.session = Some("wayland".into());
+    r_wsi.system.vulkan_devices = vec![gsa_collect::collection::vulkan_probe::VulkanDevice {
+        vendor: GpuVendor::Amd,
+        pci_device: "744c".into(),
+        api_version: "1.4.305".into(),
+        driver_id: VulkanDriverId::MesaRadv,
+        driver_version: Some("25.1.3".into()),
+        extensions: Vec::new(),
+    }];
+    r_wsi
+        .assessment
+        .advice_context
+        .as_mut()
+        .unwrap()
+        .environment
+        .insert(
+            "ENABLE_HDR_WSI".into(),
+            Declaration {
+                value: Value::Integer(1),
+                source: "steam.launch_options".into(),
+                kind: FactKind::Configured,
+            },
+        );
+    let wsi_out = assess(&r_wsi, false).unwrap();
+    let wsi_finding = find_rule(&wsi_out, "proton.hdr_prerequisites")
+        .expect("Mesa 25.1+ with ENABLE_HDR_WSI=1 on Wayland should recommend removal");
+    assert_eq!(
+        wsi_finding.action.as_ref().unwrap().target,
+        "ENABLE_HDR_WSI"
+    );
+    assert_eq!(
+        wsi_finding.action.as_ref().unwrap().operation,
+        Operation::RemoveDeclaration
+    );
+
+    r_wsi.system.vulkan_devices[0].driver_version = Some("24.3.4".into());
+    assert!(
+        find_rule(&assess(&r_wsi, false).unwrap(), "proton.hdr_prerequisites").is_none(),
+        "Mesa 24.3 lacks native color-management-v1 and must not flag ENABLE_HDR_WSI=1"
+    );
+}

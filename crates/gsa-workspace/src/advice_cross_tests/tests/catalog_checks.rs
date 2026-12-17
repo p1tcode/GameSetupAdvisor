@@ -240,6 +240,7 @@ fn builtin_publishes_only_the_reviewed_checks() {
             "proton.outdated_runner",
             "proton.stale_prefix_version",
             "proton.missing_wrapper",
+            "proton.missing_steam_runtime",
             "graphics.vulkan_icd_health",
             "graphics.hybrid_prime_offload",
             "graphics.obsolete_radv_perftest",

@@ -52,6 +52,7 @@ pub enum Predicate {
     SchedExtConflict,
     ConflictingFpsCaps,
     MissingRequestedWrapper,
+    MissingSteamRuntime,
     LocalProtonfixOverlap,
     NvapiMisconfigured,
     OutdatedProtonBelow {
@@ -118,14 +119,24 @@ impl Predicate {
                 .as_ref()
                 .and_then(|t| t.split_lock_mitigate)
                 .is_some_and(|v| v == *expected),
-            Self::RlimitNofileHardBelow { threshold } => facts
-                .report
-                .system
-                .telemetry
-                .as_ref()
-                .and_then(|t| t.rlimit_nofile.as_ref())
-                .and_then(|r| r.hard)
-                .is_some_and(|v| v < *threshold),
+            Self::RlimitNofileHardBelow { threshold } => {
+                // NTSync (Linux 6.14+ /dev/ntsync) does not rely on ESync eventfd descriptors.
+                let ntsync_available = facts
+                    .report
+                    .system
+                    .host_capabilities
+                    .as_ref()
+                    .is_some_and(|c| c.ntsync_device);
+                !ntsync_available
+                    && facts
+                        .report
+                        .system
+                        .telemetry
+                        .as_ref()
+                        .and_then(|t| t.rlimit_nofile.as_ref())
+                        .and_then(|r| r.hard)
+                        .is_some_and(|v| v < *threshold)
+            }
             Self::WindowsFilesystemPresent => facts.windows_filesystem_issue().is_some(),
             Self::VulkanIcdZeroOrLlvmpipe => {
                 let zero_icds = facts
@@ -171,6 +182,16 @@ impl Predicate {
             }
             Self::ConflictingFpsCaps => facts.fps_caps_summary.is_some(),
             Self::MissingRequestedWrapper => !facts.missing_wrappers.is_empty(),
+            Self::MissingSteamRuntime => {
+                facts.report.integration.launcher == gsa_collect::collection::Launcher::Steam
+                    && facts
+                        .report
+                        .runner
+                        .execution
+                        .as_ref()
+                        .and_then(|e| e.steam_runtime.as_ref())
+                        .is_some_and(|rt| !rt.installation_found)
+            }
             Self::LocalProtonfixOverlap => !facts.local_protonfix_overlaps.is_empty(),
             Self::NvapiMisconfigured => facts.nvapi_issue().is_some(),
             Self::OutdatedProtonBelow { major } => facts.runner_major.is_some_and(|m| m < *major),
@@ -267,6 +288,14 @@ fn dynamic_actual(rule_id: &str, facts: &FactView<'_>) -> String {
             (Some(p), Some(r)) => format!("prefix Proton {p}.x vs runner Proton {r}.x"),
             _ => "mismatched prefix version".into(),
         },
+        "proton.missing_steam_runtime" => facts
+            .report
+            .runner
+            .execution
+            .as_ref()
+            .and_then(|e| e.steam_runtime.as_ref())
+            .map(|rt| rt.runtime.name().to_owned())
+            .unwrap_or_else(|| "Steam Linux Runtime".into()),
         _ => String::new(),
     }
 }
@@ -275,6 +304,14 @@ fn dynamic_details(rule_id: &str, facts: &FactView<'_>) -> String {
     match rule_id {
         "pacing.conflicting_fps_caps" => facts.fps_caps_summary.clone().unwrap_or_default(),
         "proton.missing_wrapper" => facts.missing_wrappers.join(", "),
+        "proton.missing_steam_runtime" => facts
+            .report
+            .runner
+            .execution
+            .as_ref()
+            .and_then(|e| e.steam_runtime.as_ref())
+            .map(|rt| rt.runtime.app_id().to_string())
+            .unwrap_or_default(),
         "proton.local_protonfix_overlap" => facts.local_protonfix_overlaps.join(", "),
         "graphics.obsolete_radv_perftest" => facts.obsolete_radv_perftest_tokens.join(", "),
         "graphics.hybrid_prime_offload" => facts

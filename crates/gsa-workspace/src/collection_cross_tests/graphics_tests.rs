@@ -239,7 +239,6 @@ fn session_component_comparisons_are_neutral_scoped_and_do_not_approve_advice() 
     report.assessment.advice_context = gsa_advice::test_fixtures::advice_report_fixture(730, false)
         .assessment
         .advice_context;
-    let before = serde_json::to_value(gsa_advice::advice::assess(&report, false).unwrap()).unwrap();
     report.runner.components = vec![
         graphics::parse(
             format!(" {REV} dxvk (v3.1.1)\n").as_bytes(),
@@ -257,6 +256,7 @@ fn session_component_comparisons_are_neutral_scoped_and_do_not_approve_advice() 
         )
         .unwrap(),
     ];
+    let before = serde_json::to_value(gsa_advice::advice::assess(&report, false).unwrap()).unwrap();
     for (kind, component, label, expected) in [
         (
             ComponentKind::Dxvk,

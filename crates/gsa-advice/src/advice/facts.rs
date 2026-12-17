@@ -622,8 +622,19 @@ impl<'a> FactView<'a> {
             .as_ref()
             .is_some_and(|e| e.platform == LaunchPlatform::NativeLinux);
         if !is_native_linux {
-            // DXVK: DXVK_FRAME_RATE overrides dxvk.conf; otherwise any active positive per-API cap counts.
-            let dxvk_cap = match by_key.get(&pacing::OptionKey::DxvkFpsEnvironment).copied() {
+            // DXVK 3.0+ removed DXVK_FRAME_RATE; ignore it here so users do not get a
+            // spurious FPS-cap conflict alongside graphics.obsolete_dxvk.
+            let dxvk_is_v3_plus = report.runner.components.iter().any(|c| {
+                c.component == gsa_collect::collection::graphics::Component::Dxvk
+                    && c.tag.as_ref().is_some_and(|t| t.major >= 3)
+            });
+            // DXVK: DXVK_FRAME_RATE overrides dxvk.conf (on DXVK < 3.0); otherwise any active positive per-API cap counts.
+            let dxvk_env_cap = if dxvk_is_v3_plus {
+                None
+            } else {
+                by_key.get(&pacing::OptionKey::DxvkFpsEnvironment).copied()
+            };
+            let dxvk_cap = match dxvk_env_cap {
                 Some(explicit) => explicit,
                 None => [
                     pacing::OptionKey::DxvkMaxFrameRate,

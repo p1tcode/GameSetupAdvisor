@@ -283,62 +283,127 @@ pub(super) fn eval_wayland(
     None
 }
 
+fn parse_major_minor(raw: &str) -> Option<(u32, u32)> {
+    let mut parts = raw.trim().split(['.', '-', ' ']).filter(|s| !s.is_empty());
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    Some((major, minor))
+}
+
+fn native_wayland_hdr_wsi_driver(report: &AutomaticReport) -> Option<&'static str> {
+    use gsa_collect::collection::vulkan_probe::VulkanDriverId;
+    for dev in &report.system.vulkan_devices {
+        let Some(ver) = dev.driver_version.as_deref().and_then(parse_major_minor) else {
+            continue;
+        };
+        match dev.driver_id {
+            VulkanDriverId::MesaRadv | VulkanDriverId::MesaAnv | VulkanDriverId::MesaNvk
+                if ver >= (25, 1) =>
+            {
+                return Some("Mesa 25.1+");
+            }
+            VulkanDriverId::NvidiaProprietary if ver.0 >= 595 => {
+                return Some("NVIDIA 595+");
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 pub(super) fn eval_hdr(
     report: &AutomaticReport,
+    context: &Context,
     facts: &FactView<'_>,
     finding: &mut Finding,
 ) -> Option<Action> {
-    if !is_windows(report) || !proton_enabled(facts, PKey::EnableHdr) {
-        return None;
-    }
     let session = report.system.session.as_deref()?;
-    let wayland_on = proton_enabled(facts, PKey::EnableWayland)
-        || (proton_enabled(facts, PKey::UseWayland)
-            && runner_supports(report, "PROTON_USE_WAYLAND") != Some(false));
-    let in_gamescope_hdr = in_gamescope_hdr(report);
-    if in_gamescope_hdr || (session == "wayland" && wayland_on) {
-        return None;
-    }
     let location = edit_location(report)?;
-    if session == "wayland"
-        && !in_gamescope(report)
-        && runner_supports(report, "PROTON_ENABLE_WAYLAND") == Some(true)
-    {
-        finding.basis.push(
-            "PROTON_ENABLE_HDR=1 is configured on Wayland without PROTON_ENABLE_WAYLAND=1 or Gamescope --hdr-enabled."
-                .into(),
-        );
-        let mut conditions = vec![
-            "Proton's native Wayland HDR path requires PROTON_ENABLE_WAYLAND=1 (or launching inside Gamescope with --hdr-enabled).",
-            "Disables Steam Overlay when running directly on Wine Wayland; use Gamescope if Steam Overlay is required with HDR.",
-        ];
-        if is_flatpak(report) {
-            conditions
-                .push("Flatpak installation: requires Wayland socket permission in the sandbox.");
-        } else if is_snap(report) {
-            conditions
-                .push("Snap installation: requires Wayland interface access in Snap confinement.");
+    if is_windows(report) && proton_enabled(facts, PKey::EnableHdr) {
+        let wayland_on = proton_enabled(facts, PKey::EnableWayland)
+            || (proton_enabled(facts, PKey::UseWayland)
+                && runner_supports(report, "PROTON_USE_WAYLAND") != Some(false));
+        let in_gamescope_hdr = in_gamescope_hdr(report);
+        if !in_gamescope_hdr && !(session == "wayland" && wayland_on) {
+            if session == "wayland"
+                && !in_gamescope(report)
+                && runner_supports(report, "PROTON_ENABLE_WAYLAND") == Some(true)
+            {
+                finding.basis.push(
+                    "PROTON_ENABLE_HDR=1 is configured on Wayland without PROTON_ENABLE_WAYLAND=1 or Gamescope --hdr-enabled."
+                        .into(),
+                );
+                let mut conditions = vec![
+                    "Proton's native Wayland HDR path requires PROTON_ENABLE_WAYLAND=1 (or launching inside Gamescope with --hdr-enabled).",
+                    "Disables Steam Overlay when running directly on Wine Wayland; use Gamescope if Steam Overlay is required with HDR.",
+                ];
+                if is_flatpak(report) {
+                    conditions.push(
+                        "Flatpak installation: requires Wayland socket permission in the sandbox.",
+                    );
+                } else if is_snap(report) {
+                    conditions.push(
+                        "Snap installation: requires Wayland interface access in Snap confinement.",
+                    );
+                }
+                return Some(set_env_action(
+                    report,
+                    "PROTON_ENABLE_WAYLAND",
+                    1,
+                    location,
+                    &conditions,
+                ));
+            }
+            if session == "x11" && !in_gamescope(report) {
+                finding.basis.push(
+                    "PROTON_ENABLE_HDR=1 is configured, but the collected session is X11 without Gamescope."
+                        .into(),
+                );
+                return Some(remove_env_action(
+                    "PROTON_ENABLE_HDR",
+                    location,
+                    "HDR in Proton requires a Wayland compositor or Gamescope.",
+                    &["Keep this variable only if you switch to a Wayland session when playing."],
+                ));
+            }
         }
-        return Some(set_env_action(
-            report,
-            "PROTON_ENABLE_WAYLAND",
-            1,
-            location,
-            &conditions,
-        ));
     }
-    if session == "x11" && !in_gamescope(report) {
-        finding.basis.push(
-            "PROTON_ENABLE_HDR=1 is configured, but the collected session is X11 without Gamescope."
-                .into(),
-        );
+
+    // Legacy vk_hdr_layer (`ENABLE_HDR_WSI=1`) is superseded by native Wayland
+    // wp_color_manager_v1 support in Mesa 25.1+ and NVIDIA 595+.
+    let hdr_wsi_enabled = context
+        .environment
+        .get("ENABLE_HDR_WSI")
+        .is_some_and(|decl| match &decl.value {
+            Value::Boolean(b) => *b,
+            Value::Integer(n) => *n != 0,
+            Value::Tokens(tokens) => tokens
+                .iter()
+                .any(|t| !t.is_empty() && t != "0" && !t.eq_ignore_ascii_case("false")),
+            _ => false,
+        });
+    if session == "wayland"
+        && hdr_wsi_enabled
+        && let Some(driver_label) = native_wayland_hdr_wsi_driver(report)
+    {
+        finding.basis.push(format!(
+            "ENABLE_HDR_WSI is set on Wayland, but {driver_label} already implements native Wayland color-management HDR."
+        ));
         return Some(remove_env_action(
-            "PROTON_ENABLE_HDR",
+            "ENABLE_HDR_WSI",
             location,
-            "HDR in Proton requires a Wayland compositor or Gamescope.",
-            &["Keep this variable only if you switch to a Wayland session when playing."],
+            &format!(
+                "{driver_label} supports native Wayland HDR (wp_color_manager_v1), making the third-party vk_hdr_layer switch obsolete."
+            ),
+            &[
+                "Keep ENABLE_HDR_WSI=1 only if you run an older Wayland compositor that does not expose wp_color_manager_v1.",
+            ],
         ));
     }
+
     None
 }
 
