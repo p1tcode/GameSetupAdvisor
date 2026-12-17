@@ -719,6 +719,10 @@ pub(crate) fn parse_os_release_distro(text: &str) -> Option<DistroFamily> {
 const HOST_TOOL_BIN_DIRS: &[&str] = &[
     "/usr/bin",
     "/usr/local/bin",
+    "/var/usrlocal/bin",
+    "/app/bin",
+    "/var/lib/flatpak/exports/bin",
+    "/snap/bin",
     "/run/current-system/sw/bin",
     "/home/linuxbrew/.linuxbrew/bin",
 ];
@@ -775,13 +779,26 @@ fn collect_host_capabilities_with<H: Host>(
 ) -> HostCapabilities {
     let mut caps = HostCapabilities::default();
 
-    // 1. Distro family from /etc/os-release (only allowlisted enum retained).
-    let os_release = paths.etc.join("os-release");
-    let os_release = c.host.resolve_root(&os_release).unwrap_or(os_release);
-    if let Ok(data) = c.host.read(&os_release, 8192)
-        && let Ok(text) = std::str::from_utf8(&data.bytes)
+    // 1. Distro family from os-release (prefer Flatpak's host os-release mount when sandboxed).
+    let os_release_candidates: Vec<PathBuf> = if paths.etc == Path::new("/etc")
+        && c.host.resolve_root(Path::new("/.flatpak-info")).is_ok()
     {
-        caps.distro = parse_os_release_distro(text);
+        vec![
+            PathBuf::from("/run/host/etc/os-release"),
+            PathBuf::from("/run/host/os-release"),
+            paths.etc.join("os-release"),
+        ]
+    } else {
+        vec![paths.etc.join("os-release")]
+    };
+    for candidate in os_release_candidates {
+        let resolved = c.host.resolve_root(&candidate).unwrap_or(candidate);
+        if let Ok(data) = c.host.read(&resolved, 8192)
+            && let Ok(text) = std::str::from_utf8(&data.bytes)
+        {
+            caps.distro = parse_os_release_distro(text);
+            break;
+        }
     }
 
     // 2. Kernel ntsync driver (/sys/class/misc/ntsync/dev).

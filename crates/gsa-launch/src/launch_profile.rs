@@ -437,6 +437,7 @@ pub fn is_hard_denied_env_key(key: &str) -> bool {
         || upper.starts_with("GST_REGISTRY")
         || upper.starts_with("__EGL_")
         || upper.starts_with("PRESSURE_VESSEL_")
+        || upper.starts_with("BWRAP_")
         || upper.ends_with("_PLUGIN_PATH")
         || upper.ends_with("_DRIVERS_PATH")
         || upper.ends_with("_MODULE_DIR")
@@ -511,6 +512,9 @@ pub fn is_hard_denied_env_key(key: &str) -> bool {
             | "PROTONPATH"
             | "STEAM_COMPAT_DATA_PATH"
             | "STEAM_COMPAT_CLIENT_INSTALL_PATH"
+            | "STEAM_COMPAT_MOUNTS"
+            | "STEAM_COMPAT_TOOL_PATHS"
+            | "FLATPAK_ID"
             | "VK_LAYER_PATH"
             | "VK_ADD_LAYER_PATH"
             | "VK_IMPLICIT_LAYER_PATH"
@@ -4331,5 +4335,25 @@ mod tests {
         assert!(delete_plan.game_delete);
         apply_plan(&store, &delete_plan).unwrap();
         assert!(store.load_game(empty_id).unwrap().is_none());
+    }
+
+    #[test]
+    fn hard_denies_container_and_steam_compat_mount_injection_env_keys() {
+        for key in [
+            "STEAM_COMPAT_MOUNTS",
+            "STEAM_COMPAT_TOOL_PATHS",
+            "FLATPAK_ID",
+            "BWRAP_LOGFD",
+            "bwrap_custom",
+        ] {
+            assert!(
+                is_hard_denied_env_key(key),
+                "container/sandbox env key {key} must be hard-denied"
+            );
+            assert!(
+                !is_allowed_custom_env_key(key),
+                "container/sandbox env key {key} must not be allowed in custom_env"
+            );
+        }
     }
 }

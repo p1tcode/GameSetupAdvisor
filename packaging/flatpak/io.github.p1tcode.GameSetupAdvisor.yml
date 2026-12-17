@@ -32,18 +32,22 @@ finish-args:
   - --filesystem=~/.local/share/Steam:ro
   - --filesystem=~/.steam:ro
   - --filesystem=~/.var/app/com.valvesoftware.Steam:ro
+  - --filesystem=~/snap/steam:ro
   - --filesystem=~/.local/share/lutris:ro
   - --filesystem=~/.config/lutris:ro
   - --filesystem=~/.var/app/net.lutris.Lutris:ro
   - --filesystem=~/.config/heroic:ro
   - --filesystem=~/.var/app/com.heroicgameslauncher.hgl:ro
   - --filesystem=~/.config/faugus-launcher:ro
+  - --filesystem=~/.local/share/faugus-launcher:ro
   - --filesystem=~/.var/app/io.github.Faugus.faugus-launcher:ro
   - --filesystem=~/.local/share/bottles:ro
   - --filesystem=~/.var/app/com.usebottles.bottles:ro
   - --filesystem=~/.config/itch:ro
   - --filesystem=~/.itch:ro
   - --filesystem=~/.local/share/umu:ro
+  - --filesystem=~/.config/MangoHud:ro
+  - --filesystem=~/.config/goverlay:ro
   - --talk-name=org.freedesktop.portal.Desktop
   - --env=PATH=/app/bin:/usr/bin
 

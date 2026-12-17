@@ -1289,3 +1289,39 @@ fn lutris_global_enable_clears_empty_game_prefix_override_and_detects_shadowing(
             .contains("prefix_command: mangohud")
     );
 }
+
+#[test]
+fn flatpak_bridge_flags_and_snap_running_launcher_detection() {
+    assert_eq!(
+        flatpak_gsa_run_bridge_len(&[
+            "flatpak",
+            "run",
+            "--branch=stable",
+            "--filesystem=home",
+            "--command=gsa-run",
+            "io.github.p1tcode.GameSetupAdvisor",
+            "%command%",
+        ]),
+        Some(6)
+    );
+    assert!(has_gsa_run_in_command(
+        "flatpak run --branch=stable --command=gsa-run io.github.p1tcode.GameSetupAdvisor %command%"
+    ));
+
+    let steam = LauncherTarget::Steam {
+        localconfig_vdf: PathBuf::from(
+            "/home/u/snap/steam/common/.local/share/Steam/userdata/1/config/localconfig.vdf",
+        ),
+        app_id: "1091500".into(),
+    };
+    assert!(matches_running_launcher(
+        &steam,
+        Some("snap-confine"),
+        Some("snap-confine"),
+        &[
+            "/usr/lib/snapd/snap-confine".into(),
+            "snap.steam.steam".into(),
+            "/snap/steam/current/bin/steam".into(),
+        ],
+    ));
+}

@@ -372,6 +372,16 @@ fn resolve_faugus_named_runner<H: Host + ?Sized>(
     }
     search_dirs.push(paths.data.join("faugus-launcher/runners"));
     search_dirs.push(paths.data.join("umu"));
+    search_dirs.push(
+        paths
+            .home
+            .join(".var/app/io.github.Faugus.faugus-launcher/data/faugus-launcher/runners"),
+    );
+    search_dirs.push(
+        paths
+            .home
+            .join(".var/app/io.github.Faugus.faugus-launcher/data/umu"),
+    );
 
     for dir in &search_dirs {
         let Ok(resolved_dir) = c.host.resolve_root(dir) else {

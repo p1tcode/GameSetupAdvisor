@@ -494,7 +494,10 @@ enum WrapperStep {
         mangoapp: bool,
     },
     Fgmod(FgmodInvocation),
-    GsaRun(Option<String>),
+    GsaRun {
+        profile_id: Option<String>,
+        flatpak_bridge: bool,
+    },
 }
 
 impl WrapperStep {
@@ -525,14 +528,24 @@ impl WrapperStep {
             Self::Fgmod(FgmodInvocation::Bare | FgmodInvocation::ExplicitPathRedacted) => {
                 out.push("fgmod".into())
             }
-            Self::GsaRun(Some(id)) => {
-                out.push("gsa-run".into());
-                out.push("--game".into());
-                out.push(id.clone());
-                out.push("--".into());
-            }
-            Self::GsaRun(None) => {
-                out.push("gsa-run".into());
+            Self::GsaRun {
+                profile_id,
+                flatpak_bridge,
+            } => {
+                if *flatpak_bridge {
+                    out.extend(
+                        gsa_launch::launch_profile::flatpak_run_bridge_command()
+                            .split_whitespace()
+                            .map(str::to_owned),
+                    );
+                } else {
+                    out.push("gsa-run".into());
+                }
+                if let Some(id) = profile_id {
+                    out.push("--game".into());
+                    out.push(id.clone());
+                    out.push("--".into());
+                }
             }
         }
     }
@@ -809,7 +822,10 @@ pub fn build(report: &AutomaticReport) -> Option<SuggestedLaunch> {
                     .gsa_profile_id
                     .clone()
                     .filter(|id| id != &report.game.key && validate_profile_id(id).is_ok());
-                wrappers.push(WrapperStep::GsaRun(id));
+                wrappers.push(WrapperStep::GsaRun {
+                    profile_id: id,
+                    flatpak_bridge: std::path::Path::new("/.flatpak-info").exists(),
+                });
             }
             Wrapper::Env => (),
         }

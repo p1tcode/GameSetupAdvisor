@@ -527,10 +527,42 @@ pub(crate) fn find_runner_with_name<H: Host + ?Sized>(
     name: &str,
 ) -> Result<Option<(PathBuf, LaunchPlatform, Option<String>)>, CollectionIssue> {
     let mut matches: Vec<(PathBuf, LaunchPlatform, Option<String>)> = Vec::new();
-    for directory in [
+    let mut compat_dirs = vec![
         steam_root.join("compatibilitytools.d"),
         paths.share.join("steam/compatibilitytools.d"),
+        PathBuf::from("/usr/local/share/steam/compatibilitytools.d"),
+    ];
+    // Include Flathub Flatpak Steam CompatibilityTool extensions (e.g. Proton-GE / Boxtron).
+    for runtime_root in [
+        paths.data.join("flatpak/runtime"),
+        PathBuf::from("/var/lib/flatpak/runtime"),
     ] {
+        let Ok(resolved_root) = c.host.resolve_root(&runtime_root) else {
+            continue;
+        };
+        let Ok(exts) = c.host.list(&resolved_root) else {
+            continue;
+        };
+        for ext in exts.into_iter().take(64) {
+            let Some(ext_name) = ext.name.to_str() else {
+                continue;
+            };
+            if !ext_name.starts_with("com.valvesoftware.Steam.CompatibilityTool.") {
+                continue;
+            }
+            let ext_dir = resolved_root.join(ext_name);
+            let Ok(arches) = c.host.list(&ext_dir) else {
+                continue;
+            };
+            for arch in arches.into_iter().take(4) {
+                let candidate = ext_dir.join(arch.name).join("stable/active");
+                if c.host.resolve_root(&candidate).is_ok() {
+                    compat_dirs.push(candidate);
+                }
+            }
+        }
+    }
+    for directory in compat_dirs {
         let directory = match c.host.resolve_root(&directory) {
             Ok(directory) => directory,
             Err(CollectionIssue::Missing) => continue,

@@ -600,6 +600,36 @@ fn flatpak_gsa_run_bridge_len(words: &[&str]) -> Option<usize> {
             } else {
                 return None;
             }
+        } else if tok.starts_with("--branch=")
+            || tok.starts_with("--arch=")
+            || tok.starts_with("--commit=")
+            || tok.starts_with("--filesystem=")
+            || tok.starts_with("--nofilesystem=")
+            || tok.starts_with("--env=")
+            || tok.starts_with("--talk-name=")
+            || tok.starts_with("--own-name=")
+            || tok.starts_with("--share=")
+            || tok.starts_with("--unshare=")
+            || tok.starts_with("--socket=")
+            || tok.starts_with("--nosocket=")
+            || tok.starts_with("--device=")
+            || tok.starts_with("--nodevice=")
+            || matches!(tok, "--user" | "--system" | "--devel" | "--file-forwarding")
+        {
+            cursor += 1;
+        } else if matches!(
+            tok,
+            "--branch" | "--arch" | "--commit" | "--filesystem" | "--env" | "--talk-name"
+        ) {
+            if words
+                .get(cursor + 1)
+                .copied()
+                .is_some_and(|v| v != "%command%" && v != "--")
+            {
+                cursor += 2;
+            } else {
+                return None;
+            }
         } else if tok.starts_with('-') {
             return None;
         } else if tok.contains('.')
@@ -3134,7 +3164,10 @@ fn token_file_name(raw: &str) -> Option<&str> {
 fn is_interpreter_or_wrapper(name: &str) -> bool {
     name == "env"
         || name == "flatpak"
+        || name == "flatpak-spawn"
         || name == "bwrap"
+        || name == "snap"
+        || name == "snap-confine"
         || name.starts_with("python")
         || name.starts_with("electron")
         || name.starts_with("node")

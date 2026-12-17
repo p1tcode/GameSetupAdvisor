@@ -28,6 +28,7 @@ enum Step {
     GsaRun {
         path: Option<PathBuf>,
         explicit: bool,
+        via_flatpak: bool,
         mode: GsaRunMode,
     },
 }
@@ -35,6 +36,10 @@ enum Step {
 const KNOWN_SYSTEM_BIN_PREFIXES: &[&str] = &[
     "/usr/bin/",
     "/usr/local/bin/",
+    "/var/usrlocal/bin/",
+    "/app/bin/",
+    "/var/lib/flatpak/exports/bin/",
+    "/snap/bin/",
     "/run/current-system/sw/bin/",
     "/home/linuxbrew/.linuxbrew/bin/",
 ];
@@ -61,6 +66,7 @@ fn normalize_known_command(word: &str) -> &str {
                 rest,
                 "env"
                     | "flatpak"
+                    | "flatpak-spawn"
                     | "gamemoderun"
                     | "mangohud"
                     | "gamescope"
@@ -187,6 +193,81 @@ fn is_gsa_run_command(word: &str) -> Option<(Option<PathBuf>, bool)> {
     None
 }
 
+fn consume_flatpak_spawn_args(words: &[launch::Token], at: &mut usize) -> bool {
+    let mut cursor = *at;
+    let mut host_seen = false;
+    while let Some(tok) = words.get(cursor) {
+        if !tok.plain || tok.text == "%command%" {
+            break;
+        }
+        let text = tok.text.as_str();
+        if text == "--" {
+            cursor += 1;
+            break;
+        }
+        if text == "--host" {
+            host_seen = true;
+            cursor += 1;
+        } else if matches!(
+            text,
+            "--watch-bus" | "--sandbox" | "--no-network" | "--clear-env" | "--latest-version"
+        ) || text.starts_with("--env=")
+            || text.starts_with("--directory=")
+            || text.starts_with("--forward-fd=")
+            || text.starts_with("--sandbox-flag=")
+        {
+            cursor += 1;
+        } else if matches!(text, "--env" | "--directory" | "--forward-fd") {
+            if words
+                .get(cursor + 1)
+                .is_some_and(|v| v.plain && v.text != "%command%")
+            {
+                cursor += 2;
+            } else {
+                return false;
+            }
+        } else if text.starts_with('-') {
+            return false;
+        } else {
+            break;
+        }
+    }
+    if host_seen {
+        *at = cursor;
+        true
+    } else {
+        false
+    }
+}
+
+fn is_safe_flatpak_run_flag_with_inline_value(text: &str) -> bool {
+    text.starts_with("--branch=")
+        || text.starts_with("--arch=")
+        || text.starts_with("--commit=")
+        || text.starts_with("--filesystem=")
+        || text.starts_with("--nofilesystem=")
+        || text.starts_with("--env=")
+        || text.starts_with("--talk-name=")
+        || text.starts_with("--own-name=")
+        || text.starts_with("--share=")
+        || text.starts_with("--unshare=")
+        || text.starts_with("--socket=")
+        || text.starts_with("--nosocket=")
+        || text.starts_with("--device=")
+        || text.starts_with("--nodevice=")
+        || matches!(
+            text,
+            "--user" | "--system" | "--devel" | "--file-forwarding"
+        )
+}
+
+fn is_safe_flatpak_run_two_arg_flag(text: &str) -> bool {
+    matches!(
+        text,
+        "--branch" | "--arch" | "--commit" | "--filesystem" | "--env" | "--talk-name"
+    )
+}
+
 fn consume_flatpak_gsa_run_bridge(words: &[launch::Token], at: &mut usize) -> bool {
     let Some(sub) = words.get(*at) else {
         return false;
@@ -211,6 +292,17 @@ fn consume_flatpak_gsa_run_bridge(words: &[launch::Token], at: &mut usize) -> bo
                 .is_some_and(|v| v.plain && v.text == "gsa-run")
             {
                 has_command = true;
+                cursor += 2;
+            } else {
+                return false;
+            }
+        } else if is_safe_flatpak_run_flag_with_inline_value(text) {
+            cursor += 1;
+        } else if is_safe_flatpak_run_two_arg_flag(text) {
+            if words
+                .get(cursor + 1)
+                .is_some_and(|v| v.plain && v.text != "%command%" && v.text != "--")
+            {
                 cursor += 2;
             } else {
                 return false;
@@ -521,11 +613,15 @@ fn parse_words(words: &[launch::Token], game_root: &Path) -> Option<ParsedChain>
                     explicit_path,
                 ));
             }
+            "flatpak-spawn" if consume_flatpak_spawn_args(words, &mut at) => {
+                steps.push(Step::StandardWrapper);
+            }
             "flatpak" if consume_flatpak_gsa_run_bridge(words, &mut at) => {
                 let mode = parse_gsa_run_args(words, &mut at)?;
                 steps.push(Step::GsaRun {
                     path: None,
                     explicit: false,
+                    via_flatpak: true,
                     mode,
                 });
             }
@@ -535,6 +631,7 @@ fn parse_words(words: &[launch::Token], game_root: &Path) -> Option<ParsedChain>
                 steps.push(Step::GsaRun {
                     path,
                     explicit,
+                    via_flatpak: false,
                     mode,
                 });
             }
@@ -1299,18 +1396,21 @@ fn apply_parsed<H: Host + ?Sized>(
             Step::GsaRun {
                 path,
                 explicit,
+                via_flatpak,
                 mode,
             } => {
                 if has_unknown_wrapper {
                     continue;
                 }
-                let binary_path = path.unwrap_or_else(|| {
-                    c.home_dir
-                        .as_ref()
-                        .map(|h| h.join(".local/bin/gsa-run"))
-                        .unwrap_or_else(|| PathBuf::from("/usr/bin/gsa-run"))
-                });
-                wrapper_file(c, config, Wrapper::GsaRun, explicit, &binary_path);
+                if !via_flatpak {
+                    let binary_path = path.unwrap_or_else(|| {
+                        c.home_dir
+                            .as_ref()
+                            .map(|h| h.join(".local/bin/gsa-run"))
+                            .unwrap_or_else(|| PathBuf::from("/usr/bin/gsa-run"))
+                    });
+                    wrapper_file(c, config, Wrapper::GsaRun, explicit, &binary_path);
+                }
                 config.chain.wrappers.push(Wrapper::GsaRun);
                 let effective_id = match mode {
                     GsaRunMode::Explicit(id) => Some(id),
@@ -1861,6 +1961,65 @@ mod tests {
                 *host.inspected.borrow(),
                 vec![PathBuf::from(expected_inspected)]
             );
+        }
+    }
+
+    #[test]
+    fn parses_flatpak_spawn_flatpak_bridge_flags_and_container_bin_prefixes() {
+        // 1. flatpak-spawn --host gamemoderun %command%
+        let host = StubHost::default();
+        let mut c = Collector::new(&host);
+        let mut config = Configuration::default();
+        collect(
+            &mut c,
+            &mut config,
+            "flatpak-spawn --host --env=FOO=1 gamemoderun %command%",
+            Path::new("/fixture/game"),
+            "steam.launch_options",
+        );
+        assert_eq!(config.chain.status, ChainStatus::Supported);
+        assert_eq!(config.chain.wrappers, vec![Wrapper::Gamemode]);
+
+        // 2. flatpak run --branch=stable --command=gsa-run <app_id> %command%
+        //    must parse cleanly and NOT probe host ~/.local/bin/gsa-run
+        let host_fp = StubHost::default();
+        let mut c_fp = Collector::new(&host_fp);
+        let mut config_fp = Configuration::default();
+        collect(
+            &mut c_fp,
+            &mut config_fp,
+            "flatpak run --branch=stable --filesystem=home --command=gsa-run io.github.p1tcode.GameSetupAdvisor %command%",
+            Path::new("/fixture/game"),
+            "steam.launch_options",
+        );
+        assert_eq!(config_fp.chain.status, ChainStatus::Supported);
+        assert_eq!(config_fp.chain.wrappers, vec![Wrapper::GsaRun]);
+        assert!(
+            host_fp.inspected.borrow().is_empty(),
+            "Flatpak gsa-run bridge must not probe host ~/.local/bin/gsa-run: {:?}",
+            host_fp.inspected.borrow()
+        );
+
+        // 3. Container/ostree prefixes (/app/bin/, /var/usrlocal/bin/, /snap/bin/)
+        for prefix in [
+            "/app/bin/",
+            "/var/usrlocal/bin/",
+            "/var/lib/flatpak/exports/bin/",
+            "/snap/bin/",
+        ] {
+            let host_p = StubHost::default();
+            let mut c_p = Collector::new(&host_p);
+            let mut cfg_p = Configuration::default();
+            let cmd = format!("{prefix}gamemoderun %command%");
+            collect(
+                &mut c_p,
+                &mut cfg_p,
+                &cmd,
+                Path::new("/fixture/game"),
+                "steam.launch_options",
+            );
+            assert_eq!(cfg_p.chain.status, ChainStatus::Supported, "{cmd}");
+            assert_eq!(cfg_p.chain.wrappers, vec![Wrapper::Gamemode], "{cmd}");
         }
     }
 }

@@ -47,6 +47,7 @@ pub(in crate::desktop) struct HostSystemEnv {
     pub is_flatpak: bool,
     pub is_nixos: bool,
     pub is_steamos: bool,
+    pub is_ostree: bool,
     pub has_systemd: bool,
     pub has_limits_d: bool,
     pub pkexec_path: Option<PathBuf>,
@@ -58,11 +59,20 @@ pub(in crate::desktop) struct HostSystemEnv {
 impl HostSystemEnv {
     /// Detect live host capabilities without scanning untrusted user `$PATH` directories.
     pub(in crate::desktop) fn detect() -> Self {
-        let os_release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+        let is_flatpak = Path::new("/.flatpak-info").exists();
+        let os_release = if is_flatpak {
+            std::fs::read_to_string("/run/host/etc/os-release")
+                .or_else(|_| std::fs::read_to_string("/run/host/os-release"))
+                .or_else(|_| std::fs::read_to_string("/etc/os-release"))
+                .unwrap_or_default()
+        } else {
+            std::fs::read_to_string("/etc/os-release").unwrap_or_default()
+        };
         Self {
-            is_flatpak: Path::new("/.flatpak-info").exists(),
+            is_flatpak,
             is_nixos: Path::new("/etc/NIXOS").exists(),
             is_steamos: detect_steamos_from_os_release(&os_release),
+            is_ostree: Path::new("/run/ostree-booted").exists(),
             has_systemd: Path::new("/run/systemd/system").is_dir(),
             has_limits_d: Path::new("/etc/security/limits.d").is_dir(),
             pkexec_path: find_trusted_system_binary(TRUSTED_PKEXEC_PATHS),
@@ -210,6 +220,11 @@ fn build_sysctl_plan(
     );
     let undo_command = format!("sudo rm -f {dropin_path} && sudo sysctl --system");
     let admin_apply = check_admin_apply(env, true, (!knob_exists).then_some(missing_knob_reason));
+    let why_manual = if env.is_ostree {
+        "Atomic/ostree system detected: /etc/sysctl.d drop-ins persist cleanly across image updates, but still require administrator privileges."
+    } else {
+        why_manual
+    };
 
     SystemFixPlan {
         kind,
@@ -380,6 +395,7 @@ pub(super) mod test_helpers {
             is_flatpak: false,
             is_nixos: false,
             is_steamos,
+            is_ostree: false,
             has_systemd: true,
             has_limits_d: true,
             pkexec_path: Some(PathBuf::from("/usr/bin/pkexec")),
@@ -427,6 +443,12 @@ mod tests {
             build_plan(SystemFixKind::VmMaxMapCount, &systemd_host(true)).admin_apply,
             AdminApplyAvailability::Unavailable(msg) if msg.contains("SteamOS")
         ));
+
+        let mut ostree = env.clone();
+        ostree.is_ostree = true;
+        let ostree_vm = build_plan(SystemFixKind::VmMaxMapCount, &ostree);
+        assert!(ostree_vm.why_manual.contains("ostree"));
+        assert_eq!(ostree_vm.admin_apply, AdminApplyAvailability::Available);
 
         let mut no_knob = env.clone();
         no_knob.has_split_lock_knob = false;

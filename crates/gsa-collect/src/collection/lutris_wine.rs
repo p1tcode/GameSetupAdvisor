@@ -441,8 +441,15 @@ fn resolve_latest_ge_proton<H: Host + ?Sized>(
     search_dirs.push(paths.data.join("Steam/compatibilitytools.d"));
     for root in super::discovery::steam_roots(paths, InstallationKind::Native)
         .into_iter()
+        .chain(super::discovery::steam_roots(
+            paths,
+            InstallationKind::Flatpak,
+        ))
         .chain(super::discovery::steam_roots(paths, InstallationKind::Snap))
-        .chain([paths.share.join("steam")])
+        .chain([
+            paths.share.join("steam"),
+            PathBuf::from("/usr/local/share/steam"),
+        ])
     {
         search_dirs.push(root.join("compatibilitytools.d"));
     }

@@ -537,6 +537,7 @@ fn spawn_launch_splash(receipt_key: &str) {
         "XDG_CACHE_HOME",
         "XDG_CURRENT_DESKTOP",
         "XDG_SESSION_TYPE",
+        "XDG_DATA_DIRS",
         "GSA_CONFIG_DIR",
         "HOME",
         "USER",
@@ -544,6 +545,7 @@ fn spawn_launch_splash(receipt_key: &str) {
         "LC_ALL",
         "LC_CTYPE",
         "GSK_RENDERER",
+        "GDK_DISABLE",
         "PATH",
     ];
     let mut cmd = Command::new("/bin/sh");

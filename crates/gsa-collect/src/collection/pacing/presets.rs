@@ -95,8 +95,13 @@ pub(super) fn collect<H: Host>(
         Source::MangoPresetCandidate
     };
     // Host defaults are not container defaults. An explicit host-visible file is
-    // still a candidate in Flatpak; no container path or environment is guessed.
-    if !explicit && game.instance.installation == InstallationKind::Flatpak {
+    // still a candidate in Flatpak/Snap; no container path or environment is guessed.
+    if !explicit
+        && matches!(
+            game.instance.installation,
+            InstallationKind::Flatpak | InstallationKind::Snap
+        )
+    {
         return;
     }
     let mango: Vec<_> = config

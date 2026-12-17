@@ -449,7 +449,14 @@ pub fn init_global() -> bool {
 }
 
 fn read_os_id() -> Option<String> {
-    let raw = std::fs::read_to_string("/etc/os-release").ok()?;
+    let raw = if std::path::Path::new("/.flatpak-info").exists() {
+        std::fs::read_to_string("/run/host/etc/os-release")
+            .or_else(|_| std::fs::read_to_string("/run/host/os-release"))
+            .or_else(|_| std::fs::read_to_string("/etc/os-release"))
+            .ok()?
+    } else {
+        std::fs::read_to_string("/etc/os-release").ok()?
+    };
     for line in raw.lines() {
         if let Some(val) = line.strip_prefix("ID=") {
             let clean = val.trim().trim_matches('"').trim_matches('\'');
