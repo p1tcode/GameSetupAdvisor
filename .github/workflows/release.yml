@@ -83,7 +83,7 @@ jobs:
             -v "${RUNNER_TEMP}/quick-sharun:/quick-sharun:ro" \
             -w /work \
             -e CARGO_TARGET_DIR=/tmp/arch-target \
-            archlinux:latest \
+            quay.io/archlinux/archlinux:latest \
             bash -euo pipefail -c '
               pacman -Syu --noconfirm --needed \
                 ca-certificates curl gcc binutils pkgconf python patchelf \
@@ -154,14 +154,14 @@ jobs:
           # Launch the AppImage GUI on Ubuntu 24.04 under Xvfb without external renderer overrides.
           bash scripts/smoke_test_appimage.sh "${GITHUB_WORKSPACE}/${APPIMAGE}"
 
-      - name: Smoke-test AppImage on Fedora 41 and rolling Arch Linux
+      - name: Smoke-test AppImage on Fedora 42 and rolling Arch Linux
         run: |
           APPIMAGE_NAME="$(basename target/dist/GameSetupAdvisor-*-linux-x86_64.AppImage)"
           docker run --rm \
             -e "APPIMAGE_NAME=${APPIMAGE_NAME}" \
             -v "${GITHUB_WORKSPACE}/target/dist:/dist:ro" \
             -v "${GITHUB_WORKSPACE}/scripts/smoke_test_appimage.sh:/smoke.sh:ro" \
-            fedora:41 \
+            quay.io/fedora/fedora:42 \
             bash -euo pipefail -c '
               dnf -y install xorg-x11-server-Xvfb xorg-x11-xauth mesa-dri-drivers mesa-libEGL libwayland-client dejavu-sans-fonts util-linux shadow-utils
               if [ ! -s /etc/machine-id ]; then
@@ -174,7 +174,7 @@ jobs:
             -e "APPIMAGE_NAME=${APPIMAGE_NAME}" \
             -v "${GITHUB_WORKSPACE}/target/dist:/dist:ro" \
             -v "${GITHUB_WORKSPACE}/scripts/smoke_test_appimage.sh:/smoke.sh:ro" \
-            archlinux:latest \
+            quay.io/archlinux/archlinux:latest \
             bash -euo pipefail -c '
               pacman -Syu --noconfirm --needed xorg-server-xvfb xorg-xauth mesa wayland ttf-dejavu
               if [ ! -s /etc/machine-id ]; then
