@@ -565,6 +565,7 @@ fn build_library_page(
     let library = LibraryView::new();
     library.set_ignored_rules(ignored_rules.clone());
     library.set_sort(initial_prefs.resolved_sort());
+    library.set_view_mode(initial_prefs.resolved_view_mode());
     library.set_onboarding_dismissed(initial_prefs.onboarding_dismissed);
     library.attach_chrome_controls(&refresh, &prefs_btn, &library_appearance, &library_about);
 
@@ -1503,6 +1504,13 @@ impl DesktopController {
         self.library.connect_sort_changed(move |sort| {
             if let Some(c) = weak.upgrade() {
                 c.prefs.borrow_mut().library_sort = sort.key().to_owned();
+                c.save_preferences();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.library.connect_view_mode_changed(move |mode| {
+            if let Some(c) = weak.upgrade() {
+                c.prefs.borrow_mut().library_view_mode = mode.key().to_owned();
                 c.save_preferences();
             }
         });

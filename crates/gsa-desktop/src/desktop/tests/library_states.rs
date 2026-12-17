@@ -762,3 +762,130 @@ fn cover_slot_rapid_rebind_to_same_key_drops_stale_decode() {
         settle();
     });
 }
+
+#[test]
+#[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+fn library_view_modes_switch_cleanly_between_grid_compact_and_list_with_banners() {
+    use crate::desktop::library_view::LibraryViewMode;
+
+    on_gtk_thread(|| {
+        let library = LibraryView::new();
+        let window = adw::Window::builder()
+            .default_width(1100)
+            .default_height(720)
+            .content(&library.root)
+            .build();
+        window.add_css_class("gsa-workspace");
+
+        let mut session = WorkspaceSession::default();
+        let JobRequest::Discover { token } = session.intent(SessionIntent::Refresh).unwrap() else {
+            panic!("expected Discover");
+        };
+        assert!(session.apply(JobEvent::Discovered {
+            token,
+            result: Ok(DiscoveryView {
+                installations: vec![
+                    InstallationView {
+                        key: "steam-native-2183900-0123456789ab".into(),
+                        title: "Space Marine 2".into(),
+                        launcher: "Steam",
+                        kind: "Native",
+                        manual_profile: None,
+                        cover: None,
+                    },
+                    InstallationView {
+                        key: "lutris-native-wow-0123456789cd".into(),
+                        title: "World of Warcraft".into(),
+                        launcher: "Lutris",
+                        kind: "Native",
+                        manual_profile: None,
+                        cover: None,
+                    },
+                ],
+                gaps: vec![],
+                integrations: vec![],
+                excluded_support_tools: 0,
+                withheld_installations: 0,
+            }),
+        }));
+        library.render(&session);
+
+        let activated: Rc<RefCell<Vec<String>>> = Rc::default();
+        let activated_cb = activated.clone();
+        library.connect_intent(move |intent| {
+            if let SessionIntent::Activate(key) = intent {
+                activated_cb.borrow_mut().push(key);
+            }
+        });
+        let mode_events: Rc<RefCell<Vec<LibraryViewMode>>> = Rc::default();
+        let mode_cb = mode_events.clone();
+        library.connect_view_mode_changed(move |mode| {
+            mode_cb.borrow_mut().push(mode);
+        });
+
+        window.present();
+        until(|| window.is_mapped());
+        settle();
+
+        assert_eq!(library.view_mode(), LibraryViewMode::Grid);
+
+        // Click Compact button
+        let compact_btn = descendants(&library.root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::ToggleButton>().ok())
+            .find(|b| b.widget_name() == "library-view-compact")
+            .expect("Compact view button");
+        compact_btn.set_active(true);
+        settle();
+        assert_eq!(library.view_mode(), LibraryViewMode::Compact);
+        assert_eq!(*mode_events.borrow(), vec![LibraryViewMode::Compact]);
+        assert!(
+            descendants(&library.root)
+                .into_iter()
+                .any(|w| w.has_css_class("gsa-game-card-compact")),
+            "Compact mode should render compact game cards"
+        );
+
+        // Click List button
+        let list_btn = descendants(&library.root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::ToggleButton>().ok())
+            .find(|b| b.widget_name() == "library-view-list")
+            .expect("List view button");
+        list_btn.set_active(true);
+        settle();
+        assert_eq!(library.view_mode(), LibraryViewMode::List);
+        assert_eq!(
+            *mode_events.borrow(),
+            vec![LibraryViewMode::Compact, LibraryViewMode::List]
+        );
+        assert!(
+            descendants(&library.root)
+                .into_iter()
+                .any(|w| w.has_css_class("gsa-list-banner")),
+            "List mode should render mini landscape banner slots"
+        );
+        // Click a List row to verify activation still passes the exact game key
+        let row_btn = descendants(&library.root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.has_css_class("gsa-game-row"))
+            .expect("List view row button");
+        row_btn.emit_clicked();
+        settle();
+        assert_eq!(
+            activated.borrow().len(),
+            1,
+            "clicking a List view row must emit SessionIntent::Activate"
+        );
+
+        // Switch back to Grid programmatically (no duplicate callback fired)
+        library.set_view_mode(LibraryViewMode::Grid);
+        settle();
+        assert_eq!(library.view_mode(), LibraryViewMode::Grid);
+        assert_eq!(mode_events.borrow().len(), 2);
+
+        window.close();
+        settle();
+    });
+}

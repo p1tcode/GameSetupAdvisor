@@ -1,5 +1,5 @@
 use super::*;
-use crate::desktop::library_view::LibrarySort;
+use crate::desktop::library_view::{LibrarySort, LibraryViewMode};
 
 #[test]
 #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
@@ -225,6 +225,7 @@ fn desktop_preferences_roundtrip_and_invalid_json_fallback() {
         color_scheme: "dark".into(),
         palette: "cachyos-teal".into(),
         library_sort: "recent".into(),
+        library_view_mode: "list".into(),
         default_tweaks_filter: "compatible".into(),
         onboarding_dismissed: true,
     };
@@ -234,6 +235,7 @@ fn desktop_preferences_roundtrip_and_invalid_json_fallback() {
     assert_eq!(loaded.resolved_color_scheme(), adw::ColorScheme::ForceDark);
     assert_eq!(loaded.resolved_palette(), ThemePalette::CachyOsTeal);
     assert_eq!(loaded.resolved_sort(), LibrarySort::RecentlyAssessed);
+    assert_eq!(loaded.resolved_view_mode(), LibraryViewMode::List);
 
     #[cfg(unix)]
     {
@@ -253,6 +255,7 @@ fn desktop_preferences_roundtrip_and_invalid_json_fallback() {
     let legacy = DesktopPreferences::load_from(&path);
     assert_eq!(legacy.color_scheme, "light");
     assert_eq!(legacy.palette, "obsidian-copper");
+    assert_eq!(legacy.resolved_view_mode(), LibraryViewMode::Grid);
     assert!(legacy.onboarding_dismissed);
 }
 

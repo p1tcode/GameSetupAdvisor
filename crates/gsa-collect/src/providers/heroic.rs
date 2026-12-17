@@ -232,6 +232,46 @@ impl LauncherProvider for HeroicProvider {
         candidates
     }
 
+    #[cfg(feature = "desktop")]
+    fn banner_candidates(&self, host: &dyn Host, root: &Path, id: &str) -> Vec<PathBuf> {
+        let cache_for_url = |url: &str| -> Option<PathBuf> {
+            (url.starts_with("https://") || url.starts_with("http://")).then(|| {
+                root.join("images-cache")
+                    .join(format!("{:x}", Sha256::digest(url.as_bytes())))
+            })
+        };
+        let mut candidates = Vec::new();
+        let metadata = root
+            .join("legendaryConfig/legendary/metadata")
+            .join(format!("{id}.json"));
+        if let Ok(game) = discovery::document(host, &metadata, "json")
+            && let Some(images) = game
+                .pointer("/metadata/keyImages")
+                .and_then(|v| v.as_array())
+        {
+            for image in images.iter().filter(|image| {
+                matches!(
+                    image["type"].as_str(),
+                    Some("DieselGameBox" | "OfferImageWide" | "Thumbnail")
+                )
+            }) {
+                if let Some(url) = image["url"].as_str()
+                    && let Some(path) = cache_for_url(url)
+                    && !candidates.contains(&path)
+                    && candidates.len() < 8
+                {
+                    candidates.push(path);
+                }
+            }
+        }
+        for fallback in self.artwork_candidates(host, root, id) {
+            if !candidates.contains(&fallback) {
+                candidates.push(fallback);
+            }
+        }
+        candidates
+    }
+
     fn setup_gsa_run(&self, game: &Game) -> Option<LauncherTarget> {
         if game.instance.installation != InstallationKind::Native {
             return None;

@@ -73,12 +73,24 @@ impl CoverSource {
     }
 
     pub fn load<T>(&self, decode: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
+        self.load_from(false, decode)
+    }
+
+    pub fn load_banner<T>(&self, decode: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
+        self.load_from(true, decode)
+    }
+
+    fn load_from<T>(&self, banner: bool, decode: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
         let host = ReadOnly::new(None);
         let root = host
             .resolve_root(&self.root)
             .unwrap_or_else(|_| self.root.clone());
-        let candidates = crate::providers::for_launcher(self.launcher)?
-            .artwork_candidates(&host, &root, &self.id);
+        let provider = crate::providers::for_launcher(self.launcher)?;
+        let candidates = if banner {
+            provider.banner_candidates(&host, &root, &self.id)
+        } else {
+            provider.artwork_candidates(&host, &root, &self.id)
+        };
         candidates.iter().find_map(|path| {
             let data = host.read(path, 8 * 1024 * 1024).ok()?;
             decode(&data.bytes)
@@ -234,6 +246,73 @@ mod tests {
             source(root, Launcher::Heroic, "sl-bad")
                 .load(|b| Some(b.to_vec()))
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn banner_artwork_prefers_landscape_headers_and_falls_back_to_portrait_covers() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+
+        // Steam: falls back to portrait capsule when no header.jpg exists, prefers header.jpg when present
+        let steam = source(root, Launcher::Steam, "730");
+        store(
+            root,
+            "appcache/librarycache/730/library_capsule.jpg",
+            b"portrait",
+        );
+        assert_eq!(
+            steam.load_banner(|b| Some(b.to_vec())).unwrap(),
+            b"portrait"
+        );
+        store(
+            root,
+            &format!("appcache/librarycache/730/{}/header.jpg", "a".repeat(40)),
+            b"rev-header",
+        );
+        assert_eq!(
+            steam.load_banner(|b| Some(b.to_vec())).unwrap(),
+            b"rev-header"
+        );
+        store(root, "appcache/librarycache/730/header.jpg", b"header");
+        assert_eq!(steam.load_banner(|b| Some(b.to_vec())).unwrap(), b"header");
+
+        // Lutris: prefers banners/<slug>.jpg over coverart/<slug>.jpg
+        let lutris = source(root, Launcher::Lutris, "wow");
+        store(root, "coverart/wow.jpg", b"lutris-cover");
+        assert_eq!(
+            lutris.load_banner(|b| Some(b.to_vec())).unwrap(),
+            b"lutris-cover"
+        );
+        store(root, "banners/wow.jpg", b"lutris-banner");
+        assert_eq!(
+            lutris.load_banner(|b| Some(b.to_vec())).unwrap(),
+            b"lutris-banner"
+        );
+
+        // Heroic Epic: prefers OfferImageWide for banner while keeping OfferImageTall for portrait cover
+        let wide_url = "https://example.invalid/wide.jpg";
+        let tall_url = "https://example.invalid/tall.jpg";
+        store(
+            root,
+            "legendaryConfig/legendary/metadata/epic-demo.json",
+            br#"{"metadata":{"keyImages":[{"type":"OfferImageWide","url":"https://example.invalid/wide.jpg"},{"type":"OfferImageTall","url":"https://example.invalid/tall.jpg"}]}}"#,
+        );
+        store(
+            root,
+            &format!("images-cache/{:x}", Sha256::digest(wide_url)),
+            b"epic-wide",
+        );
+        store(
+            root,
+            &format!("images-cache/{:x}", Sha256::digest(tall_url)),
+            b"epic-tall",
+        );
+        let heroic = source(root, Launcher::Heroic, "epic-demo");
+        assert_eq!(heroic.load(|b| Some(b.to_vec())).unwrap(), b"epic-tall");
+        assert_eq!(
+            heroic.load_banner(|b| Some(b.to_vec())).unwrap(),
+            b"epic-wide"
         );
     }
 }

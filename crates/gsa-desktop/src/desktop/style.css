@@ -213,9 +213,34 @@
 .gsa-workspace .gsa-library-result { padding: 0 11px 10px; }
 .gsa-workspace .gsa-library-result .metadata { font-size: 9pt; font-weight: 400; }
 .gsa-workspace .gsa-library-badge { font-size: 9pt; font-weight: 650; }
-.gsa-workspace .gsa-library-badge.needs-change { background: alpha(@warning_bg_color, 0.20); color: @gsa_medium_ink; padding: 3px 6px; border-radius: 6px; }
+.gsa-workspace .gsa-library-badge.needs-change { background: alpha(@warning_bg_color, 0.20); color: @gsa_medium_ink; padding: 3px 8px; border-radius: 99px; }
+.gsa-workspace .gsa-library-badge.up-to-date { background: alpha(@success_bg_color, 0.16); color: @gsa_low_ink; padding: 3px 8px; border-radius: 99px; }
+.gsa-workspace .gsa-library-badge.not-assessed { background: alpha(@window_fg_color, 0.08); color: alpha(@window_fg_color, 0.70); padding: 3px 8px; border-radius: 99px; }
 .gsa-workspace .gsa-game-title { min-height: 2.8em; font-weight: 700; font-size: 11pt; }
 .gsa-workspace .gsa-game-caption .metadata { font-weight: 400; font-size: 9pt; }
+
+/* View mode segmented switcher (Grid | Compact | List) */
+.gsa-workspace .gsa-view-mode-group {
+  border-radius: 8px;
+}
+.gsa-workspace .gsa-view-mode-btn {
+  min-height: 32px;
+  padding: 2px 11px;
+  font-size: 9.2pt;
+  font-weight: 600;
+  background: @card_bg_color;
+  color: alpha(@window_fg_color, 0.72);
+  border: 1px solid alpha(@window_fg_color, 0.14);
+}
+.gsa-workspace .gsa-view-mode-btn:hover {
+  background: mix(@card_bg_color, @accent_color, 0.09);
+  color: @window_fg_color;
+}
+.gsa-workspace .gsa-view-mode-btn:checked {
+  background: alpha(@accent_color, 0.20);
+  color: @accent_color;
+  border-color: alpha(@accent_color, 0.50);
+}
 .gsa-workspace .gsa-launcher-steam { color: mix(@window_fg_color, #228fde, 0.58); }
 .gsa-workspace .gsa-launcher-lutris { color: mix(@window_fg_color, #dc8b21, 0.54); }
 .gsa-workspace .gsa-launcher-heroic { color: mix(@window_fg_color, #9766d9, 0.60); }
@@ -245,6 +270,36 @@
 .gsa-workspace .gsa-cover-teal { background: linear-gradient(145deg, #386567, #1a3036); }
 .gsa-workspace .gsa-cover-ink { background: linear-gradient(145deg, #505477, #27283f); }
 .gsa-workspace .gsa-cover-monogram { color: #ffffff; font-weight: 800; font-size: 32pt; letter-spacing: -2px; }
+
+/* Compact Grid mode */
+.gsa-workspace .installations.gsa-library-compact child { padding: 4px; }
+.gsa-workspace .gsa-game-card-compact { border-radius: 10px; }
+.gsa-workspace .gsa-game-card-body-compact { min-height: 92px; }
+.gsa-workspace .gsa-game-card-compact .gsa-game-caption { padding: 7px 8px 6px; }
+.gsa-workspace .gsa-game-card-compact .gsa-game-title { min-height: 2.4em; font-size: 9.5pt; }
+.gsa-workspace .gsa-game-card-compact .gsa-library-result { padding: 0 8px 8px; }
+.gsa-workspace .gsa-game-card-compact .gsa-library-badge { font-size: 8.2pt; padding: 2px 6px; }
+.gsa-workspace .gsa-game-card-compact .gsa-library-result .metadata { font-size: 8.2pt; }
+.gsa-workspace .gsa-game-card-compact .gsa-launcher-tag { padding: 1px 6px; font-size: 8pt; }
+.gsa-workspace .gsa-cover.gsa-cover-compact { border-radius: 9px 9px 0 0; }
+.gsa-workspace .gsa-cover-monogram.gsa-cover-monogram-compact { font-size: 22pt; }
+
+/* List mode with mini landscape banners (80x38) */
+.gsa-workspace .installations.gsa-library-list child { padding: 3px 2px; }
+.gsa-workspace .gsa-game-row {
+  border-radius: 10px;
+  border: 1px solid alpha(@window_fg_color, 0.09);
+  box-shadow: 0 1px 3px alpha(black, 0.12);
+}
+.gsa-workspace .gsa-game-row:hover {
+  border-color: @accent_color;
+  box-shadow: 0 2px 10px alpha(black, 0.22);
+}
+.gsa-workspace .gsa-game-row-inner { padding: 7px 12px 7px 9px; }
+.gsa-workspace .gsa-game-row-title { font-weight: 700; font-size: 10.5pt; }
+.gsa-workspace .gsa-cover.gsa-list-banner { border-radius: 6px; border: 1px solid alpha(white, 0.12); }
+.gsa-workspace .gsa-cover-monogram.gsa-list-banner-monogram { font-size: 11pt; font-weight: 800; letter-spacing: 0px; }
+.gsa-workspace .gsa-row-stamp { font-size: 8.8pt; font-feature-settings: "tnum"; opacity: 0.72; }
 .gsa-workspace .gsa-view-switcher { background: alpha(@window_fg_color, 0.06); border-radius: 12px; padding: 3px; }
 .gsa-workspace .gsa-decision-summary { padding: 6px 0; }
 .gsa-workspace .gsa-summary-mark { padding: 10px; border-radius: 12px; }

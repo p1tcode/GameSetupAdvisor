@@ -53,6 +53,13 @@ pub trait LauncherProvider: Sync {
     #[cfg(feature = "desktop")]
     fn artwork_candidates(&self, host: &dyn Host, root: &Path, id: &str) -> Vec<PathBuf>;
 
+    /// Return candidate landscape banner artwork paths in preference order,
+    /// falling back to portrait cover artwork when no dedicated banner exists.
+    #[cfg(feature = "desktop")]
+    fn banner_candidates(&self, host: &dyn Host, root: &Path, id: &str) -> Vec<PathBuf> {
+        self.artwork_candidates(host, root, id)
+    }
+
     /// Build an opt-in local launcher config target for enabling/disabling `gsa-run`.
     fn setup_gsa_run(&self, game: &Game) -> Option<LauncherTarget>;
 }

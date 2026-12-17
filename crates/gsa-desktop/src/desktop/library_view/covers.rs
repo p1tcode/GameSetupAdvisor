@@ -8,11 +8,19 @@ use std::{
     rc::Rc,
 };
 
-const MAX_COVER_CACHE: usize = 160;
+const MAX_COVER_CACHE: usize = 240;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::desktop) enum CoverVariant {
+    #[default]
+    Poster,
+    Banner,
+}
 
 #[derive(Clone)]
 struct CachedCover<T> {
     key: String,
+    variant: CoverVariant,
     source: gsa_collect::collection::artwork::CoverSource,
     texture: T,
 }
@@ -30,28 +38,52 @@ impl<T> Default for CoverCache<T> {
 }
 
 impl<T: Clone> CoverCache<T> {
+    #[cfg(test)]
     pub fn get(
         &mut self,
         key: &str,
         source: &gsa_collect::collection::artwork::CoverSource,
     ) -> Option<T> {
-        let pos = self
-            .entries
-            .iter()
-            .position(|entry| entry.key == key && &entry.source == source)?;
+        self.get_variant(key, CoverVariant::Poster, source)
+    }
+
+    pub fn get_variant(
+        &mut self,
+        key: &str,
+        variant: CoverVariant,
+        source: &gsa_collect::collection::artwork::CoverSource,
+    ) -> Option<T> {
+        let pos = self.entries.iter().position(|entry| {
+            entry.key == key && entry.variant == variant && &entry.source == source
+        })?;
         let entry = self.entries.remove(pos)?;
         let tex = entry.texture.clone();
         self.entries.push_back(entry);
         Some(tex)
     }
 
+    #[cfg(test)]
     pub fn insert(
         &mut self,
         key: String,
         source: gsa_collect::collection::artwork::CoverSource,
         texture: T,
     ) {
-        if let Some(pos) = self.entries.iter().position(|e| e.key == key) {
+        self.insert_variant(key, CoverVariant::Poster, source, texture);
+    }
+
+    pub fn insert_variant(
+        &mut self,
+        key: String,
+        variant: CoverVariant,
+        source: gsa_collect::collection::artwork::CoverSource,
+        texture: T,
+    ) {
+        if let Some(pos) = self
+            .entries
+            .iter()
+            .position(|e| e.key == key && e.variant == variant)
+        {
             self.entries.remove(pos);
         }
         while self.entries.len() >= MAX_COVER_CACHE {
@@ -59,6 +91,7 @@ impl<T: Clone> CoverCache<T> {
         }
         self.entries.push_back(CachedCover {
             key,
+            variant,
             source,
             texture,
         });
@@ -74,8 +107,18 @@ mod layout {
     use super::*;
     use gtk::subclass::prelude::*;
 
-    #[derive(Default)]
-    pub struct Poster;
+    pub struct Poster {
+        pub min_width: Cell<i32>,
+        pub nat_width: Cell<i32>,
+    }
+    impl Default for Poster {
+        fn default() -> Self {
+            Self {
+                min_width: Cell::new(138),
+                nat_width: Cell::new(165),
+            }
+        }
+    }
     #[glib::object_subclass]
     impl ObjectSubclass for Poster {
         const NAME: &'static str = "GsaPosterLayout";
@@ -93,11 +136,17 @@ mod layout {
             orientation: gtk::Orientation,
             width: i32,
         ) -> (i32, i32, i32, i32) {
+            let min_w = self.min_width.get();
+            let nat_w = self.nat_width.get();
             if orientation == gtk::Orientation::Horizontal {
-                (138, 165, -1, -1)
+                (min_w, nat_w, -1, -1)
             } else {
                 // GridView can allocate the minimum row height. Reserve the full portrait at both sizes.
-                let height = if width < 0 { 207 } else { (width * 3 + 1) / 2 };
+                let height = if width < 0 {
+                    (min_w * 3 + 1) / 2
+                } else {
+                    (width * 3 + 1) / 2
+                };
                 (height, height, -1, -1)
             }
         }
@@ -161,6 +210,15 @@ mod layout {
 glib::wrapper! {
     pub struct PosterLayout(ObjectSubclass<layout::Poster>) @extends gtk::LayoutManager;
 }
+impl PosterLayout {
+    fn with_widths(min_width: i32, nat_width: i32) -> Self {
+        use gtk::subclass::prelude::ObjectSubclassIsExt;
+        let obj: Self = glib::Object::new();
+        obj.imp().min_width.set(min_width);
+        obj.imp().nat_width.set(nat_width);
+        obj
+    }
+}
 glib::wrapper! {
     pub struct CompactCoverLayout(ObjectSubclass<layout::CompactCover>) @extends gtk::LayoutManager;
 }
@@ -183,7 +241,15 @@ struct Thumbnail {
 }
 
 fn thumbnail_size(w: i32, h: i32) -> (i32, i32) {
-    let scale = (384.0 / f64::from(w)).min(576.0 / f64::from(h)).min(1.0);
+    thumbnail_size_bounded(w, h, 384.0, 576.0)
+}
+
+fn thumbnail_banner_size(w: i32, h: i32) -> (i32, i32) {
+    thumbnail_size_bounded(w, h, 320.0, 240.0)
+}
+
+fn thumbnail_size_bounded(w: i32, h: i32, max_w: f64, max_h: f64) -> (i32, i32) {
+    let scale = (max_w / f64::from(w)).min(max_h / f64::from(h)).min(1.0);
     (
         (f64::from(w) * scale).round().max(1.0) as i32,
         (f64::from(h) * scale).round().max(1.0) as i32,
@@ -191,6 +257,14 @@ fn thumbnail_size(w: i32, h: i32) -> (i32, i32) {
 }
 
 fn thumbnail(bytes: &[u8]) -> Option<Thumbnail> {
+    decode_thumbnail(bytes, thumbnail_size)
+}
+
+fn thumbnail_banner(bytes: &[u8]) -> Option<Thumbnail> {
+    decode_thumbnail(bytes, thumbnail_banner_size)
+}
+
+fn decode_thumbnail(bytes: &[u8], sizer: fn(i32, i32) -> (i32, i32)) -> Option<Thumbnail> {
     let format = if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
         "jpeg"
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -206,7 +280,7 @@ fn thumbnail(bytes: &[u8]) -> Option<Thumbnail> {
     loader.connect_size_prepared(move |loader, w, h| {
         if w > 0 && h > 0 && w <= 8192 && h <= 8192 && i64::from(w) * i64::from(h) <= 24_000_000 {
             dimensions.set(true);
-            let (w, h) = thumbnail_size(w, h);
+            let (w, h) = sizer(w, h);
             loader.set_size(w, h);
         } else {
             loader.set_size(1, 1);
@@ -219,7 +293,7 @@ fn thumbnail(bytes: &[u8]) -> Option<Thumbnail> {
         return None;
     }
     let mut pixels = loader.pixbuf()?;
-    let (w, h) = thumbnail_size(pixels.width(), pixels.height());
+    let (w, h) = sizer(pixels.width(), pixels.height());
     if (pixels.width(), pixels.height()) != (w, h) {
         pixels = pixels.scale_simple(w, h, gtk::gdk_pixbuf::InterpType::Bilinear)?;
     }
@@ -247,6 +321,7 @@ pub(in crate::desktop) struct CoverSlot {
     pub box_: gtk::Box,
     monogram: gtk::Label,
     picture: gtk::Picture,
+    variant: CoverVariant,
     bound_key: Rc<RefCell<Option<String>>>,
     cancel: Rc<RefCell<Option<gio::Cancellable>>>,
     gate: RequestGate,
@@ -254,13 +329,27 @@ pub(in crate::desktop) struct CoverSlot {
 
 impl CoverSlot {
     pub fn new() -> Self {
+        Self::new_poster(138, 165, false)
+    }
+
+    pub fn new_poster_compact() -> Self {
+        Self::new_poster(104, 126, true)
+    }
+
+    fn new_poster(min_w: i32, nat_w: i32, compact: bool) -> Self {
         let box_ = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        box_.set_layout_manager(Some(glib::Object::new::<PosterLayout>()));
+        box_.set_layout_manager(Some(PosterLayout::with_widths(min_w, nat_w)));
         box_.set_overflow(gtk::Overflow::Hidden);
         box_.add_css_class("gsa-cover");
+        if compact {
+            box_.add_css_class("gsa-cover-compact");
+        }
 
         let monogram = gtk::Label::new(None);
         monogram.add_css_class("gsa-cover-monogram");
+        if compact {
+            monogram.add_css_class("gsa-cover-monogram-compact");
+        }
         box_.append(&monogram);
 
         let picture = gtk::Picture::new();
@@ -272,6 +361,42 @@ impl CoverSlot {
             box_,
             monogram,
             picture,
+            variant: CoverVariant::Poster,
+            bound_key: Rc::new(RefCell::new(None)),
+            cancel: Rc::new(RefCell::new(None)),
+            gate: RequestGate::new(),
+        }
+    }
+
+    pub fn new_banner(width: i32, height: i32) -> Self {
+        let box_ = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        box_.set_layout_manager(Some(CompactCoverLayout::new(width, height)));
+        box_.set_hexpand(false);
+        box_.set_vexpand(false);
+        box_.set_halign(gtk::Align::Start);
+        box_.set_valign(gtk::Align::Center);
+        box_.set_overflow(gtk::Overflow::Hidden);
+        box_.add_css_class("gsa-cover");
+        box_.add_css_class("gsa-list-banner");
+
+        let monogram = gtk::Label::new(None);
+        monogram.add_css_class("gsa-cover-monogram");
+        monogram.add_css_class("gsa-list-banner-monogram");
+        monogram.set_halign(gtk::Align::Center);
+        monogram.set_valign(gtk::Align::Center);
+        box_.append(&monogram);
+
+        let picture = gtk::Picture::new();
+        picture.set_can_shrink(true);
+        picture.set_content_fit(gtk::ContentFit::Cover);
+        picture.set_visible(false);
+        box_.append(&picture);
+
+        Self {
+            box_,
+            monogram,
+            picture,
+            variant: CoverVariant::Banner,
             bound_key: Rc::new(RefCell::new(None)),
             cancel: Rc::new(RefCell::new(None)),
             gate: RequestGate::new(),
@@ -306,6 +431,7 @@ impl CoverSlot {
             box_,
             monogram,
             picture,
+            variant: CoverVariant::Poster,
             bound_key: Rc::new(RefCell::new(None)),
             cancel: Rc::new(RefCell::new(None)),
             gate: RequestGate::new(),
@@ -361,7 +487,8 @@ impl CoverSlot {
             return;
         };
 
-        if let Some(cached) = cache.borrow_mut().get(&game.key, &source) {
+        let variant = self.variant;
+        if let Some(cached) = cache.borrow_mut().get_variant(&game.key, variant, &source) {
             self.picture.set_paintable(Some(&cached));
             self.picture.set_visible(true);
             self.monogram.set_visible(false);
@@ -387,7 +514,10 @@ impl CoverSlot {
                 if cancel.is_cancelled() {
                     return None;
                 }
-                source.load(thumbnail)
+                match variant {
+                    CoverVariant::Poster => source.load(thumbnail),
+                    CoverVariant::Banner => source.load_banner(thumbnail_banner),
+                }
             })
             .await;
             let Ok(Some(t)) = result else {
@@ -396,9 +526,12 @@ impl CoverSlot {
             let texture: gdk::Texture =
                 gdk::MemoryTexture::new(t.width, t.height, t.format, &t.bytes, t.stride).upcast();
             if let Some(cache) = cache_rc.upgrade() {
-                cache
-                    .borrow_mut()
-                    .insert(expected_key.clone(), src_for_cache, texture.clone());
+                cache.borrow_mut().insert_variant(
+                    expected_key.clone(),
+                    variant,
+                    src_for_cache,
+                    texture.clone(),
+                );
             }
             if !gate.is_current(token)
                 || bound_key.borrow().as_deref() != Some(expected_key.as_str())
@@ -473,5 +606,23 @@ mod tests {
             cache.get(&format!("key-{}", MAX_COVER_CACHE + 24), &src),
             Some(MAX_COVER_CACHE + 24)
         );
+
+        // Poster and Banner variants share the same game key without colliding.
+        cache.insert_variant("same-game".into(), CoverVariant::Poster, src.clone(), 1);
+        cache.insert_variant("same-game".into(), CoverVariant::Banner, src.clone(), 2);
+        assert_eq!(
+            cache.get_variant("same-game", CoverVariant::Poster, &src),
+            Some(1)
+        );
+        assert_eq!(
+            cache.get_variant("same-game", CoverVariant::Banner, &src),
+            Some(2)
+        );
+
+        let banner = Pixbuf::new(Colorspace::Rgb, false, 8, 460, 215).unwrap();
+        banner.fill(0x223344ff);
+        let encoded = banner.save_to_bufferv("jpeg", &[]).unwrap();
+        let thumb = thumbnail_banner(&encoded).unwrap();
+        assert_eq!((thumb.width, thumb.height), (320, 150));
     }
 }

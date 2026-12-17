@@ -27,6 +27,36 @@ const MAX_SHORTCUTS_VDF: u64 = 4 * 1024 * 1024;
 
 pub struct SteamProvider;
 
+#[cfg(feature = "desktop")]
+fn steam_cache_candidates(
+    host: &dyn Host,
+    root: &Path,
+    id: &str,
+    names: &[&str],
+    legacy_suffix: &str,
+) -> Vec<PathBuf> {
+    let cache = root.join("appcache/librarycache");
+    let app = cache.join(id);
+    let mut candidates: Vec<PathBuf> = names.iter().map(|name| app.join(name)).collect();
+    if let Ok(entries) = host.list(&app) {
+        for entry in entries
+            .iter()
+            .filter(|entry| {
+                let bytes = entry.name.as_encoded_bytes();
+                entry.kind == Kind::Directory
+                    && bytes.len() == 40
+                    && bytes.iter().all(u8::is_ascii_hexdigit)
+            })
+            .take(64)
+        {
+            let revision = app.join(&entry.name);
+            candidates.extend(names.iter().map(|name| revision.join(name)));
+        }
+    }
+    candidates.push(cache.join(format!("{id}_{legacy_suffix}")));
+    candidates
+}
+
 impl LauncherProvider for SteamProvider {
     fn launcher(&self) -> Launcher {
         Launcher::Steam
@@ -111,25 +141,14 @@ impl LauncherProvider for SteamProvider {
             "library_600x900.jpg",
             "library_capsule_2x.jpg",
         ];
-        let cache = root.join("appcache/librarycache");
-        let app = cache.join(id);
-        let mut candidates = NAMES.map(|name| app.join(name)).to_vec();
-        if let Ok(entries) = host.list(&app) {
-            for entry in entries
-                .iter()
-                .filter(|entry| {
-                    let bytes = entry.name.as_encoded_bytes();
-                    entry.kind == Kind::Directory
-                        && bytes.len() == 40
-                        && bytes.iter().all(u8::is_ascii_hexdigit)
-                })
-                .take(64)
-            {
-                let revision = app.join(&entry.name);
-                candidates.extend(NAMES.map(|name| revision.join(name)));
-            }
-        }
-        candidates.push(cache.join(format!("{id}_library_600x900.jpg")));
+        steam_cache_candidates(host, root, id, &NAMES, "library_600x900.jpg")
+    }
+
+    #[cfg(feature = "desktop")]
+    fn banner_candidates(&self, host: &dyn Host, root: &Path, id: &str) -> Vec<PathBuf> {
+        const BANNER_NAMES: [&str; 3] = ["header.jpg", "header_2x.jpg", "library_header.jpg"];
+        let mut candidates = steam_cache_candidates(host, root, id, &BANNER_NAMES, "header.jpg");
+        candidates.extend(self.artwork_candidates(host, root, id));
         candidates
     }
 

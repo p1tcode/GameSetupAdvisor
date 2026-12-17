@@ -122,6 +122,15 @@ impl LauncherProvider for LutrisProvider {
         vec![root.join("coverart").join(format!("{id}.jpg"))]
     }
 
+    #[cfg(feature = "desktop")]
+    fn banner_candidates(&self, _host: &dyn Host, root: &Path, id: &str) -> Vec<PathBuf> {
+        vec![
+            root.join("banners").join(format!("{id}.jpg")),
+            root.join("banners").join(format!("{id}.png")),
+            root.join("coverart").join(format!("{id}.jpg")),
+        ]
+    }
+
     fn setup_gsa_run(&self, game: &Game) -> Option<LauncherTarget> {
         if game.instance.installation != InstallationKind::Native {
             return None;

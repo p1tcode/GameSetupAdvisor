@@ -69,6 +69,58 @@ impl LibrarySort {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum LibraryViewMode {
+    #[default]
+    Grid,
+    Compact,
+    List,
+}
+
+impl LibraryViewMode {
+    pub const ALL: [Self; 3] = [Self::Grid, Self::Compact, Self::List];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Grid => "Grid",
+            Self::Compact => "Compact",
+            Self::List => "List",
+        }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Grid => "grid",
+            Self::Compact => "compact",
+            Self::List => "list",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "compact" => Self::Compact,
+            "list" => Self::List,
+            _ => Self::Grid,
+        }
+    }
+
+    pub const fn widget_name(self) -> &'static str {
+        match self {
+            Self::Grid => "library-view-grid",
+            Self::Compact => "library-view-compact",
+            Self::List => "library-view-list",
+        }
+    }
+
+    pub const fn tooltip(self) -> &'static str {
+        match self {
+            Self::Grid => "Large cover grid view",
+            Self::Compact => "Compact cover grid view",
+            Self::List => "Compact list view with mini banners",
+        }
+    }
+}
+
 #[derive(Default)]
 struct LibraryFilter {
     terms: Vec<String>,
@@ -167,12 +219,14 @@ impl LibraryFilter {
 }
 
 type SortCallback = RefCell<Option<Rc<dyn Fn(LibrarySort)>>>;
+type ViewModeCallback = Rc<RefCell<Option<Rc<dyn Fn(LibraryViewMode)>>>>;
 
 struct LibrarySearch {
     top_bar: gtk::Box,
     search_row: gtk::Box,
     entry: gtk::SearchEntry,
     sort_dropdown: gtk::DropDown,
+    view_mode_buttons: [gtk::ToggleButton; 3],
     launchers: launchers::LauncherFilters,
     changes: gtk::CheckButton,
     changes_count: gtk::Label,
@@ -202,13 +256,42 @@ impl LibrarySearch {
         entry.update_property(&[Property::Label("Search game library")]);
         search_row.append(&entry);
 
+        let controls_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        controls_row.set_valign(gtk::Align::Center);
         let sort_labels: Vec<&str> = LibrarySort::ALL.iter().map(|s| s.label()).collect();
         let sort_dropdown = gtk::DropDown::from_strings(&sort_labels);
         sort_dropdown.set_widget_name("library-sort");
         sort_dropdown.set_valign(gtk::Align::Center);
         sort_dropdown.set_tooltip_text(Some("Sort discovered games"));
         sort_dropdown.update_property(&[Property::Label("Sort game library")]);
-        search_row.append(&sort_dropdown);
+        controls_row.append(&sort_dropdown);
+
+        let view_switcher = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        view_switcher.add_css_class("linked");
+        view_switcher.add_css_class("gsa-view-mode-group");
+        view_switcher.set_valign(gtk::Align::Center);
+        view_switcher.set_widget_name("library-view-switcher");
+        let make_mode_btn = |mode: LibraryViewMode, group: Option<&gtk::ToggleButton>| {
+            let btn = gtk::ToggleButton::with_label(mode.label());
+            btn.set_widget_name(mode.widget_name());
+            btn.add_css_class("gsa-view-mode-btn");
+            btn.set_tooltip_text(Some(mode.tooltip()));
+            btn.update_property(&[Property::Label(mode.tooltip())]);
+            if let Some(g) = group {
+                btn.set_group(Some(g));
+            } else {
+                btn.set_active(true);
+            }
+            view_switcher.append(&btn);
+            btn
+        };
+        let btn_grid = make_mode_btn(LibraryViewMode::Grid, None);
+        let btn_compact = make_mode_btn(LibraryViewMode::Compact, Some(&btn_grid));
+        let btn_list = make_mode_btn(LibraryViewMode::List, Some(&btn_grid));
+        let view_mode_buttons = [btn_grid, btn_compact, btn_list];
+        controls_row.append(&view_switcher);
+
+        search_row.append(&controls_row);
         top_bar.append(&search_row);
 
         let launchers = launchers::LauncherFilters::new();
@@ -293,6 +376,7 @@ impl LibrarySearch {
             search_row,
             entry,
             sort_dropdown,
+            view_mode_buttons,
             launchers,
             changes,
             changes_count,
@@ -445,10 +529,19 @@ struct RecycledCard {
     result_group: gtk::Box,
     result_badge: gtk::Label,
     result_stamp: gtk::Label,
+    mode: LibraryViewMode,
 }
 
 impl RecycledCard {
-    fn new() -> Self {
+    fn new(mode: LibraryViewMode) -> Self {
+        match mode {
+            LibraryViewMode::Grid => Self::new_card(false),
+            LibraryViewMode::Compact => Self::new_card(true),
+            LibraryViewMode::List => Self::new_list_row(),
+        }
+    }
+
+    fn new_card(compact: bool) -> Self {
         let button = gtk::Button::new();
         button.set_has_frame(false);
         button.set_hexpand(true);
@@ -458,23 +551,33 @@ impl RecycledCard {
         // back to its stale focus tracker (position 0) and jump scroll to the top.
         button.set_focus_on_click(false);
         button.add_css_class("gsa-game-card");
+        if compact {
+            button.add_css_class("gsa-game-card-compact");
+        }
 
         let tile = gtk::Box::new(gtk::Orientation::Vertical, 0);
         tile.set_vexpand(true);
         tile.set_valign(gtk::Align::Fill);
-        let cover = covers::CoverSlot::new();
+        let cover = if compact {
+            covers::CoverSlot::new_poster_compact()
+        } else {
+            covers::CoverSlot::new()
+        };
         tile.append(&cover.box_);
 
         let card_body = gtk::Box::new(gtk::Orientation::Vertical, 0);
         card_body.add_css_class("gsa-game-card-body");
+        if compact {
+            card_body.add_css_class("gsa-game-card-body-compact");
+        }
         card_body.set_vexpand(true);
 
-        let caption = gtk::Box::new(gtk::Orientation::Vertical, 5);
+        let caption = gtk::Box::new(gtk::Orientation::Vertical, if compact { 4 } else { 5 });
         caption.add_css_class("gsa-game-caption");
         let title_lbl = label("", "gsa-game-title");
         title_lbl.set_yalign(0.0);
         title_lbl.set_lines(2);
-        title_lbl.set_max_width_chars(16);
+        title_lbl.set_max_width_chars(if compact { 12 } else { 16 });
         title_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
         caption.append(&title_lbl);
 
@@ -482,7 +585,7 @@ impl RecycledCard {
         caption.append(&tags.row);
         card_body.append(&caption);
 
-        let result_group = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        let result_group = gtk::Box::new(gtk::Orientation::Vertical, if compact { 2 } else { 3 });
         result_group.add_css_class("gsa-library-result");
         result_group.set_vexpand(true);
         result_group.set_valign(gtk::Align::End);
@@ -504,21 +607,120 @@ impl RecycledCard {
             result_group,
             result_badge,
             result_stamp,
+            mode: if compact {
+                LibraryViewMode::Compact
+            } else {
+                LibraryViewMode::Grid
+            },
+        }
+    }
+
+    fn new_list_row() -> Self {
+        let button = gtk::Button::new();
+        button.set_has_frame(false);
+        button.set_hexpand(true);
+        button.set_vexpand(false);
+        button.set_valign(gtk::Align::Center);
+        button.set_focus_on_click(false);
+        button.add_css_class("gsa-game-card");
+        button.add_css_class("gsa-game-row");
+
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        row.add_css_class("gsa-game-row-inner");
+        row.set_hexpand(true);
+        row.set_valign(gtk::Align::Center);
+
+        let cover = covers::CoverSlot::new_banner(80, 38);
+        row.append(&cover.box_);
+
+        let main_col = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        main_col.set_hexpand(true);
+        main_col.set_valign(gtk::Align::Center);
+
+        let title_lbl = label("", "gsa-game-row-title");
+        title_lbl.set_wrap(false);
+        title_lbl.set_lines(1);
+        title_lbl.set_hexpand(true);
+        title_lbl.set_valign(gtk::Align::Center);
+        title_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        main_col.append(&title_lbl);
+
+        let tags = launchers::CardTagsSlot::new();
+        tags.row.set_valign(gtk::Align::Center);
+        tags.row.set_halign(gtk::Align::Start);
+        main_col.append(&tags.row);
+        row.append(&main_col);
+
+        let result_group = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        result_group.add_css_class("gsa-library-row-result");
+        result_group.set_valign(gtk::Align::Center);
+        result_group.set_halign(gtk::Align::End);
+        let result_badge = label("Not assessed", "gsa-library-badge");
+        result_badge.add_css_class("not-assessed");
+        result_badge.set_wrap(false);
+        result_badge.set_valign(gtk::Align::Center);
+        let result_stamp = label("—", "metadata");
+        result_stamp.add_css_class("gsa-row-stamp");
+        result_stamp.set_wrap(false);
+        result_stamp.set_xalign(1.0);
+        result_stamp.set_width_chars(7);
+        result_stamp.set_valign(gtk::Align::Center);
+        result_group.append(&result_badge);
+        result_group.append(&result_stamp);
+        row.append(&result_group);
+
+        let chevron = gtk::Image::from_icon_name("go-next-symbolic");
+        chevron.add_css_class("dim-label");
+        chevron.set_pixel_size(14);
+        chevron.set_valign(gtk::Align::Center);
+        row.append(&chevron);
+
+        button.set_child(Some(&row));
+        Self {
+            button,
+            cover,
+            title_lbl,
+            tags,
+            result_group,
+            result_badge,
+            result_stamp,
+            mode: LibraryViewMode::List,
         }
     }
 
     fn update_result(&self, result: Option<LibraryResult>) {
         let Some(result) = result else {
-            self.result_group.set_visible(false);
             self.button.update_property(&[Property::Description("")]);
+            if self.mode == LibraryViewMode::List {
+                self.result_badge.set_label("Not assessed");
+                self.result_badge.remove_css_class("needs-change");
+                self.result_badge.remove_css_class("up-to-date");
+                self.result_badge.add_css_class("not-assessed");
+                self.result_stamp.set_label("—");
+                self.result_group.set_visible(true);
+            } else {
+                self.result_group.set_visible(false);
+            }
             return;
         };
-        let title = match result.advice {
-            LibraryAdvice::Changes(0) => "No suggested changes".into(),
-            LibraryAdvice::Changes(1) => "1 suggested change".into(),
-            LibraryAdvice::Changes(n) => format!("{n} suggested changes"),
-            LibraryAdvice::Interrupted => "Assessment interrupted".into(),
-            LibraryAdvice::Assessing => "Assessing…".into(),
+        let title = match (self.mode, result.advice) {
+            (LibraryViewMode::Compact | LibraryViewMode::List, LibraryAdvice::Changes(0)) => {
+                "Up to date".into()
+            }
+            (LibraryViewMode::Compact | LibraryViewMode::List, LibraryAdvice::Changes(1)) => {
+                "1 change".into()
+            }
+            (LibraryViewMode::Compact | LibraryViewMode::List, LibraryAdvice::Changes(n)) => {
+                format!("{n} changes")
+            }
+            (LibraryViewMode::Compact | LibraryViewMode::List, LibraryAdvice::Interrupted) => {
+                "Interrupted".into()
+            }
+            (_, LibraryAdvice::Changes(0)) => "No suggested changes".into(),
+            (_, LibraryAdvice::Changes(1)) => "1 suggested change".into(),
+            (_, LibraryAdvice::Changes(n)) => format!("{n} suggested changes"),
+            (_, LibraryAdvice::Interrupted) => "Assessment interrupted".into(),
+            (_, LibraryAdvice::Assessing) => "Assessing…".into(),
         };
         let source = if result.saved {
             "Saved"
@@ -526,10 +728,15 @@ impl RecycledCard {
             "This session"
         };
         let time = glib::DateTime::from_unix_local((result.captured_ms / 1000) as i64).ok();
-        let stamp = time
-            .as_ref()
-            .and_then(|t| t.format("%d %b %Y").ok())
-            .map_or_else(|| source.to_owned(), |d| format!("{source} · {d}"));
+        let stamp = if self.mode == LibraryViewMode::List {
+            time.as_ref()
+                .and_then(|t| t.format("%d %b").ok())
+                .map_or_else(|| "—".to_owned(), |d| d.to_string())
+        } else {
+            time.as_ref()
+                .and_then(|t| t.format("%d %b %Y").ok())
+                .map_or_else(|| source.to_owned(), |d| format!("{source} · {d}"))
+        };
         let full = time
             .and_then(|t| t.format("%d %b %Y %H:%M:%S %Z").ok())
             .map_or_else(|| source.to_owned(), |d| format!("{source} · {d}"));
@@ -537,10 +744,15 @@ impl RecycledCard {
         self.button
             .update_property(&[Property::Description(&description)]);
         self.result_badge.set_label(&title);
+        self.result_badge.remove_css_class("needs-change");
+        self.result_badge.remove_css_class("up-to-date");
+        self.result_badge.remove_css_class("not-assessed");
         if result.has_changes() {
             self.result_badge.add_css_class("needs-change");
-        } else {
-            self.result_badge.remove_css_class("needs-change");
+        } else if matches!(result.advice, LibraryAdvice::Changes(0)) {
+            self.result_badge.add_css_class("up-to-date");
+        } else if self.mode == LibraryViewMode::List {
+            self.result_badge.add_css_class("not-assessed");
         }
         self.result_stamp.set_label(&stamp);
         self.result_group.set_visible(true);
@@ -628,6 +840,12 @@ pub struct LibraryView {
     global_recs_detail: gtk::Label,
     pub(super) global_recs_review: gtk::Button,
     list: gtk::GridView,
+    grid_factory: gtk::SignalListItemFactory,
+    compact_factory: gtk::SignalListItemFactory,
+    list_factory: gtk::SignalListItemFactory,
+    view_mode: Rc<Cell<LibraryViewMode>>,
+    suppress_view_mode: Rc<Cell<bool>>,
+    view_mode_callback: ViewModeCallback,
     scroller: gtk::ScrolledWindow,
     empty_library: gtk::Box,
     onboarding_card: gtk::Box,
@@ -644,6 +862,36 @@ pub struct LibraryView {
     handler: IntentHandler,
     buttons: RowButtons,
     cards: Rc<RefCell<std::collections::HashMap<gtk::Button, Rc<RecycledCard>>>>,
+}
+
+fn apply_view_mode_to_grid(
+    grid: &gtk::GridView,
+    mode: LibraryViewMode,
+    grid_factory: &gtk::SignalListItemFactory,
+    compact_factory: &gtk::SignalListItemFactory,
+    list_factory: &gtk::SignalListItemFactory,
+) {
+    grid.remove_css_class("gsa-library-compact");
+    grid.remove_css_class("gsa-library-list");
+    match mode {
+        LibraryViewMode::Grid => {
+            grid.set_min_columns(1);
+            grid.set_max_columns(5);
+            grid.set_factory(Some(grid_factory));
+        }
+        LibraryViewMode::Compact => {
+            grid.add_css_class("gsa-library-compact");
+            grid.set_min_columns(2);
+            grid.set_max_columns(7);
+            grid.set_factory(Some(compact_factory));
+        }
+        LibraryViewMode::List => {
+            grid.add_css_class("gsa-library-list");
+            grid.set_min_columns(1);
+            grid.set_max_columns(1);
+            grid.set_factory(Some(list_factory));
+        }
+    }
 }
 
 impl Default for LibraryView {
@@ -1032,132 +1280,138 @@ impl LibraryView {
 
         let selection = gtk::NoSelection::new(Some(search.sorted.clone()));
         let handler: IntentHandler = Rc::default();
-        let factory = gtk::SignalListItemFactory::new();
+        let make_factory = |mode: LibraryViewMode| -> gtk::SignalListItemFactory {
+            let factory = gtk::SignalListItemFactory::new();
+            {
+                let focus_handler = handler.clone();
+                let click_handler = handler.clone();
+                let cards_setup = cards.clone();
+                factory.connect_setup(move |_, item| {
+                    let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                        return;
+                    };
+                    item.set_focusable(false);
+                    item.set_selectable(false);
+                    item.set_activatable(false);
 
-        {
-            let focus_handler = handler.clone();
-            let click_handler = handler.clone();
-            let cards_setup = cards.clone();
-            factory.connect_setup(move |_, item| {
-                let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
-                    return;
-                };
-                item.set_focusable(false);
-                item.set_selectable(false);
-                item.set_activatable(false);
-
-                let card = Rc::new(RecycledCard::new());
-                let weak_click = item.downgrade();
-                let on_click = click_handler.clone();
-                card.button.connect_clicked(move |btn| {
-                    let cb = on_click.borrow().clone();
-                    if let Some(item) = weak_click.upgrade()
-                        && let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>()
-                        && let Some(handler) = cb
-                    {
-                        let key = object.borrow::<InstallationView>().key.clone();
-                        let scroll_y = btn
-                            .ancestor(gtk::ScrolledWindow::static_type())
-                            .and_downcast::<gtk::ScrolledWindow>()
-                            .map_or(0.0, |scroller| scroller.vadjustment().value());
-                        handler(SessionIntent::RememberLibrary(ViewAnchor {
-                            focused_key: Some(key.clone()),
-                            scroll_y,
-                        }));
-                        handler(SessionIntent::Activate(key));
-                    }
-                });
-                let focus = gtk::EventControllerFocus::new();
-                let weak = item.downgrade();
-                let handler = focus_handler.clone();
-                focus.connect_enter(move |_| {
-                    let cb = handler.borrow().clone();
-                    if let Some(item) = weak.upgrade()
-                        && let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>()
-                        && let Some(handler) = cb
-                    {
-                        handler(SessionIntent::Focus(
-                            object.borrow::<InstallationView>().key.clone(),
-                        ));
-                    }
-                });
-                card.button.add_controller(focus);
-                item.set_child(Some(&card.button));
-                cards_setup.borrow_mut().insert(card.button.clone(), card);
-            });
-        }
-        {
-            let bound_buttons = buttons.clone();
-            let criteria = search.filter.clone();
-            let cards_bind = cards.clone();
-            let cache_bind = cover_cache.clone();
-            factory.connect_bind(move |_, item| {
-                let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
-                    return;
-                };
-                let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>() else {
-                    return;
-                };
-                let installation = object.borrow::<InstallationView>();
-                let Some(button) = item.child().and_downcast::<gtk::Button>() else {
-                    return;
-                };
-                let card = cards_bind.borrow().get(&button).cloned();
-                if let Some(card) = card {
-                    let f = criteria.borrow();
-                    let result = f.results.get(&installation.key).copied();
-                    let badges = f
-                        .profile_badges
-                        .get(&installation.key)
-                        .copied()
-                        .unwrap_or_default();
-                    drop(f);
-                    card.bind(&installation, &cache_bind, result, badges);
-                }
-                bound_buttons
-                    .borrow_mut()
-                    .insert(installation.key.clone(), button.downgrade());
-            });
-        }
-        {
-            let unbound_buttons = buttons.clone();
-            let cards_unbind = cards.clone();
-            factory.connect_unbind(move |_, item| {
-                let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
-                    return;
-                };
-                if let Some(button) = item.child().and_downcast::<gtk::Button>() {
-                    if let Some(card) = cards_unbind.borrow().get(&button) {
-                        card.cover.unbind();
-                    }
-                    if let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>() {
-                        let row = object.borrow::<InstallationView>();
-                        let mut bound = unbound_buttons.borrow_mut();
-                        if bound
-                            .get(&row.key)
-                            .and_then(glib::WeakRef::upgrade)
-                            .as_ref()
-                            == Some(&button)
+                    let card = Rc::new(RecycledCard::new(mode));
+                    let weak_click = item.downgrade();
+                    let on_click = click_handler.clone();
+                    card.button.connect_clicked(move |btn| {
+                        let cb = on_click.borrow().clone();
+                        if let Some(item) = weak_click.upgrade()
+                            && let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>()
+                            && let Some(handler) = cb
                         {
-                            bound.remove(&row.key);
+                            let key = object.borrow::<InstallationView>().key.clone();
+                            let scroll_y = btn
+                                .ancestor(gtk::ScrolledWindow::static_type())
+                                .and_downcast::<gtk::ScrolledWindow>()
+                                .map_or(0.0, |scroller| scroller.vadjustment().value());
+                            handler(SessionIntent::RememberLibrary(ViewAnchor {
+                                focused_key: Some(key.clone()),
+                                scroll_y,
+                            }));
+                            handler(SessionIntent::Activate(key));
+                        }
+                    });
+                    let focus = gtk::EventControllerFocus::new();
+                    let weak = item.downgrade();
+                    let handler = focus_handler.clone();
+                    focus.connect_enter(move |_| {
+                        let cb = handler.borrow().clone();
+                        if let Some(item) = weak.upgrade()
+                            && let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>()
+                            && let Some(handler) = cb
+                        {
+                            handler(SessionIntent::Focus(
+                                object.borrow::<InstallationView>().key.clone(),
+                            ));
+                        }
+                    });
+                    card.button.add_controller(focus);
+                    item.set_child(Some(&card.button));
+                    cards_setup.borrow_mut().insert(card.button.clone(), card);
+                });
+            }
+            {
+                let bound_buttons = buttons.clone();
+                let criteria = search.filter.clone();
+                let cards_bind = cards.clone();
+                let cache_bind = cover_cache.clone();
+                factory.connect_bind(move |_, item| {
+                    let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                        return;
+                    };
+                    let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>() else {
+                        return;
+                    };
+                    let installation = object.borrow::<InstallationView>();
+                    let Some(button) = item.child().and_downcast::<gtk::Button>() else {
+                        return;
+                    };
+                    let card = cards_bind.borrow().get(&button).cloned();
+                    if let Some(card) = card {
+                        let f = criteria.borrow();
+                        let result = f.results.get(&installation.key).copied();
+                        let badges = f
+                            .profile_badges
+                            .get(&installation.key)
+                            .copied()
+                            .unwrap_or_default();
+                        drop(f);
+                        card.bind(&installation, &cache_bind, result, badges);
+                    }
+                    bound_buttons
+                        .borrow_mut()
+                        .insert(installation.key.clone(), button.downgrade());
+                });
+            }
+            {
+                let unbound_buttons = buttons.clone();
+                let cards_unbind = cards.clone();
+                factory.connect_unbind(move |_, item| {
+                    let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                        return;
+                    };
+                    if let Some(button) = item.child().and_downcast::<gtk::Button>() {
+                        if let Some(card) = cards_unbind.borrow().get(&button) {
+                            card.cover.unbind();
+                        }
+                        if let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>() {
+                            let row = object.borrow::<InstallationView>();
+                            let mut bound = unbound_buttons.borrow_mut();
+                            if bound
+                                .get(&row.key)
+                                .and_then(glib::WeakRef::upgrade)
+                                .as_ref()
+                                == Some(&button)
+                            {
+                                bound.remove(&row.key);
+                            }
                         }
                     }
-                }
-            });
-        }
-        {
-            let cards_teardown = cards.clone();
-            factory.connect_teardown(move |_, item| {
-                let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
-                    return;
-                };
-                if let Some(button) = item.child().and_downcast::<gtk::Button>() {
-                    cards_teardown.borrow_mut().remove(&button);
-                }
-            });
-        }
+                });
+            }
+            {
+                let cards_teardown = cards.clone();
+                factory.connect_teardown(move |_, item| {
+                    let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                        return;
+                    };
+                    if let Some(button) = item.child().and_downcast::<gtk::Button>() {
+                        cards_teardown.borrow_mut().remove(&button);
+                    }
+                });
+            }
+            factory
+        };
 
-        let list = gtk::GridView::new(Some(selection), Some(factory));
+        let grid_factory = make_factory(LibraryViewMode::Grid);
+        let compact_factory = make_factory(LibraryViewMode::Compact);
+        let list_factory = make_factory(LibraryViewMode::List);
+
+        let list = gtk::GridView::new(Some(selection), Some(grid_factory.clone()));
         list.set_min_columns(1);
         list.set_max_columns(5);
         list.set_single_click_activate(false);
@@ -1316,6 +1570,34 @@ impl LibraryView {
 
         let onboarding_available = Cell::new(false);
         let onboarding_dismissed = Rc::new(Cell::new(false));
+        let view_mode = Rc::new(Cell::new(LibraryViewMode::Grid));
+        let suppress_view_mode = Rc::new(Cell::new(false));
+        let view_mode_callback: ViewModeCallback = Rc::default();
+        for (idx, &mode) in LibraryViewMode::ALL.iter().enumerate() {
+            let list_w = list.downgrade();
+            let grid_f = grid_factory.clone();
+            let compact_f = compact_factory.clone();
+            let list_f = list_factory.clone();
+            let mode_cell = view_mode.clone();
+            let suppress = suppress_view_mode.clone();
+            let callback = view_mode_callback.clone();
+            search.view_mode_buttons[idx].connect_toggled(move |btn| {
+                if !btn.is_active() || suppress.get() {
+                    return;
+                }
+                if mode_cell.get() == mode {
+                    return;
+                }
+                mode_cell.set(mode);
+                if let Some(grid) = list_w.upgrade() {
+                    apply_view_mode_to_grid(&grid, mode, &grid_f, &compact_f, &list_f);
+                }
+                let cb = callback.borrow().clone();
+                if let Some(cb) = cb {
+                    cb(mode);
+                }
+            });
+        }
         let view = Self {
             assess_all,
             assess_stop,
@@ -1346,6 +1628,12 @@ impl LibraryView {
             global_recs_detail,
             global_recs_review,
             list,
+            grid_factory,
+            compact_factory,
+            list_factory,
+            view_mode,
+            suppress_view_mode,
+            view_mode_callback,
             scroller,
             empty_library,
             onboarding_card,
@@ -1425,6 +1713,34 @@ impl LibraryView {
 
     pub(super) fn connect_sort_changed(&self, f: impl Fn(LibrarySort) + 'static) {
         self.search.sort_callback.replace(Some(Rc::new(f)));
+    }
+
+    #[cfg(test)]
+    pub(super) fn view_mode(&self) -> LibraryViewMode {
+        self.view_mode.get()
+    }
+
+    pub(super) fn set_view_mode(&self, mode: LibraryViewMode) {
+        let idx = LibraryViewMode::ALL
+            .iter()
+            .position(|m| *m == mode)
+            .unwrap_or(0);
+        self.suppress_view_mode.set(true);
+        self.search.view_mode_buttons[idx].set_active(true);
+        self.suppress_view_mode.set(false);
+        if self.view_mode.replace(mode) != mode {
+            apply_view_mode_to_grid(
+                &self.list,
+                mode,
+                &self.grid_factory,
+                &self.compact_factory,
+                &self.list_factory,
+            );
+        }
+    }
+
+    pub(super) fn connect_view_mode_changed(&self, f: impl Fn(LibraryViewMode) + 'static) {
+        self.view_mode_callback.replace(Some(Rc::new(f)));
     }
 
     pub(super) fn set_onboarding_dismissed(&self, dismissed: bool) {

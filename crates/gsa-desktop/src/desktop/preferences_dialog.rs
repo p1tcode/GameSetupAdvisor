@@ -22,6 +22,7 @@ pub(crate) struct DesktopPreferences {
     pub color_scheme: String,
     pub palette: String,
     pub library_sort: String,
+    pub library_view_mode: String,
     pub default_tweaks_filter: String,
     pub onboarding_dismissed: bool,
 }
@@ -32,6 +33,7 @@ impl Default for DesktopPreferences {
             color_scheme: "system".to_owned(),
             palette: palette_key(ThemePalette::MidnightTelemetry).to_owned(),
             library_sort: library_view::LibrarySort::TitleAsc.key().to_owned(),
+            library_view_mode: library_view::LibraryViewMode::Grid.key().to_owned(),
             default_tweaks_filter: "recommended_active".to_owned(),
             onboarding_dismissed: false,
         }
@@ -70,6 +72,10 @@ impl DesktopPreferences {
 
     pub(super) fn resolved_sort(&self) -> library_view::LibrarySort {
         library_view::LibrarySort::from_key(&self.library_sort)
+    }
+
+    pub(super) fn resolved_view_mode(&self) -> library_view::LibraryViewMode {
+        library_view::LibraryViewMode::from_key(&self.library_view_mode)
     }
 
     pub(super) fn resolved_tweaks_filter(&self) -> tweaks_view::CatalogFilter {
@@ -384,6 +390,38 @@ impl super::DesktopController {
             });
         }
         defaults_group.add(&sort_row);
+
+        let view_mode_labels: Vec<&str> = library_view::LibraryViewMode::ALL
+            .iter()
+            .map(|m| m.label())
+            .collect();
+        let view_mode_model = gtk::StringList::new(&view_mode_labels);
+        let view_mode_row = adw::ComboRow::builder()
+            .title("Library view mode")
+            .model(&view_mode_model)
+            .build();
+        let cur_mode = self.prefs.borrow().resolved_view_mode();
+        let mode_idx = library_view::LibraryViewMode::ALL
+            .iter()
+            .position(|m| *m == cur_mode)
+            .unwrap_or(0) as u32;
+        view_mode_row.set_selected(mode_idx);
+        {
+            let weak = Rc::downgrade(self);
+            view_mode_row.connect_selected_notify(move |row| {
+                let Some(c) = weak.upgrade() else {
+                    return;
+                };
+                let mode = library_view::LibraryViewMode::ALL
+                    .get(row.selected() as usize)
+                    .copied()
+                    .unwrap_or_default();
+                c.library.set_view_mode(mode);
+                c.prefs.borrow_mut().library_view_mode = mode.key().to_owned();
+                c.save_preferences();
+            });
+        }
+        defaults_group.add(&view_mode_row);
 
         let tweaks_filter_model = gtk::StringList::new(&["Active", "Compatible", "All"]);
         let tweaks_filter_row = adw::ComboRow::builder()

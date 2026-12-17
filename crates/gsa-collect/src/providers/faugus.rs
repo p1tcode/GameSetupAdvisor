@@ -120,6 +120,15 @@ impl LauncherProvider for FaugusProvider {
         vec![root.join("covers").join(format!("{id}.png"))]
     }
 
+    #[cfg(feature = "desktop")]
+    fn banner_candidates(&self, _host: &dyn Host, root: &Path, id: &str) -> Vec<PathBuf> {
+        vec![
+            root.join("banners").join(format!("{id}.png")),
+            root.join("banners").join(format!("{id}.jpg")),
+            root.join("covers").join(format!("{id}.png")),
+        ]
+    }
+
     fn setup_gsa_run(&self, game: &Game) -> Option<LauncherTarget> {
         if game.instance.installation != InstallationKind::Native {
             return None;
