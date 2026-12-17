@@ -42,7 +42,15 @@ pub(super) struct CardTagsSlot {
 
 impl CardTagsSlot {
     pub fn new() -> Self {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        Self::build(false)
+    }
+
+    pub fn new_compact() -> Self {
+        Self::build(true)
+    }
+
+    fn build(compact: bool) -> Self {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, if compact { 3 } else { 5 });
         let badge = gtk::Label::new(None);
         badge.add_css_class("gsa-launcher-tag");
         row.append(&badge);
@@ -53,14 +61,14 @@ impl CardTagsSlot {
         detail.set_visible(false);
         row.append(&detail);
 
-        let gsa_chip = gtk::Label::new(Some("gsa-run"));
+        let gsa_chip = gtk::Label::new(Some(if compact { "gsa" } else { "gsa-run" }));
         gsa_chip.add_css_class("gsa-tweak-micro-chip");
         gsa_chip.add_css_class("gsa-accent");
         gsa_chip.set_visible(false);
         gsa_chip.set_tooltip_text(Some("Saved gsa-run launch profile overrides"));
         row.append(&gsa_chip);
 
-        let gs_chip = gtk::Label::new(Some("Gamescope"));
+        let gs_chip = gtk::Label::new(Some(if compact { "GS" } else { "Gamescope" }));
         gs_chip.add_css_class("gsa-tweak-micro-chip");
         gs_chip.add_css_class("gsa-good");
         gs_chip.set_visible(false);

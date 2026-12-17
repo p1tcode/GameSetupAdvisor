@@ -272,17 +272,18 @@
 .gsa-workspace .gsa-cover-monogram { color: #ffffff; font-weight: 800; font-size: 32pt; letter-spacing: -2px; }
 
 /* Compact Grid mode */
-.gsa-workspace .installations.gsa-library-compact child { padding: 4px; }
-.gsa-workspace .gsa-game-card-compact { border-radius: 10px; }
-.gsa-workspace .gsa-game-card-body-compact { min-height: 92px; }
-.gsa-workspace .gsa-game-card-compact .gsa-game-caption { padding: 7px 8px 6px; }
-.gsa-workspace .gsa-game-card-compact .gsa-game-title { min-height: 2.4em; font-size: 9.5pt; }
-.gsa-workspace .gsa-game-card-compact .gsa-library-result { padding: 0 8px 8px; }
-.gsa-workspace .gsa-game-card-compact .gsa-library-badge { font-size: 8.2pt; padding: 2px 6px; }
-.gsa-workspace .gsa-game-card-compact .gsa-library-result .metadata { font-size: 8.2pt; }
-.gsa-workspace .gsa-game-card-compact .gsa-launcher-tag { padding: 1px 6px; font-size: 8pt; }
-.gsa-workspace .gsa-cover.gsa-cover-compact { border-radius: 9px 9px 0 0; }
-.gsa-workspace .gsa-cover-monogram.gsa-cover-monogram-compact { font-size: 22pt; }
+.gsa-workspace .installations.gsa-library-compact child { padding: 3px; }
+.gsa-workspace .gsa-game-card-compact { border-radius: 9px; }
+.gsa-workspace .gsa-game-card-body-compact { min-height: 54px; }
+.gsa-workspace .gsa-game-card-compact .gsa-game-caption { padding: 6px 7px 5px; }
+.gsa-workspace .gsa-game-card-compact .gsa-game-title { min-height: 1.3em; font-size: 9pt; }
+.gsa-workspace .gsa-game-card-compact .gsa-library-result { padding: 0 7px 6px; }
+.gsa-workspace .gsa-game-card-compact .gsa-library-badge { font-size: 7.8pt; padding: 1px 6px; }
+.gsa-workspace .gsa-game-card-compact .gsa-library-result .metadata { font-size: 7.8pt; }
+.gsa-workspace .gsa-game-card-compact .gsa-launcher-tag { padding: 1px 5px; font-size: 7.5pt; }
+.gsa-workspace .gsa-game-card-compact .gsa-tweak-micro-chip { padding: 1px 4px; font-size: 7.2pt; }
+.gsa-workspace .gsa-cover.gsa-cover-compact { border-radius: 8px 8px 0 0; }
+.gsa-workspace .gsa-cover-monogram.gsa-cover-monogram-compact { font-size: 20pt; }
 
 /* List mode with mini landscape banners (80x38) */
 .gsa-workspace .installations.gsa-library-list child { padding: 3px 2px; }

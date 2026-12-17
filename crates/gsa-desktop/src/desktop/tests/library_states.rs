@@ -771,8 +771,8 @@ fn library_view_modes_switch_cleanly_between_grid_compact_and_list_with_banners(
     on_gtk_thread(|| {
         let library = LibraryView::new();
         let window = adw::Window::builder()
-            .default_width(1100)
-            .default_height(720)
+            .default_width(1280)
+            .default_height(800)
             .content(&library.root)
             .build();
         window.add_css_class("gsa-workspace");
@@ -781,33 +781,37 @@ fn library_view_modes_switch_cleanly_between_grid_compact_and_list_with_banners(
         let JobRequest::Discover { token } = session.intent(SessionIntent::Refresh).unwrap() else {
             panic!("expected Discover");
         };
+        let installations: Vec<InstallationView> = (0..10)
+            .map(|i| InstallationView {
+                key: format!("steam-native-218390{i}-0123456789ab"),
+                title: format!("Warhammer 40,000: Game {i}"),
+                launcher: if i % 2 == 0 { "Steam" } else { "Lutris" },
+                kind: "Native",
+                manual_profile: None,
+                cover: None,
+            })
+            .collect();
+        let mut badges = std::collections::BTreeMap::new();
+        for inst in &installations {
+            badges.insert(
+                inst.key.clone(),
+                crate::desktop::library_view::GameProfileBadges {
+                    has_profile: true,
+                    has_gamescope: true,
+                },
+            );
+        }
         assert!(session.apply(JobEvent::Discovered {
             token,
             result: Ok(DiscoveryView {
-                installations: vec![
-                    InstallationView {
-                        key: "steam-native-2183900-0123456789ab".into(),
-                        title: "Space Marine 2".into(),
-                        launcher: "Steam",
-                        kind: "Native",
-                        manual_profile: None,
-                        cover: None,
-                    },
-                    InstallationView {
-                        key: "lutris-native-wow-0123456789cd".into(),
-                        title: "World of Warcraft".into(),
-                        launcher: "Lutris",
-                        kind: "Native",
-                        manual_profile: None,
-                        cover: None,
-                    },
-                ],
+                installations,
                 gaps: vec![],
                 integrations: vec![],
                 excluded_support_tools: 0,
                 withheld_installations: 0,
             }),
         }));
+        library.set_profile_badges(badges);
         library.render(&session);
 
         let activated: Rc<RefCell<Vec<String>>> = Rc::default();
@@ -828,6 +832,13 @@ fn library_view_modes_switch_cleanly_between_grid_compact_and_list_with_banners(
         settle();
 
         assert_eq!(library.view_mode(), LibraryViewMode::Grid);
+        let grid_card = descendants(&library.root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.has_css_class("gsa-game-card") && !b.has_css_class("gsa-game-card-compact"))
+            .expect("Grid card button");
+        let grid_w = grid_card.width();
+        let grid_h = grid_card.height();
 
         // Click Compact button
         let compact_btn = descendants(&library.root)
@@ -839,11 +850,20 @@ fn library_view_modes_switch_cleanly_between_grid_compact_and_list_with_banners(
         settle();
         assert_eq!(library.view_mode(), LibraryViewMode::Compact);
         assert_eq!(*mode_events.borrow(), vec![LibraryViewMode::Compact]);
+        let compact_card = descendants(&library.root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.has_css_class("gsa-game-card-compact"))
+            .expect("Compact mode should render compact game cards");
+        let compact_w = compact_card.width();
+        let compact_h = compact_card.height();
         assert!(
-            descendants(&library.root)
-                .into_iter()
-                .any(|w| w.has_css_class("gsa-game-card-compact")),
-            "Compact mode should render compact game cards"
+            compact_w > 0 && grid_w > 0 && compact_w * 4 <= grid_w * 3,
+            "Compact cards ({compact_w}x{compact_h}) must be noticeably narrower than Grid cards ({grid_w}x{grid_h}) even with gsa-run + Gamescope tags"
+        );
+        assert!(
+            compact_h > 0 && grid_h > 0 && compact_h * 4 <= grid_h * 3,
+            "Compact cards ({compact_w}x{compact_h}) must be noticeably shorter than Grid cards ({grid_w}x{grid_h})"
         );
 
         // Click List button

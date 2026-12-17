@@ -333,7 +333,7 @@ impl CoverSlot {
     }
 
     pub fn new_poster_compact() -> Self {
-        Self::new_poster(104, 126, true)
+        Self::new_poster(92, 118, true)
     }
 
     fn new_poster(min_w: i32, nat_w: i32, compact: bool) -> Self {

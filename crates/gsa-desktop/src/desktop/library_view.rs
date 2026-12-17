@@ -572,16 +572,27 @@ impl RecycledCard {
         }
         card_body.set_vexpand(true);
 
-        let caption = gtk::Box::new(gtk::Orientation::Vertical, if compact { 4 } else { 5 });
+        let caption = gtk::Box::new(gtk::Orientation::Vertical, if compact { 3 } else { 5 });
         caption.add_css_class("gsa-game-caption");
         let title_lbl = label("", "gsa-game-title");
         title_lbl.set_yalign(0.0);
-        title_lbl.set_lines(2);
-        title_lbl.set_max_width_chars(if compact { 12 } else { 16 });
+        if compact {
+            title_lbl.set_wrap(false);
+            title_lbl.set_lines(1);
+            title_lbl.set_width_chars(8);
+            title_lbl.set_max_width_chars(12);
+        } else {
+            title_lbl.set_lines(2);
+            title_lbl.set_max_width_chars(16);
+        }
         title_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
         caption.append(&title_lbl);
 
-        let tags = launchers::CardTagsSlot::new();
+        let tags = if compact {
+            launchers::CardTagsSlot::new_compact()
+        } else {
+            launchers::CardTagsSlot::new()
+        };
         caption.append(&tags.row);
         card_body.append(&caption);
 
@@ -592,6 +603,12 @@ impl RecycledCard {
         let result_badge = label("", "gsa-library-badge");
         result_badge.set_halign(gtk::Align::Start);
         let result_stamp = label("", "metadata");
+        if compact {
+            result_badge.set_wrap(false);
+            result_badge.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            result_stamp.set_wrap(false);
+            result_stamp.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        }
         result_group.append(&result_badge);
         result_group.append(&result_stamp);
         result_group.set_visible(false);
@@ -728,7 +745,7 @@ impl RecycledCard {
             "This session"
         };
         let time = glib::DateTime::from_unix_local((result.captured_ms / 1000) as i64).ok();
-        let stamp = if self.mode == LibraryViewMode::List {
+        let stamp = if matches!(self.mode, LibraryViewMode::List | LibraryViewMode::Compact) {
             time.as_ref()
                 .and_then(|t| t.format("%d %b").ok())
                 .map_or_else(|| "—".to_owned(), |d| d.to_string())
@@ -882,7 +899,7 @@ fn apply_view_mode_to_grid(
         LibraryViewMode::Compact => {
             grid.add_css_class("gsa-library-compact");
             grid.set_min_columns(2);
-            grid.set_max_columns(7);
+            grid.set_max_columns(9);
             grid.set_factory(Some(compact_factory));
         }
         LibraryViewMode::List => {
