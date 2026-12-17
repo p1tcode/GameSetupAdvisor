@@ -39,41 +39,68 @@ pub(super) fn vulkan_driver_filter(
     finding: &mut Finding,
 ) -> Option<Action> {
     use gsa_collect::collection::{InstallationKind, pacing::Selection};
+    let disables_all_drivers = setting.value.as_deref().is_some_and(|raw| {
+        raw.split(',')
+            .map(str::trim)
+            .any(|tok| matches!(tok, "*" | "*.json"))
+    });
     if !setting.resolved || setting.disabled || setting.repeated || !per_game(report, setting)
-        || setting.value.as_deref() != Some("*")
+        || !disables_all_drivers
         || report.integration.installation != InstallationKind::Native
         || report.system.gpus.is_empty()
         // Even an unknown select expression may re-enable a deliberate subset.
-        || report.configuration.graphics.iter().any(|d| d.key == Key::VulkanSelect
-            && !matches!(d.selection, Selection::Disabled | Selection::Bypassed))
+        || report.configuration.graphics.iter().any(|d| {
+            d.key == Key::VulkanSelect
+                && !matches!(d.selection, Selection::Disabled | Selection::Bypassed)
+        })
     {
         return None;
     }
     let origin = setting.origin?;
-    finding.basis.push(format!("Saved VK_LOADER_DRIVERS_DISABLE=* from {} requests excluding every discovered driver. No select-filter exception was collected. This is a documented configuration request; the application's loader and actual Vulkan availability are not established.", origin.label()));
+    let raw_val = setting.value.as_deref().unwrap_or("*");
+    finding.basis.push(format!("Saved VK_LOADER_DRIVERS_DISABLE={raw_val} from {} requests excluding every discovered driver. No select-filter exception was collected. This is a documented configuration request; the application's loader and actual Vulkan availability are not established.", origin.label()));
     let (instruction, rollback) = if origin == Origin::GsaGame {
         (
-            "Remove only VK_LOADER_DRIVERS_DISABLE='*' from this game's GSA launch profile if disabling every Vulkan driver was unintended. Preserve other launch options, driver lists and filters; do not delete driver files.",
-            "Unset or remove VK_LOADER_DRIVERS_DISABLE from this game's GSA launch profile, or restore VK_LOADER_DRIVERS_DISABLE='*' to undo this change.",
+            format!(
+                "Remove only VK_LOADER_DRIVERS_DISABLE='{raw_val}' from this game's GSA launch profile if disabling every Vulkan driver was unintended. Preserve other launch options, driver lists and filters; do not delete driver files."
+            ),
+            format!(
+                "Unset or remove VK_LOADER_DRIVERS_DISABLE from this game's GSA launch profile, or restore VK_LOADER_DRIVERS_DISABLE='{raw_val}' to undo this change."
+            ),
+        )
+    } else if matches!(origin, Origin::SteamLaunchOptions | Origin::GoverlayConfig) {
+        (
+            format!(
+                "Remove only VK_LOADER_DRIVERS_DISABLE='{raw_val}' from this game's selected configuration source if disabling every Vulkan driver was unintended. Preserve other launch options, driver lists and filters; do not delete driver files. In GOverlay, remove the assignment from the selected per-game profile."
+            ),
+            format!(
+                "Save the original per-game setting. To undo in Steam, restore VK_LOADER_DRIVERS_DISABLE='{raw_val}' with the wildcard quoted. In GOverlay, restore VK_LOADER_DRIVERS_DISABLE with the value {raw_val} in the same per-game profile. Leave all other controls unchanged."
+            ),
         )
     } else {
         (
-            "Remove only VK_LOADER_DRIVERS_DISABLE='*' from this game's selected configuration source if disabling every Vulkan driver was unintended. Preserve other launch options, driver lists and filters; do not delete driver files. In GOverlay, remove the assignment from the selected per-game profile.",
-            "Save the original per-game setting. To undo in Steam, restore VK_LOADER_DRIVERS_DISABLE='*' with the * quoted. In GOverlay, restore VK_LOADER_DRIVERS_DISABLE with the value * in the same per-game profile. Leave all other controls unchanged.",
+            format!(
+                "Remove only VK_LOADER_DRIVERS_DISABLE='{raw_val}' from {} if disabling every Vulkan driver was unintended. Preserve other launch options, driver lists and filters; do not delete driver files.",
+                origin.label()
+            ),
+            format!(
+                "Restore VK_LOADER_DRIVERS_DISABLE='{raw_val}' in {} to undo this change. Leave all other controls unchanged.",
+                origin.label()
+            ),
         )
     };
     Some(action(
         Operation::RemoveDeclaration,
         "VK_LOADER_DRIVERS_DISABLE",
         None,
-        instruction,
+        &instruction,
         &[
             "The game is intended to use Vulkan through a loader built with Vulkan headers 1.3.234 or later. This includes relevant translation paths but is not established by an installed GPU alone.",
             "The application uses normal driver discovery, not exclusive direct-driver loading or loader settings that bypass these environment controls. The active loader implementation is unverified.",
             "Keep deliberate debugging, isolation and compatibility filters. An inherited or later VK_LOADER_DRIVERS_SELECT can provide exceptions; check those before changing this per-game request.",
             "This removes the explicit all-driver exclusion, without selecting a replacement GPU or proving that Vulkan will work. No game launch, diagnostic run or benchmark is required by GSA.",
         ],
-        Some(rollback),
+        Some(&rollback),
     ))
 }
 
@@ -898,11 +925,23 @@ pub(super) fn vkd3d_descriptor_heap(
         if has_descriptor_heap {
             let Some(location) = can_edit_existing else {
                 finding.missing.push(
-                    "A single resolved per-game VKD3D_CONFIG assignment to remove descriptor_heap."
+                    "A single resolved per-game VKD3D_CONFIG assignment to disable descriptor_heap."
                         .into(),
                 );
                 return None;
             };
+            if runner_default.is_some() || default_on {
+                return Some(set_no_descriptor_heap_action(
+                    report,
+                    active_setting,
+                    location,
+                    &other_tokens,
+                    "A documented compatibility exception advises against descriptor_heap for this game, and this runner enables it by default.",
+                    &[
+                        "Keep descriptor_heap only if you have verified the issue is resolved on your current game and driver build.",
+                    ],
+                ));
+            }
             return Some(remove_descriptor_heap_action(
                 location,
                 &other_tokens,
@@ -912,11 +951,32 @@ pub(super) fn vkd3d_descriptor_heap(
                 ],
             ));
         }
+        if !has_no_descriptor_heap && (runner_default.is_some() || default_on) {
+            let Some(location) = can_add_descriptor_heap(report, active_setting) else {
+                finding.missing.push(
+                    "A single resolved per-game configuration target on a native launcher installation to set VKD3D_CONFIG=no_descriptor_heap."
+                        .into(),
+                );
+                return None;
+            };
+            return Some(set_no_descriptor_heap_action(
+                report,
+                active_setting,
+                location,
+                &other_tokens,
+                "A documented compatibility exception advises against descriptor_heap for this game, and this runner enables it by default.",
+                &["Setting no_descriptor_heap restores VKD3D-Proton's standard descriptor path."],
+            ));
+        }
         return Some(action(
             Operation::Keep,
             "VKD3D_CONFIG",
             None,
-            "Leave descriptor_heap unset due to a documented compatibility exception for this title.",
+            if has_no_descriptor_heap {
+                "Keep VKD3D_CONFIG=no_descriptor_heap due to a documented compatibility exception for this title."
+            } else {
+                "Leave descriptor_heap unset due to a documented compatibility exception for this title."
+            },
             &[],
             None,
         ));
@@ -1145,6 +1205,43 @@ pub(super) fn vkd3d_descriptor_heap(
             "VKD3D_CONFIG",
             None,
             "Leave VKD3D_CONFIG unset for descriptor_heap. Your selected Proton runner already enables it for this game.",
+            &[],
+            None,
+        ));
+    }
+
+    // 7b. VKD3D-Proton 3.2+ enables VK_EXT_descriptor_heap by default and removed the
+    //     explicit `descriptor_heap` opt-in token (only `no_descriptor_heap` remains).
+    if default_on {
+        finding.basis.push(
+            "Selected runner ships VKD3D-Proton 3.2 or newer, which enables VK_EXT_descriptor_heap automatically whenever the Vulkan driver supports it and no longer requires the descriptor_heap token."
+                .into(),
+        );
+        if has_descriptor_heap {
+            if let Some(location) = can_edit_existing {
+                return Some(remove_descriptor_heap_action(
+                    location,
+                    &other_tokens,
+                    "Optional cleanup: VKD3D-Proton 3.2+ enables descriptor_heap automatically and removed the explicit descriptor_heap opt-in token.",
+                    &[
+                        "Keep VKD3D_CONFIG=descriptor_heap only if you plan to switch back to a VKD3D-Proton 3.1 build.",
+                    ],
+                ));
+            }
+            return Some(action(
+                Operation::Keep,
+                "VKD3D_CONFIG",
+                None,
+                "VKD3D-Proton 3.2+ enables descriptor_heap automatically without needing VKD3D_CONFIG=descriptor_heap.",
+                &[],
+                None,
+            ));
+        }
+        return Some(action(
+            Operation::Keep,
+            "VKD3D_CONFIG",
+            None,
+            "Leave VKD3D_CONFIG unset for descriptor_heap. VKD3D-Proton 3.2+ enables VK_EXT_descriptor_heap automatically when your Vulkan driver supports it.",
             &[],
             None,
         ));

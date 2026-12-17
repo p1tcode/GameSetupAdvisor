@@ -74,11 +74,19 @@ pub(super) fn eval_ntsync(
         if proton_enabled(facts, PKey::NoEsync) {
             conflicts.push("PROTON_NO_ESYNC".to_owned());
         }
+        let mut disable_fast_sync = false;
         for key in ["WINEFSYNC", "WINEESYNC", "WINE_DISABLE_FAST_SYNC"] {
             if let Some(decl) = context.environment.get(key)
                 && let Value::Integer(n) = decl.value
             {
-                if n != 0 && key != "WINE_DISABLE_FAST_SYNC" {
+                if key == "WINE_DISABLE_FAST_SYNC" {
+                    if n != 0 {
+                        disable_fast_sync = true;
+                        conflicts.push(key.to_owned());
+                    }
+                    continue;
+                }
+                if n != 0 {
                     forced_wine_sync = true;
                 }
                 conflicts.push(key.to_owned());
@@ -94,9 +102,13 @@ pub(super) fn eval_ntsync(
             } else {
                 "proton.ntsync_conflicts".into()
             };
-            let why = if forced_wine_sync {
+            let why = if disable_fast_sync && !forced_wine_sync && conflicts.len() == 1 {
                 format!(
-                    "WINEFSYNC=1 or WINEESYNC=1 forces legacy Wine sync backends against PROTON_USE_NTSYNC=1, and FSync or ESync disable switches are superseded by NTSync. Remove {list} from {location} while keeping PROTON_USE_NTSYNC=1."
+                    "WINE_DISABLE_FAST_SYNC=1 disables fast sync (NTSync/FSync) and directly conflicts with PROTON_USE_NTSYNC=1. Remove {list} from {location} while keeping PROTON_USE_NTSYNC=1."
+                )
+            } else if forced_wine_sync || disable_fast_sync {
+                format!(
+                    "Conflicting Wine sync overrides ({list}) disable or force legacy sync backends against PROTON_USE_NTSYNC=1. Remove {list} from {location} while keeping PROTON_USE_NTSYNC=1."
                 )
             } else {
                 format!(
@@ -118,6 +130,14 @@ pub(super) fn eval_ntsync(
     }
 
     if host_caps.ntsync_device && !no_on {
+        let protonfix_disables_ntsync = report.runner.local_protonfixes.iter().any(|fix| {
+            fix.source_kind == gsa_collect::collection::protonfixes::SOURCE_SELECTED_RUNNER
+                && (fix.workarounds.flags.iter().any(|f| f == "disable_ntsync")
+                    || fix.workarounds.env_vars.iter().any(|e| {
+                        (e.key == "PROTON_NO_NTSYNC" || e.key == "WINE_DISABLE_FAST_SYNC")
+                            && e.value != "0"
+                    }))
+        });
         if supported == Some(true) {
             finding.basis.push(
                 "Kernel ntsync driver is present and the selected Proton script reads PROTON_USE_NTSYNC."
@@ -142,6 +162,9 @@ pub(super) fn eval_ntsync(
                     &conditions,
                     None,
                 ));
+            }
+            if proton_explicitly_disabled(facts, PKey::UseNtsync) || protonfix_disables_ntsync {
+                return None;
             }
             let mut conditions = vec![
                 "NTSync reduces Windows thread-synchronization overhead on supported kernels and Proton builds.",
@@ -195,9 +218,11 @@ pub(super) fn eval_wayland(
     let use_supported = runner_supports(report, "PROTON_USE_WAYLAND");
     let enable_on = proton_enabled(facts, PKey::EnableWayland);
     let use_on = proton_enabled(facts, PKey::UseWayland);
+    let use_explicit_off =
+        proton_explicitly_disabled(facts, PKey::UseWayland) && use_supported != Some(false);
     let use_active = use_on && use_supported != Some(false);
-    let any_wayland = enable_on || use_on;
-    let effective_wayland = enable_on || use_active;
+    let any_wayland = (enable_on && !use_explicit_off) || use_on;
+    let effective_wayland = (enable_on && !use_explicit_off) || use_active;
     let in_gamescope = in_gamescope(report);
     let location = edit_location(report)?;
 
@@ -240,21 +265,33 @@ pub(super) fn eval_wayland(
         ));
     }
 
-    if session == "wayland" && supported == Some(true) && !in_gamescope {
+    if session == "wayland"
+        && (supported == Some(true) || use_supported == Some(true))
+        && !in_gamescope
+    {
         if effective_wayland {
-            let keep_target = if enable_on {
+            let keep_target = if enable_on && !use_explicit_off {
                 "PROTON_ENABLE_WAYLAND"
             } else {
                 "PROTON_USE_WAYLAND"
             };
-            finding.basis.push(
-                "Wayland desktop session detected and native Wine Wayland is enabled; note that PROTON_ENABLE_WAYLAND disables Steam Overlay."
-                    .into(),
-            );
-            let mut conditions = vec![
-                "Disables Steam Overlay while Proton runs directly on Wayland.",
-                "Remove this flag if you need Steam Overlay or notice cursor/launcher compatibility issues.",
-            ];
+            let is_steam = report.integration.launcher == Launcher::Steam;
+            finding.basis.push(if is_steam {
+                "Wayland desktop session detected and native Wine Wayland is enabled; note that native Wine Wayland can disable Steam Overlay."
+                    .into()
+            } else {
+                "Wayland desktop session detected and native Wine Wayland is enabled.".into()
+            });
+            let mut conditions = if is_steam {
+                vec![
+                    "Disables Steam Overlay while Proton runs directly on Wayland.",
+                    "Remove this flag if you need Steam Overlay or notice cursor/launcher compatibility issues.",
+                ]
+            } else {
+                vec![
+                    "Remove this flag if you notice cursor, focus, or launcher compatibility issues.",
+                ]
+            };
             if is_flatpak(report) {
                 conditions.push(
                     "Flatpak installation: requires Wayland socket permission in the sandbox.",
@@ -264,13 +301,16 @@ pub(super) fn eval_wayland(
                     "Snap installation: requires Wayland interface access in Snap confinement.",
                 );
             }
+            let keep_msg = if is_steam {
+                format!("Keep {keep_target}=1 for native Wayland display. Disables Steam Overlay.")
+            } else {
+                format!("Keep {keep_target}=1 for native Wayland display.")
+            };
             return Some(action(
                 Operation::Keep,
                 keep_target,
                 None,
-                &format!(
-                    "Keep {keep_target}=1 for native Wayland display. Disables Steam Overlay."
-                ),
+                &keep_msg,
                 &conditions,
                 None,
             ));
@@ -293,25 +333,41 @@ fn parse_major_minor(raw: &str) -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
-fn native_wayland_hdr_wsi_driver(report: &AutomaticReport) -> Option<&'static str> {
-    use gsa_collect::collection::vulkan_probe::VulkanDriverId;
+fn native_wayland_hdr_wsi_driver(
+    report: &AutomaticReport,
+    facts: &FactView<'_>,
+) -> Option<&'static str> {
+    use gsa_collect::collection::{
+        capabilities::selected_gpu_vendor, vulkan_probe::VulkanDriverId,
+    };
+    let explicit_vendor = selected_gpu_vendor(report);
+    let target_vendor = explicit_vendor
+        .or((facts.is_hybrid_gpu && facts.nvidia_dgpu_active).then_some(GpuVendor::Nvidia));
+    let mut matched_label: Option<&'static str> = None;
+    let mut checked_any = false;
     for dev in &report.system.vulkan_devices {
-        let Some(ver) = dev.driver_version.as_deref().and_then(parse_major_minor) else {
+        if !dev.is_hardware() {
             continue;
-        };
-        match dev.driver_id {
+        }
+        if let Some(vendor) = target_vendor
+            && dev.vendor != vendor
+        {
+            continue;
+        }
+        checked_any = true;
+        let ver = dev.driver_version.as_deref().and_then(parse_major_minor)?;
+        let label = match dev.driver_id {
             VulkanDriverId::MesaRadv | VulkanDriverId::MesaAnv | VulkanDriverId::MesaNvk
                 if ver >= (25, 1) =>
             {
-                return Some("Mesa 25.1+");
+                "Mesa 25.1+"
             }
-            VulkanDriverId::NvidiaProprietary if ver.0 >= 595 => {
-                return Some("NVIDIA 595+");
-            }
-            _ => {}
-        }
+            VulkanDriverId::NvidiaProprietary if ver.0 >= 595 => "NVIDIA 595+",
+            _ => return None,
+        };
+        matched_label = Some(label);
     }
-    None
+    checked_any.then_some(matched_label).flatten()
 }
 
 pub(super) fn eval_hdr(
@@ -323,9 +379,11 @@ pub(super) fn eval_hdr(
     let session = report.system.session.as_deref()?;
     let location = edit_location(report)?;
     if is_windows(report) && proton_enabled(facts, PKey::EnableHdr) {
-        let wayland_on = proton_enabled(facts, PKey::EnableWayland)
-            || (proton_enabled(facts, PKey::UseWayland)
-                && runner_supports(report, "PROTON_USE_WAYLAND") != Some(false));
+        let use_wayland_supported = runner_supports(report, "PROTON_USE_WAYLAND") != Some(false);
+        let use_wayland_off =
+            proton_explicitly_disabled(facts, PKey::UseWayland) && use_wayland_supported;
+        let wayland_on = (proton_enabled(facts, PKey::EnableWayland) && !use_wayland_off)
+            || (proton_enabled(facts, PKey::UseWayland) && use_wayland_supported);
         let in_gamescope_hdr = in_gamescope_hdr(report);
         if !in_gamescope_hdr && !(session == "wayland" && wayland_on) {
             if session == "wayland"
@@ -387,7 +445,7 @@ pub(super) fn eval_hdr(
         });
     if session == "wayland"
         && hdr_wsi_enabled
-        && let Some(driver_label) = native_wayland_hdr_wsi_driver(report)
+        && let Some(driver_label) = native_wayland_hdr_wsi_driver(report, facts)
     {
         finding.basis.push(format!(
             "ENABLE_HDR_WSI is set on Wayland, but {driver_label} already implements native Wayland color-management HDR."
@@ -416,6 +474,9 @@ pub(super) fn eval_local_shader_cache(
         return None;
     }
     let enabled = proton_enabled(facts, PKey::LocalShaderCache);
+    if !enabled && proton_explicitly_disabled(facts, PKey::LocalShaderCache) {
+        return None;
+    }
     let location = edit_location(report)?;
     finding.basis.push(
         "The selected Proton script supports PROTON_LOCAL_SHADER_CACHE for per-game shader caching."
@@ -430,6 +491,18 @@ pub(super) fn eval_local_shader_cache(
             &[],
             None,
         ));
+    }
+    // Avoid contradicting an already-configured global shader-cache size policy.
+    let explicit_driver_cache_configured = graphics_setting(facts, GKey::NvidiaCacheSize)
+        .and_then(|s| s.value.as_deref())
+        .is_some_and(|v| !v.is_empty() && v != "0")
+        || graphics_setting(facts, GKey::NvidiaCacheSkipCleanup)
+            .is_some_and(|s| s.value.as_deref() == Some("1"))
+        || graphics_setting(facts, GKey::MesaCacheMaxSize)
+            .and_then(|s| s.value.as_deref())
+            .is_some_and(|v| !v.is_empty());
+    if explicit_driver_cache_configured {
+        return None;
     }
     Some(set_env_action(
         report,
@@ -490,57 +563,57 @@ pub(super) fn eval_wow64_and_laa_many(
         results.push((finding, Some(act)));
     }
 
-    // 2. Warn against PROTON_USE_WOW64=1 when anti-cheat is present, or offer low-priority
-    //    opt-in for 32-bit titles without anti-cheat when the runner supports it.
-    if game_binary_scan_complete(report) && facts.has_32bit_exe && !facts.has_64bit_exe {
-        if facts.has_anti_cheat {
-            if proton_enabled(facts, PKey::UseWow64) {
-                let mut finding = super::super::finding_base(rule, report, context, catalog);
-                finding.basis.push(
-                    "PROTON_USE_WOW64=1 is enabled alongside detected anti-cheat files, which can cause anti-cheat compatibility issues in 32-bit games."
-                        .into(),
-                );
-                let act = remove_env_action(
-                    "PROTON_USE_WOW64",
-                    location,
-                    "WoW64 mode can interfere with anti-cheat modules in 32-bit games.",
-                    &[
-                        "Keep PROTON_USE_WOW64=1 only if you verified online play works with it enabled.",
-                    ],
-                );
-                results.push((finding, Some(act)));
-            }
-        } else if runner_supports(report, "PROTON_USE_WOW64") == Some(true)
-            && (proton_enabled(facts, PKey::UseWow64) || !proton_enabled(facts, PKey::NvidiaLibs))
-        {
-            let mut finding = super::super::finding_base(rule, report, context, catalog);
-            finding.basis.push(
-                "Game binary inspection found 32-bit Windows executable(s) with no anti-cheat markers, and your Proton build supports PROTON_USE_WOW64."
-                    .into(),
-            );
-            let act = if proton_enabled(facts, PKey::UseWow64) {
-                action(
-                    Operation::Keep,
-                    "PROTON_USE_WOW64",
-                    None,
-                    "Keep PROTON_USE_WOW64=1 for modern 32-bit WoW64 execution.",
-                    &[],
-                    None,
-                )
-            } else {
-                set_env_action(
-                    report,
-                    "PROTON_USE_WOW64",
-                    1,
-                    location,
-                    &[
-                        "Optional opt-in: runs 32-bit games through Wine's modern WoW64 layer without relying on legacy 32-bit host libraries.",
-                        "Some older 32-bit DRM or mod loaders prefer traditional multilib Wine; revert if the game fails to start.",
-                    ],
-                )
-            };
-            results.push((finding, Some(act)));
-        }
+    // 2. Warn against PROTON_USE_WOW64=1 whenever anti-cheat is present (even in mixed
+    //    32/64-bit games), or offer low-priority opt-in for 32-bit titles without anti-cheat.
+    if facts.has_anti_cheat && proton_enabled(facts, PKey::UseWow64) {
+        let mut finding = super::super::finding_base(rule, report, context, catalog);
+        finding.basis.push(
+            "PROTON_USE_WOW64=1 is enabled alongside detected anti-cheat files, which can cause anti-cheat compatibility issues."
+                .into(),
+        );
+        let act = remove_env_action(
+            "PROTON_USE_WOW64",
+            location,
+            "WoW64 mode can interfere with anti-cheat modules.",
+            &["Keep PROTON_USE_WOW64=1 only if you verified online play works with it enabled."],
+        );
+        results.push((finding, Some(act)));
+    } else if game_binary_scan_complete(report)
+        && facts.has_32bit_exe
+        && !facts.has_64bit_exe
+        && !facts.has_anti_cheat
+        && runner_supports(report, "PROTON_USE_WOW64") == Some(true)
+        && (proton_enabled(facts, PKey::UseWow64)
+            || (!proton_enabled(facts, PKey::NvidiaLibs)
+                && !proton_explicitly_disabled(facts, PKey::UseWow64)))
+    {
+        let mut finding = super::super::finding_base(rule, report, context, catalog);
+        finding.basis.push(
+            "Game binary inspection found 32-bit Windows executable(s) with no anti-cheat markers, and your Proton build supports PROTON_USE_WOW64."
+                .into(),
+        );
+        let act = if proton_enabled(facts, PKey::UseWow64) {
+            action(
+                Operation::Keep,
+                "PROTON_USE_WOW64",
+                None,
+                "Keep PROTON_USE_WOW64=1 for modern 32-bit WoW64 execution.",
+                &[],
+                None,
+            )
+        } else {
+            set_env_action(
+                report,
+                "PROTON_USE_WOW64",
+                1,
+                location,
+                &[
+                    "Optional opt-in: runs 32-bit games through Wine's modern WoW64 layer without relying on legacy 32-bit host libraries.",
+                    "Some older 32-bit DRM or mod loaders prefer traditional multilib Wine; revert if the game fails to start.",
+                ],
+            )
+        };
+        results.push((finding, Some(act)));
     }
 
     results
@@ -572,8 +645,9 @@ pub(super) fn eval_pipewire(
             None,
         ));
     }
-    // Proton-CachyOS already enables PipeWire audio by default; do not nag when unset.
-    if facts.is_cachyos_runner {
+    // Proton-CachyOS already enables PipeWire audio by default; do not nag when unset,
+    // and respect an explicit PROTON_USE_PIPEWIRE=0 opt-out.
+    if facts.is_cachyos_runner || proton_explicitly_disabled(facts, PKey::UsePipewire) {
         return None;
     }
     finding.basis.push(
@@ -621,6 +695,19 @@ pub(super) fn eval_unsupported_flag(
     let mut unsupported = Vec::new();
     for setting in facts.proton_settings() {
         if setting.disabled || !setting.resolved {
+            continue;
+        }
+        // Respect explicit `KEY=0` opt-outs and avoid telling users to delete shared/global
+        // profile defaults (e.g. PROTON_LOCAL_SHADER_CACHE=1 in GSA global profile) merely
+        // because one game uses a Proton fork that ignores that variable.
+        if setting.value.as_deref() == Some("0") {
+            continue;
+        }
+        if setting
+            .origin
+            .and_then(|o| shared_origin_location(report, o))
+            .is_some()
+        {
             continue;
         }
         let name = setting.key.name();
@@ -711,6 +798,25 @@ pub(super) fn eval_dxvk_d3d8(
                 None,
             ));
         }
+        if proton_explicitly_disabled(facts, PKey::DxvkD3d8) {
+            return None;
+        }
+        let protonfix_handles_d3d8 = report.runner.local_protonfixes.iter().any(|fix| {
+            fix.source_kind == gsa_collect::collection::protonfixes::SOURCE_SELECTED_RUNNER
+                && (fix
+                    .workarounds
+                    .flags
+                    .iter()
+                    .any(|f| f == "use_win32_opengl")
+                    || fix
+                        .workarounds
+                        .env_vars
+                        .iter()
+                        .any(|e| e.key == "PROTON_DXVK_D3D8"))
+        });
+        if protonfix_handles_d3d8 {
+            return None;
+        }
         return Some(set_env_action(
             report,
             "PROTON_DXVK_D3D8",
@@ -747,7 +853,7 @@ pub(super) fn eval_nvapi_policy(
         return None;
     }
     let location = edit_location(report)?;
-    let has_nvidia = has_vendor(report, GpuVendor::Nvidia);
+    let has_nvidia_proprietary = facts.has_nvidia_proprietary;
     let nvapi_needed = has_game_role(report, "dlss_component")
         || has_game_role(report, "streamline_component")
         || has_game_role(report, "streamline_reflex_component")
@@ -761,8 +867,16 @@ pub(super) fn eval_nvapi_policy(
                         || e.imported_libraries.contains(&Library::Streamline)
                 })
         });
+    let protonfix_disables_nvapi = report.runner.local_protonfixes.iter().any(|fix| {
+        fix.source_kind == gsa_collect::collection::protonfixes::SOURCE_SELECTED_RUNNER
+            && fix.workarounds.flags.iter().any(|f| f == "disable_nvapi")
+    });
 
-    if has_nvidia && nvapi_needed && proton_enabled(facts, PKey::DisableNvapi) {
+    if facts.nvidia_proprietary_dgpu_active
+        && nvapi_needed
+        && !protonfix_disables_nvapi
+        && proton_enabled(facts, PKey::DisableNvapi)
+    {
         finding.basis.push(
             "PROTON_DISABLE_NVAPI is enabled on an NVIDIA host for a game with DLSS, Streamline, or NVAPI support."
                 .into(),
@@ -777,8 +891,10 @@ pub(super) fn eval_nvapi_policy(
         ));
     }
 
-    if proton_enabled(facts, PKey::HideNvidia)
-        && (proton_enabled(facts, PKey::DlssUpgrade) || proton_enabled(facts, PKey::ForceNvapi))
+    let dlss_upgrade_conflict = proton_enabled(facts, PKey::DlssUpgrade) && !facts.has_anti_cheat;
+    if has_nvidia_proprietary
+        && proton_enabled(facts, PKey::HideNvidia)
+        && (dlss_upgrade_conflict || proton_enabled(facts, PKey::ForceNvapi))
     {
         finding.basis.push(
             "PROTON_HIDE_NVIDIA_GPU is combined with PROTON_DLSS_UPGRADE or PROTON_FORCE_NVAPI."
@@ -795,21 +911,38 @@ pub(super) fn eval_nvapi_policy(
     }
 
     if proton_enabled(facts, PKey::NvidiaLibs) {
-        if !has_nvidia && !report.system.gpus.is_empty() {
-            finding.basis.push(
+        if !has_nvidia_proprietary && !report.system.gpus.is_empty() {
+            finding.basis.push(if facts.has_nvidia_nvk {
+                "PROTON_NVIDIA_LIBS is enabled, but this host uses the open-source Nouveau/Mesa NVK driver rather than the proprietary NVIDIA driver."
+                    .into()
+            } else {
                 "PROTON_NVIDIA_LIBS is enabled, but no NVIDIA GPU was detected in the host inventory."
-                    .into(),
-            );
+                    .into()
+            });
             return Some(remove_env_action(
                 "PROTON_NVIDIA_LIBS",
                 location,
-                "PROTON_NVIDIA_LIBS supplies NVIDIA PhysX and CUDA compatibility libraries that do not apply on non-NVIDIA hosts.",
-                &["Keep this variable only if you switch to an NVIDIA GPU."],
+                "PROTON_NVIDIA_LIBS supplies NVIDIA PhysX and CUDA compatibility libraries that require the proprietary NVIDIA driver.",
+                &["Keep this variable only if you switch to the proprietary NVIDIA driver."],
             ));
         }
         if proton_enabled(facts, PKey::UseWow64) {
+            if facts.has_64bit_exe && !facts.has_32bit_exe && game_binary_scan_complete(report) {
+                finding.basis.push(
+                    "PROTON_NVIDIA_LIBS is combined with PROTON_USE_WOW64=1 on a 64-bit game; WoW64 disables PROTON_NVIDIA_LIBS."
+                        .into(),
+                );
+                return Some(remove_env_action(
+                    "PROTON_USE_WOW64",
+                    location,
+                    "PROTON_USE_WOW64=1 disables PROTON_NVIDIA_LIBS and is not needed for 64-bit games.",
+                    &[
+                        "Keep PROTON_USE_WOW64 only if a 32-bit companion binary requires WoW64 and you do not need PROTON_NVIDIA_LIBS.",
+                    ],
+                ));
+            }
             finding.basis.push(
-                "PROTON_NVIDIA_LIBS is combined with PROTON_USE_WOW64=1, which is incompatible in Proton-CachyOS."
+                "PROTON_NVIDIA_LIBS is combined with PROTON_USE_WOW64=1, which disables nvidia-libs in Proton."
                     .into(),
             );
             return Some(remove_env_action(
@@ -889,7 +1022,9 @@ pub(super) fn eval_sdl_alias(
 ) -> Option<Action> {
     if !is_windows(report)
         || !proton_enabled(facts, PKey::PreferSdl)
-        || proton_setting(facts, PKey::UseSdl).is_none()
+        || !proton_setting(facts, PKey::UseSdl).is_some_and(|s| s.resolved)
+        || (runner_supports(report, "PROTON_PREFER_SDL") == Some(true)
+            && runner_supports(report, "PROTON_USE_SDL") == Some(false))
     {
         return None;
     }

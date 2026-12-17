@@ -226,8 +226,8 @@ pub fn classify_profile_scope(
             "Safe default for most Proton games to isolate per-game shader caches",
         ),
         "PROTON_USE_PIPEWIRE" => (
-            ProfileScopeAdvice::GlobalDefault,
-            "Host uses PipeWire — good default for most Proton games; unset per game if a title has audio quirks",
+            ProfileScopeAdvice::PerGameOnly,
+            "Per-game opt-in — Wine's PipeWire driver can cause microphone or voice-chat regressions in some titles",
         ),
         "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP" | "__GL_SHADER_DISK_CACHE_SIZE" => (
             ProfileScopeAdvice::GlobalDefault,

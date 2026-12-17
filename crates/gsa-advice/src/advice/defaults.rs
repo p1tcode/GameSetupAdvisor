@@ -169,6 +169,13 @@ impl Check {
                     "To undo, restore {name}=1 in its original position in the game's Steam launch options."
                 ),
             ),
+            Origin::GsaGame => (
+                "this game's GSA launch profile",
+                format!(
+                    "Remove {name}=1 from this game's GSA launch profile (Tweaks tab → Apply). Keep your other options intact."
+                ),
+                format!("To undo, restore {name}=1 in this game's GSA launch profile."),
+            ),
             Origin::GoverlayConfig
                 if report.launch.chain.wrappers.contains(&Wrapper::Goverlay)
                     && matches!(report.launch.goverlay_profiles.as_slice(), [p] if p.scope == environment::GoverlayScope::PerGame && p.selected.tweaks_enabled) =>
@@ -183,11 +190,14 @@ impl Check {
             }
             _ => return None,
         };
+        let has_hw_vulkan = if !report.system.vulkan_devices.is_empty() {
+            report.system.vulkan_devices.iter().any(|d| d.is_hardware())
+        } else {
+            !report.system.vulkan_manifest_api_versions.is_empty()
+        };
         let condition = match self {
             Self::Renderer => {
-                if report.system.gpus.is_empty()
-                    || report.system.vulkan_manifest_api_versions.is_empty()
-                {
+                if report.system.gpus.is_empty() || !has_hw_vulkan {
                     return None;
                 }
                 "Use DXVK (Direct3D 9–11) or VKD3D-Proton (Direct3D 12) when the intended GPU and driver support them. Keep WineD3D only if the game specifically needs OpenGL fallback for compatibility."
@@ -240,7 +250,11 @@ fn lutris_renderer(
             Some(GraphicsApi::Vulkan)
         )
         || report.system.gpus.is_empty()
-        || report.system.vulkan_manifest_api_versions.is_empty()
+        || if !report.system.vulkan_devices.is_empty() {
+            !report.system.vulkan_devices.iter().any(|d| d.is_hardware())
+        } else {
+            report.system.vulkan_manifest_api_versions.is_empty()
+        }
         || Check::Renderer.conflicts(report, context)
         || report
             .configuration

@@ -22,7 +22,7 @@ date = "2026-12-11"
 K040 = "umu-protonfixes-2026-12-01"
 
 [[rules.branches]]
-when = { op = "local_protonfix_overlap" }
+when = { op = "all", conditions = [{ op = "windows_platform", expected = true }, { op = "local_protonfix_overlap" }] }
 operation = "trial"
 target = "proton.protonfixes"
 basis = "Built-in local Protonfixes already touch: {details}."
@@ -51,7 +51,7 @@ when = { op = "all", conditions = [{ op = "windows_platform", expected = true },
 operation = "trial"
 target = "proton.runner_version"
 basis = "Selected compatibility tool reports {actual} (Proton 9 or newer is recommended)."
-instruction = "Switch to Proton 9, Proton Experimental, or a current GE-Proton or Proton-CachyOS build in your launcher compatibility settings."
+instruction = "Switch to Proton 9/10+, Proton Experimental, or a current GE-Proton or Proton-CachyOS build in your launcher compatibility settings."
 conditions = ["Test cleanly; if an old title breaks on newer Proton, switching back in launcher settings restores the old version."]
 rollback = "Re-select {actual} in launcher compatibility settings if the newer runner introduces regressions."
 

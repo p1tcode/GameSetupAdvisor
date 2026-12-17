@@ -122,6 +122,6 @@ K043 = "0f26995d8126617d4d99f62c9571715fc7765da1"
 when = { op = "all", conditions = [{ op = "nvapi_misconfigured" }, { op = "can_edit_env" }] }
 operation = "remove_declaration"
 basis = "{details}"
-instruction = "Remove {target} from {location} so NVIDIA DLSS and Reflex can work normally."
-conditions = ["Keep this override only if turning off NVAPI was a deliberate stability workaround."]
+instruction = "Remove {target} from {location} so your NVAPI configuration matches this GPU and game."
+conditions = ["Keep this override only if it was set deliberately for troubleshooting or a compatibility workaround."]
 rollback = "Restore {target} in {location} to undo."

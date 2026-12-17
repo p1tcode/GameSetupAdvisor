@@ -243,11 +243,49 @@ fn conflicting_fps_caps_missing_wrappers_protonfix_overlap_and_sched_ext() {
         .with_graphics_env("VKD3D_CONFIG", "no_upload_hvv", "steam.launch_options")
         .build();
     r.launch.chain.wrappers.push(Wrapper::Gamemode);
+    // Gamescope `-r 120` (Foreground nested refresh rate) alone with MangoHud must NOT conflict.
+    let mut r_refresh_only = r.clone();
+    r_refresh_only
+        .launch
+        .chain
+        .gamescope
+        .push(GamescopeInvocation {
+            wrapper_index: 1,
+            source: "steam.launch_options".into(),
+            limits: vec![GamescopeLimit {
+                kind: GamescopeLimitKind::Foreground,
+                value: 120,
+            }],
+            mangoapp_requested: false,
+            flags: Vec::new(),
+        });
+    r_refresh_only.configuration.pacing.push(PacingLayer {
+        source: PacingSource::MangoExplicit,
+        origin: None,
+        preset: None,
+        selection: Selection::Configured,
+        declarations: vec![PacingDecl {
+            option: OptionKey::MangoFpsLimit,
+            value: PacingVal::Rates(vec![60.0]),
+            section: 1,
+            scope: gsa_collect::collection::pacing::Scope::MatchingExecutable,
+        }],
+        issue: None,
+    });
+    assert!(
+        find_rule(
+            &assess(&r_refresh_only, false).unwrap(),
+            "pacing.conflicting_fps_caps"
+        )
+        .is_none(),
+        "Gamescope -r (--nested-refresh) is display refresh rate, not a conflicting FPS cap"
+    );
+
     r.launch.chain.gamescope.push(GamescopeInvocation {
         wrapper_index: 1,
         source: "steam.launch_options".into(),
         limits: vec![GamescopeLimit {
-            kind: GamescopeLimitKind::Foreground,
+            kind: GamescopeLimitKind::RefreshDivisor,
             value: 120,
         }],
         mangoapp_requested: false,
@@ -266,8 +304,32 @@ fn conflicting_fps_caps_missing_wrappers_protonfix_overlap_and_sched_ext() {
         }],
         issue: None,
     });
+    // Unselected compatibility-tool protonfix must NOT trigger local_protonfix_overlap.
+    let mut r_unselected = r.clone();
+    r_unselected.runner.local_protonfixes.push(LocalProtonfix {
+        source_kind: "compatibility_tool".into(),
+        app_id: 202,
+        workarounds: ProtonfixSummary {
+            has_fix: true,
+            vkd3d_config_tokens: vec!["no_upload_hvv".into()],
+            env_vars: vec![ProtonfixEnvVar {
+                key: "VKD3D_CONFIG".into(),
+                value: "no_upload_hvv".into(),
+            }],
+            ..Default::default()
+        },
+    });
+    assert!(
+        find_rule(
+            &assess(&r_unselected, false).unwrap(),
+            "proton.local_protonfix_overlap"
+        )
+        .is_none(),
+        "protonfixes from unselected compatibility tools must not trigger overlap"
+    );
+
     r.runner.local_protonfixes.push(LocalProtonfix {
-        source_kind: "umu".into(),
+        source_kind: gsa_collect::collection::protonfixes::SOURCE_SELECTED_RUNNER.into(),
         app_id: 202,
         workarounds: ProtonfixSummary {
             has_fix: true,
@@ -786,5 +848,317 @@ fn missing_steam_runtime_ntsync_rlimit_dxvk3_fps_cap_and_enable_hdr_wsi_guards()
     assert!(
         find_rule(&assess(&r_wsi, false).unwrap(), "proton.hdr_prerequisites").is_none(),
         "Mesa 24.3 lacks native color-management-v1 and must not flag ENABLE_HDR_WSI=1"
+    );
+}
+
+#[test]
+fn deep_rule_audit_regression_guards() {
+    use gsa_collect::collection::graphics::{Checkout, Component, Metadata, Tag};
+    use gsa_collect::collection::system::{CpuTopology, CpuVendor, HostTelemetry, RlimitNofile};
+    use gsa_collect::collection::{Binary, RunnerCapabilities};
+    use gsa_collect::inspection::{
+        Architecture, EvidenceKind, FileReport, Library, PeEvidence, PeFormat, Unknown,
+    };
+    use gsa_core::versions::Revision;
+    use std::collections::BTreeSet;
+
+    // 1. split_lock_mitigate: suppressed on AMD Zen 1-4 (cpu_has_split_or_bus_lock_detect=Some(false)),
+    //    fires on AMD Zen 5 (Some(true)) on Windows games, suppressed on native Linux.
+    let mut r_sl = ReportBuilder::windows_steam(801)
+        .with_telemetry(HostTelemetry {
+            split_lock_mitigate: Some(1),
+            cpu_topology: Some(CpuTopology {
+                logical_cpus: 16,
+                physical_cores: Some(8),
+                vendor: Some(CpuVendor::Amd),
+                ..Default::default()
+            }),
+            cpu_has_split_or_bus_lock_detect: Some(false),
+            ..Default::default()
+        })
+        .build();
+    assert!(
+        find_rule(&assess(&r_sl, false).unwrap(), "cpu.split_lock_mitigate").is_none(),
+        "AMD Zen 1-4 without split_lock_detect/bus_lock_detect must not trigger split_lock_mitigate"
+    );
+    r_sl.system
+        .telemetry
+        .as_mut()
+        .unwrap()
+        .cpu_has_split_or_bus_lock_detect = Some(true);
+    assert!(
+        find_rule(&assess(&r_sl, false).unwrap(), "cpu.split_lock_mitigate").is_some(),
+        "AMD Zen 5 with bus_lock_detect should trigger split_lock_mitigate on Windows games"
+    );
+
+    // 2. rlimit_nofile: suppressed on Linux 6.8 with FSync active, fires when PROTON_NO_FSYNC=1.
+    let mut r_nf = ReportBuilder::windows_steam(802)
+        .with_telemetry(HostTelemetry {
+            rlimit_nofile: Some(RlimitNofile {
+                soft: Some(1024),
+                hard: Some(4096),
+            }),
+            ..Default::default()
+        })
+        .build();
+    r_nf.system.kernel = Some("6.8.0".into());
+    assert!(
+        find_rule(&assess(&r_nf, false).unwrap(), "cpu.rlimit_nofile").is_none(),
+        "Linux 6.8 with active FSync does not use ESync eventfds"
+    );
+    gsa_collect::collection::proton_config::record(
+        &mut r_nf.configuration.proton,
+        "PROTON_NO_FSYNC",
+        "1",
+        "steam.launch_options",
+        Selection::Configured,
+    );
+    assert!(
+        find_rule(&assess(&r_nf, false).unwrap(), "cpu.rlimit_nofile").is_some(),
+        "With PROTON_NO_FSYNC=1 and no ntsync, low RLIMIT_NOFILE affects ESync"
+    );
+
+    // 3. CachyOS v3/v4 microarch suffix must NOT parse as Proton 3 / 4.
+    let mut r_v3 = ReportBuilder::windows_steam(803).build();
+    r_v3.runner.selection = Some(gsa_collect::collection::RunnerSelection {
+        name: "proton-cachyos-20260501-x86_64-v3".into(),
+        source: "steam.app_mapping".into(),
+        installation_found: true,
+    });
+    assert!(
+        find_rule(&assess(&r_v3, false).unwrap(), "proton.outdated_runner").is_none(),
+        "x86_64-v3 suffix must not be parsed as Proton major version 3"
+    );
+
+    // 4. Mesa NVK (nouveau) gets Mesa shader cache and never proprietary NVIDIA cache or DLSS upgrade.
+    let mut r_nvk = ReportBuilder::windows_steam(804)
+        .with_gpu(GpuVendor::Nvidia, "2c02", "nouveau")
+        .with_vulkan(GpuVendor::Nvidia, "2c02", VulkanDriverId::MesaNvk)
+        .with_host_capabilities(HostCapabilities {
+            distro: Some(DistroFamily::Arch),
+            ..Default::default()
+        })
+        .build();
+    r_nvk.runner.capabilities = Some(RunnerCapabilities {
+        script_scanned: true,
+        supported_vars: vec!["PROTON_DLSS_UPGRADE".into()],
+    });
+    r_nvk.inspection.binaries.push(Binary {
+        area: Area::Game,
+        role: "dlss_component".into(),
+        result: FileReport {
+            slot: 1,
+            identity: None,
+            sha256: None,
+            evidence: None,
+            issue: None,
+        },
+    });
+    let nvk_out = assess(&r_nvk, false).unwrap();
+    assert!(
+        find_rule(&nvk_out, "graphics.nvidia_shader_cache").is_none(),
+        "NVK must not recommend proprietary __GL_SHADER_DISK_CACHE_SIZE"
+    );
+    assert!(
+        find_rule(&nvk_out, "proton.dlss_upgrade").is_none(),
+        "NVK must not recommend proprietary PROTON_DLSS_UPGRADE=1"
+    );
+    assert_eq!(
+        find_rule(&nvk_out, "graphics.shader_cache_size")
+            .and_then(|f| f.action.as_ref())
+            .map(|a| a.target.as_str()),
+        Some("MESA_SHADER_CACHE_MAX_SIZE"),
+        "NVK uses Mesa shader cache"
+    );
+
+    // 5. Hybrid AMD iGPU (Mesa 25.1+) + NVIDIA dGPU (< 595) must NOT remove ENABLE_HDR_WSI=1.
+    let mut r_hyb = ReportBuilder::windows_steam(805)
+        .with_gpu(GpuVendor::Amd, "15bf", "amdgpu")
+        .with_gpu(GpuVendor::Nvidia, "2c02", "nvidia")
+        .build();
+    r_hyb.system.session = Some("wayland".into());
+    r_hyb.system.vulkan_devices = vec![
+        gsa_collect::collection::vulkan_probe::VulkanDevice {
+            vendor: GpuVendor::Amd,
+            pci_device: "15bf".into(),
+            api_version: "1.4.305".into(),
+            driver_id: VulkanDriverId::MesaRadv,
+            driver_version: Some("25.1.3".into()),
+            extensions: Vec::new(),
+        },
+        gsa_collect::collection::vulkan_probe::VulkanDevice {
+            vendor: GpuVendor::Nvidia,
+            pci_device: "2c02".into(),
+            api_version: "1.4.305".into(),
+            driver_id: VulkanDriverId::NvidiaProprietary,
+            driver_version: Some("580.82.09".into()),
+            extensions: Vec::new(),
+        },
+    ];
+    r_hyb
+        .assessment
+        .advice_context
+        .as_mut()
+        .unwrap()
+        .environment
+        .insert(
+            "ENABLE_HDR_WSI".into(),
+            Declaration {
+                value: Value::Integer(1),
+                source: "steam.launch_options".into(),
+                kind: FactKind::Configured,
+            },
+        );
+    assert!(
+        find_rule(&assess(&r_hyb, false).unwrap(), "proton.hdr_prerequisites").is_none(),
+        "Hybrid AMD iGPU (Mesa 25.1+) + NVIDIA dGPU (<595) must not remove ENABLE_HDR_WSI=1"
+    );
+
+    // 6. Ryzen RDNA 3 iGPU + NVIDIA RTX dGPU must NOT ask to redirect FSR 4 to the iGPU.
+    r_hyb.runner.capabilities = Some(RunnerCapabilities {
+        script_scanned: true,
+        supported_vars: vec![
+            "PROTON_FSR4_UPGRADE".into(),
+            "PROTON_FSR4_RDNA3_UPGRADE".into(),
+        ],
+    });
+    r_hyb.inspection.binaries.push(Binary {
+        area: Area::Game,
+        role: "fsr31_component".into(),
+        result: FileReport {
+            slot: 1,
+            identity: None,
+            sha256: None,
+            evidence: None,
+            issue: None,
+        },
+    });
+    assert!(
+        find_rule(&assess(&r_hyb, false).unwrap(), "proton.fsr4_upgrade").is_none(),
+        "Hybrid Ryzen RDNA 3 iGPU + NVIDIA dGPU must not emit FSR4 NeedsEvidence asking to target the iGPU"
+    );
+
+    // 7. VKD3D-Proton 3.2+ (default_on) must NOT recommend setting removed descriptor_heap token.
+    let mut r_vkd3d = ReportBuilder::windows_steam(806)
+        .with_gpu(GpuVendor::Nvidia, "2c02", "nvidia")
+        .build();
+    r_vkd3d.system.vulkan_devices = vec![gsa_collect::collection::vulkan_probe::VulkanDevice {
+        vendor: GpuVendor::Nvidia,
+        pci_device: "2c02".into(),
+        api_version: "1.4.357".into(),
+        driver_id: VulkanDriverId::NvidiaProprietary,
+        driver_version: Some("620.85.02".into()),
+        extensions: vec![gsa_collect::collection::vulkan_probe::VulkanExtension::ExtDescriptorHeap],
+    }];
+    r_vkd3d.runner.components = vec![Metadata {
+        component: Component::Vkd3dProton,
+        revision: Revision::try_from("b".repeat(40)).unwrap(),
+        tag: Some(Tag {
+            major: 3,
+            minor: 2,
+            patch: Some(0),
+            commits_after_tag: None,
+        }),
+        checkout: Checkout::Recorded,
+    }];
+    r_vkd3d.inspection.binaries.push(Binary {
+        area: Area::Game,
+        role: "executable".into(),
+        result: FileReport {
+            slot: 1,
+            identity: None,
+            sha256: None,
+            evidence: Some(PeEvidence {
+                format: PeFormat::Pe32Plus,
+                architecture: Architecture::X86_64,
+                kind: EvidenceKind::Included,
+                import_count: 1,
+                export_count: 0,
+                imported_libraries: BTreeSet::from([Library::D3d12]),
+                imported_symbols: BTreeSet::new(),
+                exported_symbols: BTreeSet::new(),
+                fixed_version: None,
+                configured_use: Unknown::Unknown,
+                runtime_use: Unknown::Unknown,
+                component_identity: Unknown::Unknown,
+            }),
+            issue: None,
+        },
+    });
+    let vkd3d_out = assess(&r_vkd3d, false).unwrap();
+    let vkd3d_finding = find_rule(&vkd3d_out, "graphics.vkd3d_descriptor_heap")
+        .expect("VKD3D-Proton 3.2+ should emit Keep for descriptor_heap");
+    assert_eq!(
+        vkd3d_finding.action.as_ref().unwrap().operation,
+        Operation::Keep,
+        "VKD3D-Proton 3.2+ enables descriptor_heap by default and must not emit Set descriptor_heap"
+    );
+
+    // 8. Unreal saved FrameRateLimit=0 (Unlimited) clears default FrameRateLimit=60.
+    let mut r_ue = ReportBuilder::windows_steam(807).build();
+    r_ue.configuration.game_declarations.insert(
+        "unreal.default.FrameRateLimit".into(),
+        SettingValue::Integer(60),
+    );
+    r_ue.configuration.game_declarations.insert(
+        "unreal.saved_windows.FrameRateLimit".into(),
+        SettingValue::Integer(0),
+    );
+    r_ue.configuration.pacing.push(PacingLayer {
+        source: PacingSource::MangoExplicit,
+        origin: None,
+        preset: None,
+        selection: Selection::Configured,
+        declarations: vec![PacingDecl {
+            option: OptionKey::MangoFpsLimit,
+            value: PacingVal::Rates(vec![120.0]),
+            section: 1,
+            scope: gsa_collect::collection::pacing::Scope::MatchingExecutable,
+        }],
+        issue: None,
+    });
+    assert!(
+        find_rule(
+            &assess(&r_ue, false).unwrap(),
+            "pacing.conflicting_fps_caps"
+        )
+        .is_none(),
+        "unreal.saved_windows.FrameRateLimit=0 clears unreal.default.FrameRateLimit=60"
+    );
+
+    // 9. Root-owned ananicy-cpp in controllers.name_only triggers sched_ext_conflict.
+    let mut r_scx = ReportBuilder::windows_steam(808)
+        .with_host_capabilities(HostCapabilities {
+            sched_ext_active: true,
+            ..Default::default()
+        })
+        .build();
+    r_scx.inspection.controllers = Some(Controllers {
+        name_only: vec![Controller::AnanicyCpp],
+        ..Default::default()
+    });
+    assert!(
+        find_rule(&assess(&r_scx, false).unwrap(), "cpu.sched_ext_conflict").is_some(),
+        "Root-owned ananicy-cpp in controllers.name_only must be detected by sched_ext_conflict"
+    );
+
+    // 10. Global gsa.global Proton var must NOT trigger cs2.native_proton_declarations on native Linux.
+    let mut r_nat = ReportBuilder::windows_steam(809).build();
+    r_nat.runner.execution.as_mut().unwrap().platform =
+        gsa_collect::collection::LaunchPlatform::NativeLinux;
+    gsa_collect::collection::proton_config::record(
+        &mut r_nat.configuration.proton,
+        "PROTON_USE_NTSYNC",
+        "1",
+        "gsa.global",
+        Selection::Configured,
+    );
+    assert!(
+        find_rule(
+            &assess(&r_nat, false).unwrap(),
+            "cs2.native_proton_declarations"
+        )
+        .is_none(),
+        "Shared gsa.global Proton defaults must not be flagged for per-game removal on native Linux"
     );
 }

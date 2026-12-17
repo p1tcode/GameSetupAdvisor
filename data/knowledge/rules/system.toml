@@ -67,8 +67,8 @@ id = "cpu.split_lock_mitigate"
 version = 1
 target = "kernel.split_lock_mitigate"
 priority = 75
-title = "Disable split-lock mitigation to prevent CPU stalls on Intel systems"
-rationale = "Your kernel currently enforces split-lock mitigation, which deliberately throttles older Windows games that perform unaligned atomic memory locks."
+title = "Disable split-lock mitigation to prevent CPU stalls in Windows games"
+rationale = "Your kernel currently enforces split-lock / bus-lock mitigation, which deliberately throttles older Windows games that perform unaligned atomic memory locks on Intel and AMD Zen 5 CPUs."
 limitations = ["Disabling split-lock detection trades strict alignment enforcement for smooth frame pacing in affected games."]
 sources = ["K038"]
 [rules.review]
@@ -78,12 +78,12 @@ date = "2026-12-11"
 K038 = "linux-kernel-docs-2026-12-01"
 
 [[rules.branches]]
-when = { op = "split_lock_mitigate_equals", expected = 1 }
+when = { op = "all", conditions = [{ op = "windows_platform", expected = true }, { op = "split_lock_mitigate_equals", expected = 1 }] }
 operation = "trial"
 target = "kernel.split_lock_mitigate"
-basis = "Kernel sysctl kernel.split_lock_mitigate is set to {actual}."
+basis = "Kernel sysctl kernel.split_lock_mitigate is set to {actual} on a CPU supporting split-lock or bus-lock detection."
 instruction = "Set kernel.split_lock_mitigate = 0 via sysctl if you hit sudden micro-stutters or severe frame drops in Windows games."
-conditions = ["Most helpful on Intel CPUs; affects kernel-wide split-lock throttling."]
+conditions = ["Applies to Intel CPUs with split_lock_detect and AMD Zen 5 CPUs with bus_lock_detect; affects kernel-wide throttling."]
 rollback = "Set kernel.split_lock_mitigate = 1 or remove the sysctl override to restore the default."
 
 [[rules]]

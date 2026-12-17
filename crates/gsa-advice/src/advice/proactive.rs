@@ -196,6 +196,10 @@ pub fn rule_summary_with_basis(
             "Keep kernel NTSync enabled",
             "Both your kernel and selected Proton build support NTSync for low-overhead thread synchronization.",
         ),
+        ("proton.ntsync", Operation::RemoveDeclaration, "WINE_DISABLE_FAST_SYNC") => (
+            "Remove WINE_DISABLE_FAST_SYNC override",
+            "WINE_DISABLE_FAST_SYNC=1 disables fast sync (NTSync/FSync) and directly conflicts with PROTON_USE_NTSYNC=1.",
+        ),
         (
             "proton.ntsync",
             Operation::RemoveDeclaration,
@@ -583,6 +587,12 @@ fn proton_enabled(facts: &super::facts::FactView<'_>, key: PKey) -> bool {
         .is_some_and(|v| !v.is_empty() && v != "0")
 }
 
+fn proton_explicitly_disabled(facts: &super::facts::FactView<'_>, key: PKey) -> bool {
+    proton_setting(facts, key)
+        .and_then(|s| s.value.as_deref())
+        .is_some_and(|v| v == "0")
+}
+
 fn graphics_setting<'a>(
     facts: &'a super::facts::FactView<'_>,
     key: GKey,
@@ -951,15 +961,6 @@ fn remove_env_action(var: &str, location: &str, why: &str, conditions: &[&str]) 
     )
 }
 
-fn has_vendor(report: &AutomaticReport, vendor: GpuVendor) -> bool {
-    report.system.gpus.iter().any(|g| g.vendor == vendor)
-        || report
-            .system
-            .vulkan_devices
-            .iter()
-            .any(|d| d.is_hardware() && d.vendor == vendor)
-}
-
 fn only_vendor(report: &AutomaticReport, vendor: GpuVendor) -> bool {
     !report.system.gpus.is_empty() && report.system.gpus.iter().all(|g| g.vendor == vendor)
 }
@@ -982,7 +983,10 @@ fn game_binary_scan_complete(report: &AutomaticReport) -> bool {
             g.area == Area::Game
                 && matches!(
                     g.source.as_str(),
-                    "binary_search" | "binary_search_depth" | "binary_candidates"
+                    "binary_search"
+                        | "binary_search_depth"
+                        | "binary_candidates"
+                        | "binary_collection_deadline"
                 )
         })
 }
@@ -1012,13 +1016,16 @@ pub(super) fn finalize_action(
         ));
         return None;
     }
-    // When a RemoveDeclaration targets variable(s) saved in a shared/global layer,
-    // point instructions at that actual layer instead of per-game settings.
-    if act.operation == Operation::RemoveDeclaration
+    // When a RemoveDeclaration (or an in-place Set editing an existing shared var, such as
+    // removing obsolete tokens from a global RADV_PERFTEST) targets variable(s) saved in a
+    // shared/global layer, point instructions at that actual layer instead of per-game settings.
+    if matches!(act.operation, Operation::RemoveDeclaration | Operation::Set)
         && let Some(per_game_loc) = edit_location(report)
     {
         let vars: Vec<&str> = match &act.value {
-            Some(Value::Tokens(tokens)) if !tokens.is_empty() => {
+            Some(Value::Tokens(tokens))
+                if act.operation == Operation::RemoveDeclaration && !tokens.is_empty() =>
+            {
                 tokens.iter().map(String::as_str).collect()
             }
             _ => vec![act.target.as_str()],

@@ -3,11 +3,8 @@ use super::*;
 
 const NVIDIA_BOUNDED_CACHE_SIZE: &str = "12884901888"; // 12 GiB
 
-fn nvidia_only_unused_amd_vars(
-    report: &AutomaticReport,
-    facts: &FactView<'_>,
-) -> Vec<&'static str> {
-    if !only_vendor(report, GpuVendor::Nvidia) {
+fn non_amd_unused_amd_vars(report: &AutomaticReport, facts: &FactView<'_>) -> Vec<&'static str> {
+    if !only_vendor(report, GpuVendor::Nvidia) && !only_vendor(report, GpuVendor::Intel) {
         return Vec::new();
     }
     [GKey::AmdVulkanIcd, GKey::RadvPerftest, GKey::RadvDebug]
@@ -32,45 +29,59 @@ pub(super) fn eval_nvidia_shader_cache_many(
     let Some(location) = edit_location(report) else {
         return results;
     };
-    let has_nvidia = facts.has_nvidia;
+    let has_nvidia_proprietary = facts.has_nvidia_proprietary;
 
-    // 1. Flag NVIDIA cache flag on non-NVIDIA host.
-    if !has_nvidia
+    // 1. Flag proprietary NVIDIA cache flag on non-NVIDIA or Nouveau/Mesa NVK hosts.
+    if !has_nvidia_proprietary
         && !report.system.gpus.is_empty()
         && graphics_setting(facts, GKey::NvidiaCacheSkipCleanup).is_some()
     {
         let mut finding = super::super::finding_base(rule, report, context, catalog);
-        finding.basis.push(
-            "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP is set, but no NVIDIA GPU was detected on this host."
-                .into(),
-        );
+        if facts.has_nvidia_nvk {
+            finding.basis.push(
+                "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP is set, but this host uses the open-source Nouveau/Mesa NVK driver rather than the proprietary NVIDIA driver."
+                    .into(),
+            );
+        } else {
+            finding.basis.push(
+                "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP is set, but no NVIDIA GPU was detected on this host."
+                    .into(),
+            );
+        }
         let act = remove_env_action(
             "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP",
             location,
-            "This NVIDIA shader-cache setting applies only to NVIDIA GPUs.",
-            &["Keep it only if you switch to an NVIDIA GPU."],
+            "This shader-cache setting applies only to the proprietary NVIDIA driver.",
+            &["Keep it only if you switch to the proprietary NVIDIA driver."],
         );
         results.push((finding, Some(act)));
     }
 
-    // 2. Flag AMD/RADV-only variables on an NVIDIA-only host.
-    let unused_amd = nvidia_only_unused_amd_vars(report, facts);
+    // 2. Flag AMD/RADV-only variables on an NVIDIA-only or Intel-only host.
+    let unused_amd = non_amd_unused_amd_vars(report, facts);
     if !unused_amd.is_empty() {
         let mut finding = super::super::finding_base(rule, report, context, catalog);
         let list = unused_amd.join(", ");
+        let host_label = if only_vendor(report, GpuVendor::Intel) {
+            "Intel"
+        } else {
+            "NVIDIA"
+        };
         finding.basis.push(format!(
-            "{list} is configured, but every detected GPU on this host is NVIDIA."
+            "{list} is configured, but every detected GPU on this host is {host_label}."
         ));
         let act = if unused_amd.len() == 1 {
             remove_env_action(
                 unused_amd[0],
                 location,
-                "This AMD or Mesa RADV variable has no effect on an NVIDIA-only host.",
+                &format!(
+                    "This AMD or Mesa RADV variable has no effect on an {host_label}-only host."
+                ),
                 &["Keep it only if you also run this game on an AMD GPU."],
             )
         } else {
             let instruction = format!(
-                "These AMD or Mesa RADV variables have no effect on an NVIDIA-only host. Remove {list} from {location}. Preserve all other options."
+                "These AMD or Mesa RADV variables have no effect on an {host_label}-only host. Remove {list} from {location}. Preserve all other options."
             );
             let rollback = format!("Restore {list} in {location} to undo this change.");
             action(
@@ -88,28 +99,23 @@ pub(super) fn eval_nvidia_shader_cache_many(
     }
 
     // 3. Recommend bounded 12 GiB NVIDIA cache (__GL_SHADER_DISK_CACHE_SIZE=12884901888)
-    //    unless __GL_SHADER_DISK_CACHE_SIZE or PROTON_LOCAL_SHADER_CACHE=1 is already configured.
-    if facts.nvidia_dgpu_active {
+    //    unless __GL_SHADER_DISK_CACHE_SIZE, __GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1, or
+    //    PROTON_LOCAL_SHADER_CACHE=1 is already configured.
+    if facts.nvidia_proprietary_dgpu_active {
         let size_configured = graphics_setting(facts, GKey::NvidiaCacheSize).is_some_and(|s| {
             s.value
                 .as_deref()
                 .is_some_and(|v| !v.is_empty() && v != "0")
         });
+        let skip_cleanup_enabled = graphics_setting(facts, GKey::NvidiaCacheSkipCleanup)
+            .is_some_and(|s| s.value.as_deref() == Some("1"));
         let local_cache_enabled = proton_enabled(facts, PKey::LocalShaderCache);
-        if !size_configured && !local_cache_enabled {
+        if !size_configured && !skip_cleanup_enabled && !local_cache_enabled {
             let mut finding = super::super::finding_base(rule, report, context, catalog);
             finding.basis.push(
-                "An NVIDIA GPU was detected and neither __GL_SHADER_DISK_CACHE_SIZE nor PROTON_LOCAL_SHADER_CACHE=1 is configured."
+                "A proprietary NVIDIA GPU was detected and neither __GL_SHADER_DISK_CACHE_SIZE nor PROTON_LOCAL_SHADER_CACHE=1 is configured."
                     .into(),
             );
-            if graphics_setting(facts, GKey::NvidiaCacheSkipCleanup)
-                .is_some_and(|s| s.value.as_deref() == Some("1"))
-            {
-                finding.basis.push(
-                    "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1 leaves cache growth unbounded; setting a 12 GiB limit (__GL_SHADER_DISK_CACHE_SIZE=12884901888) avoids premature eviction safely."
-                        .into(),
-                );
-            }
             let mut conditions = vec![
                 "Gives NVIDIA up to 12 GiB for compiled shaders without letting the cache grow indefinitely.",
                 "Revert if disk space on your home or game drive is tight.",
@@ -166,7 +172,7 @@ pub(super) fn eval_obsolete_dxvk_many(
                 location,
                 "DXVK 3.0+ removed DXVK_FRAME_RATE.",
                 &[
-                    "To limit FPS with DXVK 3.x, use MangoHud, Gamescope (--fps-limit), or DXVK_CONFIG=dxgi.maxFrameRate=....",
+                    "To limit FPS with DXVK 3.x, use MangoHud, Gamescope (--framerate-limit), or DXVK_CONFIG=dxgi.maxFrameRate=....",
                 ],
             )),
         ));
@@ -192,24 +198,34 @@ pub(super) fn eval_obsolete_dxvk_many(
         ));
     }
 
-    // 3. DXVK_STATE_CACHE=0 disables DXVK's shader state cache.
+    // 3. DXVK_STATE_CACHE=0 disables DXVK's shader state cache (or is obsolete on DXVK 3.x).
     if graphics_setting(facts, GKey::DxvkStateCache).and_then(|s| s.value.as_deref()) == Some("0") {
         let mut finding = super::super::finding_base(rule, report, context, catalog);
-        finding
-            .basis
-            .push("DXVK_STATE_CACHE=0 disables DXVK's on-disk shader state cache.".into());
+        let (basis_msg, summary_msg) = if major.is_some_and(|m| m >= 3) {
+            (
+                "DXVK_STATE_CACHE=0 is set with DXVK 3.x, where DXVK_STATE_CACHE was replaced by DXVK_SHADER_CACHE.",
+                "DXVK_STATE_CACHE is obsolete on DXVK 3.x+.",
+            )
+        } else {
+            (
+                "DXVK_STATE_CACHE=0 disables DXVK's on-disk shader state cache.",
+                "Disabling DXVK's state cache increases shader compilation stutter.",
+            )
+        };
+        finding.basis.push(basis_msg.into());
         results.push((
             finding,
             Some(remove_env_action(
                 "DXVK_STATE_CACHE",
                 location,
-                "Disabling DXVK's state cache increases shader compilation stutter.",
-                &["Keep DXVK_STATE_CACHE=0 only for intentional debugging or cache troubleshooting."],
+                summary_msg,
+                &["Keep DXVK_STATE_CACHE=0 only for intentional debugging or cache troubleshooting on DXVK 2.x or older."],
             )),
         ));
     }
 
-    // 4. PROTON_DLSS_INDICATOR=1 leftover debug overlay.
+    // 4. PROTON_DLSS_INDICATOR=1 leftover debug overlay (resolution.rs deduplicates any
+    //    overlapping proton.unsupported_flag removal automatically).
     if proton_enabled(facts, PKey::DlssIndicator) {
         let mut finding = super::super::finding_base(rule, report, context, catalog);
         finding.basis.push(
@@ -236,36 +252,44 @@ pub(super) fn eval_shader_cache_size(
 ) -> Option<Action> {
     let _host_caps = report.system.host_capabilities.as_ref()?;
     let location = edit_location(report)?;
-    let has_nvidia = facts.has_nvidia;
-    let has_mesa_gpu = facts.has_amd || facts.has_intel;
+    let has_nvidia_proprietary = facts.has_nvidia_proprietary;
+    let has_mesa_gpu = facts.has_amd || facts.has_intel || facts.has_nvidia_nvk;
+    let only_nvidia_proprietary = only_vendor(report, GpuVendor::Nvidia) && !facts.has_nvidia_nvk;
 
-    if !has_nvidia
+    if !has_nvidia_proprietary
         && !report.system.gpus.is_empty()
         && graphics_setting(facts, GKey::NvidiaCacheSize).is_some()
     {
-        finding.basis.push(
-            "__GL_SHADER_DISK_CACHE_SIZE is set, but no NVIDIA GPU was detected on this host."
-                .into(),
-        );
+        if facts.has_nvidia_nvk {
+            finding.basis.push(
+                "__GL_SHADER_DISK_CACHE_SIZE is set, but this host uses the open-source Nouveau/Mesa NVK driver rather than the proprietary NVIDIA driver."
+                    .into(),
+            );
+        } else {
+            finding.basis.push(
+                "__GL_SHADER_DISK_CACHE_SIZE is set, but no NVIDIA GPU was detected on this host."
+                    .into(),
+            );
+        }
         return Some(remove_env_action(
             "__GL_SHADER_DISK_CACHE_SIZE",
             location,
             "This shader-cache limit applies only to the NVIDIA proprietary driver.",
-            &["Keep it only if you switch to an NVIDIA GPU."],
+            &["Keep it only if you switch to the NVIDIA proprietary driver."],
         ));
     }
 
     if let Some(setting) = graphics_setting(facts, GKey::MesaCacheMaxSize) {
-        if only_vendor(report, GpuVendor::Nvidia) {
+        if only_nvidia_proprietary {
             finding.basis.push(
-                "MESA_SHADER_CACHE_MAX_SIZE is configured, but every detected GPU on this host is NVIDIA."
+                "MESA_SHADER_CACHE_MAX_SIZE is configured, but every detected GPU on this host uses the proprietary NVIDIA driver."
                     .into(),
             );
             return Some(remove_env_action(
                 "MESA_SHADER_CACHE_MAX_SIZE",
                 location,
-                "This Mesa shader-cache variable has no effect on an NVIDIA-only host.",
-                &["Keep it only if you also run this game on an AMD or Intel GPU."],
+                "This Mesa shader-cache variable has no effect on a proprietary NVIDIA-only host.",
+                &["Keep it only if you also run this game on a Mesa GPU (AMD, Intel, or NVK)."],
             ));
         }
         if has_mesa_gpu && setting.resolved {
@@ -285,12 +309,16 @@ pub(super) fn eval_shader_cache_size(
         return None;
     }
 
-    // Do not nag about Mesa cache size on hybrid laptops when targeting the NVIDIA dGPU.
-    if facts.is_hybrid_gpu && facts.nvidia_dgpu_active {
+    // Do not nag about Mesa cache size on hybrid laptops when targeting the NVIDIA proprietary dGPU,
+    // or when PROTON_LOCAL_SHADER_CACHE=1 is already handling per-game shader caches on Windows games.
+    if facts.is_hybrid_gpu && facts.nvidia_proprietary_dgpu_active {
+        return None;
+    }
+    if is_windows(report) && proton_enabled(facts, PKey::LocalShaderCache) {
         return None;
     }
 
-    if has_mesa_gpu && !only_vendor(report, GpuVendor::Nvidia) {
+    if has_mesa_gpu && !only_nvidia_proprietary {
         finding.basis.push(
             "An AMD or Intel Mesa GPU was detected and MESA_SHADER_CACHE_MAX_SIZE is unset.".into(),
         );
@@ -350,7 +378,7 @@ pub(super) fn eval_leftover_debug_flags(
 ) -> Option<Action> {
     let location = edit_location(report)?;
     let mut found: Vec<(&'static str, String)> = Vec::new();
-    if !only_vendor(report, GpuVendor::Nvidia)
+    if (facts.has_amd || facts.radv_present || report.system.gpus.is_empty())
         && let Some(setting) = graphics_setting(facts, GKey::RadvDebug)
         && setting.resolved
         && let Some(val) = setting.value.as_deref().filter(|v| !v.is_empty())
@@ -453,7 +481,9 @@ pub(super) fn eval_amd_vulkan_icd(
             "AMD_VULKAN_ICD",
             location,
             "Mesa RADV is the only AMD Vulkan driver installed here, so forcing AMD_VULKAN_ICD is unnecessary.",
-            &["Keep it only if you install another AMD Vulkan ICD (such as AMDVLK) later."],
+            &[
+                "Keep it only if you intentionally install another AMD Vulkan ICD alongside Mesa RADV (AMDVLK was discontinued upstream in 2025).",
+            ],
         ));
     }
 

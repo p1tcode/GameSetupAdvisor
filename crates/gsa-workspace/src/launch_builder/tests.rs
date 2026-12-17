@@ -50,6 +50,7 @@ fn synthesizes_combined_steam_and_goverlay_launch_options_from_proactive_advice(
         gamemoderun_installed: false,
         mangohud_installed: true,
         gamescope_installed: true,
+        ..Default::default()
     });
     r.runner.capabilities = Some(RunnerCapabilities {
         script_scanned: true,
@@ -406,7 +407,7 @@ fn profile_items_classify_global_vs_per_game_scope_and_convert_to_apply_operatio
     );
     assert_eq!(
         classify_profile_scope("PROTON_USE_PIPEWIRE", ProfileAction::Enable, &r).0,
-        ProfileScopeAdvice::GlobalDefault
+        ProfileScopeAdvice::PerGameOnly
     );
     assert_eq!(
         classify_profile_scope(

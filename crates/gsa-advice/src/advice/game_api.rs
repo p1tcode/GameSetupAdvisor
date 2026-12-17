@@ -87,6 +87,10 @@ pub(crate) fn classify_d3d12(report: &AutomaticReport, context: &Context) -> D3d
                 d3d12_imported = true;
             }
             if evidence.imported_libraries.contains(&Library::D3d11)
+                || evidence.imported_libraries.contains(&Library::D3d10)
+                || evidence.imported_libraries.contains(&Library::D3d9)
+                || evidence.imported_libraries.contains(&Library::D3d8)
+                || evidence.imported_libraries.contains(&Library::OpenGl)
                 || evidence
                     .imported_symbols
                     .contains(&Symbol::D3d11CreateDevice)
@@ -112,12 +116,15 @@ pub(crate) fn classify_d3d12(report: &AutomaticReport, context: &Context) -> D3d
         g.area == Area::Game
             && matches!(
                 g.source.as_str(),
-                "binary_search" | "binary_search_depth" | "binary_candidates"
+                "binary_search"
+                    | "binary_search_depth"
+                    | "binary_candidates"
+                    | "binary_collection_deadline"
             )
     });
     if game_binaries_inspected > 0 && other_api_imported && !search_truncated {
         return D3d12Evidence::ConfirmedNonD3d12 {
-            reason: "Completed static PE inspection observed Direct3D 11 or Vulkan imports without Direct3D 12 imports or bundled Direct3D 12 libraries.",
+            reason: "Completed static PE inspection observed Direct3D 8-11, OpenGL, or Vulkan imports without Direct3D 12 imports or bundled Direct3D 12 libraries.",
         };
     }
 

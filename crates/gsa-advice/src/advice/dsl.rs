@@ -112,22 +112,55 @@ impl Predicate {
                 .as_ref()
                 .and_then(|t| t.vm_max_map_count)
                 .is_some_and(|v| v < *threshold),
-            Self::SplitLockMitigateEquals { expected } => facts
-                .report
-                .system
-                .telemetry
-                .as_ref()
-                .and_then(|t| t.split_lock_mitigate)
-                .is_some_and(|v| v == *expected),
+            Self::SplitLockMitigateEquals { expected } => {
+                let Some(telemetry) = facts.report.system.telemetry.as_ref() else {
+                    return false;
+                };
+                if telemetry.split_lock_mitigate != Some(*expected) {
+                    return false;
+                }
+                match telemetry.cpu_has_split_or_bus_lock_detect {
+                    Some(has_detect) => has_detect,
+                    None => !matches!(
+                        telemetry.cpu_topology.as_ref().and_then(|c| c.vendor),
+                        Some(
+                            gsa_collect::collection::system::CpuVendor::Amd
+                                | gsa_collect::collection::system::CpuVendor::Arm
+                        )
+                    ),
+                }
+            }
             Self::RlimitNofileHardBelow { threshold } => {
-                // NTSync (Linux 6.14+ /dev/ntsync) does not rely on ESync eventfd descriptors.
+                // NTSync (Linux 6.14+) and FSync (Linux 5.16+, unless PROTON_NO_FSYNC=1) do not
+                // rely on ESync eventfd descriptors; neither does an explicit PROTON_NO_ESYNC=1.
                 let ntsync_available = facts
                     .report
                     .system
                     .host_capabilities
                     .as_ref()
                     .is_some_and(|c| c.ntsync_device);
+                let no_fsync = facts
+                    .env_value("PROTON_NO_FSYNC")
+                    .is_some_and(|v| !v.is_empty() && v != "0");
+                let no_esync = facts
+                    .env_value("PROTON_NO_ESYNC")
+                    .is_some_and(|v| !v.is_empty() && v != "0");
+                let kernel_supports_fsync = facts
+                    .report
+                    .system
+                    .kernel
+                    .as_deref()
+                    .and_then(|k| {
+                        let mut parts = k.split(['.', '-', ' ']);
+                        let major = parts.next()?.parse::<u32>().ok()?;
+                        let minor = parts.next()?.parse::<u32>().ok()?;
+                        Some((major, minor) >= (5, 16))
+                    })
+                    .unwrap_or(false);
+                let fsync_active = kernel_supports_fsync && !no_fsync;
                 !ntsync_available
+                    && !fsync_active
+                    && !no_esync
                     && facts
                         .report
                         .system
@@ -145,13 +178,20 @@ impl Predicate {
                     .telemetry
                     .as_ref()
                     .and_then(|t| t.vulkan_icd_count)
-                    == Some(0);
+                    == Some(0)
+                    && !facts.has_hardware_vulkan;
                 zero_icds || facts.has_llvmpipe_only
             }
             Self::Missing32BitVulkanIcd => {
                 let wow64 = facts
                     .env_value("PROTON_USE_WOW64")
                     .is_some_and(|v| v == "1");
+                let uses_wined3d = facts
+                    .env_value("PROTON_USE_WINED3D")
+                    .is_some_and(|v| !v.is_empty() && v != "0")
+                    || facts
+                        .env_value("PROTON_USE_WINED3D11")
+                        .is_some_and(|v| !v.is_empty() && v != "0");
                 let telemetry = facts.report.system.telemetry.as_ref();
                 let missing_32bit = match telemetry.and_then(|t| t.vulkan_icd_has_32bit) {
                     Some(has_32) => !has_32,
@@ -159,11 +199,14 @@ impl Predicate {
                         // Legacy snapshots without vulkan_icd_has_32bit: avoid false-positiving
                         // NVIDIA-only single-manifest hosts (single multi-arch nvidia_icd.json).
                         let single_icd = telemetry.and_then(|t| t.vulkan_icd_count) == Some(1);
-                        let nvidia_only = facts.has_nvidia && !facts.has_amd && !facts.has_intel;
+                        let nvidia_only =
+                            facts.has_nvidia_proprietary && !facts.has_amd && !facts.has_intel;
                         single_icd && !nvidia_only
                     }
                 };
                 facts.is_windows()
+                    && !facts.is_flatpak
+                    && !uses_wined3d
                     && facts.has_32bit_exe
                     && !facts.has_64bit_exe
                     && !wow64

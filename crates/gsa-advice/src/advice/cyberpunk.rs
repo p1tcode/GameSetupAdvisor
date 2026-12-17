@@ -47,8 +47,16 @@ fn configured_gpu<'a>(
     r: &'a AutomaticReport,
     settings: &[graphics_config::Setting],
 ) -> Option<(&'a collection::Gpu, &'static str)> {
+    let sources_ok = match r.integration.launcher {
+        collection::Launcher::Steam => collection::environment::selected_steam_sources_read(r),
+        collection::Launcher::Lutris => collection::launcher_config::indexed_lutris_profile(r),
+        collection::Launcher::Heroic | collection::Launcher::Faugus => {
+            collection::launcher_config::saved_order_known(r)
+        }
+        _ => false,
+    };
     if r.integration.installation != InstallationKind::Native
-        || !collection::environment::selected_steam_sources_read(r)
+        || !sources_ok
         || r.launch.chain.wrappers.iter().any(|w| {
             matches!(
                 w,
@@ -70,37 +78,52 @@ fn configured_gpu<'a>(
             d.issue.is_some()
                 || matches!(
                     d.key,
-                    collection::proton_config::Key::DlssUpgrade
-                        | collection::proton_config::Key::HideNvidia
+                    collection::proton_config::Key::HideNvidia
                         | collection::proton_config::Key::DisableNvapi
                 ) && d.value.as_deref() != Some("0")
         })
     {
         return None;
     }
-    let mut selectors = settings
+    let selectors: Vec<_> = settings
         .iter()
-        .filter(|s| !s.disabled && super::graphics::is_gpu_selector_or_visibility_key(s.key));
-    let (gpu, basis) = if let Some(s) = selectors.next() {
-        if selectors.next().is_some()
-            || !s.resolved
-            || s.repeated
-            || !matches!(s.key, Key::DriPrime | Key::MesaDevice)
-            || !super::graphics::per_game(r, s)
-        {
+        .filter(|s| !s.disabled && super::graphics::is_gpu_selector_or_visibility_key(s.key))
+        .collect();
+    let (gpu, basis) = if let [s] = selectors.as_slice() {
+        if !s.resolved || s.repeated || !super::graphics::per_game(r, s) {
             return None;
         }
-        let value = s.value.as_deref()?;
-        let (vendor, device) = value.strip_suffix('!')?.split_once(':')?;
-        let target = graphics_config::pci_target(r, s.key, value)?;
-        if !target.inventory_complete || target.matches != 1 {
+        if matches!(s.key, Key::DriPrime | Key::MesaDevice) {
+            let value = s.value.as_deref()?;
+            let (vendor, device) = value.strip_suffix('!')?.split_once(':')?;
+            let target = graphics_config::pci_target(r, s.key, value)?;
+            if !target.inventory_complete || target.matches != 1 {
+                return None;
+            }
+            let gpu = r.system.gpus.iter().find(|g| {
+                graphics_config::pci_vendor_id(g.vendor) == u16::from_str_radix(vendor, 16).ok()
+                    && device.eq_ignore_ascii_case(&g.pci_device)
+            })?;
+            (gpu, "the explicit per-game Vulkan device selection")
+        } else if s.key == Key::NvidiaOffload && s.value.as_deref() == Some("1") {
+            let nvidia_gpus: Vec<_> = r
+                .system
+                .gpus
+                .iter()
+                .filter(|g| g.vendor == GpuVendor::Nvidia)
+                .collect();
+            let [gpu] = nvidia_gpus.as_slice() else {
+                return None;
+            };
+            if !r.system.pci_inventory.as_ref().is_some_and(|p| p.complete) {
+                return None;
+            }
+            (*gpu, "the explicit per-game NVIDIA PRIME render offload")
+        } else {
             return None;
         }
-        let gpu = r.system.gpus.iter().find(|g| {
-            graphics_config::pci_vendor_id(g.vendor) == u16::from_str_radix(vendor, 16).ok()
-                && device.eq_ignore_ascii_case(&g.pci_device)
-        })?;
-        (gpu, "the explicit per-game Vulkan device selection")
+    } else if !selectors.is_empty() {
+        return None;
     } else {
         let [gpu] = r.system.gpus.as_slice() else {
             return None;

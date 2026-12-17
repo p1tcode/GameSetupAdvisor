@@ -69,31 +69,59 @@ fn action(
         rollback: rollback.map(str::to_owned),
     }
 }
+fn is_shared_origin(origin: Option<gsa_collect::collection::pacing::Origin>) -> bool {
+    use gsa_collect::collection::pacing::Origin;
+    matches!(
+        origin,
+        Some(
+            Origin::GsaGlobal
+                | Origin::LutrisSystem
+                | Origin::LutrisRunner
+                | Origin::HeroicGlobal
+                | Origin::FaugusEnvironment
+        )
+    )
+}
+
 #[doc(hidden)]
 pub fn native_keys(r: &AutomaticReport, context: &Context) -> Vec<String> {
     let mut keys: Vec<String> = gsa_launch::env_registry::windows_only_keys()
         .filter(|k| {
             let k_str = *k;
-            context.environment.contains_key(k_str)
-                || r.configuration
-                    .tools
-                    .contains_key(&format!("goverlay.fgmod.export.{k_str}"))
-                || r.configuration.graphics.iter().any(|d| {
-                    d.key.name() == k_str
-                        && !matches!(
-                            d.selection,
-                            gsa_collect::collection::pacing::Selection::Disabled
-                                | gsa_collect::collection::pacing::Selection::Bypassed
-                        )
-                })
-                || r.configuration.proton.iter().any(|d| {
-                    d.key.name() == k_str
-                        && !matches!(
-                            d.selection,
-                            gsa_collect::collection::pacing::Selection::Disabled
-                                | gsa_collect::collection::pacing::Selection::Bypassed
-                        )
-                })
+            let in_fgmod = r
+                .configuration
+                .tools
+                .contains_key(&format!("goverlay.fgmod.export.{k_str}"));
+            let in_per_game_graphics = r.configuration.graphics.iter().any(|d| {
+                d.key.name() == k_str
+                    && !matches!(
+                        d.selection,
+                        gsa_collect::collection::pacing::Selection::Disabled
+                            | gsa_collect::collection::pacing::Selection::Bypassed
+                    )
+                    && !is_shared_origin(d.origin)
+            });
+            let in_per_game_proton = r.configuration.proton.iter().any(|d| {
+                d.key.name() == k_str
+                    && !matches!(
+                        d.selection,
+                        gsa_collect::collection::pacing::Selection::Disabled
+                            | gsa_collect::collection::pacing::Selection::Bypassed
+                    )
+                    && !is_shared_origin(d.origin)
+            });
+            let in_per_game_context = context.environment.get(k_str).is_some_and(|d| {
+                !matches!(
+                    d.source.as_str(),
+                    "gsa.global"
+                        | "lutris.system"
+                        | "lutris.runner"
+                        | "heroic.global"
+                        | "faugus.global"
+                        | "faugus.environment"
+                )
+            });
+            in_fgmod || in_per_game_graphics || in_per_game_proton || in_per_game_context
         })
         .map(str::to_owned)
         .collect();
@@ -180,6 +208,13 @@ fn evaluate(
         }
         Evaluator::Cs2Latency => {
             if app != Some(730) || !native {
+                return None;
+            }
+            // Do not emit a permanent NeedsEvidence card on AMD/Intel-only hosts where
+            // NVIDIA Reflex Low Latency cannot apply.
+            if !r.system.gpus.is_empty()
+                && !r.system.gpus.iter().any(|g| g.vendor == GpuVendor::Nvidia)
+            {
                 return None;
             }
             let mode = saved(r, "setting.r_low_latency");
@@ -280,7 +315,10 @@ fn evaluate(
             if !windows {
                 return None;
             }
-            let launcher = context.environment.get("PROTON_ENABLE_NVAPI");
+            let launcher = context
+                .environment
+                .get("PROTON_ENABLE_NVAPI")
+                .filter(|d| !matches!(d.value, Value::Integer(0)));
             let script = r
                 .configuration
                 .tools
@@ -289,8 +327,16 @@ fn evaluate(
                 return None;
             }
             if !scoped_runner(r) {
-                f.missing
-                    .push("Exact supported CachyOS runner entry-script identity.".into());
+                let is_cachyos = facts.is_cachyos_runner
+                    || r.launch
+                        .facts
+                        .runner_script
+                        .as_ref()
+                        .is_some_and(|s| s.family == ComponentFamily::CachyosProton);
+                if is_cachyos {
+                    f.missing
+                        .push("Exact supported CachyOS runner entry-script identity.".into());
+                }
                 None
             } else {
                 f.basis.push("Exact CachyOS entry-script match; legacy PROTON_ENABLE_NVAPI declaration collected.".into());
@@ -373,6 +419,7 @@ fn evaluate(
                 || (app != Some(2406770)
                     && !gsa_collect::collection::tools::match_report_game(r)
                         .is_some_and(|g| g.id == "bodycam"))
+                || (!r.system.gpus.is_empty() && !facts.has_nvidia_proprietary)
             {
                 return None;
             }
@@ -388,7 +435,12 @@ fn evaluate(
                     .into(),
             );
             let mut crash_notes = Vec::new();
-            if let Some(crash) = &r.inspection.d3d12_crash_evidence {
+            if let Some(crash) = r
+                .inspection
+                .d3d12_crash_evidence
+                .as_ref()
+                .filter(|c| c.d3d12core_crash_count > 0)
+            {
                 crash_notes.push(format!(
                     "{} Unreal Engine d3d12core crash dump(s)",
                     crash.d3d12core_crash_count

@@ -19,7 +19,18 @@ pub(super) fn eval_power_wrapper(
         .chain
         .steam_wrapper_argument
         .is_some_and(|a| a.wrapper() == Wrapper::Gamemode);
-    let has_gamemode = chain_gamemode || misplaced_gamemode || launcher_gamemode == Some(true);
+    let tool_gamemode = matches!(
+        report
+            .configuration
+            .tools
+            .get("gamemode.launcher_requested"),
+        Some(
+            gsa_core::model::SettingValue::Boolean(true)
+                | gsa_core::model::SettingValue::Integer(1)
+        )
+    );
+    let has_gamemode =
+        chain_gamemode || misplaced_gamemode || launcher_gamemode == Some(true) || tool_gamemode;
     let chain_game_perf = report
         .launch
         .chain
@@ -92,10 +103,14 @@ pub(super) fn eval_power_wrapper(
         c.falcond.is_some()
             || c.observed
                 .contains(&gsa_collect::collection::controllers::Controller::Falcond)
+            || c.name_only
+                .contains(&gsa_collect::collection::controllers::Controller::Falcond)
     });
     let ananicy_observed = report.inspection.controllers.as_ref().is_some_and(|c| {
         c.observed
             .contains(&gsa_collect::collection::controllers::Controller::AnanicyCpp)
+            || c.name_only
+                .contains(&gsa_collect::collection::controllers::Controller::AnanicyCpp)
     });
 
     // 2. Prefer game-performance when installed (standard on CachyOS and compatible setups).

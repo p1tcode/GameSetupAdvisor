@@ -21,16 +21,32 @@ pub enum Edit {
 /// Match the invocation to its recorded position, including in older snapshots.
 #[doc(hidden)]
 pub fn overlay_choices(r: &AutomaticReport) -> Option<(bool, bool)> {
-    let (regular, index) = match r.launch.chain.wrappers.as_slice() {
-        [Wrapper::Gamescope] => (false, 0),
-        [Wrapper::Gamescope, Wrapper::Mangohud] => (true, 0),
-        [Wrapper::Mangohud, Wrapper::Gamescope] => (true, 1),
-        _ => return None,
+    let gs_positions: Vec<usize> = r
+        .launch
+        .chain
+        .wrappers
+        .iter()
+        .enumerate()
+        .filter_map(|(i, w)| (*w == Wrapper::Gamescope).then_some(i))
+        .collect();
+    let [index] = gs_positions.as_slice() else {
+        return None;
     };
+    let mangohud_count = r
+        .launch
+        .chain
+        .wrappers
+        .iter()
+        .filter(|w| **w == Wrapper::Mangohud)
+        .count();
+    if mangohud_count > 1 {
+        return None;
+    }
+    let regular = mangohud_count == 1;
     let [gamescope] = r.launch.chain.gamescope.as_slice() else {
         return None;
     };
-    (gamescope.source == "steam.launch_options" && gamescope.wrapper_index == index)
+    (gamescope.source == "steam.launch_options" && gamescope.wrapper_index == *index)
         .then_some((regular, gamescope.mangoapp_requested))
 }
 
