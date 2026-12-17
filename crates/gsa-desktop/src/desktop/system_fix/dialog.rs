@@ -300,6 +300,11 @@ mod tests {
             theme.set_palette(ThemePalette::default());
 
             let mut report = rich_steam_report();
+            if let Some(caps) = report.system.host_capabilities.as_mut() {
+                // cpu.rlimit_nofile is suppressed on kernels with /dev/ntsync (NTSync
+                // does not depend on ESync eventfd descriptors).
+                caps.ntsync_device = false;
+            }
             report.system.telemetry = Some(gsa_collect::collection::system::HostTelemetry {
                 vm_max_map_count: Some(65_530),
                 split_lock_mitigate: Some(1),
