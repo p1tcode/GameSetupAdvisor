@@ -104,6 +104,8 @@ pub struct HostTelemetry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vulkan_icd_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vulkan_icd_has_32bit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_topology: Option<CpuTopology>,
     #[serde(skip)]
     pub full_kernel_release: Option<String>,
@@ -120,6 +122,7 @@ impl HostTelemetry {
             && self.game_fs_type.is_none()
             && self.prefix_fs_type.is_none()
             && self.vulkan_icd_count.is_none()
+            && self.vulkan_icd_has_32bit.is_none()
             && self.cpu_topology.is_none()
             && self.extended_vulkan.is_empty()
     }
@@ -407,6 +410,10 @@ pub(crate) fn collect_with_telemetry<H: Host>(
         PathBuf::from("/usr/local/share/vulkan/icd.d"),
         PathBuf::from("/run/opengl-driver/share/vulkan/icd.d"),
         PathBuf::from("/run/opengl-driver-32/share/vulkan/icd.d"),
+        PathBuf::from("/usr/lib/x86_64-linux-gnu/GL/vulkan/icd.d"),
+        PathBuf::from("/usr/lib/i386-linux-gnu/GL/vulkan/icd.d"),
+        PathBuf::from("/usr/lib/x86_64-linux-gnu/GL/default/vulkan/icd.d"),
+        PathBuf::from("/usr/lib/i386-linux-gnu/GL/default/vulkan/icd.d"),
     ];
     for dir in &icd_dirs {
         // Resolve symlinked distro base directories (e.g. NixOS `/run/opengl-driver`,
@@ -456,6 +463,9 @@ pub(crate) fn collect_with_telemetry<H: Host>(
         }
     }
     let mut icd_count = 0u32;
+    let mut has_hw_32 = false;
+    let mut has_hw_64 = false;
+    let mut bare_sonames = Vec::new();
     for file in icd_files.into_iter().take(64) {
         if let Ok(value) = c.doc(&file, Area::System, "vulkan.icd_manifest", "json") {
             icd_count = icd_count.saturating_add(1);
@@ -464,9 +474,24 @@ pub(crate) fn collect_with_telemetry<H: Host>(
             {
                 result.vulkan_manifest_api_versions.push(version);
             }
+            match classify_vulkan_icd_manifest(&file, &value) {
+                VulkanIcdArch::Hardware32 => has_hw_32 = true,
+                VulkanIcdArch::Hardware64 => has_hw_64 = true,
+                VulkanIcdArch::BareSoname(soname) => bare_sonames.push(soname),
+                VulkanIcdArch::Software | VulkanIcdArch::Unknown => {}
+            }
         }
     }
     telemetry.vulkan_icd_count = Some(icd_count);
+    telemetry.vulkan_icd_has_32bit = if has_hw_32 {
+        Some(true)
+    } else if !bare_sonames.is_empty() {
+        probe_bare_sonames_32bit(c.host, &bare_sonames)
+    } else if has_hw_64 {
+        Some(false)
+    } else {
+        None
+    };
     result.vulkan_manifest_api_versions.sort();
     result.vulkan_manifest_api_versions.dedup();
     if result.gpus.is_empty() {
@@ -784,6 +809,116 @@ fn collect_host_capabilities_with<H: Host>(
     caps
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum VulkanIcdArch {
+    Hardware32,
+    Hardware64,
+    BareSoname(String),
+    Software,
+    Unknown,
+}
+
+fn classify_vulkan_icd_manifest(file: &Path, value: &serde_json::Value) -> VulkanIcdArch {
+    let fname = file
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let lib_path_raw = formats::string(value, &["ICD", "library_path"]).unwrap_or("");
+    let lib_path = lib_path_raw.to_ascii_lowercase();
+    let is_software = fname.contains("lvp_icd")
+        || fname.contains("lavapipe")
+        || fname.contains("swiftshader")
+        || lib_path.contains("libvulkan_lvp")
+        || lib_path.contains("lavapipe")
+        || lib_path.contains("swiftshader");
+    if is_software {
+        return VulkanIcdArch::Software;
+    }
+
+    if let Some(arch) = formats::string(value, &["ICD", "library_arch"]) {
+        match arch.trim() {
+            "32" => return VulkanIcdArch::Hardware32,
+            "64" => return VulkanIcdArch::Hardware64,
+            _ => {}
+        }
+    }
+
+    let is_32_hint = |s: &str| {
+        s.contains("i686")
+            || s.contains("i386")
+            || s.contains("lib32")
+            || s.contains("opengl-driver-32")
+            || s.contains("_32.")
+            || s.contains("-32.")
+    };
+    let is_64_hint = |s: &str| {
+        s.contains("x86_64")
+            || s.contains("amd64")
+            || s.contains("lib64")
+            || s.contains("x64")
+            || s.contains("_64.")
+            || s.contains("-64.")
+    };
+    if is_32_hint(&lib_path) || is_32_hint(&fname) {
+        return VulkanIcdArch::Hardware32;
+    }
+    if is_64_hint(&lib_path) || is_64_hint(&fname) {
+        return VulkanIcdArch::Hardware64;
+    }
+    // Unqualified SONAME (e.g. NVIDIA's standard `nvidia_icd.json` with
+    // `"library_path": "libGLX_nvidia.so.0"`) is resolved per-architecture by the
+    // dynamic linker for both 32-bit and 64-bit processes.
+    if !lib_path_raw.is_empty() && !lib_path_raw.contains('/') && lib_path_raw.ends_with(".so")
+        || (!lib_path_raw.is_empty()
+            && !lib_path_raw.contains('/')
+            && lib_path_raw.contains(".so."))
+    {
+        return VulkanIcdArch::BareSoname(lib_path_raw.to_owned());
+    }
+    VulkanIcdArch::Unknown
+}
+
+fn probe_bare_sonames_32bit<H: Host>(host: &H, sonames: &[String]) -> Option<bool> {
+    let mut dirs_32: Vec<PathBuf> = [
+        "/usr/lib32",
+        "/usr/lib/i386-linux-gnu",
+        "/run/opengl-driver-32/lib",
+        "/usr/lib/i386-linux-gnu/GL/lib",
+        "/usr/lib/i386-linux-gnu/GL/default/lib",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect();
+    // On Fedora / RHEL / openSUSE, /usr/lib holds 32-bit libraries and /usr/lib64 holds 64-bit.
+    // On Arch / Debian / Ubuntu, /usr/lib64 either symlinks to /usr/lib or does not exist.
+    if let (Ok(lib64), Ok(lib)) = (
+        host.resolve_root(Path::new("/usr/lib64")),
+        host.resolve_root(Path::new("/usr/lib")),
+    ) && lib64 != lib
+    {
+        dirs_32.push(lib);
+    }
+
+    let mut any_32_dir_present = false;
+    for dir in &dirs_32 {
+        let Ok(resolved_dir) = host.resolve_root(dir) else {
+            continue;
+        };
+        any_32_dir_present = true;
+        for soname in sonames {
+            if host.resolve_root(&resolved_dir.join(soname)).is_ok() {
+                return Some(true);
+            }
+        }
+    }
+    if any_32_dir_present {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod host_caps_tests {
     use super::*;
@@ -997,5 +1132,108 @@ mod host_caps_tests {
             !c.gaps.iter().any(|g| g.source == "vulkan.devices"),
             "empty Ok(vec![]) must not record an error gap"
         );
+    }
+
+    #[test]
+    fn classifies_vulkan_icd_manifests_across_32bit_64bit_nvidia_and_software() {
+        assert_eq!(
+            classify_vulkan_icd_manifest(
+                Path::new("/usr/share/vulkan/icd.d/radeon_icd.i686.json"),
+                &serde_json::json!({
+                    "ICD": { "library_path": "/usr/lib32/libvulkan_radeon.so", "library_arch": "32" }
+                })
+            ),
+            VulkanIcdArch::Hardware32
+        );
+        assert_eq!(
+            classify_vulkan_icd_manifest(
+                Path::new("/usr/share/vulkan/icd.d/radeon_icd.x86_64.json"),
+                &serde_json::json!({
+                    "ICD": { "library_path": "/usr/lib/libvulkan_radeon.so", "library_arch": "64" }
+                })
+            ),
+            VulkanIcdArch::Hardware64
+        );
+        assert_eq!(
+            classify_vulkan_icd_manifest(
+                Path::new("/usr/share/vulkan/icd.d/intel_icd.i686.json"),
+                &serde_json::json!({
+                    "ICD": { "library_path": "/usr/lib/i386-linux-gnu/libvulkan_intel.so" }
+                })
+            ),
+            VulkanIcdArch::Hardware32
+        );
+        assert_eq!(
+            classify_vulkan_icd_manifest(
+                Path::new("/usr/share/vulkan/icd.d/nvidia_icd.json"),
+                &serde_json::json!({
+                    "ICD": { "library_path": "libGLX_nvidia.so.0" }
+                })
+            ),
+            VulkanIcdArch::BareSoname("libGLX_nvidia.so.0".into())
+        );
+        assert_eq!(
+            classify_vulkan_icd_manifest(
+                Path::new("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"),
+                &serde_json::json!({
+                    "ICD": { "library_path": "/usr/lib/libvulkan_lvp.so", "library_arch": "64" }
+                })
+            ),
+            VulkanIcdArch::Software
+        );
+    }
+
+    #[test]
+    fn probes_nvidia_bare_soname_32bit_library_presence_accurately() {
+        use std::collections::BTreeSet;
+        struct PathMockHost {
+            existing: BTreeSet<PathBuf>,
+        }
+        impl Host for PathMockHost {
+            fn read(&self, _: &Path, _: u64) -> Result<super::super::io::Data, CollectionIssue> {
+                Err(CollectionIssue::Missing)
+            }
+            fn list(&self, _: &Path) -> Result<Vec<super::super::io::Entry>, CollectionIssue> {
+                Err(CollectionIssue::Missing)
+            }
+            fn resolve_root(&self, path: &Path) -> Result<PathBuf, CollectionIssue> {
+                if self.existing.contains(path) {
+                    Ok(path.to_path_buf())
+                } else {
+                    Err(CollectionIssue::Missing)
+                }
+            }
+        }
+
+        let sonames = vec!["libGLX_nvidia.so.0".to_owned()];
+
+        // 1. Arch/CachyOS with lib32-nvidia-utils present -> Some(true)
+        let host_with_32 = PathMockHost {
+            existing: [
+                PathBuf::from("/usr/lib32"),
+                PathBuf::from("/usr/lib32/libGLX_nvidia.so.0"),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        assert_eq!(
+            probe_bare_sonames_32bit(&host_with_32, &sonames),
+            Some(true)
+        );
+
+        // 2. Arch/CachyOS with /usr/lib32 present but lib32-nvidia-utils missing -> Some(false)
+        let host_missing_32 = PathMockHost {
+            existing: [PathBuf::from("/usr/lib32")].into_iter().collect(),
+        };
+        assert_eq!(
+            probe_bare_sonames_32bit(&host_missing_32, &sonames),
+            Some(false)
+        );
+
+        // 3. Unknown distro layout (no standard 32-bit lib dir) -> None (never false-positive)
+        let host_unknown = PathMockHost {
+            existing: BTreeSet::new(),
+        };
+        assert_eq!(probe_bare_sonames_32bit(&host_unknown, &sonames), None);
     }
 }

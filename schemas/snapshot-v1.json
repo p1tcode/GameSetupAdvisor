@@ -3010,6 +3010,12 @@
           "format": "uint32",
           "minimum": 0
         },
+        "vulkan_icd_has_32bit": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "cpu_topology": {
           "anyOf": [
             {

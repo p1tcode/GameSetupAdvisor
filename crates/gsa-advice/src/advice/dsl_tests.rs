@@ -161,7 +161,7 @@ fn vulkan_icd_llvmpipe_and_32bit_icd_checks() {
     let r32 = assess(&bit32, false).unwrap();
     assert!(find_rule(&r32, "graphics.vulkan_icd_health").is_some());
 
-    // Negative: hardware Vulkan + 2 ICDs (or WoW64 enabled) clears it
+    // Negative: hardware Vulkan + 2 ICDs (or WoW64 enabled) clears legacy fallback
     bit32.system.telemetry.as_mut().unwrap().vulkan_icd_count = Some(2);
     assert!(
         find_rule(
@@ -169,6 +169,63 @@ fn vulkan_icd_llvmpipe_and_32bit_icd_checks() {
             "graphics.vulkan_icd_health"
         )
         .is_none()
+    );
+
+    // Explicit architecture detection: dual 64-bit ICDs with 0 32-bit ICDs still triggers!
+    bit32
+        .system
+        .telemetry
+        .as_mut()
+        .unwrap()
+        .vulkan_icd_has_32bit = Some(false);
+    assert!(
+        find_rule(
+            &assess(&bit32, false).unwrap(),
+            "graphics.vulkan_icd_health"
+        )
+        .is_some(),
+        "dual 64-bit ICDs with vulkan_icd_has_32bit=Some(false) must still warn"
+    );
+
+    // Explicit architecture detection: single multi-arch NVIDIA ICD with 32-bit present clears it!
+    bit32.system.telemetry.as_mut().unwrap().vulkan_icd_count = Some(1);
+    bit32
+        .system
+        .telemetry
+        .as_mut()
+        .unwrap()
+        .vulkan_icd_has_32bit = Some(true);
+    assert!(
+        find_rule(
+            &assess(&bit32, false).unwrap(),
+            "graphics.vulkan_icd_health"
+        )
+        .is_none(),
+        "single multi-arch ICD with vulkan_icd_has_32bit=Some(true) must not false-positive"
+    );
+
+    // Legacy NVIDIA-only snapshot (vulkan_icd_has_32bit=None, vulkan_icd_count=1) must not false-positive
+    let mut nv_legacy = bit32.clone();
+    nv_legacy.system.gpus = vec![gsa_collect::collection::Gpu {
+        vendor: GpuVendor::Nvidia,
+        pci_device: "2c02".into(),
+        name: None,
+        driver: Some("nvidia".into()),
+        driver_version: Some("595.45".into()),
+    }];
+    nv_legacy
+        .system
+        .telemetry
+        .as_mut()
+        .unwrap()
+        .vulkan_icd_has_32bit = None;
+    assert!(
+        find_rule(
+            &assess(&nv_legacy, false).unwrap(),
+            "graphics.vulkan_icd_health"
+        )
+        .is_none(),
+        "legacy NVIDIA-only snapshot with single nvidia_icd.json must not false-positive"
     );
 }
 

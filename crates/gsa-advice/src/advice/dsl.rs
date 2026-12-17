@@ -141,19 +141,23 @@ impl Predicate {
                 let wow64 = facts
                     .env_value("PROTON_USE_WOW64")
                     .is_some_and(|v| v == "1");
-                let single_icd = facts
-                    .report
-                    .system
-                    .telemetry
-                    .as_ref()
-                    .and_then(|t| t.vulkan_icd_count)
-                    == Some(1);
+                let telemetry = facts.report.system.telemetry.as_ref();
+                let missing_32bit = match telemetry.and_then(|t| t.vulkan_icd_has_32bit) {
+                    Some(has_32) => !has_32,
+                    None => {
+                        // Legacy snapshots without vulkan_icd_has_32bit: avoid false-positiving
+                        // NVIDIA-only single-manifest hosts (single multi-arch nvidia_icd.json).
+                        let single_icd = telemetry.and_then(|t| t.vulkan_icd_count) == Some(1);
+                        let nvidia_only = facts.has_nvidia && !facts.has_amd && !facts.has_intel;
+                        single_icd && !nvidia_only
+                    }
+                };
                 facts.is_windows()
                     && facts.has_32bit_exe
                     && !facts.has_64bit_exe
                     && !wow64
                     && !facts.report.system.vulkan_devices.is_empty()
-                    && single_icd
+                    && missing_32bit
             }
             Self::HybridPrimeMisconfigured => facts.hybrid_prime_issue().is_some(),
             Self::SchedExtConflict => {
