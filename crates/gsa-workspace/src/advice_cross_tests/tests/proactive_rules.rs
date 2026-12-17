@@ -42,6 +42,7 @@ fn proactive_rules_cover_ntsync_wayland_upscalers_anticheat_dead_flags_dxvk_and_
         gamemoderun_installed: false,
         mangohud_installed: true,
         gamescope_installed: true,
+        ..Default::default()
     });
     r.launch.facts.runner.family = crate::model::ComponentFamily::CachyosProton;
     r.runner.capabilities = Some(RunnerCapabilities {
@@ -174,7 +175,8 @@ fn proactive_rules_cover_ntsync_wayland_upscalers_anticheat_dead_flags_dxvk_and_
                 .is_some_and(|a| a.operation == Operation::RemoveDeclaration)
     }));
 
-    // Unsupported Proton flag (PROTON_FSR4_UPGRADE absent from scanned script) -> flagged
+    // Unsupported Proton flag (PROTON_FSR4_UPGRADE absent from scanned script AND non-AMD host):
+    // proton.fsr4_upgrade owns the removal and resolution.rs deduplicates proton.unsupported_flag.
     proton_config::record(
         &mut r.configuration.proton,
         "PROTON_FSR4_UPGRADE",
@@ -184,9 +186,32 @@ fn proactive_rules_cover_ntsync_wayland_upscalers_anticheat_dead_flags_dxvk_and_
     );
     let assessed = assess(&r, false).unwrap();
     assert!(assessed.findings.iter().any(|f| {
-        f.rule_id == "proton.unsupported_flag"
+        f.rule_id == "proton.fsr4_upgrade"
             && f.action.as_ref().is_some_and(|a| {
                 a.operation == Operation::RemoveDeclaration && a.target == "PROTON_FSR4_UPGRADE"
+            })
+    }));
+    assert!(
+        !assessed
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "proton.unsupported_flag"),
+        "proton.unsupported_flag must be deduplicated when proton.fsr4_upgrade already removes the same var"
+    );
+
+    // Unsupported Proton flag with no specialized removal (PROTON_USE_SDL absent from scanned script) -> flagged
+    proton_config::record(
+        &mut r.configuration.proton,
+        "PROTON_USE_SDL",
+        "1",
+        "steam.launch_options",
+        Selection::Configured,
+    );
+    let assessed = assess(&r, false).unwrap();
+    assert!(assessed.findings.iter().any(|f| {
+        f.rule_id == "proton.unsupported_flag"
+            && f.action.as_ref().is_some_and(|a| {
+                a.operation == Operation::RemoveDeclaration && a.target == "PROTON_USE_SDL"
             })
     }));
 
@@ -309,6 +334,7 @@ fn m1_expanded_proactive_rules_flatpak_hybrid_gpu_and_redaction_invariants() {
         gamemoderun_installed: true,
         mangohud_installed: true,
         gamescope_installed: true,
+        ..Default::default()
     });
 
     // 1. D3D8 import -> PROTON_DXVK_D3D8=1, Proton 11+ PROTON_NO_NTSYNC -> Keep,
@@ -431,6 +457,10 @@ fn m1_expanded_proactive_rules_flatpak_hybrid_gpu_and_redaction_invariants() {
     // 2. RADV_DEBUG, DXVK_HUD (with MangoHud overlap), AMD_VULKAN_ICD=AMDVLK,
     //    NTSync vs FSync/ESync conflict, SDL alias, NVAPI conflicts, OptiScaler + Anti-Cheat High priority
     let mut r2 = r1.clone();
+    // Clear the AMD-only MESA_VK_DEVICE_SELECT from r1 so the NVIDIA dGPU added below is active.
+    r2.configuration
+        .graphics
+        .retain(|d| d.key != graphics_config::Key::MesaDevice);
     r2.runner
         .capabilities
         .as_mut()

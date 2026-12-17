@@ -351,7 +351,12 @@ pub(super) fn project(
             } else if finding.rule_id == "cpu.sched_ext_conflict" {
                 "sched_ext active with GameMode / ananicy".into()
             } else if finding.rule_id == "pacing.conflicting_fps_caps" {
-                "Multiple FPS limiters active".into()
+                finding
+                    .basis
+                    .first()
+                    .and_then(|b| b.split_once(": "))
+                    .map(|(_, detail)| detail.trim_end_matches('.').to_owned())
+                    .unwrap_or_else(|| "Multiple FPS limiters active".into())
             } else if finding.rule_id == "proton.local_protonfix_overlap" {
                 finding
                     .basis
@@ -369,15 +374,30 @@ pub(super) fn project(
                     .unwrap_or_else(|| "Required Steam Linux Runtime not installed".into())
             } else if finding.rule_id == "proton.outdated_runner" {
                 match &report.launch.facts.runner.version {
-                    gsa_core::versions::VersionLabel::Parsed(v) => format!("Proton {}", v.raw),
+                    gsa_core::versions::VersionLabel::Parsed(v) => {
+                        if v.raw.to_ascii_lowercase().contains("proton") {
+                            v.raw.clone()
+                        } else {
+                            format!("Proton {}", v.raw)
+                        }
+                    }
                     gsa_core::versions::VersionLabel::Unparsed => "Older Proton release".into(),
                 }
             } else if finding.rule_id == "proton.stale_prefix_version" {
                 "Older Wine prefix version".into()
             } else if finding.rule_id == "proton.missing_wrapper" {
-                "Wrapper missing on host".into()
+                finding
+                    .basis
+                    .iter()
+                    .find_map(|b| b.strip_prefix("Requested wrapper(s) not found on host PATH: "))
+                    .map(|list| format!("Missing: {}", list.trim_end_matches('.')))
+                    .unwrap_or_else(|| "Wrapper missing on host".into())
             } else if finding.rule_id == "graphics.vulkan_icd_health" {
-                "Vulkan ICD issue detected".into()
+                if target == "system.vulkan_icd_32bit" {
+                    "32-bit Vulkan ICD missing".into()
+                } else {
+                    "No hardware Vulkan ICD (software/missing)".into()
+                }
             } else if finding.rule_id == "graphics.nvapi_capability" {
                 "Conflicting NVAPI settings".into()
             } else if finding.rule_id == "graphics.gamescope_nvidia_upscale_fifo"
@@ -511,6 +531,8 @@ pub(super) fn project(
                 |a| {
                     if let Some(edit) = wrapper_edit {
                         edit.suggested().into()
+                    } else if finding.rule_id == "bodycam.dlss_frame_generation" {
+                        "Frame Generation Off".into()
                     } else if (default_check.is_some() || cache_default)
                         && matches!(
                             a.operation,
@@ -886,70 +908,7 @@ pub(super) fn project(
                 current,
                 suggested,
                 state,
-                priority: if state == FindingState::Conditional
-                    && action.is_some_and(|act| {
-                        let basis_anticheat = finding
-                            .basis
-                            .iter()
-                            .any(|b| b.contains("were detected in the game installation"));
-                        ((finding.rule_id == "proton.optiscaler_anticheat"
-                            && crate::launch_builder::has_any_anti_cheat(report))
-                            || (matches!(
-                                finding.rule_id.as_str(),
-                                "proton.dlss_upgrade"
-                                    | "proton.fsr4_upgrade"
-                                    | "proton.xess_upgrade"
-                            ) && basis_anticheat))
-                            && act.operation == advice::Operation::RemoveDeclaration
-                            || (finding.rule_id == "bodycam.dlss_frame_generation"
-                                && (report.inspection.d3d12_crash_evidence.is_some()
-                                    || report
-                                        .configuration
-                                        .game_declarations
-                                        .get("bodycam.saved.rhi_thread_crashes")
-                                        == Some(&SettingValue::Boolean(true))))
-                            || finding.rule_id == "proton.missing_steam_runtime"
-                            || (finding.rule_id == "proton.ntsync"
-                                && act.operation == advice::Operation::RemoveDeclaration
-                                && (act.target == "PROTON_NO_NTSYNC"
-                                    || report
-                                        .system
-                                        .host_capabilities
-                                        .as_ref()
-                                        .is_some_and(|c| !c.ntsync_device)))
-                    }) {
-                    FindingPriority::High
-                } else if finding.rule_id == "graphics.gamescope_nvidia_upscale_fifo"
-                    && state == FindingState::Conditional
-                {
-                    if finding
-                        .basis
-                        .iter()
-                        .any(|b| b.contains("Confirmed VSync (FIFO):"))
-                    {
-                        FindingPriority::Medium
-                    } else {
-                        FindingPriority::Low
-                    }
-                } else if (matches!(
-                    finding.rule_id.as_str(),
-                    "cpu.gamemode_ananicy_priority"
-                        | "cpu.gamemode_power_profile"
-                        | "cpu.gamemode_falcond"
-                        | "graphics.vkd3d_shader_cache"
-                        | "graphics.vkd3d_descriptor_heap"
-                        | "graphics.vulkan_driver_filter"
-                        | "graphics.stale_dri_prime"
-                        | "graphics.stale_mesa_device"
-                        | "proton.renderer_default"
-                        | "proton.fsync_default"
-                ) || advice::proactive::is_proactive_rule(&finding.rule_id))
-                    && state == FindingState::Conditional
-                {
-                    FindingPriority::Medium
-                } else {
-                    priority(state, action)
-                },
+                priority: classify_finding_priority(report, finding, state, action),
                 change: action.map(|action| {
                     change_summary(
                         report,
@@ -1070,9 +1029,15 @@ pub(super) fn project(
         }
     }
     crate::proton::merge(report, installation, token, rows);
-    if !rows
-        .iter()
-        .any(|r| r.kind == CardKind::CyberpunkFrameGeneration)
+    let has_cyberpunk_advice = report.assessment.advice.as_ref().is_some_and(|adv| {
+        adv.findings
+            .iter()
+            .any(|f| f.rule_id == "cyberpunk.frame_generation_gpu" && f.action.is_some())
+    });
+    if !has_cyberpunk_advice
+        && !rows
+            .iter()
+            .any(|r| r.kind == CardKind::CyberpunkFrameGeneration)
         && report
             .assessment
             .advice_context
@@ -1237,6 +1202,146 @@ pub(super) fn project(
     }
 }
 
+fn classify_finding_priority(
+    report: &AutomaticReport,
+    finding: &advice::Finding,
+    state: FindingState,
+    action: Option<&advice::Action>,
+) -> FindingPriority {
+    if state != FindingState::Conditional {
+        return priority(state, action);
+    }
+    let Some(act) = action else {
+        return priority(state, action);
+    };
+    let rule_id = finding.rule_id.as_str();
+    let basis_anticheat = finding
+        .basis
+        .iter()
+        .any(|b| b.contains("were detected in the game installation") || b.contains("anti-cheat"));
+    let has_d3d12_crash = report
+        .inspection
+        .d3d12_crash_evidence
+        .as_ref()
+        .is_some_and(|c| c.d3d12core_crash_count > 0);
+    let prefix_on_windows_fs = report
+        .system
+        .telemetry
+        .as_ref()
+        .and_then(|t| t.prefix_fs_type)
+        .is_some_and(|fs| fs.is_windows_fs());
+
+    // High: launch-breaking errors, active crash mitigations, anti-cheat ban/kick risks,
+    // software-only rendering, or broken Vulkan/prefix setups.
+    let is_high = (act.operation == advice::Operation::RemoveDeclaration
+        && ((rule_id == "proton.optiscaler_anticheat"
+            && crate::launch_builder::has_any_anti_cheat(report))
+            || (matches!(
+                rule_id,
+                "proton.dlss_upgrade"
+                    | "proton.fsr4_upgrade"
+                    | "proton.xess_upgrade"
+                    | "proton.wow64_and_laa"
+            ) && basis_anticheat)))
+        || (rule_id == "bodycam.dlss_frame_generation"
+            && (has_d3d12_crash
+                || report
+                    .configuration
+                    .game_declarations
+                    .get("bodycam.saved.rhi_thread_crashes")
+                    == Some(&SettingValue::Boolean(true))))
+        || matches!(
+            rule_id,
+            "proton.missing_steam_runtime"
+                | "proton.missing_wrapper"
+                | "graphics.vulkan_driver_filter"
+                | "graphics.mesa_software_rendering"
+        )
+        || (rule_id == "graphics.vulkan_icd_health" && act.target == "system.vulkan_icd")
+        || (rule_id == "graphics.vkd3d_descriptor_heap"
+            && has_d3d12_crash
+            && matches!(
+                act.operation,
+                advice::Operation::Set | advice::Operation::RemoveDeclaration
+            ))
+        || (rule_id == "cpu.windows_filesystem" && prefix_on_windows_fs)
+        || (rule_id == "proton.ntsync"
+            && act.operation == advice::Operation::RemoveDeclaration
+            && act.target == "PROTON_NO_NTSYNC");
+    if is_high {
+        return FindingPriority::High;
+    }
+
+    // Low: harmless no-op cleanups, unverified heuristics, and speculative/optional opt-ins.
+    let is_low = match rule_id {
+        "proton.ntsync" => {
+            act.operation == advice::Operation::RemoveDeclaration
+                && report
+                    .system
+                    .host_capabilities
+                    .as_ref()
+                    .is_some_and(|c| !c.ntsync_device)
+        }
+        "proton.unsupported_flag"
+        | "proton.sdl_alias"
+        | "proton.local_protonfix_overlap"
+        | "proton.outdated_runner"
+        | "proton.stale_prefix_version"
+        | "proton.pipewire"
+        | "proton.wow64_and_laa"
+        | "proton.local_shader_cache"
+        | "graphics.obsolete_dxvk"
+        | "graphics.obsolete_radv_perftest"
+        | "cpu.split_lock_mitigate"
+        | "cpu.rlimit_nofile"
+        | "cs2.native_proton_declarations"
+        | "cachyos.legacy_nvapi_toggle" => true,
+        "proton.hdr_prerequisites" => act.target == "ENABLE_HDR_WSI",
+        "proton.dlss_upgrade" | "proton.dxvk_d3d8" => {
+            act.operation == advice::Operation::RemoveDeclaration
+        }
+        "proton.fsr4_upgrade" => {
+            act.operation == advice::Operation::RemoveDeclaration
+                || act.target == "PROTON_FSR4_RDNA3_UPGRADE"
+        }
+        "proton.xess_upgrade" => true,
+        "graphics.vkd3d_descriptor_heap" => true,
+        "graphics.leftover_debug_flags" => !finding
+            .basis
+            .iter()
+            .any(|b| b.contains("overlapping overlays")),
+        "graphics.nvidia_shader_cache"
+        | "graphics.shader_cache_size"
+        | "graphics.amd_vulkan_icd" => act.operation == advice::Operation::RemoveDeclaration,
+        "graphics.gamescope_nvidia_upscale_fifo" => !finding
+            .basis
+            .iter()
+            .any(|b| b.contains("Confirmed VSync (FIFO):")),
+        _ => false,
+    };
+    if is_low {
+        return FindingPriority::Low;
+    }
+
+    if matches!(
+        rule_id,
+        "cpu.gamemode_ananicy_priority"
+            | "cpu.gamemode_power_profile"
+            | "cpu.gamemode_falcond"
+            | "graphics.vkd3d_shader_cache"
+            | "graphics.stale_dri_prime"
+            | "graphics.stale_mesa_device"
+            | "proton.renderer_default"
+            | "proton.fsync_default"
+            | "proton.session_logging"
+    ) || advice::proactive::is_proactive_rule(rule_id)
+    {
+        FindingPriority::Medium
+    } else {
+        priority(state, action)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1253,7 +1358,7 @@ mod tests {
             wrapper_index: 1,
             source: "steam.launch_options".into(),
             limits: vec![GamescopeLimit {
-                kind: GamescopeLimitKind::Foreground,
+                kind: GamescopeLimitKind::RefreshDivisor,
                 value: 120,
             }],
             mangoapp_requested: false,
@@ -1474,13 +1579,13 @@ mod tests {
         );
         assert!(dlss_change.reason.contains("Anti-cheat"));
 
-        // XeSS DLLs are NOT present (even though EAC is present) -> Medium priority missing DLL reason (not High anti-cheat).
+        // XeSS DLLs are NOT present (even though EAC is present) -> Low priority missing DLL cleanup (not High anti-cheat).
         let xess = view
             .settings
             .iter()
             .find(|s| s.control.as_ref().map(|c| c.name) == Some("PROTON_XESS_UPGRADE"))
             .expect("xess card");
-        assert_eq!(xess.priority, FindingPriority::Medium);
+        assert_eq!(xess.priority, FindingPriority::Low);
         let xess_change = xess.change(false).expect("xess change");
         assert_eq!(
             xess_change.headline,
@@ -1677,7 +1782,7 @@ mod tests {
             installation_found: false,
         });
         r.runner.local_protonfixes.push(collection::LocalProtonfix {
-            source_kind: "umu".into(),
+            source_kind: collection::protonfixes::SOURCE_SELECTED_RUNNER.into(),
             app_id: 1091500,
             workarounds: collection::ProtonfixSummary {
                 has_fix: true,

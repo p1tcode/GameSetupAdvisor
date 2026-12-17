@@ -602,7 +602,14 @@ fn desktop_and_cli_keep_exact_settings_and_review_on_one_card() {
             .collect();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].state, FindingState::Conditional);
-        assert_eq!(rows[0].priority, FindingPriority::Medium);
+        assert_eq!(
+            rows[0].priority,
+            if key == Key::Software {
+                FindingPriority::High
+            } else {
+                FindingPriority::Medium
+            }
+        );
         assert!(rows[0].preview.is_none());
         assert_eq!(
             rows[0].control.as_ref().unwrap().note,

@@ -101,7 +101,7 @@ fn all_driver_exclusion_has_a_precise_conditional_action_and_undo() {
         .collect();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].state, FindingState::Conditional);
-    assert_eq!(rows[0].priority, FindingPriority::Medium);
+    assert_eq!(rows[0].priority, FindingPriority::High);
     let card = rows[0].card_summary(false);
     assert_eq!(card.title, "VK_LOADER_DRIVERS_DISABLE=*");
     assert!(

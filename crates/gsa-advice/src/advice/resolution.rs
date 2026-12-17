@@ -60,7 +60,60 @@ fn is_same_mutation(winner: &Action, candidate: &Action) -> bool {
 /// Resolve conflicting actionable mutations targeting the same setting or conflict group.
 /// Candidates are evaluated in descending priority order so a downgraded finding never
 /// transitively suppresses a third finding in another bucket.
-pub(crate) fn resolve_conflicts(findings: &mut [Finding], catalog: &Catalog) {
+pub(crate) fn resolve_conflicts(findings: &mut Vec<Finding>, catalog: &Catalog) {
+    // Deduplicate generic `proton.unsupported_flag` removals BEFORE bucket conflict resolution
+    // so trimming an already-covered variable (e.g. PROTON_FSR4_UPGRADE removed by
+    // proton.fsr4_upgrade) leaves any remaining unsupported variables (e.g. PROTON_USE_SDL)
+    // intact instead of downgrading the whole bundle to Keep.
+    let specialized_removed: std::collections::BTreeSet<String> = findings
+        .iter()
+        .filter(|f| f.rule_id != "proton.unsupported_flag")
+        .filter_map(|f| f.action.as_ref())
+        .filter(|a| a.operation == Operation::RemoveDeclaration)
+        .flat_map(|a| {
+            let mut vars = Vec::new();
+            if !a.target.is_empty() {
+                vars.push(a.target.clone());
+            }
+            if let Some(Value::Tokens(tokens)) = &a.value {
+                vars.extend(tokens.iter().cloned());
+            }
+            vars
+        })
+        .collect();
+    if !specialized_removed.is_empty() {
+        findings.retain_mut(|f| {
+            if f.rule_id != "proton.unsupported_flag" {
+                return true;
+            }
+            let Some(act) = f.action.as_mut() else {
+                return true;
+            };
+            if act.operation != Operation::RemoveDeclaration {
+                return true;
+            }
+            let targets: Vec<String> = match &act.value {
+                Some(Value::Tokens(tokens)) if !tokens.is_empty() => tokens.clone(),
+                _ => vec![act.target.clone()],
+            };
+            let remaining: Vec<String> = targets
+                .into_iter()
+                .filter(|t| !specialized_removed.contains(t))
+                .collect();
+            if remaining.is_empty() {
+                return false;
+            }
+            if remaining.len() == 1 {
+                act.target = remaining[0].clone();
+                act.value = Some(Value::Tokens(remaining));
+            } else {
+                act.target = "proton.unsupported_flags".into();
+                act.value = Some(Value::Tokens(remaining));
+            }
+            true
+        });
+    }
+
     let mut candidates: Vec<(usize, i32, String, Vec<String>)> = findings
         .iter()
         .enumerate()
