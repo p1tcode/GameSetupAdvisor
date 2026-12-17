@@ -375,6 +375,10 @@ pub struct HostCapabilities {
     pub mangohud_installed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gamescope_installed: bool,
+    #[serde(skip)]
+    pub mangoapp_installed: Option<bool>,
+    #[serde(skip)]
+    pub host_flatpak_sandbox: bool,
 }
 
 impl HostCapabilities {

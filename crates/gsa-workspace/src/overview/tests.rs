@@ -115,6 +115,7 @@ fn diagnostics_projection_surfaces_game_runner_host_gpu_and_settings_and_redacts
         gamemoderun_installed: false,
         mangohud_installed: true,
         gamescope_installed: true,
+        ..Default::default()
     });
     report.system.gpus = vec![Gpu {
         vendor: GpuVendor::Nvidia,

@@ -18,13 +18,12 @@ pub(super) fn role(name: &str) -> Option<&'static str> {
         "libxess.dll" | "libxess_fg.dll" => "xess_component",
         "amd_fidelityfx_dx12.dll"
         | "amd_fidelityfx_vk.dll"
-        | "amd_fidelityfx_upscaler_dx12.dll"
-        | "amd_fidelityfx_framegeneration_dx12.dll" => "fsr31_component",
+        | "amd_fidelityfx_upscaler_dx12.dll" => "fsr31_component",
         "amd_fidelityfx_dx12_x64.dll"
         | "ffx_fsr2_api_dx12_x64.dll"
         | "ffx_fsr3upscaler_x64.dll"
         | "ffx_fsr3_x64.dll" => "fsr_component",
-        "sl.dlss.dll" | "sl.dlss_g.dll" => "streamline_component",
+        "sl.dlss.dll" | "sl.dlss_g.dll" | "sl.dlss_d.dll" => "streamline_component",
         "sl.interposer.dll" | "sl.reflex.dll" => "streamline_reflex_component",
         "nvapi64.dll" | "nvapi.dll" => "nvapi_component",
         _ if name.ends_with(".exe") => "executable",

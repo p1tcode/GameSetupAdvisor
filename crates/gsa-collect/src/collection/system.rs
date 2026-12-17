@@ -46,10 +46,111 @@ pub(crate) fn probe_filesystem_type(path: &Path) -> Option<MountFilesystem> {
         0x5346_544E | 0x7366_746E => MountFilesystem::Ntfs, // NTFS_SB_MAGIC / ntfs3
         0x2011_BAB0 => MountFilesystem::Exfat,
         0x4D44 => MountFilesystem::Vfat,
-        0x6573_5546 => MountFilesystem::Fuse,
+        0x6573_5546 => classify_fuse_filesystem(path).unwrap_or(MountFilesystem::Fuse),
         _ => MountFilesystem::Other,
     };
     Some(fs)
+}
+
+fn unescape_mountinfo_field(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\'
+            && i + 3 < bytes.len()
+            && bytes[i + 1..i + 4]
+                .iter()
+                .all(|b| (b'0'..=b'7').contains(b))
+            && let Ok(oct) = std::str::from_utf8(&bytes[i + 1..i + 4])
+            && let Ok(val) = u8::from_str_radix(oct, 8)
+        {
+            out.push(val);
+            i += 4;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub(crate) fn classify_fuse_from_mountinfo(
+    path: &Path,
+    mountinfo: &str,
+) -> Option<MountFilesystem> {
+    let mut best_len = 0usize;
+    let mut best_match: Option<(&str, &str, &str)> = None;
+    for line in mountinfo.lines().take(2048) {
+        let Some((left, right)) = line.split_once(" - ") else {
+            continue;
+        };
+        let mut left_fields = left.split(' ');
+        let _mount_id = left_fields.next();
+        let _parent_id = left_fields.next();
+        let Some(maj_min) = left_fields.next() else {
+            continue;
+        };
+        let _root = left_fields.next();
+        let Some(raw_mp) = left_fields.next() else {
+            continue;
+        };
+        let mp = unescape_mountinfo_field(raw_mp);
+        let mp_path = Path::new(&mp);
+        if path.starts_with(mp_path) && mp.len() >= best_len {
+            let mut right_fields = right.split(' ');
+            let Some(fs_type) = right_fields.next() else {
+                continue;
+            };
+            let _source = right_fields.next();
+            let super_opts = right_fields.next().unwrap_or("");
+            best_len = mp.len();
+            best_match = Some((fs_type, super_opts, maj_min));
+        }
+    }
+    let (fs_type, super_opts, maj_min) = best_match?;
+    let ft = fs_type.to_ascii_lowercase();
+    if ft.contains("ntfs") {
+        return Some(MountFilesystem::Ntfs);
+    }
+    if ft.contains("exfat") {
+        return Some(MountFilesystem::Exfat);
+    }
+    if ft.contains("vfat") || ft == "fuse.fat" {
+        return Some(MountFilesystem::Vfat);
+    }
+    if ft == "fuseblk" {
+        let opts = super_opts.to_ascii_lowercase();
+        if opts.contains("ntfs") {
+            return Some(MountFilesystem::Ntfs);
+        }
+        if opts.contains("exfat") {
+            return Some(MountFilesystem::Exfat);
+        }
+        if let Ok(udev) = std::fs::read_to_string(format!("/run/udev/data/b{maj_min}")) {
+            for uline in udev.lines().take(128) {
+                if let Some(id_fs) = uline.strip_prefix("E:ID_FS_TYPE=") {
+                    let id_fs = id_fs.trim().to_ascii_lowercase();
+                    if id_fs.contains("ntfs") {
+                        return Some(MountFilesystem::Ntfs);
+                    }
+                    if id_fs == "exfat" {
+                        return Some(MountFilesystem::Exfat);
+                    }
+                    if id_fs == "vfat" || id_fs == "fat32" || id_fs == "fat16" {
+                        return Some(MountFilesystem::Vfat);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn classify_fuse_filesystem(path: &Path) -> Option<MountFilesystem> {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+    classify_fuse_from_mountinfo(&canonical, &mountinfo)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -109,6 +210,8 @@ pub struct HostTelemetry {
     pub cpu_topology: Option<CpuTopology>,
     #[serde(skip)]
     pub full_kernel_release: Option<String>,
+    #[serde(skip)]
+    pub cpu_has_split_or_bus_lock_detect: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "schema", schemars(length(max = 16)))]
     pub extended_vulkan: Vec<super::vulkan_probe::ExtendedVulkanDevice>,
@@ -389,7 +492,9 @@ pub(crate) fn collect_with_telemetry<H: Host>(
             hard: nofile.maximum,
         });
     }
-    telemetry.cpu_topology = collect_cpu_topology(c, paths);
+    let (cpu_topology, split_or_bus_lock_detect) = collect_cpu_topology(c, paths);
+    telemetry.cpu_topology = cpu_topology;
+    telemetry.cpu_has_split_or_bus_lock_detect = split_or_bus_lock_detect;
 
     result.session = session
         .filter(|s| matches!(*s, "wayland" | "x11"))
@@ -564,9 +669,16 @@ pub(crate) fn collect_with_telemetry<H: Host>(
     (result, telemetry)
 }
 
-fn collect_cpu_topology<H: Host>(c: &Collector<'_, H>, paths: &Paths) -> Option<CpuTopology> {
-    let data = c.host.read(&paths.proc.join("cpuinfo"), 512 * 1024).ok()?;
-    let text = std::str::from_utf8(&data.bytes).ok()?;
+fn collect_cpu_topology<H: Host>(
+    c: &Collector<'_, H>,
+    paths: &Paths,
+) -> (Option<CpuTopology>, Option<bool>) {
+    let Ok(data) = c.host.read(&paths.proc.join("cpuinfo"), 512 * 1024) else {
+        return (None, None);
+    };
+    let Ok(text) = std::str::from_utf8(&data.bytes) else {
+        return (None, None);
+    };
     let mut logical = 0u16;
     let mut vendor: Option<CpuVendor> = None;
     let mut is_x3d = false;
@@ -574,6 +686,8 @@ fn collect_cpu_topology<H: Host>(c: &Collector<'_, H>, paths: &Paths) -> Option<
     let mut current_core: Option<u32> = None;
     let mut core_pairs = BTreeSet::new();
     let mut cpu_cores_fallback: Option<u16> = None;
+    let mut saw_flags_line = false;
+    let mut has_split_or_bus_lock_detect = false;
 
     for line in text.lines() {
         let trimmed = line.trim();
@@ -605,6 +719,16 @@ fn collect_cpu_topology<H: Host>(c: &Collector<'_, H>, paths: &Paths) -> Option<
                     is_x3d = true;
                 }
             }
+            "flags" => {
+                saw_flags_line = true;
+                if !has_split_or_bus_lock_detect
+                    && val
+                        .split_whitespace()
+                        .any(|f| f == "split_lock_detect" || f == "bus_lock_detect")
+                {
+                    has_split_or_bus_lock_detect = true;
+                }
+            }
             "physical id" => {
                 current_phys = val.parse().ok();
             }
@@ -621,7 +745,7 @@ fn collect_cpu_topology<H: Host>(c: &Collector<'_, H>, paths: &Paths) -> Option<
         core_pairs.insert((p, core));
     }
     if logical == 0 {
-        return None;
+        return (None, saw_flags_line.then_some(has_split_or_bus_lock_detect));
     }
     let physical_cores = if !core_pairs.is_empty() {
         u16::try_from(core_pairs.len()).ok()
@@ -648,13 +772,16 @@ fn collect_cpu_topology<H: Host>(c: &Collector<'_, H>, paths: &Paths) -> Option<
         false
     };
 
-    Some(CpuTopology {
-        logical_cpus: logical,
-        physical_cores,
-        vendor,
-        hybrid_pe,
-        amd_x3d_dual_ccd,
-    })
+    (
+        Some(CpuTopology {
+            logical_cpus: logical,
+            physical_cores,
+            vendor,
+            hybrid_pe,
+            amd_x3d_dual_ccd,
+        }),
+        saw_flags_line.then_some(has_split_or_bus_lock_detect),
+    )
 }
 
 pub(crate) fn parse_os_release_distro(text: &str) -> Option<DistroFamily> {
@@ -780,9 +907,10 @@ fn collect_host_capabilities_with<H: Host>(
     let mut caps = HostCapabilities::default();
 
     // 1. Distro family from os-release (prefer Flatpak's host os-release mount when sandboxed).
-    let os_release_candidates: Vec<PathBuf> = if paths.etc == Path::new("/etc")
-        && c.host.resolve_root(Path::new("/.flatpak-info")).is_ok()
-    {
+    let flatpak_sandbox =
+        paths.etc == Path::new("/etc") && c.host.resolve_root(Path::new("/.flatpak-info")).is_ok();
+    caps.host_flatpak_sandbox = flatpak_sandbox;
+    let os_release_candidates: Vec<PathBuf> = if flatpak_sandbox {
         vec![
             PathBuf::from("/run/host/etc/os-release"),
             PathBuf::from("/run/host/os-release"),
@@ -822,6 +950,7 @@ fn collect_host_capabilities_with<H: Host>(
     caps.gamemoderun_installed = any_host_tool_executable(c, &tool_dirs, "gamemoderun");
     caps.mangohud_installed = any_host_tool_executable(c, &tool_dirs, "mangohud");
     caps.gamescope_installed = any_host_tool_executable(c, &tool_dirs, "gamescope");
+    caps.mangoapp_installed = Some(any_host_tool_executable(c, &tool_dirs, "mangoapp"));
 
     caps
 }

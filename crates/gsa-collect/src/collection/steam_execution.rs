@@ -82,23 +82,41 @@ pub(super) fn dependency<H: Host + ?Sized>(
             .and_then(|s| s.parse::<u32>().ok())
             .ok_or(CollectionIssue::UnsupportedFormat)?;
         let runtime = SteamRuntime::from_app_id(id).ok_or(CollectionIssue::NotCollected)?;
-        config.execution.steam_runtime = Some(RuntimeSelection {
-            runtime,
-            source: "runner.toolmanifest".into(),
-            installation_found: false,
-        });
         c.observations.push(Observation {
             source: "runner.toolmanifest".into(),
             method: Method::Configuration,
             kind: gsa_core::model::FactKind::Configured,
             sha256: Some(data.hash),
         });
-        let root = super::steam::installed_app_root(c, game, id)?;
-        if let Some(steam_runtime) = config.execution.steam_runtime.as_mut() {
-            steam_runtime.installation_found = root.is_some();
-        }
-        if root.is_none() {
-            return Err(CollectionIssue::Missing);
+        match super::steam::installed_app_root(c, game, id) {
+            Ok(Some(_)) => {
+                config.execution.steam_runtime = Some(RuntimeSelection {
+                    runtime,
+                    source: "runner.toolmanifest".into(),
+                    installation_found: true,
+                });
+            }
+            Err(CollectionIssue::Ambiguous) => {
+                // Present in multiple Steam libraries: definitely installed, not missing.
+                config.execution.steam_runtime = Some(RuntimeSelection {
+                    runtime,
+                    source: "runner.toolmanifest".into(),
+                    installation_found: true,
+                });
+                return Err(CollectionIssue::Ambiguous);
+            }
+            Ok(None) => {
+                config.execution.steam_runtime = Some(RuntimeSelection {
+                    runtime,
+                    source: "runner.toolmanifest".into(),
+                    installation_found: false,
+                });
+                return Err(CollectionIssue::Missing);
+            }
+            Err(issue) => {
+                // Transient/parse error reading library manifests: do not claim absence.
+                return Err(issue);
+            }
         }
         Ok(())
     })();

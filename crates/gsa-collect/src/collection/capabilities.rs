@@ -425,11 +425,10 @@ pub fn vulkan_extension_support(
         .iter()
         .filter(|d| d.is_hardware())
         .collect();
-    let pool: Vec<_> = if hardware.is_empty() {
-        report.system.vulkan_devices.iter().collect()
-    } else {
-        hardware
-    };
+    if hardware.is_empty() {
+        return DriverSupport::Unknown;
+    }
+    let pool = hardware;
 
     if let Some(selected) = selector_device(report, &pool) {
         return if selected.has_extension(extension) {

@@ -318,7 +318,7 @@ fn profiles(
     };
     entries.retain(|e| Path::new(&e.name).extension().is_some_and(|e| e == "conf"));
     entries.sort_by(|a, b| a.name.cmp(&b.name));
-    if entries.len() > 64 {
+    if entries.len() > 512 {
         return Err(CollectionIssue::SelectionLimit);
     }
     let mut found = BTreeMap::new();

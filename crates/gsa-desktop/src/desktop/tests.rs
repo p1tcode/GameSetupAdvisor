@@ -450,6 +450,7 @@ pub(in crate::desktop) fn rich_steam_report() -> AutomaticReport {
         gamemoderun_installed: true,
         mangohud_installed: true,
         gamescope_installed: true,
+        ..Default::default()
     });
     report.system.gpus = vec![Gpu {
         vendor: GpuVendor::Nvidia,

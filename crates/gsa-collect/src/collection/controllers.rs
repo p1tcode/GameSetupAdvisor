@@ -212,6 +212,7 @@ pub fn collect<H: Host>(c: &mut Collector<'_, H>, paths: &Paths) -> Controllers 
         "falcond",
         "gamemoded",
         "power-profiles-daemon",
+        "tuned-ppd",
     ] {
         let path = paths.sys.join(format!(
             "fs/cgroup/system.slice/{service}.service/cgroup.procs"
@@ -294,14 +295,19 @@ fn observe(
         Err(issue) => return Err(issue),
     };
     let name = std::str::from_utf8(&data.bytes).ok().map(str::trim);
-    let Some(controller) = [
-        Controller::GameMode,
-        Controller::AnanicyCpp,
-        Controller::Falcond,
-        Controller::PowerProfilesDaemon,
-    ]
-    .into_iter()
-    .find(|v| Some(&v.executable()[..v.executable().len().min(15)]) == name) else {
+    let is_tuned_ppd = name == Some("tuned-ppd");
+    let Some(controller) = (if is_tuned_ppd {
+        Some(Controller::PowerProfilesDaemon)
+    } else {
+        [
+            Controller::GameMode,
+            Controller::AnanicyCpp,
+            Controller::Falcond,
+            Controller::PowerProfilesDaemon,
+        ]
+        .into_iter()
+        .find(|v| Some(&v.executable()[..v.executable().len().min(15)]) == name)
+    }) else {
         return Ok(());
     };
     let executable = host.resolve_root(&process.join("exe"));
@@ -310,9 +316,12 @@ fn observe(
     }
     match executable {
         Ok(executable)
-            if executable
-                .file_name()
-                .is_some_and(|n| n == controller.executable()) =>
+            if executable.file_name().is_some_and(|n| {
+                n == controller.executable()
+                    || (is_tuned_ppd
+                        && (n == "tuned-ppd"
+                            || n.to_str().is_some_and(|s| s.starts_with("python"))))
+            }) =>
         {
             if !result.observed.contains(&controller) {
                 result.observed.push(controller);

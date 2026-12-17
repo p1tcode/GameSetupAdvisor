@@ -713,6 +713,8 @@ pub fn graphics_literal(key: &str, raw: &str) -> Option<String> {
         return match raw.to_ascii_uppercase().as_str() {
             "RADV" => Some("RADV".into()),
             "AMDVLK" => Some("AMDVLK".into()),
+            "PRO" => Some("PRO".into()),
+            "VLK" => Some("VLK".into()),
             _ => None,
         };
     }

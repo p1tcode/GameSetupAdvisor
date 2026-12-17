@@ -273,6 +273,11 @@ fn hex_u16(text: &str) -> Option<u16> {
     u16::from_str_radix(token.strip_prefix("0x")?, 16).ok()
 }
 
+fn hex_u32(text: &str) -> Option<u32> {
+    let token = text.split_whitespace().next()?;
+    u32::from_str_radix(token.strip_prefix("0x")?, 16).ok()
+}
+
 fn is_gpu_header(line: &str) -> bool {
     line.strip_prefix("GPU")
         .and_then(|rest| rest.strip_suffix(':'))
@@ -369,7 +374,7 @@ pub fn parse_vulkaninfo_extended<R: BufRead>(
                 builder.driver_info_version = extract_driver_info_version(value);
             }
             "vendorID" if builder.vendor.is_none() => {
-                if let Some(id) = hex_u16(value) {
+                if let Some(id) = hex_u32(value) {
                     builder.vendor = Some(match id {
                         0x10de => GpuVendor::Nvidia,
                         0x1002 => GpuVendor::Amd,
@@ -618,7 +623,7 @@ VkPhysicalDeviceDriverProperties:
     #[test]
     fn parses_multi_gpu_output_and_ignores_layer_extensions_and_names() {
         let devices = parse_vulkaninfo_text(Cursor::new(SAMPLE)).unwrap();
-        assert_eq!(devices.len(), 2); // GPU2 has non-u16 vendorID 0x10005 and is ignored safely
+        assert_eq!(devices.len(), 3); // GPU2 has Mesa vendorID 0x10005 (llvmpipe) and must be parsed
         let nv = devices
             .iter()
             .find(|d| d.vendor == GpuVendor::Nvidia)
@@ -638,6 +643,12 @@ VkPhysicalDeviceDriverProperties:
         let amd = devices.iter().find(|d| d.vendor == GpuVendor::Amd).unwrap();
         assert_eq!(amd.pci_device, "13c0");
         assert_eq!(amd.driver_id, VulkanDriverId::MesaRadv);
+        let lvp = devices
+            .iter()
+            .find(|d| d.driver_id == VulkanDriverId::MesaLvp)
+            .unwrap();
+        assert_eq!(lvp.vendor, GpuVendor::Other);
+        assert!(!lvp.is_hardware());
         assert_eq!(amd.driver_version.as_deref(), Some("26.3.1"));
         assert_eq!(amd.extensions, vec![VulkanExtension::ExtDescriptorBuffer]);
         assert!(!amd.has_extension(VulkanExtension::ExtDescriptorHeap));
