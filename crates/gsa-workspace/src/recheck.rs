@@ -154,6 +154,7 @@ fn supported(name: &str) -> bool {
                 | "game-performance"
                 | "launcher.gamemode"
                 | "DXVK_CONFIG"
+                | "VKD3D_SWAPCHAIN_PRESENT_MODE"
                 | "DXVK_FRAME_RATE"
                 | "WINEFSYNC"
                 | "WINEESYNC"

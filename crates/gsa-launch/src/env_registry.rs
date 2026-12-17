@@ -366,6 +366,23 @@ pub fn vkd3d_config_tokens(raw: &str) -> Option<Vec<&str>> {
     Some(tokens)
 }
 
+/// Documented upstream VKD3D-Proton `VKD3D_SWAPCHAIN_PRESENT_MODE` values.
+pub const VKD3D_SWAPCHAIN_PRESENT_MODES: &[(&str, &str)] = &[
+    ("IMMEDIATE", "Immediate (VSync off)"),
+    ("MAILBOX", "Mailbox (triple-buffered)"),
+    ("FIFO", "FIFO (VSync on)"),
+    ("FIFO_RELAXED", "FIFO Relaxed (adaptive VSync)"),
+    ("FIFO_LATEST_READY", "FIFO Latest Ready"),
+];
+
+pub fn vkd3d_swapchain_present_mode(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    VKD3D_SWAPCHAIN_PRESENT_MODES
+        .iter()
+        .find(|(val, _)| val.eq_ignore_ascii_case(trimmed))
+        .map(|(val, _)| *val)
+}
+
 pub fn graphics_key_private_path(name: &str) -> Option<bool> {
     find_var(name)
         .filter(|e| e.scope == EnvScope::Graphics)

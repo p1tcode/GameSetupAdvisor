@@ -281,7 +281,10 @@ pub fn classify_profile_scope(
             ProfileScopeAdvice::PerGameOnly,
             "Per-game latency tuning — can conflict with frame generation on some titles",
         ),
-        "MANGOHUD_CONFIG" | "MANGOHUD_FPS_LIMIT" | "DXVK_CONFIG" => (
+        "MANGOHUD_CONFIG"
+        | "MANGOHUD_FPS_LIMIT"
+        | "DXVK_CONFIG"
+        | "VKD3D_SWAPCHAIN_PRESENT_MODE" => (
             ProfileScopeAdvice::PerGameOnly,
             "Per-game frame pacing and display limit",
         ),
@@ -439,7 +442,10 @@ fn format_action_value(target: &str, value: &Value) -> Option<String> {
                             graphics_config::Key::NvidiaCacheSize,
                             &tokens[0],
                         )
-                        .is_some()))
+                        .is_some())
+                    || (target == "VKD3D_SWAPCHAIN_PRESENT_MODE"
+                        && gsa_launch::env_registry::vkd3d_swapchain_present_mode(&tokens[0])
+                            .is_some()))
             {
                 Some(tokens[0].clone())
             } else {

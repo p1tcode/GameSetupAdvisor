@@ -499,7 +499,7 @@ pub(super) fn eval_amd_vulkan_icd(
 }
 
 /// Summary of a Gamescope invocation that enables a non-linear upscaling filter (`-F`) with
-/// resolution scaling and without `--immediate-flips`.
+/// resolution scaling.
 #[doc(hidden)]
 pub fn gamescope_nvidia_upscale_summary(report: &AutomaticReport) -> Option<String> {
     use gsa_launch::gamescope_profile::{GamescopeFilter, GsaGamescopeConfig};
@@ -527,7 +527,10 @@ pub fn gamescope_nvidia_upscale_summary(report: &AutomaticReport) -> Option<Stri
             && cfg.output_width.is_some()
             && cfg.nested_width == cfg.output_width
             && cfg.nested_height == cfg.output_height;
-        if same_as_output || cfg.immediate_flips == Some(true) {
+        // Note: Gamescope's `--immediate-flips` only enables tearing on async commits
+        // (`cv_tearing_enabled`); it does not disable `commit->fifo` or pre-emptive upscaling
+        // when a swapchain presents with `VK_PRESENT_MODE_FIFO_KHR`.
+        if same_as_output {
             continue;
         }
         let filter_cli = filter.cli_value().unwrap_or("custom");
@@ -553,19 +556,192 @@ pub fn gamescope_nvidia_upscale_summary(report: &AutomaticReport) -> Option<Stri
     None
 }
 
+fn gamescope_wsi_disabled(context: &Context) -> bool {
+    let env_int = |key: &str| {
+        context.environment.get(key).and_then(|d| match d.value {
+            Value::Integer(n) => Some(n),
+            _ => None,
+        })
+    };
+    env_int("ENABLE_GAMESCOPE_WSI") == Some(0) || env_int("DISABLE_GAMESCOPE_WSI") == Some(1)
+}
+
+fn vkd3d_present_mode(context: &Context) -> Option<&str> {
+    context
+        .environment
+        .get("VKD3D_SWAPCHAIN_PRESENT_MODE")
+        .and_then(|d| match &d.value {
+            Value::Tokens(tokens) => tokens.first().map(String::as_str),
+            _ => None,
+        })
+}
+
+fn is_confirmed_opengl_only(report: &AutomaticReport) -> bool {
+    use gsa_collect::{
+        collection::Area,
+        inspection::{Library, Symbol},
+    };
+    if report.launch.facts.features.graphics_api.value.is_some() {
+        return false;
+    }
+    let search_truncated = report.evidence.coverage.iter().any(|g| {
+        g.area == Area::Game
+            && matches!(
+                g.source.as_str(),
+                "binary_search" | "binary_search_depth" | "binary_candidates"
+            )
+    });
+    if search_truncated {
+        return false;
+    }
+    let mut inspected = 0usize;
+    let mut saw_opengl = false;
+    let mut saw_vulkan_or_d3d = false;
+    for binary in report
+        .inspection
+        .binaries
+        .iter()
+        .filter(|b| b.area == Area::Game && b.result.issue.is_none())
+    {
+        inspected += 1;
+        if let Some(evidence) = &binary.result.evidence {
+            if evidence.imported_libraries.contains(&Library::OpenGl) {
+                saw_opengl = true;
+            }
+            if evidence.imported_libraries.iter().any(|lib| {
+                matches!(
+                    lib,
+                    Library::Vulkan
+                        | Library::D3d8
+                        | Library::D3d9
+                        | Library::D3d10
+                        | Library::D3d11
+                        | Library::D3d12
+                        | Library::Dxgi
+                )
+            }) || evidence.imported_symbols.iter().any(|sym| {
+                matches!(
+                    sym,
+                    Symbol::VkGetInstanceProcAddr
+                        | Symbol::D3d11CreateDevice
+                        | Symbol::D3d12CreateDevice
+                        | Symbol::CreateDxgiFactory
+                )
+            }) {
+                saw_vulkan_or_d3d = true;
+            }
+        }
+    }
+    inspected > 0 && saw_opengl && !saw_vulkan_or_d3d
+}
+
+fn saved_in_game_vsync(report: &AutomaticReport) -> Option<(bool, &'static str)> {
+    use gsa_core::model::SettingValue;
+    for key in [
+        "unreal.saved_windows.bUseVSync",
+        "unreal.saved_windows_no_editor.bUseVSync",
+        "unreal.saved_linux.bUseVSync",
+        "unreal.default.bUseVSync",
+    ] {
+        if let Some(SettingValue::Boolean(enabled)) =
+            report.configuration.game_declarations.get(key)
+        {
+            return Some((
+                *enabled,
+                if *enabled {
+                    "Unreal Engine GameUserSettings.ini enables VSync (bUseVSync=True)"
+                } else {
+                    "Unreal Engine GameUserSettings.ini disables VSync (bUseVSync=False)"
+                },
+            ));
+        }
+    }
+    if let Some(SettingValue::Integer(v)) = report
+        .configuration
+        .game_declarations
+        .get("cs2.saved.setting.mat_vsync")
+    {
+        return Some((
+            *v > 0,
+            if *v > 0 {
+                "CS2 saved video config enables VSync (setting.mat_vsync=1)"
+            } else {
+                "CS2 saved video config disables VSync (setting.mat_vsync=0)"
+            },
+        ));
+    }
+    None
+}
+
 pub(super) fn eval_gamescope_nvidia_upscale_fifo(
     report: &AutomaticReport,
     context: &Context,
     facts: &FactView<'_>,
     finding: &mut Finding,
 ) -> Option<Action> {
+    use gsa_collect::collection::{
+        pacing::{MangoFifoEffect, Selection, Source},
+        vulkan_probe::VulkanDriverId,
+    };
+
     if !facts.nvidia_dgpu_active {
         return None;
     }
+    // Mesa NVK implements DRM syncobj OPAQUE_FD interop like RADV/ANV and does not hit #1662.
+    let nvidia_vulkan_devices: Vec<_> = report
+        .system
+        .vulkan_devices
+        .iter()
+        .filter(|d| {
+            d.vendor == GpuVendor::Nvidia
+                || matches!(
+                    d.driver_id,
+                    VulkanDriverId::NvidiaProprietary | VulkanDriverId::MesaNvk
+                )
+        })
+        .collect();
+    if !nvidia_vulkan_devices.is_empty()
+        && !nvidia_vulkan_devices
+            .iter()
+            .any(|d| d.driver_id == VulkanDriverId::NvidiaProprietary)
+    {
+        return None;
+    }
+
     let location = edit_location(report)?;
     let gs_summary = gamescope_nvidia_upscale_summary(report)?;
 
+    // Gamescope's `wlserver_surface_is_fifo()` is only ever set by `VK_LAYER_FROG_gamescope_wsi`
+    // for Vulkan swapchains. Disabling Gamescope WSI, or rendering via OpenGL / WineD3D, cannot
+    // enter the pre-emptive upscaling crash path.
+    if gamescope_wsi_disabled(context) {
+        return None;
+    }
     let wined3d_active = proton_enabled(facts, PKey::UseWined3d);
+    if wined3d_active || is_confirmed_opengl_only(report) {
+        return None;
+    }
+
+    let mut confirmed_fifo: Option<&'static str> = None;
+
+    let mango_active = facts.has_mangohud
+        || report.configuration.pacing.iter().any(|layer| {
+            layer.source == Source::MangoEnvironment
+                && layer.selection == Selection::Configured
+                && layer.issue.is_none()
+        });
+    if mango_active {
+        match gsa_collect::collection::pacing::mango_vulkan_fifo_effect(
+            &report.configuration.pacing,
+        ) {
+            Some(MangoFifoEffect::AvoidsFifo) => return None,
+            Some(MangoFifoEffect::ForcesFifo) => {
+                confirmed_fifo = Some("MangoHud is configured to force Vulkan FIFO (VSync)");
+            }
+            None => (),
+        }
+    }
+
     let native_vulkan = report.launch.facts.features.graphics_api.value
         == Some(gsa_core::model::GraphicsApi::Vulkan);
     let strictly_d3d12 = matches!(
@@ -577,9 +753,9 @@ pub(super) fn eval_gamescope_nvidia_upscale_fifo(
                 ..
             }
     );
-    let dxvk_applicable =
-        is_windows(report) && !wined3d_active && !native_vulkan && !strictly_d3d12;
+    let dxvk_applicable = is_windows(report) && !native_vulkan && !strictly_d3d12;
     if dxvk_applicable
+        && confirmed_fifo.is_none()
         && gsa_collect::collection::pacing::dxvk_sync_interval_disabled(
             &report.configuration.pacing,
         )
@@ -587,17 +763,62 @@ pub(super) fn eval_gamescope_nvidia_upscale_fifo(
         return None;
     }
 
+    if let Some(mode) = vkd3d_present_mode(context) {
+        if mode.eq_ignore_ascii_case("FIFO") {
+            if is_windows(report) && !native_vulkan && confirmed_fifo.is_none() {
+                confirmed_fifo = Some("VKD3D_SWAPCHAIN_PRESENT_MODE=FIFO forces Vulkan FIFO");
+            }
+        } else if strictly_d3d12 && confirmed_fifo.is_none() {
+            // IMMEDIATE, MAILBOX, FIFO_RELAXED, and FIFO_LATEST_READY all avoid FIFO_KHR.
+            return None;
+        }
+    }
+
+    if confirmed_fifo.is_none()
+        && let Some((vsync_on, detail)) = saved_in_game_vsync(report)
+    {
+        if !vsync_on {
+            return None;
+        }
+        confirmed_fifo = Some(detail);
+    }
+
     let existing_dxvk =
         gsa_collect::collection::pacing::active_dxvk_env_tokens(&report.configuration.pacing);
     let can_use_dxvk = dxvk_applicable && existing_dxvk.is_some();
 
-    if dxvk_applicable {
-        finding.basis.push(format!(
-            "An NVIDIA GPU was detected with {gs_summary}, and neither --immediate-flips nor DXVK dxgi.syncInterval=0 is configured."
-        ));
+    finding.basis.push(format!(
+        "An NVIDIA proprietary Vulkan driver was detected with {gs_summary}."
+    ));
+    if let Some(fifo_detail) = confirmed_fifo {
+        finding
+            .basis
+            .push(format!("Confirmed VSync (FIFO): {fifo_detail}."));
     } else {
-        finding.basis.push(format!(
-            "An NVIDIA GPU was detected with {gs_summary}, and --immediate-flips is not configured (DXVK dxgi.syncInterval=0 does not apply to this renderer)."
+        finding.basis.push(
+            "In-game VSync state was not verified on disk; this crash only occurs if the game presents with VSync (FIFO) enabled."
+                .into(),
+        );
+    }
+
+    if strictly_d3d12 {
+        let (instruction, rollback) = set_env_instruction(
+            report,
+            "VKD3D_SWAPCHAIN_PRESENT_MODE",
+            "IMMEDIATE",
+            location,
+        );
+        return Some(action(
+            Operation::Set,
+            "VKD3D_SWAPCHAIN_PRESENT_MODE",
+            Some(Value::Tokens(vec!["IMMEDIATE".into()])),
+            &instruction,
+            &[
+                "On NVIDIA, Gamescope pre-emptive upscaling with non-default -F filters crashes gamescope-wl only when a Vulkan swapchain presents with strict VSync (VK_PRESENT_MODE_FIFO_KHR).",
+                "Alternatives: set VKD3D_SWAPCHAIN_PRESENT_MODE=MAILBOX, disable VSync inside the game's video settings, or set Gamescope Upscaler filter (-F) to Off (default).",
+                "If this game already runs with in-game VSync off and launches cleanly under Gamescope, you can safely Ignore this recommendation.",
+            ],
+            Some(&rollback),
         ));
     }
 
@@ -616,7 +837,7 @@ pub(super) fn eval_gamescope_nvidia_upscale_fifo(
             Some(Value::Tokens(tokens)),
             &instruction,
             &[
-                "On NVIDIA, Gamescope pre-emptive upscaling with non-default -F filters crashes gamescope-wl when a game presents with VSync (FIFO) enabled.",
+                "On NVIDIA, Gamescope pre-emptive upscaling with non-default -F filters crashes gamescope-wl only when a Vulkan swapchain presents with strict VSync (VK_PRESENT_MODE_FIFO_KHR).",
                 "Alternatives: disable VSync inside the game's video settings, or set Gamescope Upscaler filter (-F) to Off (default).",
                 "If this game already runs with in-game VSync off and launches cleanly under Gamescope, you can safely Ignore this recommendation.",
             ],
@@ -635,8 +856,8 @@ pub(super) fn eval_gamescope_nvidia_upscale_fifo(
         None,
         instruction,
         &[
-            "On NVIDIA, Gamescope pre-emptive upscaling with non-default -F filters crashes gamescope-wl when a game presents with VSync (FIFO) enabled.",
-            "DXVK_CONFIG=dxgi.syncInterval=0 does not apply to native Linux or Direct3D 12 (VKD3D-Proton) swapchains.",
+            "On NVIDIA, Gamescope pre-emptive upscaling with non-default -F filters crashes gamescope-wl only when a Vulkan swapchain presents with strict VSync (VK_PRESENT_MODE_FIFO_KHR).",
+            "Native Vulkan games should disable in-game VSync (or use Mailbox/Immediate) or leave Gamescope Upscaler filter (-F) on Off (default).",
             "If this game already runs with in-game VSync off and launches cleanly under Gamescope, you can safely Ignore this recommendation.",
         ],
         Some(

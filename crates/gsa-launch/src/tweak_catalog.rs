@@ -666,6 +666,19 @@ pub const CATALOG: &[TweakSpec] = &[
         &["DX12"],
     ),
     env_spec(
+        "VKD3D_SWAPCHAIN_PRESENT_MODE",
+        TweakCategory::DirectXRendering,
+        "VKD3D-Proton Vulkan present mode",
+        "Overrides the Vulkan swapchain present mode for DirectX 12 games (IMMEDIATE disables VSync; MAILBOX uses triple-buffering; FIFO enforces VSync).",
+        TweakControl::Enum(env_registry::VKD3D_SWAPCHAIN_PRESENT_MODES),
+        "IMMEDIATE",
+        VendorRelevance::Any,
+        ApiRelevance::D3d12,
+        false,
+        false,
+        &["DX12", "VSync"],
+    ),
+    env_spec(
         "PROTON_DXVK_D3D8",
         TweakCategory::DirectXRendering,
         "Use DXVK for Direct3D 8",
@@ -1542,7 +1555,8 @@ pub fn validate_control_value(spec: &TweakSpec, raw: &str) -> Result<String, Str
         TweakControl::Enum(options) => {
             if let Some((canonical, _)) = options.iter().find(|(val, _)| {
                 *val == trimmed
-                    || (spec.id == "AMD_VULKAN_ICD" && val.eq_ignore_ascii_case(trimmed))
+                    || (matches!(spec.id, "AMD_VULKAN_ICD" | "VKD3D_SWAPCHAIN_PRESENT_MODE")
+                        && val.eq_ignore_ascii_case(trimmed))
             }) {
                 Ok((*canonical).to_owned())
             } else {

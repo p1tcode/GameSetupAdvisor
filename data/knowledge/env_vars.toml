@@ -740,6 +740,16 @@ grammar = "int_range"
 default_value = "120"
 
 [[vars]]
+key = "VKD3D_SWAPCHAIN_PRESENT_MODE"
+tier = "tier1"
+scope = "pacing"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "enum"
+default_value = "IMMEDIATE"
+
+[[vars]]
 key = "DXVK_FRAME_RATE"
 tier = "tier1"
 scope = "pacing"
@@ -826,6 +836,16 @@ default_value = "1"
 [[vars]]
 key = "ENABLE_GAMESCOPE_WSI"
 tier = "tier1"
+scope = "wsi"
+windows_only = false
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "DISABLE_GAMESCOPE_WSI"
+tier = "collect_only"
 scope = "wsi"
 windows_only = false
 private_path = false

@@ -919,6 +919,18 @@ pub(super) fn project(
                                         .is_some_and(|c| !c.ntsync_device)))
                     }) {
                     FindingPriority::High
+                } else if finding.rule_id == "graphics.gamescope_nvidia_upscale_fifo"
+                    && state == FindingState::Conditional
+                {
+                    if finding
+                        .basis
+                        .iter()
+                        .any(|b| b.contains("Confirmed VSync (FIFO):"))
+                    {
+                        FindingPriority::Medium
+                    } else {
+                        FindingPriority::Low
+                    }
                 } else if (matches!(
                     finding.rule_id.as_str(),
                     "cpu.gamemode_ananicy_priority"
@@ -1309,7 +1321,8 @@ mod tests {
             .find(|s| s.title == "Gamescope upscaler with VSync on NVIDIA")
             .expect("gamescope nvidia upscale card");
         assert_eq!(row.area, SetupArea::Graphics);
-        assert_eq!(row.priority, FindingPriority::Medium);
+        // Unverified in-game VSync state projects Low priority.
+        assert_eq!(row.priority, FindingPriority::Low);
         assert_eq!(row.current, "Unset in launch settings");
         assert_eq!(row.suggested, "dxgi.syncInterval=0");
         assert_eq!(row.control.as_ref().map(|c| c.name), Some("DXVK_CONFIG"));
@@ -1317,6 +1330,46 @@ mod tests {
         assert_eq!(change.set_value.as_deref(), Some("dxgi.syncInterval=0"));
         assert_eq!(change.targets, vec!["DXVK_CONFIG"]);
         assert!(view.can_recheck(&row.detail.id));
+
+        // Evidenced in-game VSync (bUseVSync=true) escalates priority to Medium.
+        let mut confirmed_vsync = r.clone();
+        confirmed_vsync.configuration.game_declarations.insert(
+            "unreal.saved_windows.bUseVSync".into(),
+            SettingValue::Boolean(true),
+        );
+        confirmed_vsync.assessment.advice =
+            Some(advice::assess(&confirmed_vsync, false).expect("assess"));
+        let confirmed_view =
+            ReportView::project(confirmed_vsync, AttemptToken(2)).expect("project");
+        let confirmed_row = confirmed_view
+            .settings
+            .iter()
+            .find(|s| s.title == "Gamescope upscaler with VSync on NVIDIA")
+            .expect("confirmed gamescope nvidia upscale card");
+        assert_eq!(confirmed_row.priority, FindingPriority::Medium);
+
+        // Confirmed D3D12 game projects stageable VKD3D_SWAPCHAIN_PRESENT_MODE=IMMEDIATE.
+        let mut d3d12 = r.clone();
+        d3d12.launch.facts.features.graphics_api.value = Some(gsa_core::model::GraphicsApi::D3d12);
+        d3d12.assessment.advice = Some(advice::assess(&d3d12, false).expect("assess"));
+        let d3d12_view = ReportView::project(d3d12, AttemptToken(3)).expect("project");
+        let d3d12_row = d3d12_view
+            .settings
+            .iter()
+            .find(|s| s.title == "Gamescope upscaler with VSync on NVIDIA")
+            .expect("d3d12 gamescope nvidia upscale card");
+        assert_eq!(d3d12_row.suggested, "IMMEDIATE");
+        let d3d12_launch = d3d12_view
+            .suggested_launch
+            .as_ref()
+            .expect("d3d12 suggested launch");
+        let d3d12_item = d3d12_launch
+            .profile_items
+            .iter()
+            .find(|it| it.name == "VKD3D_SWAPCHAIN_PRESENT_MODE")
+            .expect("VKD3D_SWAPCHAIN_PRESENT_MODE profile item");
+        assert_eq!(d3d12_item.value.as_deref(), Some("IMMEDIATE"));
+        assert_eq!(d3d12_item.scope, crate::ProfileScopeAdvice::PerGameOnly);
 
         let launch = view.suggested_launch.as_ref().expect("suggested launch");
         let item = launch

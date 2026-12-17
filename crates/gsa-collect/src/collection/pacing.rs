@@ -629,3 +629,56 @@ pub fn dxvk_sync_interval_disabled(layers: &[Layer]) -> bool {
         || (dxgi_sync.is_none()
             && matches!(d3d9_sync, Some(Value::Integers(v)) if v.as_slice() == [0]))
 }
+
+/// Effective Vulkan FIFO (VSync) override declared by configured MangoHud layers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MangoFifoEffect {
+    ForcesFifo,
+    AvoidsFifo,
+}
+
+/// Evaluates whether configured MangoHud layers override Vulkan swapchain presentation to force
+/// or avoid `VK_PRESENT_MODE_FIFO_KHR`. Per MangoHud's documented precedence,
+/// `vulkan_present_mode` overrides `vsync` (`0`=adaptive/relaxed, `1`=off/immediate,
+/// `2`=mailbox, `3`=on/FIFO, `-1`=application default).
+pub fn mango_vulkan_fifo_effect(layers: &[Layer]) -> Option<MangoFifoEffect> {
+    let mut present_mode: Option<Choice> = None;
+    let mut vsync: Option<i32> = None;
+    for layer in layers {
+        if !layer.source.mango()
+            || layer.source.preset()
+            || layer.selection != Selection::Configured
+            || layer.issue.is_some()
+        {
+            continue;
+        }
+        for decl in &layer.declarations {
+            match (decl.option, &decl.value) {
+                (OptionKey::MangoPresentMode, Value::Choice(choice)) => {
+                    present_mode = Some(*choice);
+                }
+                (OptionKey::MangoVsync, Value::Integers(v)) if v.len() == 1 => {
+                    vsync = Some(v[0]);
+                }
+                _ => (),
+            }
+        }
+    }
+    if let Some(choice) = present_mode {
+        return match choice {
+            Choice::Fifo => Some(MangoFifoEffect::ForcesFifo),
+            Choice::Immediate
+            | Choice::Mailbox
+            | Choice::Relaxed
+            | Choice::FifoLatestReady
+            | Choice::SharedDemandRefresh
+            | Choice::SharedContinuousRefresh => Some(MangoFifoEffect::AvoidsFifo),
+            _ => None,
+        };
+    }
+    match vsync {
+        Some(3) => Some(MangoFifoEffect::ForcesFifo),
+        Some(0..=2) => Some(MangoFifoEffect::AvoidsFifo),
+        _ => None,
+    }
+}

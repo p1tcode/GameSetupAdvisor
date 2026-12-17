@@ -303,6 +303,10 @@ pub fn parse_advice_declaration(key: &str, raw: &str, source: &str) -> Option<De
             .filter(|tokens| !tokens.is_empty())
             .map(|tokens| Value::Tokens(tokens.into_iter().map(str::to_owned).collect()))
             .unwrap_or(Value::Unknown)
+    } else if key == "VKD3D_SWAPCHAIN_PRESENT_MODE" {
+        gsa_launch::env_registry::vkd3d_swapchain_present_mode(raw)
+            .map(|canonical| Value::Tokens(vec![canonical.to_owned()]))
+            .unwrap_or(Value::Unknown)
     } else if matches!(
         key,
         "MESA_SHADER_CACHE_MAX_SIZE" | "__GL_SHADER_DISK_CACHE_SIZE" | "AMD_VULKAN_ICD"

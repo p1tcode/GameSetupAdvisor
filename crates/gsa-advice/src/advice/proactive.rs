@@ -448,13 +448,21 @@ pub fn rule_summary_with_basis(
             "Remove AMDVLK ICD override",
             "Clears AMD_VULKAN_ICD=AMDVLK so Mesa RADV handles Vulkan translation.",
         ),
+        (
+            "graphics.gamescope_nvidia_upscale_fifo",
+            Operation::Set,
+            "VKD3D_SWAPCHAIN_PRESENT_MODE",
+        ) => (
+            "Disable VKD3D-Proton FIFO VSync for Gamescope upscaling on NVIDIA",
+            "Prevents a gamescope-wl crash on NVIDIA when Gamescope scales with a non-default -F filter and a Direct3D 12 game presents with VSync (FIFO).",
+        ),
         ("graphics.gamescope_nvidia_upscale_fifo", Operation::Set, "DXVK_CONFIG") => (
             "Disable DXVK VSync for Gamescope upscaling on NVIDIA",
             "Prevents a gamescope-wl crash on NVIDIA when resolution scaling uses a non-default -F filter while a game presents with VSync (FIFO).",
         ),
         ("graphics.gamescope_nvidia_upscale_fifo", _, _) => (
             "Disable in-game VSync or Gamescope upscaler filter on NVIDIA",
-            "On NVIDIA, Gamescope scaling with a non-default -F filter crashes gamescope-wl if the game presents with VSync (FIFO); turn off in-game VSync or leave -F unset.",
+            "On NVIDIA, Gamescope scaling with a non-default -F filter crashes gamescope-wl only if the game presents with strict VSync (FIFO); turn off in-game VSync or leave -F unset.",
         ),
         ("cpu.power_wrapper", Operation::Set, "game-performance") => (
             "Add the game-performance CPU wrapper",
@@ -1727,7 +1735,7 @@ mod tests {
             );
         }
 
-        // 4. Native Linux or strictly D3D12-only game emits gamescope.upscaler_filter advisory instead of DXVK_CONFIG.
+        // 4. Native Linux emits gamescope.upscaler_filter advisory; strictly D3D12 emits VKD3D_SWAPCHAIN_PRESENT_MODE=IMMEDIATE.
         let mut native = r.clone();
         native.runner.execution.as_mut().unwrap().platform = LaunchPlatform::NativeLinux;
         let a_native = crate::advice::assess(&native, false).expect("assess");
@@ -1753,7 +1761,72 @@ mod tests {
             .expect("expected d3d12 advisory");
         assert_eq!(
             f_d3d12.action.as_ref().unwrap().target,
-            "gamescope.upscaler_filter"
+            "VKD3D_SWAPCHAIN_PRESENT_MODE"
+        );
+        assert_eq!(
+            f_d3d12.action.as_ref().unwrap().value,
+            Some(Value::Tokens(vec!["IMMEDIATE".into()]))
+        );
+
+        // 4b. --immediate-flips does NOT disable commit->fifo in Gamescope, so the rule must still fire.
+        let mut imm = r.clone();
+        imm.launch.chain.gamescope[0]
+            .flags
+            .push("--immediate-flips".into());
+        assert!(
+            crate::advice::assess(&imm, false)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo"),
+            "--immediate-flips only enables tearing on async commits and must not suppress the FIFO check"
+        );
+
+        // 4c. Confirmed VSync (FIFO) via Unreal bUseVSync=true, CS2 mat_vsync=1, MangoHud vsync=3, or VKD3D=FIFO marks confirmed basis.
+        let mut unreal_on = r.clone();
+        unreal_on.configuration.game_declarations.insert(
+            "unreal.saved_windows.bUseVSync".into(),
+            gsa_core::model::SettingValue::Boolean(true),
+        );
+        let f_unreal_on = crate::advice::assess(&unreal_on, false)
+            .unwrap()
+            .findings
+            .into_iter()
+            .find(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
+            .expect("expected finding when Unreal bUseVSync=true");
+        assert!(
+            f_unreal_on
+                .basis
+                .iter()
+                .any(|b| b.contains("Confirmed VSync (FIFO):"))
+        );
+
+        let mut mango_fifo = r.clone();
+        mango_fifo.launch.chain.wrappers.push(Wrapper::Mangohud);
+        mango_fifo.configuration.pacing.push(PacingLayer {
+            source: PacingSource::MangoEnvironment,
+            origin: None,
+            preset: None,
+            selection: Selection::Configured,
+            declarations: vec![PacingDecl {
+                option: OptionKey::MangoVsync,
+                value: PacingVal::Integers(vec![3]),
+                section: 0,
+                scope: PacingScope::Global,
+            }],
+            issue: None,
+        });
+        let f_mango_fifo = crate::advice::assess(&mango_fifo, false)
+            .unwrap()
+            .findings
+            .into_iter()
+            .find(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
+            .expect("expected finding when MangoHud forces vsync=3");
+        assert!(
+            f_mango_fifo
+                .basis
+                .iter()
+                .any(|b| b.contains("Confirmed VSync (FIFO):"))
         );
 
         // 5. Negative cases: must NOT fire when mitigated or conditions do not hold.
@@ -1780,20 +1853,185 @@ mod tests {
                 .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
         );
 
-        // 5b. --immediate-flips is enabled.
-        let mut imm = r.clone();
-        imm.launch.chain.gamescope[0]
-            .flags
-            .push("--immediate-flips".into());
+        // 5b. D3D12 game with VKD3D_SWAPCHAIN_PRESENT_MODE=MAILBOX or IMMEDIATE already set.
+        for mode in ["IMMEDIATE", "MAILBOX", "FIFO_RELAXED"] {
+            let mut d3d12_mitigated = d3d12_only.clone();
+            d3d12_mitigated
+                .assessment
+                .advice_context
+                .as_mut()
+                .unwrap()
+                .environment
+                .insert(
+                    "VKD3D_SWAPCHAIN_PRESENT_MODE".into(),
+                    gsa_core::advice_model::Declaration {
+                        value: Value::Tokens(vec![mode.into()]),
+                        source: "gsa.game".into(),
+                        kind: FactKind::Configured,
+                    },
+                );
+            assert!(
+                !crate::advice::assess(&d3d12_mitigated, false)
+                    .unwrap()
+                    .findings
+                    .iter()
+                    .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo"),
+                "expected suppression for VKD3D_SWAPCHAIN_PRESENT_MODE={mode}"
+            );
+        }
+
+        // 5c. Per-game saved VSync OFF (Unreal bUseVSync=false, CS2 mat_vsync=0).
+        let mut unreal_off = r.clone();
+        unreal_off.configuration.game_declarations.insert(
+            "unreal.saved_windows.bUseVSync".into(),
+            gsa_core::model::SettingValue::Boolean(false),
+        );
         assert!(
-            !crate::advice::assess(&imm, false)
+            !crate::advice::assess(&unreal_off, false)
                 .unwrap()
                 .findings
                 .iter()
                 .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
         );
 
-        // 5c. -F linear (default filter).
+        let mut cs2_off = native.clone();
+        cs2_off.configuration.game_declarations.insert(
+            "cs2.saved.setting.mat_vsync".into(),
+            gsa_core::model::SettingValue::Integer(0),
+        );
+        assert!(
+            !crate::advice::assess(&cs2_off, false)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
+        );
+
+        // 5d. MangoHud non-FIFO override (vulkan_present_mode=mailbox or vsync=1).
+        let mut mango_mailbox = r.clone();
+        mango_mailbox.launch.chain.wrappers.push(Wrapper::Mangohud);
+        mango_mailbox.configuration.pacing.push(PacingLayer {
+            source: PacingSource::MangoEnvironment,
+            origin: None,
+            preset: None,
+            selection: Selection::Configured,
+            declarations: vec![PacingDecl {
+                option: OptionKey::MangoPresentMode,
+                value: PacingVal::Choice(gsa_collect::collection::pacing::Choice::Mailbox),
+                section: 0,
+                scope: PacingScope::Global,
+            }],
+            issue: None,
+        });
+        assert!(
+            !crate::advice::assess(&mango_mailbox, false)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
+        );
+
+        // 5e. ENABLE_GAMESCOPE_WSI=0 or DISABLE_GAMESCOPE_WSI=1 disables Gamescope WSI.
+        for (key, val) in [("ENABLE_GAMESCOPE_WSI", 0), ("DISABLE_GAMESCOPE_WSI", 1)] {
+            let mut wsi_off = r.clone();
+            wsi_off
+                .assessment
+                .advice_context
+                .as_mut()
+                .unwrap()
+                .environment
+                .insert(
+                    key.into(),
+                    gsa_core::advice_model::Declaration {
+                        value: Value::Integer(val),
+                        source: "gsa.game".into(),
+                        kind: FactKind::Configured,
+                    },
+                );
+            assert!(
+                !crate::advice::assess(&wsi_off, false)
+                    .unwrap()
+                    .findings
+                    .iter()
+                    .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo"),
+                "expected suppression when {key}={val}"
+            );
+        }
+
+        // 5f. PROTON_USE_WINED3D=1 or confirmed OpenGL-only native game cannot hit Vulkan WSI FIFO.
+        let mut wined3d = r.clone();
+        gsa_collect::collection::proton_config::record(
+            &mut wined3d.configuration.proton,
+            "PROTON_USE_WINED3D",
+            "1",
+            "gsa.game",
+            Selection::Configured,
+        );
+        assert!(
+            !crate::advice::assess(&wined3d, false)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
+        );
+
+        let mut gl_only = native.clone();
+        gl_only
+            .inspection
+            .binaries
+            .push(gsa_collect::collection::Binary {
+                area: gsa_collect::collection::Area::Game,
+                role: "executable".into(),
+                result: gsa_collect::inspection::FileReport {
+                    slot: 1,
+                    identity: None,
+                    sha256: None,
+                    issue: None,
+                    evidence: Some(gsa_collect::inspection::PeEvidence {
+                        format: gsa_collect::inspection::PeFormat::Pe32Plus,
+                        architecture: gsa_collect::inspection::Architecture::X86_64,
+                        kind: gsa_collect::inspection::EvidenceKind::Included,
+                        import_count: 1,
+                        export_count: 0,
+                        imported_libraries: [gsa_collect::inspection::Library::OpenGl]
+                            .into_iter()
+                            .collect(),
+                        imported_symbols: Default::default(),
+                        exported_symbols: Default::default(),
+                        fixed_version: None,
+                        configured_use: gsa_collect::inspection::Unknown::Unknown,
+                        runtime_use: gsa_collect::inspection::Unknown::Unknown,
+                        component_identity: gsa_collect::inspection::Unknown::Unknown,
+                    }),
+                },
+            });
+        assert!(
+            !crate::advice::assess(&gl_only, false)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
+        );
+
+        // 5g. Mesa NVK (open-source NVIDIA Vulkan driver) does not hit #1662.
+        let mut nvk = r.clone();
+        nvk.system.vulkan_devices.push(VulkanDevice {
+            vendor: GpuVendor::Nvidia,
+            pci_device: "2c02".into(),
+            api_version: "1.4.300".into(),
+            driver_id: VulkanDriverId::MesaNvk,
+            driver_version: Some("25.0.0".into()),
+            extensions: Vec::new(),
+        });
+        assert!(
+            !crate::advice::assess(&nvk, false)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
+        );
+
+        // 5h. -F linear (default filter).
         let mut linear = r.clone();
         linear.launch.chain.gamescope[0].flags[9] = "linear".into();
         assert!(
@@ -1804,7 +2042,7 @@ mod tests {
                 .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
         );
 
-        // 5d. nested == output (no scaling).
+        // 5i. nested == output (no scaling).
         let mut no_scale = r.clone();
         no_scale.launch.chain.gamescope[0].flags[5] = "3840".into();
         no_scale.launch.chain.gamescope[0].flags[7] = "2160".into();
@@ -1816,7 +2054,7 @@ mod tests {
                 .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
         );
 
-        // 5e. AMD-only host.
+        // 5j. AMD-only host.
         let mut amd = r;
         amd.system.gpus[0].vendor = GpuVendor::Amd;
         amd.system.gpus[0].driver = Some("amdgpu".into());

@@ -986,10 +986,10 @@ K037 = "a78a467cadb22bee928904290cf8e7921b121851"
 [[sources]]
 id = "K045"
 url = "https://github.com/ValveSoftware/gamescope/issues/1662"
-revision = "gamescope-issue-1662-checked-2026-12-14"
-checked = "2026-12-14"
+revision = "gamescope-issue-1662-checked-2026-12-17"
+checked = "2026-12-17"
 strength = "b"
-scope = "Gamescope pre-emptive upscaling (cv_upscale_preemptive) with non-linear upscaling filters (-F fsr, nis, nearest, pixel, sgsr) and FIFO VSync commits can fail Vulkan semaphore import (drmSyncobjFDToHandle / vkImportSemaphoreFdKHR) and crash on NVIDIA drivers unless VSync (FIFO) is disabled (for example via DXVK_CONFIG=dxgi.syncInterval=0 or in-game VSync off) or the upscaler filter is left on default linear."
+scope = "Gamescope pre-emptive upscaling (cv_upscale_preemptive) with non-linear upscaling filters (-F fsr, nis, nearest, pixel, sgsr), resolution scaling, and strict Vulkan VK_PRESENT_MODE_FIFO_KHR commits via Gamescope WSI fails vkImportSemaphoreFdKHR(OPAQUE_FD) and crashes gamescope-wl on NVIDIA proprietary drivers unless VSync (FIFO) is disabled (for example via DXVK_CONFIG=dxgi.syncInterval=0, VKD3D_SWAPCHAIN_PRESENT_MODE=IMMEDIATE/MAILBOX, MangoHud non-FIFO present mode, or in-game VSync off), Gamescope WSI is disabled, or the upscaler filter is left on default linear. OpenGL/WineD3D, Mesa NVK, and non-FIFO present modes do not hit this path; Gamescope --immediate-flips alone does not prevent FIFO commits."
 
 [[rules]]
 id = "graphics.amd_vulkan_icd"
@@ -1015,13 +1015,13 @@ evaluator = "proactive"
 target = "DXVK_CONFIG"
 priority = 75
 title = "Avoid Gamescope upscaler + VSync crash on NVIDIA"
-rationale = "On NVIDIA GPUs, Gamescope's pre-emptive upscaling path with non-default filters (-F fsr, nis, nearest, pixel, sgsr) and resolution scaling can crash gamescope-wl with a Vulkan semaphore import error when a game commits frames with VSync (FIFO) enabled. Setting DXVK_CONFIG=dxgi.syncInterval=0, disabling in-game VSync, or leaving the Gamescope upscaler filter off prevents the crash."
-limitations = ["Only affects games that present with VSync (FIFO) enabled while Gamescope scales with a non-linear -F filter on NVIDIA. Games that already run with in-game VSync off do not crash and can safely ignore this check.", "DXVK_CONFIG=dxgi.syncInterval=0 applies to Direct3D 9, 10, and 11 games running through DXVK; native Linux and Direct3D 12 (VKD3D-Proton) titles should disable in-game VSync or set Gamescope Upscaler filter to Off (default) instead."]
+rationale = "On NVIDIA proprietary drivers, Gamescope's pre-emptive upscaling path with non-default filters (-F fsr, nis, nearest, pixel, sgsr) and resolution scaling crashes gamescope-wl with a Vulkan semaphore import error when a Vulkan/DXVK/VKD3D swapchain presents with strict VSync (VK_PRESENT_MODE_FIFO_KHR). Setting DXVK_CONFIG=dxgi.syncInterval=0 (DXVK), VKD3D_SWAPCHAIN_PRESENT_MODE=IMMEDIATE (Direct3D 12), disabling in-game VSync, or leaving the Gamescope upscaler filter off prevents the crash."
+limitations = ["Only affects Vulkan, DXVK, and VKD3D-Proton swapchains presenting with strict VSync (FIFO) while Gamescope scales with a non-linear -F filter on the NVIDIA proprietary driver. Games with in-game VSync off, non-FIFO present modes, OpenGL/WineD3D rendering, or Gamescope WSI disabled do not crash.", "Raised to Medium priority when VSync (FIFO) is evidenced in saved game or pacing configs, and Low priority when in-game VSync state is unverified."]
 sources = ["K029", "K037", "K045"]
 [rules.review]
 reviewer = "Project owner (conversation approval)"
-date = "2026-12-14"
+date = "2026-12-17"
 [rules.review.source_revisions]
 K029 = "309eee74f967d458cf71836619132010f88ee796"
 K037 = "a78a467cadb22bee928904290cf8e7921b121851"
-K045 = "gamescope-issue-1662-checked-2026-12-14"
+K045 = "gamescope-issue-1662-checked-2026-12-17"

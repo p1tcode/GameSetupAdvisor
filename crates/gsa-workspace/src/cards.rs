@@ -381,11 +381,13 @@ pub(super) fn advice_literal(value: &gsa_advice::advice::Value) -> Option<String
             if tokens.iter().all(|s| {
                 collection::graphics_config::is_vkd3d_token(s)
                     || matches!(s.as_str(), "12G" | "RADV" | "12884901888")
-            }) || collection::graphics_config::literal(
-                collection::graphics_config::Key::RadvPerftest,
-                &joined,
-            )
-            .is_some()
+            }) || (tokens.len() == 1
+                && gsa_launch::env_registry::vkd3d_swapchain_present_mode(&tokens[0]).is_some())
+                || collection::graphics_config::literal(
+                    collection::graphics_config::Key::RadvPerftest,
+                    &joined,
+                )
+                .is_some()
             {
                 Some(joined)
             } else if tokens.iter().all(|s| s.contains('=')) {
@@ -485,6 +487,10 @@ pub(super) fn environment_with(
         "VKD3D_CONFIG" => (
             "VKD3D_CONFIG",
             "Advanced graphics options for DirectX 12 games.",
+        ),
+        "VKD3D_SWAPCHAIN_PRESENT_MODE" => (
+            "VKD3D_SWAPCHAIN_PRESENT_MODE",
+            "Overrides the Vulkan swapchain present mode for DirectX 12 games via VKD3D-Proton.",
         ),
         "DXVK_CONFIG" => (
             "DXVK_CONFIG",
