@@ -95,6 +95,9 @@ fn fields_for(report: &AutomaticReport, action: &Action) -> Option<Vec<Field>> {
         (Operation::Set, Some(Value::Boolean(false))) if action.target == "FrameGeneration" => {
             (vec![action.target.clone()], Some("Off".into()))
         }
+        (Operation::Set, Some(Value::Boolean(false))) if action.target == "AllowDLSSGSwapchain" => {
+            (vec![action.target.clone()], Some("Off".into()))
+        }
         (Operation::Set, Some(Value::Integer(2)))
             if action.target == "DLSS_MultiFrameGeneration" =>
         {
@@ -160,6 +163,7 @@ fn supported(name: &str) -> bool {
                 | "cs2.r_low_latency"
                 | "FrameGeneration"
                 | "DLSS_MultiFrameGeneration"
+                | "AllowDLSSGSwapchain"
                 | "goverlay.GOVERLAY_OPTISCALER"
         )
 }
@@ -387,6 +391,23 @@ fn read(r: &AutomaticReport, name: &str, removal: bool) -> Option<Reading> {
     if matches!(name, "FrameGeneration" | "DLSS_MultiFrameGeneration") {
         let saved = collection::cyberpunk::saved(r)?;
         return observed(saved.value_for(name)?.into(), "Cyberpunk graphics settings");
+    }
+    if name == "AllowDLSSGSwapchain" {
+        if r.assessment.advice_context.as_ref()?.steam_app_id != Some(2_406_770) || r.native_scope()
+        {
+            return None;
+        }
+        let SettingValue::Boolean(enabled) = r
+            .configuration
+            .game_declarations
+            .get("bodycam.saved.allow_dlssg_swapchain")?
+        else {
+            return None;
+        };
+        return observed(
+            if *enabled { "On" } else { "Off" }.into(),
+            "Bodycam Engine.ini",
+        );
     }
     if r.launch.chain.wrappers.contains(&Wrapper::GoverlayFgmod) {
         return removal.then(|| legacy_declaration(r, name)).flatten();
@@ -1301,5 +1322,43 @@ mod tests {
             let (removed, detail) = check.verify(Some(&view(after, 12)));
             assert_eq!(removed, RecheckStatus::Confirmed, "{key}: {detail}");
         }
+    }
+
+    #[test]
+    fn recheck_confirms_bodycam_allow_dlssg_swapchain_disabled() {
+        let mut before = gsa_advice::test_fixtures::defaults_clean();
+        before
+            .assessment
+            .advice_context
+            .as_mut()
+            .unwrap()
+            .steam_app_id = Some(2_406_770);
+        before.configuration.game_declarations.insert(
+            "bodycam.saved.allow_dlssg_swapchain".into(),
+            SettingValue::Boolean(true),
+        );
+        let original = view(before.clone(), 20);
+        let card_id = original
+            .settings
+            .iter()
+            .find(|row| row.title.contains("Frame Generation") && row.reviewed_change().is_some())
+            .expect("expected Bodycam AllowDLSSGSwapchain card")
+            .detail
+            .id
+            .clone();
+        let check = original
+            .recheck_for(&card_id)
+            .expect("AllowDLSSGSwapchain should be recheckable");
+
+        let (still_on, _) = check.verify(Some(&view(before.clone(), 21)));
+        assert_eq!(still_on, RecheckStatus::Different);
+
+        let mut after = before;
+        after.configuration.game_declarations.insert(
+            "bodycam.saved.allow_dlssg_swapchain".into(),
+            SettingValue::Boolean(false),
+        );
+        let (off, detail) = check.verify(Some(&view(after, 22)));
+        assert_eq!(off, RecheckStatus::Confirmed, "detail: {detail}");
     }
 }

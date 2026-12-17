@@ -530,6 +530,115 @@ pub(super) fn environment_with(
             "PROTON_DXVK_LOWLATENCY",
             "Requests DXVK low-latency frame pacing when supported by the runner.",
         ),
+        "PROTON_NO_NTSYNC" => (
+            "PROTON_NO_NTSYNC",
+            "Disables kernel NTSync synchronization in Proton builds that support it.",
+        ),
+        "PROTON_NO_FSYNC" => (
+            "PROTON_NO_FSYNC",
+            "Disables futex-based fsync synchronization in Wine/Proton.",
+        ),
+        "PROTON_NO_ESYNC" => (
+            "PROTON_NO_ESYNC",
+            "Disables eventfd-based esync synchronization in Wine/Proton.",
+        ),
+        "WINEFSYNC" => (
+            "WINEFSYNC",
+            "Legacy Wine/Proton toggle for futex-based fsync synchronization.",
+        ),
+        "WINEESYNC" => (
+            "WINEESYNC",
+            "Legacy Wine/Proton toggle for eventfd-based esync synchronization.",
+        ),
+        "WINE_DISABLE_FAST_SYNC" => (
+            "WINE_DISABLE_FAST_SYNC",
+            "Disables Wine fast-sync / NTSync primitives.",
+        ),
+        "PROTON_USE_WOW64" => (
+            "PROTON_USE_WOW64",
+            "Runs 32-bit Windows binaries inside a 64-bit Wine/Proton WoW64 process without 32-bit host libraries.",
+        ),
+        "PROTON_FORCE_LARGE_ADDRESS_AWARE" => (
+            "PROTON_FORCE_LARGE_ADDRESS_AWARE",
+            "Exposes up to 4 GiB of virtual address space to 32-bit Windows executables.",
+        ),
+        "PROTON_DXVK_D3D8" => (
+            "PROTON_DXVK_D3D8",
+            "Translates legacy Direct3D 8 calls through DXVK instead of WineD3D.",
+        ),
+        "PROTON_USE_OPTISCALER" => (
+            "PROTON_USE_OPTISCALER",
+            "Injects OptiScaler upscaler translation files (avoid in anti-cheat games).",
+        ),
+        "PROTON_USE_SDL" => (
+            "PROTON_USE_SDL",
+            "Uses SDL for Wine/Proton controller input handling.",
+        ),
+        "PROTON_PREFER_SDL" => ("PROTON_PREFER_SDL", "Deprecated alias for PROTON_USE_SDL."),
+        "PROTON_DISABLE_NVAPI" => (
+            "PROTON_DISABLE_NVAPI",
+            "Disables DXVK-NVAPI / NVIDIA feature exposure in Proton.",
+        ),
+        "PROTON_FORCE_NVAPI" => (
+            "PROTON_FORCE_NVAPI",
+            "Forces DXVK-NVAPI loading even on GPUs or titles where Proton normally leaves it off.",
+        ),
+        "PROTON_NVIDIA_LIBS" => (
+            "PROTON_NVIDIA_LIBS",
+            "Controls NVIDIA CUDA/PhysX library forwarding in supported Proton builds.",
+        ),
+        "PROTON_HIDE_NVIDIA_GPU" => (
+            "PROTON_HIDE_NVIDIA_GPU",
+            "Masks NVIDIA GPU identification from Windows games.",
+        ),
+        "PROTON_DLSS_INDICATOR" => (
+            "PROTON_DLSS_INDICATOR",
+            "Shows NVIDIA's DLSS debug overlay watermark on screen.",
+        ),
+        "DXVK_ENABLE_NVAPI" => (
+            "DXVK_ENABLE_NVAPI",
+            "Enables DXVK-NVAPI forwarding for NVIDIA features such as DLSS and Reflex.",
+        ),
+        "DISABLE_DXVK_NVAPI_VKREFLEX" => (
+            "DISABLE_DXVK_NVAPI_VKREFLEX",
+            "Disables NVIDIA Reflex forwarding inside DXVK-NVAPI.",
+        ),
+        "DXVK_ASYNC" => (
+            "DXVK_ASYNC",
+            "Obsolete flag from third-party DXVK-async patches; ignored by modern GPL-enabled DXVK.",
+        ),
+        "DXVK_STATE_CACHE" => (
+            "DXVK_STATE_CACHE",
+            "Controls DXVK's pipeline state cache (obsolete with modern VK_EXT_graphics_pipeline_library).",
+        ),
+        "DXVK_HUD" => (
+            "DXVK_HUD",
+            "Displays DXVK's built-in on-screen performance and diagnostics HUD.",
+        ),
+        "DXVK_LOG_LEVEL" => (
+            "DXVK_LOG_LEVEL",
+            "Controls DXVK diagnostic logging verbosity (can add CPU/disk overhead during play).",
+        ),
+        "PROTON_LOG" => (
+            "PROTON_LOG",
+            "Writes a Proton diagnostic log file to your home directory (can add disk overhead during play).",
+        ),
+        "WINEDEBUG" => (
+            "WINEDEBUG",
+            "Controls Wine debug channel logging (verbose channels can significantly reduce frame rate).",
+        ),
+        "VKD3D_DEBUG" => (
+            "VKD3D_DEBUG",
+            "Controls VKD3D-Proton runtime diagnostic logging.",
+        ),
+        "VKD3D_SHADER_DEBUG" => (
+            "VKD3D_SHADER_DEBUG",
+            "Controls VKD3D-Proton shader compiler diagnostic logging.",
+        ),
+        "ENABLE_HDR_WSI" => (
+            "ENABLE_HDR_WSI",
+            "Legacy vk_hdr_layer Vulkan WSI switch (obsolete on Mesa 25.1+ and NVIDIA 595+ native Wayland color management).",
+        ),
         _ => return None,
     };
     let description = if name == "VKD3D_CONFIG" {

@@ -465,7 +465,12 @@ pub(super) fn project(
                         advice::Status::Recommended | advice::Status::Conditional
                             if finding.review.is_some() && finding.action.is_some() =>
                         {
-                            if finding
+                            if finding.action.as_ref().is_some_and(|a| {
+                                a.operation == advice::Operation::Keep
+                                    && a.conditions.iter().any(|c| c.starts_with("Superseded by "))
+                            }) {
+                                FindingState::Conflict
+                            } else if finding
                                 .action
                                 .as_ref()
                                 .is_some_and(|a| a.operation == advice::Operation::Keep)

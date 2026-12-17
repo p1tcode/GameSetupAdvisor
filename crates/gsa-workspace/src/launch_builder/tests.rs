@@ -574,3 +574,45 @@ fn non_steam_launch_builder_omits_steam_command_and_faugus_globals() {
         "Faugus global envar.json must not leak into per-game Launch Arguments: {cmd}"
     );
 }
+
+#[test]
+fn profile_scope_classification_env_targets_and_control_views_cover_expanded_keys() {
+    let mut r = gsa_advice::test_fixtures::defaults_clean();
+    assert_eq!(
+        classify_profile_scope("PROTON_ENABLE_WAYLAND", ProfileAction::Enable, &r).0,
+        ProfileScopeAdvice::PerGameOnly,
+        "PROTON_ENABLE_WAYLAND must be PerGameOnly to avoid breaking Steam Overlay globally"
+    );
+
+    r.inspection.anti_cheat_hints = vec![gsa_collect::collection::AntiCheatHint::EasyAntiCheat];
+    for key in [
+        "PROTON_FSR4_RDNA3_UPGRADE",
+        "PROTON_USE_OPTISCALER",
+        "PROTON_USE_WOW64",
+    ] {
+        assert_eq!(
+            classify_profile_scope(key, ProfileAction::Disable, &r).0,
+            ProfileScopeAdvice::PerGameOnly,
+            "{key} disable under anti-cheat must be PerGameOnly"
+        );
+    }
+
+    for key in [
+        "MANGOHUD",
+        "MANGOHUD_DLSYM",
+        "MANGOHUD_CONFIG",
+        "MANGOHUD_FPS_LIMIT",
+        "ENABLE_VKBASALT",
+        "MESA_VK_WSI_PRESENT_MODE",
+    ] {
+        assert!(is_env_target(key), "is_env_target should recognize {key}");
+    }
+
+    for key in ["DXVK_ENABLE_NVAPI", "PROTON_USE_WOW64", "WINEFSYNC"] {
+        assert!(
+            crate::cards::environment(&r, key, Some("1".into()), Some("steam.launch_options"))
+                .is_some(),
+            "cards::environment should provide ControlView for {key}"
+        );
+    }
+}

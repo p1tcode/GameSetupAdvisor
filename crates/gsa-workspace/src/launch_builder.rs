@@ -152,7 +152,10 @@ pub fn classify_profile_scope(
                 name,
                 "PROTON_DLSS_UPGRADE"
                     | "PROTON_FSR4_UPGRADE"
+                    | "PROTON_FSR4_RDNA3_UPGRADE"
                     | "PROTON_XESS_UPGRADE"
+                    | "PROTON_USE_OPTISCALER"
+                    | "PROTON_USE_WOW64"
                     | "PROTON_ENABLE_NVAPI"
             )
         {
@@ -164,22 +167,36 @@ pub fn classify_profile_scope(
         let is_host_wide_key = matches!(
             name,
             "MESA_SHADER_CACHE_MAX_SIZE"
+                | "MESA_SHADER_CACHE_DISABLE"
+                | "MESA_VK_WSI_PRESENT_MODE"
                 | "__GL_SHADER_DISK_CACHE_SIZE"
                 | "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"
                 | "AMD_VULKAN_ICD"
                 | "PROTON_USE_NTSYNC"
+                | "PROTON_NO_NTSYNC"
+                | "PROTON_LOCAL_SHADER_CACHE"
                 | "PROTON_ENABLE_WAYLAND"
                 | "PROTON_USE_PIPEWIRE"
                 | "PROTON_NO_FSYNC"
                 | "PROTON_NO_ESYNC"
+                | "WINEFSYNC"
+                | "WINEESYNC"
+                | "WINE_DISABLE_FAST_SYNC"
                 | "PROTON_PREFER_SDL"
+                | "PROTON_USE_SDL"
+                | "PROTON_ENABLE_NVAPI"
+                | "PROTON_FORCE_NVAPI"
+                | "PROTON_HIDE_NVIDIA_GPU"
                 | "PROTON_DISABLE_NVAPI"
+                | "DXVK_ENABLE_NVAPI"
+                | "DISABLE_DXVK_NVAPI_VKREFLEX"
                 | "DXVK_HUD"
                 | "DXVK_ASYNC"
                 | "DXVK_FRAME_RATE"
                 | "DXVK_STATE_CACHE"
                 | "RADV_DEBUG"
                 | "RADV_PERFTEST"
+                | "MANGOHUD"
                 | "game-performance"
                 | "gamemoderun"
         );
@@ -201,8 +218,8 @@ pub fn classify_profile_scope(
             "Host kernel supports NTSync — good default for most Proton games; override per game if needed",
         ),
         "PROTON_ENABLE_WAYLAND" => (
-            ProfileScopeAdvice::GlobalDefault,
-            "Wayland session default — unset per game only if a title has cursor or focus quirks",
+            ProfileScopeAdvice::PerGameOnly,
+            "Per-game opt-in — Wayland mode can disable Steam Overlay or alter focus/cursor behavior in some titles",
         ),
         "PROTON_LOCAL_SHADER_CACHE" => (
             ProfileScopeAdvice::GlobalDefault,
@@ -437,7 +454,17 @@ fn is_env_target(name: &str) -> bool {
     proton_config::Key::from_name(name).is_some()
         || graphics_config::Key::from_name(name).is_some()
         || gsa_advice::advice::is_key(name)
-        || name == "DXVK_CONFIG"
+        || gsa_launch::env_registry::find_var(name).is_some()
+        || matches!(
+            name,
+            "DXVK_CONFIG"
+                | "MANGOHUD"
+                | "MANGOHUD_DLSYM"
+                | "MANGOHUD_CONFIG"
+                | "MANGOHUD_FPS_LIMIT"
+                | "ENABLE_VKBASALT"
+                | "MESA_VK_WSI_PRESENT_MODE"
+        )
 }
 
 fn is_wrapper_target(name: &str) -> bool {
