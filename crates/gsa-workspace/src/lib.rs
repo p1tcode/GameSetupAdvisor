@@ -604,6 +604,18 @@ impl ReportView {
             .contains(&collection::Wrapper::Goverlay)
     }
 
+    /// True when the collected Gamescope invocation originates from GSA's own
+    /// Global or per-game launch profile (`gsa.global` / `gsa.game`) rather than
+    /// hand-written external launcher options.
+    pub fn gsa_managed_gamescope(&self) -> bool {
+        self._captured
+            .launch
+            .chain
+            .gamescope
+            .iter()
+            .any(|inv| matches!(inv.source.as_str(), "gsa.game" | "gsa.global"))
+    }
+
     /// Returns deduplicated external configuration sources (outside GSA's own profiles)
     /// that actively affect this game's launch (e.g., GOverlay or launcher env vars).
     pub fn active_external_config_sources(&self) -> Vec<&'static str> {

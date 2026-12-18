@@ -631,6 +631,16 @@ pub(super) fn project(
                         edit.suggested().into()
                     } else if finding.rule_id == "bodycam.dlss_frame_generation" {
                         "Frame Generation Off".into()
+                    } else if finding.rule_id == "graphics.gamescope_double_upscaling" {
+                        if let Some(filter) =
+                            advice::proactive::gamescope_double_upscaling_filter(report)
+                        {
+                            format!(
+                                "Turn off Gamescope -F {filter}, match game resolution to output & upscale in-game"
+                            )
+                        } else {
+                            "Match Gamescope game resolution to output & upscale in-game".into()
+                        }
                     } else if (default_check.is_some() || cache_default)
                         && matches!(
                             a.operation,
@@ -1010,6 +1020,22 @@ pub(super) fn project(
                 "bodycam.dlss_frame_generation"
                 | "cyberpunk.frame_generation_gpu"
                 | "space_marine_2.frame_generation_pacing" => AdviceCardKind::GameSpecific,
+                "graphics.gamescope_double_upscaling" => AdviceCardKind::GamescopeFix(
+                    gsa_launch::gamescope_profile::GamescopeAdviceFix::DisableDoubleUpscaling,
+                ),
+                "graphics.vrr_not_capable" => AdviceCardKind::GamescopeFix(
+                    gsa_launch::gamescope_profile::GamescopeAdviceFix::DisableAdaptiveSync,
+                ),
+                "graphics.gamescope_nvidia_upscale_fifo"
+                    if finding
+                        .action
+                        .as_ref()
+                        .is_some_and(|a| a.target == "gamescope.upscaler_filter") =>
+                {
+                    AdviceCardKind::GamescopeFix(
+                        gsa_launch::gamescope_profile::GamescopeAdviceFix::DisableUpscalerFilter,
+                    )
+                }
                 _ => AdviceCardKind::Standard,
             };
             rows.push(SettingView {
@@ -2156,5 +2182,67 @@ mod tests {
             .find(|s| s.title == "Stale Wine prefix version")
             .expect("stale_prefix_version card on older prefix");
         assert_eq!(older_card.current, "Older Wine prefix version");
+    }
+
+    #[test]
+    fn gamescope_double_upscaling_projects_typed_gamescope_fix_for_gsa_managed_gamescope() {
+        use crate::inspection::FileReport;
+        use gsa_collect::collection::{Area, Binary, ChainStatus, GamescopeInvocation};
+        use gsa_launch::gamescope_profile::GamescopeAdviceFix;
+
+        let mut r = gsa_advice::test_fixtures::defaults_clean();
+        r.launch.chain.status = ChainStatus::Supported;
+        r.launch.chain.wrappers = vec![collection::Wrapper::GsaRun, collection::Wrapper::Gamescope];
+        r.launch.chain.gamescope = vec![GamescopeInvocation {
+            wrapper_index: 1,
+            source: "gsa.game".into(),
+            limits: Vec::new(),
+            mangoapp_requested: false,
+            flags: vec![
+                "-W".into(),
+                "3840".into(),
+                "-H".into(),
+                "2160".into(),
+                "-w".into(),
+                "2560".into(),
+                "-h".into(),
+                "1440".into(),
+                "-F".into(),
+                "fsr".into(),
+            ],
+        }];
+        r.system.gpus = vec![collection::Gpu {
+            vendor: gsa_core::model::GpuVendor::Nvidia,
+            pci_device: "2c02".into(),
+            name: None,
+            driver: Some("nvidia".into()),
+            driver_version: Some("620.85.02".into()),
+        }];
+        r.inspection.binaries.push(Binary {
+            area: Area::Game,
+            role: "dlss_component".into(),
+            result: FileReport {
+                slot: 1,
+                identity: None,
+                sha256: None,
+                evidence: None,
+                issue: None,
+            },
+        });
+        r.assessment.advice = Some(advice::assess(&r, false).expect("assess"));
+
+        let view = ReportView::project(r, AttemptToken(106)).expect("project");
+        assert!(view.gsa_managed_gamescope());
+        let card = view
+            .settings
+            .iter()
+            .find(|s| s.gamescope_fix() == Some(GamescopeAdviceFix::DisableDoubleUpscaling))
+            .expect("expected GamescopeFix(DisableDoubleUpscaling) card");
+        assert_eq!(card.current, "Gamescope -F fsr (2560x1440 to 3840x2160)");
+        assert_eq!(
+            card.suggested,
+            "Turn off Gamescope -F fsr, match game resolution to output & upscale in-game"
+        );
+        assert_eq!(card.priority, FindingPriority::Medium);
     }
 }

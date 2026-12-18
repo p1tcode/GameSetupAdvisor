@@ -24,6 +24,7 @@ pub enum AdviceCardKind {
     FrameLimit,
     Vsync,
     PacingCleanup,
+    GamescopeFix(gsa_launch::gamescope_profile::GamescopeAdviceFix),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,6 +244,17 @@ impl SettingView {
                 ..
             }
         )
+    }
+
+    /// Returns the deterministic Gamescope profile mutation suggested by this advice card, if any.
+    pub fn gamescope_fix(&self) -> Option<gsa_launch::gamescope_profile::GamescopeAdviceFix> {
+        match self.kind {
+            CardKind::Advice {
+                kind: AdviceCardKind::GamescopeFix(fix),
+                ..
+            } => Some(fix),
+            _ => None,
+        }
     }
 }
 

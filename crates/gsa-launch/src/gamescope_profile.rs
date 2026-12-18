@@ -1248,4 +1248,181 @@ mod tests {
         };
         assert!(bad_out.validate().is_err());
     }
+
+    #[test]
+    fn apply_gamescope_advice_fix_handles_per_game_and_global_inheritance() {
+        let global = GsaGamescopeConfig {
+            enabled: Some(true),
+            output_width: Some(3840),
+            output_height: Some(2160),
+            nested_width: Some(2560),
+            nested_height: Some(1440),
+            upscaler_filter: Some(GamescopeFilter::Fsr),
+            sharpness: Some(4),
+            adaptive_sync: Some(true),
+            ..Default::default()
+        };
+
+        // 1. Inherited from Global: materializes per-game override matching output res and Off filter.
+        let pg_fix = apply_gamescope_advice_fix(
+            Some(&global),
+            None,
+            GamescopeAdviceFix::DisableDoubleUpscaling,
+        )
+        .expect("should produce per-game override");
+        assert_eq!(pg_fix.nested_width, Some(3840));
+        assert_eq!(pg_fix.nested_height, Some(2160));
+        assert_eq!(pg_fix.upscaler_filter, Some(GamescopeFilter::Off));
+        let eff = global.merge_with(&pg_fix);
+        assert_eq!(eff.nested_width, Some(3840));
+        assert_eq!(eff.nested_height, Some(2160));
+        assert_eq!(eff.upscaler_filter, Some(GamescopeFilter::Off));
+        assert!(!eff.to_argv().iter().any(|a| a == "-F"));
+
+        // Calling again on already-fixed config is a no-op.
+        assert!(
+            apply_gamescope_advice_fix(
+                Some(&global),
+                Some(&pg_fix),
+                GamescopeAdviceFix::DisableDoubleUpscaling,
+            )
+            .is_none()
+        );
+
+        // 2. Per-game only: clears nested res and filter cleanly.
+        let pg_only = apply_gamescope_advice_fix(
+            None,
+            Some(&global),
+            GamescopeAdviceFix::DisableDoubleUpscaling,
+        )
+        .expect("should update per-game config");
+        assert_eq!(pg_only.nested_width, None);
+        assert_eq!(pg_only.nested_height, None);
+        assert_eq!(pg_only.upscaler_filter, None);
+        assert_eq!(pg_only.sharpness, None);
+        assert_eq!(pg_only.output_width, Some(3840));
+
+        // 3. DisableAdaptiveSync overrides Global true with Some(false) and clears per-game-only.
+        let vrr_global = apply_gamescope_advice_fix(
+            Some(&global),
+            None,
+            GamescopeAdviceFix::DisableAdaptiveSync,
+        )
+        .expect("should override global adaptive_sync");
+        assert_eq!(vrr_global.adaptive_sync, Some(false));
+        assert_eq!(global.merge_with(&vrr_global).adaptive_sync, Some(false));
+
+        let vrr_pg = apply_gamescope_advice_fix(
+            None,
+            Some(&global),
+            GamescopeAdviceFix::DisableAdaptiveSync,
+        )
+        .expect("should clear per-game adaptive_sync");
+        assert_eq!(vrr_pg.adaptive_sync, None);
+
+        // 4. DisableUpscalerFilter overrides Global FSR with Off.
+        let filter_fix = apply_gamescope_advice_fix(
+            Some(&global),
+            None,
+            GamescopeAdviceFix::DisableUpscalerFilter,
+        )
+        .expect("should override global filter");
+        assert_eq!(filter_fix.upscaler_filter, Some(GamescopeFilter::Off));
+        assert_eq!(filter_fix.nested_width, None);
+    }
+}
+
+/// Deterministic Gamescope profile mutation suggested by an advice rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GamescopeAdviceFix {
+    /// Match nested game resolution to output (or clear nested) and disable spatial `-F` filter.
+    DisableDoubleUpscaling,
+    /// Disable a non-default `-F` upscaler filter (and clear sharpness).
+    DisableUpscalerFilter,
+    /// Disable `--adaptive-sync` (VRR).
+    DisableAdaptiveSync,
+}
+
+/// Compute the updated per-game `GsaGamescopeConfig` needed to apply `fix`,
+/// respecting field-level Global Gamescope inheritance (`merge_with`).
+/// Returns `None` when the effective Gamescope configuration already satisfies `fix`.
+pub fn apply_gamescope_advice_fix(
+    global_cfg: Option<&GsaGamescopeConfig>,
+    game_cfg: Option<&GsaGamescopeConfig>,
+    fix: GamescopeAdviceFix,
+) -> Option<GsaGamescopeConfig> {
+    let eff = match (global_cfg, game_cfg) {
+        (Some(g), Some(pg)) => g.merge_with(pg),
+        (Some(g), None) => g.clone(),
+        (None, Some(pg)) => pg.clone(),
+        (None, None) => return None,
+    };
+    let mut next = game_cfg.cloned().unwrap_or_default();
+
+    let global_has_nested =
+        global_cfg.is_some_and(|g| g.nested_width.is_some() || g.nested_height.is_some());
+    let global_has_filter = global_cfg
+        .is_some_and(|g| matches!(g.upscaler_filter, Some(f) if f != GamescopeFilter::Off));
+    let global_has_vrr = global_cfg.is_some_and(|g| g.adaptive_sync == Some(true));
+
+    match fix {
+        GamescopeAdviceFix::DisableDoubleUpscaling => {
+            let downscaled = match (
+                eff.nested_width,
+                eff.nested_height,
+                eff.output_width,
+                eff.output_height,
+            ) {
+                (Some(nw), Some(nh), Some(ow), Some(oh))
+                    if nw > 0 && nh > 0 && ow > 0 && oh > 0 =>
+                {
+                    nw < ow || nh < oh
+                }
+                _ => false,
+            };
+            if downscaled {
+                if global_has_nested {
+                    next.nested_width = eff.output_width;
+                    next.nested_height = eff.output_height;
+                } else {
+                    next.nested_width = None;
+                    next.nested_height = None;
+                }
+            }
+            if matches!(
+                eff.upscaler_filter,
+                Some(GamescopeFilter::Fsr | GamescopeFilter::Nis | GamescopeFilter::Sgsr)
+            ) {
+                next.upscaler_filter = if global_has_filter {
+                    Some(GamescopeFilter::Off)
+                } else {
+                    None
+                };
+                next.sharpness = None;
+            }
+        }
+        GamescopeAdviceFix::DisableUpscalerFilter => {
+            if matches!(
+                eff.upscaler_filter,
+                Some(f) if f != GamescopeFilter::Off && f != GamescopeFilter::Linear
+            ) {
+                next.upscaler_filter = if global_has_filter {
+                    Some(GamescopeFilter::Off)
+                } else {
+                    None
+                };
+                next.sharpness = None;
+            }
+        }
+        GamescopeAdviceFix::DisableAdaptiveSync => {
+            if eff.adaptive_sync == Some(true) {
+                next.adaptive_sync = if global_has_vrr { Some(false) } else { None };
+            }
+        }
+    }
+
+    if Some(&next) == game_cfg || (game_cfg.is_none() && next.is_empty()) {
+        return None;
+    }
+    Some(next)
 }

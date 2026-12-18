@@ -83,6 +83,7 @@ struct InspectorItem {
     setting: SettingView,
     scope: Option<ProfileScopeAdvice>,
     profile_item: Option<ProfileItem>,
+    gamescope_fix: Option<gsa_launch::gamescope_profile::GamescopeAdviceFix>,
     can_recheck: bool,
     token: AttemptToken,
 }
@@ -471,10 +472,12 @@ pub(super) fn build(
 
     let actionable_count = recommended.len() + overlaps.len() + usize::from(mod_hygiene_shown);
 
+    let gsa_managed_gs = editable_native && view.gsa_managed_gamescope();
     let to_item = |setting: &SettingView| InspectorItem {
         setting: setting.clone(),
         scope: matching_profile_scope(view, setting),
         profile_item: matching_profile_item(view, setting),
+        gamescope_fix: gsa_managed_gs.then(|| setting.gamescope_fix()).flatten(),
         can_recheck: setting.state != FindingState::Keep && view.can_recheck(&setting.detail.id),
         token: view.token,
     };
@@ -489,6 +492,7 @@ pub(super) fn build(
             .and_then(|c| SystemFixKind::from_targets(&c.targets))
             .is_some();
         let is_automated = item.profile_item.is_some()
+            || item.gamescope_fix.is_some()
             || is_system_fix
             || (item.setting.is_pacing_cleanup_eligible() && on_clean_fps_conflict.is_some());
         if is_automated {
@@ -497,6 +501,11 @@ pub(super) fn build(
             manual_recommended.push(item);
         }
     }
+    let active_gamescope_fixes: Vec<gsa_launch::gamescope_profile::GamescopeAdviceFix> =
+        auto_recommended
+            .iter()
+            .filter_map(|item| item.gamescope_fix)
+            .collect();
 
     let selected: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(
         mod_hygiene_shown
@@ -608,7 +617,9 @@ pub(super) fn build(
 
         let header_btns = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         header_btns.set_valign(gtk::Align::Center);
-        if editable_native && !active_profile_items.is_empty() {
+        if editable_native
+            && (!active_profile_items.is_empty() || !active_gamescope_fixes.is_empty())
+        {
             let stage_all_btn = gtk::Button::with_label("Stage all");
             stage_all_btn.set_widget_name("gsa-stage-all-recommended");
             if !wrapper_active {
@@ -616,14 +627,26 @@ pub(super) fn build(
             }
             stage_all_btn.add_css_class("gsa-action-btn");
             stage_all_btn.set_tooltip_text(Some(
-                "Stage all recommended GSA profile tweaks and switch to the Tweaks tab",
+                "Stage all recommended GSA profile tweaks and Gamescope fixes",
             ));
             let tw_stage = tweaks.clone();
             let items_stage = active_profile_items.clone();
+            let gs_fixes_stage = active_gamescope_fixes.clone();
             let switch_tw = on_switch_tab.clone();
             stage_all_btn.connect_clicked(move |btn| {
-                let count = tw_stage.stage_recommended(&items_stage);
-                switch_tw("tweaks");
+                let mut count = tw_stage.stage_recommended(&items_stage);
+                let mut gs_count = 0usize;
+                for fix in &gs_fixes_stage {
+                    if tw_stage.stage_gamescope_fix(*fix) {
+                        gs_count += 1;
+                    }
+                }
+                count += gs_count;
+                if items_stage.is_empty() && gs_count > 0 {
+                    switch_tw("gamescope");
+                } else {
+                    switch_tw("tweaks");
+                }
                 if count == 0 {
                     show_toast(
                         btn,
@@ -633,7 +656,7 @@ pub(super) fn build(
             });
             header_btns.append(&stage_all_btn);
 
-            if wrapper_active {
+            if wrapper_active && !active_profile_items.is_empty() {
                 let quick_apply_btn = gtk::Button::with_label("Quick apply…");
                 quick_apply_btn.set_widget_name("gsa-compact-quick-apply");
                 quick_apply_btn.add_css_class("suggested-action");
@@ -2766,6 +2789,104 @@ fn build_advice_card(
             }
             sys_box.set_visible(true);
         });
+    } else if apply_ctx.editable_native
+        && !keep
+        && let Some(gs_fix) = item.gamescope_fix
+    {
+        has_left_action = true;
+        let stage_btn = gtk::Button::with_label("Stage");
+        stage_btn.set_widget_name("inspector-stage-gamescope-fix");
+        stage_btn.add_css_class("suggested-action");
+        stage_btn.add_css_class("gsa-action-btn");
+        stage_btn.set_tooltip_text(Some(
+            "Stage this per-game Gamescope adjustment in your Pending Changes bar",
+        ));
+        {
+            let tw = apply_ctx.tweaks.clone();
+            let sel = selected.clone();
+            let id = setting.detail.id.clone();
+            stage_btn.connect_clicked(move |btn| {
+                *sel.borrow_mut() = Some(id.clone());
+                if !tw.stage_gamescope_fix(gs_fix) {
+                    show_toast(
+                        btn,
+                        "This Gamescope adjustment is already active in your profile",
+                    );
+                }
+            });
+        }
+        left_actions.append(&stage_btn);
+
+        let apply_btn = gtk::Button::with_label("Apply…");
+        apply_btn.set_widget_name("inspector-apply-gamescope-fix");
+        apply_btn.add_css_class("gsa-action-btn");
+        apply_btn.set_tooltip_text(Some(
+            "Review and save this per-game Gamescope adjustment through the GSA Launch Profile dialog",
+        ));
+        {
+            let ctx_a = apply_ctx.clone();
+            let sel = selected.clone();
+            let id = setting.detail.id.clone();
+            apply_btn.connect_clicked(move |btn| {
+                *sel.borrow_mut() = Some(id.clone());
+                let Some(draft) = ctx_a.tweaks.build_gamescope_fix_draft(gs_fix) else {
+                    show_toast(
+                        btn,
+                        "This Gamescope adjustment is already active in your profile",
+                    );
+                    return;
+                };
+                let review_ctx = StagedReviewContext {
+                    launcher: ctx_a.launcher.clone(),
+                    game_title: Some(ctx_a.game_title.clone()),
+                    game_key: Some(ctx_a.game_key.clone()),
+                    lookup: ctx_a.lookup.clone(),
+                    launcher_target: ctx_a.launcher_target.clone(),
+                    gsa_wrapper_active: ctx_a.wrapper_active,
+                    setup_label: ctx_a.setup_label.clone(),
+                    setup_command: Some(ctx_a.setup_command.borrow().clone()),
+                    setup_note: ctx_a.setup_note.clone(),
+                };
+                let tw_reload = ctx_a.tweaks.downgrade();
+                let reassess_cb = ctx_a.on_reassess.clone();
+                let saved_cb = ctx_a.on_profile_saved.clone();
+                let saved_key = ctx_a.game_key.clone();
+                let was_active = ctx_a.wrapper_active;
+                let rehydrate_slot = ctx_a.rehydrate_inactive.clone();
+                apply_profile_dialog::present_staged(btn, review_ctx, draft, move |outcome| {
+                    if let Some(tw) = tw_reload.upgrade() {
+                        tw.reload_from_store();
+                    }
+                    if let Some(cb) = &saved_cb {
+                        cb(
+                            Some(saved_key.clone()),
+                            launcher_state_for_outcome(&outcome),
+                        );
+                    }
+                    if (was_active || outcome.launcher.is_some() || outcome.launcher_reverted)
+                        && let Some(cb) = &reassess_cb
+                    {
+                        cb();
+                    } else if let Some(rehydrate) = rehydrate_slot.borrow().as_ref() {
+                        rehydrate();
+                    }
+                });
+            });
+        }
+        left_actions.append(&apply_btn);
+
+        let open_gs_btn = gtk::Button::with_label("Open Gamescope");
+        open_gs_btn.set_widget_name("inspector-open-gamescope");
+        open_gs_btn.add_css_class("flat");
+        open_gs_btn.add_css_class("gsa-action-btn");
+        open_gs_btn.set_tooltip_text(Some(
+            "Jump to the Gamescope tab to review or tweak manually",
+        ));
+        let switch_tab = apply_ctx.on_switch_tab.clone();
+        open_gs_btn.connect_clicked(move |_| {
+            switch_tab("gamescope");
+        });
+        left_actions.append(&open_gs_btn);
     } else if !keep
         && apply_ctx.wrapper_active
         && change_opt.is_some_and(|c| {

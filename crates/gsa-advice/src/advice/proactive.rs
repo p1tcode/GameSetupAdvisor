@@ -32,7 +32,10 @@ use graphics::{
     eval_smooth_motion_dlss_fg_conflict, eval_vkd3d_dxr_unsupported, eval_vrr_not_capable,
 };
 #[doc(hidden)]
-pub use graphics::{gamescope_double_upscaling_summary, gamescope_nvidia_upscale_summary};
+pub use graphics::{
+    gamescope_double_upscaling_filter, gamescope_double_upscaling_summary,
+    gamescope_nvidia_upscale_summary,
+};
 use proton::{
     eval_dxvk_d3d8, eval_hdr_many, eval_launcher_anticheat_runtime_many, eval_local_shader_cache,
     eval_lutris_missing_umu, eval_missing_umu_runtime, eval_ntsync, eval_nvapi_policy,

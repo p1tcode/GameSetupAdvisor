@@ -1768,6 +1768,13 @@ pub fn gamescope_double_upscaling_summary(report: &AutomaticReport) -> Option<St
     inspect_gamescope_resolution_upscale(report).map(|info| info.summary)
 }
 
+/// Active explicit spatial upscaler filter (`fsr`, `nis`, `sgsr`) on a Gamescope double-upscaling
+/// invocation, if any.
+#[doc(hidden)]
+pub fn gamescope_double_upscaling_filter(report: &AutomaticReport) -> Option<&'static str> {
+    inspect_gamescope_resolution_upscale(report).and_then(|info| info.explicit_spatial_filter)
+}
+
 fn format_upscaler_list(names: &[&str]) -> String {
     match names {
         [] => String::new(),

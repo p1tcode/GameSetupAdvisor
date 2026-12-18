@@ -1142,6 +1142,67 @@ impl TweaksInner {
         self.stage_recommended(std::slice::from_ref(item)) > 0
     }
 
+    /// Stage a per-game Gamescope advice fix cleanly in memory (materializing a per-game
+    /// override when inherited from Global Gamescope). Returns `true` if staged.
+    pub fn stage_gamescope_fix(
+        &self,
+        fix: gsa_launch::gamescope_profile::GamescopeAdviceFix,
+    ) -> bool {
+        if self.applying.get() || self.ctx.borrow().is_global_page {
+            return false;
+        }
+        let saved_g = self.saved_global.borrow().clone();
+        let saved_p = self.saved_game.borrow().clone();
+        let mut draft = self.draft.borrow_mut();
+        let preview_g = draft.preview_global(saved_g.as_ref());
+        let preview_p = draft.preview_game(saved_p.as_ref());
+        let global_gs = preview_g
+            .enabled
+            .then_some(preview_g.gamescope.as_ref())
+            .flatten();
+        let game_gs = preview_p.gamescope.as_ref();
+        let Some(next_cfg) =
+            gsa_launch::gamescope_profile::apply_gamescope_advice_fix(global_gs, game_gs, fix)
+        else {
+            return false;
+        };
+        if let Err(err) = draft.stage_game_gamescope(saved_p.as_ref(), Some(next_cfg)) {
+            self.gamescope_error_label.set_label(&err);
+            self.gamescope_error_label.set_visible(true);
+            return false;
+        }
+        self.gamescope_error_label.set_visible(false);
+        drop(draft);
+        self.refresh_chrome();
+        self.sync_gamescope_in_place();
+        true
+    }
+
+    /// Build a standalone single-change `StagedProfileDraft` for applying a per-game
+    /// Gamescope advice fix directly via the Apply dialog.
+    pub fn build_gamescope_fix_draft(
+        &self,
+        fix: gsa_launch::gamescope_profile::GamescopeAdviceFix,
+    ) -> Option<StagedProfileDraft> {
+        if self.ctx.borrow().is_global_page {
+            return None;
+        }
+        let saved_g = self.saved_global.borrow().clone();
+        let saved_p = self.saved_game.borrow().clone();
+        let global_gs = saved_g
+            .as_ref()
+            .filter(|p| p.enabled)
+            .and_then(|p| p.gamescope.as_ref());
+        let game_gs = saved_p.as_ref().and_then(|p| p.gamescope.as_ref());
+        let next_cfg =
+            gsa_launch::gamescope_profile::apply_gamescope_advice_fix(global_gs, game_gs, fix)?;
+        let mut draft = StagedProfileDraft::default();
+        draft
+            .stage_game_gamescope(saved_p.as_ref(), Some(next_cfg))
+            .ok()?;
+        (!draft.is_empty()).then_some(draft)
+    }
+
     pub fn focus_search(&self) -> bool {
         if self.root.is_mapped() {
             self.search_entry.grab_focus()
