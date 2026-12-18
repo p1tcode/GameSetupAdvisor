@@ -391,6 +391,7 @@ struct ParsedChain {
     steps: Vec<Step>,
     trailing_args: Vec<String>,
     omitted_trailing_args: bool,
+    umu_requested: bool,
 }
 
 impl SteamWrapperArgument {
@@ -514,6 +515,7 @@ fn parse(text: &str, game_root: &Path) -> Option<ParsedChain> {
             steps: Vec::new(),
             trailing_args: Vec::new(),
             omitted_trailing_args: false,
+            umu_requested: false,
         });
     }
     let words = launch::tokens_detail(text)?;
@@ -524,6 +526,7 @@ fn parse(text: &str, game_root: &Path) -> Option<ParsedChain> {
             steps: Vec::new(),
             trailing_args: Vec::new(),
             omitted_trailing_args: false,
+            umu_requested: false,
         });
     }
     parse_words(&words, game_root)
@@ -535,6 +538,7 @@ fn parse_words(words: &[launch::Token], game_root: &Path) -> Option<ParsedChain>
     let mut at = 0;
     let mut steps = Vec::new();
     let mut assignments_allowed = true;
+    let mut umu_requested = false;
     while at < words.len() {
         if steps.len() > 64 {
             return None;
@@ -559,6 +563,7 @@ fn parse_words(words: &[launch::Token], game_root: &Path) -> Option<ParsedChain>
                 steps,
                 trailing_args,
                 omitted_trailing_args,
+                umu_requested,
             });
         }
         if token.unquoted_name && word.contains('=') {
@@ -604,6 +609,9 @@ fn parse_words(words: &[launch::Token], game_root: &Path) -> Option<ParsedChain>
                 }
             }
             cmd if STANDARD_WRAPPERS.contains(&cmd) => {
+                if cmd == "umu-run" {
+                    umu_requested = true;
+                }
                 consume_standard_wrapper_args(cmd, words, &mut at);
                 steps.push(Step::StandardWrapper);
             }
@@ -1300,6 +1308,7 @@ fn apply_parsed<H: Host + ?Sized>(
     }
     config.chain.trailing_args = parsed.trailing_args;
     config.chain.omitted_trailing_args = parsed.omitted_trailing_args;
+    config.chain.umu_requested |= parsed.umu_requested;
     for step in parsed.steps {
         match step {
             Step::Environment(values) => adapters::env(config, &values, source),
@@ -1852,6 +1861,16 @@ fn unset_env_key(config: &mut Configuration, key: &str) {
     config.tuning_declarations.remove(key);
     config.nvapi_declarations.remove(key);
     config.tool_environment.remove(key);
+    config.tool_environment_sources.remove(key);
+    if matches!(key, "MANGOHUD" | "MANGOHUD_DLSYM" | "ENABLE_VKBASALT") {
+        config.game_declarations.remove(&format!("env.{key}"));
+    }
+    if key == "GAMEID" {
+        config.umu_game_id = None;
+        config.tools.remove("umu.gameid_declared");
+    } else if key == "STORE" {
+        config.tools.remove("umu.store_declared");
+    }
 }
 
 #[cfg(test)]
@@ -2021,5 +2040,30 @@ mod tests {
             assert_eq!(cfg_p.chain.status, ChainStatus::Supported, "{cmd}");
             assert_eq!(cfg_p.chain.wrappers, vec![Wrapper::Gamemode], "{cmd}");
         }
+    }
+
+    #[test]
+    fn records_umu_requested_and_gameid_store_declarations() {
+        let host = StubHost::default();
+        let mut c = Collector::new(&host);
+        let mut config = Configuration::default();
+        collect(
+            &mut c,
+            &mut config,
+            "GAMEID=umu-271590 STORE=egs umu-run %command%",
+            Path::new("/fixture/game"),
+            "steam.shortcuts_launch_options",
+        );
+        assert_eq!(config.chain.status, ChainStatus::Supported);
+        assert!(config.chain.umu_requested);
+        assert_eq!(
+            config.tools.get("umu.gameid_declared"),
+            Some(&SettingValue::Boolean(true))
+        );
+        assert_eq!(
+            config.tools.get("umu.store_declared"),
+            Some(&SettingValue::Boolean(true))
+        );
+        assert_eq!(config.umu_game_id.as_deref(), Some("umu-271590"));
     }
 }

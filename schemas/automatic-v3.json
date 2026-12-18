@@ -1014,7 +1014,48 @@
       "type": "string",
       "enum": [
         "wined3d",
-        "vkd3d_low_latency"
+        "vkd3d_low_latency",
+        "dxvk_low_latency",
+        "no_fsync",
+        "no_esync",
+        "no_ntsync",
+        "use_ntsync",
+        "no_d3d11",
+        "no_d3d10",
+        "dxvk_d3d8",
+        "force_large_address_aware",
+        "heap_delay_free",
+        "heap_zero_memory",
+        "hide_nvidia_gpu",
+        "disable_nvapi",
+        "force_nvapi",
+        "enable_nvapi",
+        "enable_wayland",
+        "use_wayland",
+        "enable_hdr",
+        "use_sdl",
+        "prefer_sdl",
+        "use_pipewire",
+        "use_wow64",
+        "local_shader_cache",
+        "no_steam_input",
+        "no_wm_decoration",
+        "media_force_gst",
+        "no_xim",
+        "no_write_watch",
+        "no_opengl",
+        "seccomp",
+        "disable_lsteamclient",
+        "co_create_all",
+        "log",
+        "nvidia_libs",
+        "nvidia_libs_no32bit",
+        "dlss_upgrade",
+        "fsr4_upgrade",
+        "fsr4_rdna3_upgrade",
+        "xess_upgrade",
+        "mlfg_upgrade",
+        "use_optiscaler"
       ]
     },
     "Origin": {
@@ -1330,6 +1371,10 @@
             "string",
             "null"
           ]
+        },
+        "umu_requested": {
+          "description": "True when `umu-run` appears in the literal launch chain.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false,
@@ -1659,7 +1704,8 @@
         "faugus_global_last",
         "lutris_cascade",
         "heroic_game_list",
-        "heroic_global_list"
+        "heroic_global_list",
+        "bottles_bottle"
       ]
     },
     "Setup": {
@@ -1774,7 +1820,8 @@
         "lutris_runner",
         "lutris_game",
         "heroic_global",
-        "heroic_game"
+        "heroic_game",
+        "bottles_bottle"
       ]
     },
     "SavedControl": {
@@ -1975,7 +2022,12 @@
         "dxvk_async",
         "dxvk_state_cache",
         "dxvk_hdr",
-        "dxvk_hud"
+        "dxvk_hud",
+        "dxvk_filter_device_name",
+        "mangohud",
+        "mangohud_dlsym",
+        "enable_vkbasalt",
+        "mesa_vk_wsi_present_mode"
       ]
     },
     "PacingOrigin": {
@@ -2837,6 +2889,12 @@
         },
         "gamescope_installed": {
           "type": "boolean"
+        },
+        "umu_runtime_present": {
+          "type": "boolean"
+        },
+        "umu_launcher_installed": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -2935,6 +2993,103 @@
             "$ref": "#/$defs/ExtendedVulkanDevice"
           },
           "maxItems": 16
+        },
+        "gpu_pci_health": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GpuPciHealth"
+          },
+          "maxItems": 16
+        },
+        "nvidia_module_health": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NvidiaModuleHealth"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "disk_free": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiskFreeSpace"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "memory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryTelemetry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "active_audio_daemon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ActiveAudioDaemon"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "amd_dpm_performance_level": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AmdDpmPerformanceLevel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "amd_x3d_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AmdX3dMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "displays": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DisplayTelemetry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "flatpak_overrides": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FlatpakOverrides"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prefix_integrity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrefixIntegrity"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -3060,6 +3215,334 @@
         "khr_ray_tracing_pipeline",
         "khr_acceleration_structure",
         "nv_optical_flow"
+      ]
+    },
+    "GpuPciHealth": {
+      "type": "object",
+      "properties": {
+        "vendor": {
+          "$ref": "#/$defs/GpuVendor"
+        },
+        "pci_device": {
+          "type": "string"
+        },
+        "vram_bar_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "rebar_enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "current_link_width": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "max_link_width": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "vendor",
+        "pci_device"
+      ]
+    },
+    "NvidiaModuleHealth": {
+      "type": "object",
+      "properties": {
+        "modeset": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "fbdev": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "preserve_video_memory_allocations": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "module_kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NvidiaKernelModuleKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "NvidiaKernelModuleKind": {
+      "type": "string",
+      "enum": [
+        "open",
+        "proprietary"
+      ]
+    },
+    "DiskFreeSpace": {
+      "type": "object",
+      "properties": {
+        "game_free_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "prefix_free_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cache_free_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "MemoryTelemetry": {
+      "type": "object",
+      "properties": {
+        "mem_total_kib": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "swap_total_kib": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "has_zram_swap": {
+          "type": "boolean"
+        },
+        "has_disk_swap": {
+          "type": "boolean"
+        },
+        "swappiness": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "ActiveAudioDaemon": {
+      "type": "string",
+      "enum": [
+        "pipe_wire",
+        "pulse_audio",
+        "both",
+        "none"
+      ]
+    },
+    "AmdDpmPerformanceLevel": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "low",
+        "high",
+        "manual",
+        "profile_standard",
+        "profile_min_sclk",
+        "profile_min_mclk",
+        "profile_peak",
+        "other"
+      ]
+    },
+    "AmdX3dMode": {
+      "type": "string",
+      "enum": [
+        "frequency",
+        "cache",
+        "other"
+      ]
+    },
+    "DisplayTelemetry": {
+      "type": "object",
+      "properties": {
+        "connected_count": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "vrr_capable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "preferred_width": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "preferred_height": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "connected_count"
+      ]
+    },
+    "FlatpakOverrides": {
+      "type": "object",
+      "properties": {
+        "has_device_all": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "has_wayland_socket": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "game_dir_accessible": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "mangohud_configfile_accessible": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "dxvk_config_file_accessible": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "PrefixIntegrity": {
+      "type": "object",
+      "properties": {
+        "arch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrefixArch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dll_overrides": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PrefixDllOverride"
+          },
+          "maxItems": 16
+        }
+      },
+      "additionalProperties": false
+    },
+    "PrefixArch": {
+      "type": "string",
+      "enum": [
+        "win32",
+        "win64"
+      ]
+    },
+    "PrefixDllOverride": {
+      "type": "object",
+      "properties": {
+        "dll": {
+          "$ref": "#/$defs/PrefixDllKey"
+        },
+        "mode": {
+          "$ref": "#/$defs/PrefixDllMode"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "dll",
+        "mode"
+      ]
+    },
+    "PrefixDllKey": {
+      "type": "string",
+      "enum": [
+        "dxgi",
+        "d3d12",
+        "d3d12_core",
+        "nvapi64",
+        "nvapi"
+      ]
+    },
+    "PrefixDllMode": {
+      "type": "string",
+      "enum": [
+        "native_builtin",
+        "native",
+        "builtin_native",
+        "builtin",
+        "disabled",
+        "other"
       ]
     },
     "InspectionReport": {
@@ -3621,6 +4104,15 @@
               "type": "null"
             }
           ]
+        },
+        "gamemode_active_clients": {
+          "description": "Live read-only D-Bus ClientCount from com.feralinteractive.GameMode.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "additionalProperties": false,
@@ -3920,6 +4412,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "ppd_active_profile": {
+          "description": "Live read-only D-Bus ActiveProfile from power-profiles-daemon / tuned-ppd.",
+          "type": [
+            "string",
+            "null"
           ]
         }
       },

@@ -1,0 +1,25 @@
+[package]
+name = "gsa-actions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+gsa-collect = { path = "../gsa-collect", default-features = false }
+gsa-core = { path = "../gsa-core", default-features = false }
+gsa-launch = { path = "../gsa-launch" }
+gsa-storage = { path = "../gsa-storage" }
+rustix = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

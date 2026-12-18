@@ -370,63 +370,165 @@ fn native_wayland_hdr_wsi_driver(
     checked_any.then_some(matched_label).flatten()
 }
 
-pub(super) fn eval_hdr(
+pub(super) fn eval_hdr_many(
     report: &AutomaticReport,
     context: &Context,
     facts: &FactView<'_>,
-    finding: &mut Finding,
-) -> Option<Action> {
-    let session = report.system.session.as_deref()?;
-    let location = edit_location(report)?;
-    if is_windows(report) && proton_enabled(facts, PKey::EnableHdr) {
-        let use_wayland_supported = runner_supports(report, "PROTON_USE_WAYLAND") != Some(false);
-        let use_wayland_off =
-            proton_explicitly_disabled(facts, PKey::UseWayland) && use_wayland_supported;
-        let wayland_on = (proton_enabled(facts, PKey::EnableWayland) && !use_wayland_off)
-            || (proton_enabled(facts, PKey::UseWayland) && use_wayland_supported);
-        let in_gamescope_hdr = in_gamescope_hdr(report);
-        if !in_gamescope_hdr && !(session == "wayland" && wayland_on) {
-            if session == "wayland"
-                && !in_gamescope(report)
-                && runner_supports(report, "PROTON_ENABLE_WAYLAND") == Some(true)
-            {
-                finding.basis.push(
-                    "PROTON_ENABLE_HDR=1 is configured on Wayland without PROTON_ENABLE_WAYLAND=1 or Gamescope --hdr-enabled."
-                        .into(),
-                );
-                let mut conditions = vec![
-                    "Proton's native Wayland HDR path requires PROTON_ENABLE_WAYLAND=1 (or launching inside Gamescope with --hdr-enabled).",
-                    "Disables Steam Overlay when running directly on Wine Wayland; use Gamescope if Steam Overlay is required with HDR.",
-                ];
-                if is_flatpak(report) {
-                    conditions.push(
-                        "Flatpak installation: requires Wayland socket permission in the sandbox.",
-                    );
-                } else if is_snap(report) {
-                    conditions.push(
-                        "Snap installation: requires Wayland interface access in Snap confinement.",
-                    );
+    rule: &super::super::catalog::Rule,
+    catalog: &Catalog,
+) -> Vec<(Finding, Option<Action>)> {
+    use gsa_collect::collection::{
+        capabilities::selected_gpu_vendor, vulkan_probe::ExtendedVulkanExtension,
+    };
+
+    let mut results = Vec::new();
+    let Some(location) = edit_location(report) else {
+        return results;
+    };
+    let session = report.system.session.as_deref();
+
+    let hw_ext: Vec<_> = report
+        .system
+        .telemetry
+        .as_ref()
+        .map(|t| {
+            let all_hw: Vec<_> = t
+                .extended_vulkan
+                .iter()
+                .filter(|d| d.device.is_hardware())
+                .collect();
+            if let Some(vendor) = selected_gpu_vendor(report) {
+                let matching: Vec<_> = all_hw
+                    .iter()
+                    .copied()
+                    .filter(|d| d.device.vendor == vendor)
+                    .collect();
+                if !matching.is_empty() {
+                    return matching;
                 }
-                return Some(set_env_action(
-                    report,
-                    "PROTON_ENABLE_WAYLAND",
-                    1,
-                    location,
-                    &conditions,
-                ));
             }
-            if session == "x11" && !in_gamescope(report) {
-                finding.basis.push(
-                    "PROTON_ENABLE_HDR=1 is configured, but the collected session is X11 without Gamescope."
-                        .into(),
-                );
-                return Some(remove_env_action(
+            all_hw
+        })
+        .unwrap_or_default();
+    let missing_ext_hdr_metadata = !hw_ext.is_empty()
+        && !hw_ext.iter().any(|d| {
+            d.extended_extensions
+                .contains(&ExtendedVulkanExtension::ExtHdrMetadata)
+        });
+
+    let dxvk_hdr_on = graphics_setting(facts, GKey::DxvkHdr)
+        .and_then(|s| s.value.as_deref())
+        .is_some_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"));
+    let proton_hdr_on = is_windows(report) && proton_enabled(facts, PKey::EnableHdr);
+    let in_gamescope_hdr_flag = in_gamescope_hdr(report);
+
+    if proton_hdr_on {
+        if missing_ext_hdr_metadata {
+            let mut finding = super::super::finding_base(rule, report, context, catalog);
+            finding.basis.push(
+                "PROTON_ENABLE_HDR=1 is configured, but the probed Vulkan driver/display path does not expose VK_EXT_hdr_metadata."
+                    .into(),
+            );
+            results.push((
+                finding,
+                Some(remove_env_action(
                     "PROTON_ENABLE_HDR",
                     location,
-                    "HDR in Proton requires a Wayland compositor or Gamescope.",
-                    &["Keep this variable only if you switch to a Wayland session when playing."],
-                ));
+                    "HDR metadata signaling (VK_EXT_hdr_metadata) was not reported by your Vulkan driver or compositor.",
+                    &["Keep PROTON_ENABLE_HDR=1 only if you run inside a compositor or Gamescope HDR session that exposes VK_EXT_hdr_metadata."],
+                )),
+            ));
+        } else if let Some(session) = session {
+            let use_wayland_supported =
+                runner_supports(report, "PROTON_USE_WAYLAND") != Some(false);
+            let use_wayland_off =
+                proton_explicitly_disabled(facts, PKey::UseWayland) && use_wayland_supported;
+            let wayland_on = (proton_enabled(facts, PKey::EnableWayland) && !use_wayland_off)
+                || (proton_enabled(facts, PKey::UseWayland) && use_wayland_supported);
+            if !in_gamescope_hdr_flag && !(session == "wayland" && wayland_on) {
+                if session == "wayland"
+                    && !in_gamescope(report)
+                    && runner_supports(report, "PROTON_ENABLE_WAYLAND") == Some(true)
+                {
+                    let mut finding = super::super::finding_base(rule, report, context, catalog);
+                    finding.basis.push(
+                        "PROTON_ENABLE_HDR=1 is configured on Wayland without PROTON_ENABLE_WAYLAND=1 or Gamescope --hdr-enabled."
+                            .into(),
+                    );
+                    let mut conditions = vec![
+                        "Proton's native Wayland HDR path requires PROTON_ENABLE_WAYLAND=1 (or launching inside Gamescope with --hdr-enabled).",
+                        "Disables Steam Overlay when running directly on Wine Wayland; use Gamescope if Steam Overlay is required with HDR.",
+                    ];
+                    if is_flatpak(report) {
+                        conditions.push(
+                            "Flatpak installation: requires Wayland socket permission in the sandbox.",
+                        );
+                    } else if is_snap(report) {
+                        conditions.push(
+                            "Snap installation: requires Wayland interface access in Snap confinement.",
+                        );
+                    }
+                    results.push((
+                        finding,
+                        Some(set_env_action(
+                            report,
+                            "PROTON_ENABLE_WAYLAND",
+                            1,
+                            location,
+                            &conditions,
+                        )),
+                    ));
+                } else if session == "x11" && !in_gamescope(report) {
+                    let mut finding = super::super::finding_base(rule, report, context, catalog);
+                    finding.basis.push(
+                        "PROTON_ENABLE_HDR=1 is configured, but the collected session is X11 without Gamescope."
+                            .into(),
+                    );
+                    results.push((
+                        finding,
+                        Some(remove_env_action(
+                            "PROTON_ENABLE_HDR",
+                            location,
+                            "HDR in Proton requires a Wayland compositor or Gamescope.",
+                            &["Keep this variable only if you switch to a Wayland session when playing."],
+                        )),
+                    ));
+                }
             }
+        }
+    }
+
+    if is_windows(report) && dxvk_hdr_on {
+        if session == Some("x11") && !in_gamescope_hdr_flag {
+            let mut finding = super::super::finding_base(rule, report, context, catalog);
+            finding.basis.push(
+                "DXVK_HDR=1 is configured, but the collected session is X11 outside a Gamescope --hdr-enabled session."
+                    .into(),
+            );
+            results.push((
+                finding,
+                Some(remove_env_action(
+                    "DXVK_HDR",
+                    location,
+                    "DXVK HDR swapchain output requires Wayland or Gamescope --hdr-enabled and does not work on plain X11.",
+                    &["Keep DXVK_HDR=1 only if you launch this game inside a Wayland or Gamescope HDR session."],
+                )),
+            ));
+        } else if missing_ext_hdr_metadata {
+            let mut finding = super::super::finding_base(rule, report, context, catalog);
+            finding.basis.push(
+                "DXVK_HDR=1 is configured, but the probed Vulkan driver/display path does not expose VK_EXT_hdr_metadata."
+                    .into(),
+            );
+            results.push((
+                finding,
+                Some(remove_env_action(
+                    "DXVK_HDR",
+                    location,
+                    "DXVK HDR requires VK_EXT_hdr_metadata support from your Vulkan driver and compositor.",
+                    &["Keep DXVK_HDR=1 only if your runtime container or Gamescope HDR session provides VK_EXT_hdr_metadata."],
+                )),
+            ));
         }
     }
 
@@ -443,26 +545,30 @@ pub(super) fn eval_hdr(
                 .any(|t| !t.is_empty() && t != "0" && !t.eq_ignore_ascii_case("false")),
             _ => false,
         });
-    if session == "wayland"
+    if session == Some("wayland")
         && hdr_wsi_enabled
         && let Some(driver_label) = native_wayland_hdr_wsi_driver(report, facts)
     {
+        let mut finding = super::super::finding_base(rule, report, context, catalog);
         finding.basis.push(format!(
             "ENABLE_HDR_WSI is set on Wayland, but {driver_label} already implements native Wayland color-management HDR."
         ));
-        return Some(remove_env_action(
-            "ENABLE_HDR_WSI",
-            location,
-            &format!(
-                "{driver_label} supports native Wayland HDR (wp_color_manager_v1), making the third-party vk_hdr_layer switch obsolete."
-            ),
-            &[
-                "Keep ENABLE_HDR_WSI=1 only if you run an older Wayland compositor that does not expose wp_color_manager_v1.",
-            ],
+        results.push((
+            finding,
+            Some(remove_env_action(
+                "ENABLE_HDR_WSI",
+                location,
+                &format!(
+                    "{driver_label} supports native Wayland HDR (wp_color_manager_v1), making the third-party vk_hdr_layer switch obsolete."
+                ),
+                &[
+                    "Keep ENABLE_HDR_WSI=1 only if you run an older Wayland compositor that does not expose wp_color_manager_v1.",
+                ],
+            )),
         ));
     }
 
-    None
+    results
 }
 
 pub(super) fn eval_local_shader_cache(
@@ -621,21 +727,84 @@ pub(super) fn eval_wow64_and_laa_many(
 
 pub(super) fn eval_pipewire(
     report: &AutomaticReport,
+    context: &Context,
     facts: &FactView<'_>,
     finding: &mut Finding,
 ) -> Option<Action> {
+    use gsa_collect::collection::host_health::ActiveAudioDaemon;
     if !is_windows(report) {
         return None;
     }
-    let host_caps = report.system.host_capabilities.as_ref()?;
-    if !host_caps.pipewire_present || runner_supports(report, "PROTON_USE_PIPEWIRE") != Some(true) {
+    let active_daemon = report
+        .system
+        .telemetry
+        .as_ref()
+        .and_then(|t| t.active_audio_daemon);
+    let pipewire_inactive = matches!(
+        active_daemon,
+        Some(ActiveAudioDaemon::PulseAudio | ActiveAudioDaemon::None)
+    );
+    if pipewire_inactive {
+        let location = edit_location(report)?;
+        let daemon_label = match active_daemon {
+            Some(ActiveAudioDaemon::PulseAudio) => "PulseAudio (no active PipeWire daemon)",
+            _ => "no active PipeWire daemon",
+        };
+        if proton_enabled(facts, PKey::UsePipewire) {
+            finding.basis.push(format!(
+                "PROTON_USE_PIPEWIRE=1 is configured, but active audio inspection found {daemon_label}."
+            ));
+            return Some(remove_env_action(
+                "PROTON_USE_PIPEWIRE",
+                location,
+                "PipeWire is not the active audio daemon on this host, so forcing PROTON_USE_PIPEWIRE=1 can break game audio.",
+                &[
+                    "Keep PROTON_USE_PIPEWIRE=1 only if you run PipeWire inside a separate audio session.",
+                ],
+            ));
+        }
+        if context
+            .environment
+            .get("WINE_AUDIO_DRIVER")
+            .is_some_and(|d| match &d.value {
+                Value::Tokens(tokens) => {
+                    tokens.len() == 1 && tokens[0].eq_ignore_ascii_case("pipewire")
+                }
+                _ => false,
+            })
+        {
+            finding.basis.push(format!(
+                "WINE_AUDIO_DRIVER=pipewire is configured, but active audio inspection found {daemon_label}."
+            ));
+            return Some(remove_env_action(
+                "WINE_AUDIO_DRIVER",
+                location,
+                "PipeWire is not active on this host, so forcing WINE_AUDIO_DRIVER=pipewire can leave the game without sound.",
+                &[
+                    "Use WINE_AUDIO_DRIVER=pulse or remove WINE_AUDIO_DRIVER so Wine selects the active audio daemon.",
+                ],
+            ));
+        }
+        return None;
+    }
+
+    let pipewire_active = match active_daemon {
+        Some(ActiveAudioDaemon::PipeWire | ActiveAudioDaemon::Both) => true,
+        Some(ActiveAudioDaemon::PulseAudio | ActiveAudioDaemon::None) => false,
+        None => report
+            .system
+            .host_capabilities
+            .as_ref()
+            .is_some_and(|c| c.pipewire_present),
+    };
+    if !pipewire_active || runner_supports(report, "PROTON_USE_PIPEWIRE") != Some(true) {
         return None;
     }
     let location = edit_location(report)?;
     if proton_enabled(facts, PKey::UsePipewire) {
         finding
             .basis
-            .push("PipeWire is installed on the host and PROTON_USE_PIPEWIRE=1 is enabled.".into());
+            .push("PipeWire is active on the host and PROTON_USE_PIPEWIRE=1 is enabled.".into());
         return Some(action(
             Operation::Keep,
             "PROTON_USE_PIPEWIRE",
@@ -651,7 +820,7 @@ pub(super) fn eval_pipewire(
         return None;
     }
     finding.basis.push(
-        "PipeWire is installed on the host and the selected Proton script supports PROTON_USE_PIPEWIRE."
+        "PipeWire is active on the host and the selected Proton script supports PROTON_USE_PIPEWIRE."
             .into(),
     );
     let mut conditions = vec![
@@ -1039,4 +1208,317 @@ pub(super) fn eval_sdl_alias(
         "PROTON_PREFER_SDL is shadowed by PROTON_USE_SDL.",
         &["Keep PROTON_PREFER_SDL only if an external wrapper reads that name independently."],
     ))
+}
+
+pub(super) fn eval_launcher_anticheat_runtime_many(
+    report: &AutomaticReport,
+    context: &Context,
+    rule: &super::super::catalog::Rule,
+    catalog: &Catalog,
+) -> Vec<(Finding, Option<Action>)> {
+    use gsa_collect::collection::AntiCheatHint;
+    use gsa_core::model::SettingValue;
+
+    let mut results = Vec::new();
+    if !is_windows(report) {
+        return results;
+    }
+    let hygiene_hints = report
+        .inspection
+        .mod_hygiene
+        .as_ref()
+        .map(|m| m.anti_cheat_engines.as_slice())
+        .unwrap_or(&[]);
+    let has_eac = report
+        .inspection
+        .anti_cheat_hints
+        .contains(&AntiCheatHint::EasyAntiCheat)
+        || hygiene_hints.contains(&AntiCheatHint::EasyAntiCheat);
+    let has_battleye = report
+        .inspection
+        .anti_cheat_hints
+        .contains(&AntiCheatHint::BattlEye)
+        || hygiene_hints.contains(&AntiCheatHint::BattlEye);
+    if !has_eac && !has_battleye {
+        return results;
+    }
+
+    let checks: &[(&str, bool, &str, &str, &str)] = match report.integration.launcher {
+        Launcher::Heroic => &[
+            (
+                "heroic.eacRuntime",
+                has_eac,
+                "Easy Anti-Cheat",
+                "Heroic → Game settings → Wine / Other → Enable EasyAntiCheat Runtime",
+                "heroic.eacRuntime",
+            ),
+            (
+                "heroic.battlEyeRuntime",
+                has_battleye,
+                "BattlEye",
+                "Heroic → Game settings → Wine / Other → Enable BattlEye Runtime",
+                "heroic.battlEyeRuntime",
+            ),
+        ],
+        Launcher::Lutris => &[
+            (
+                "lutris.wine.eac",
+                has_eac,
+                "Easy Anti-Cheat",
+                "Lutris → Configure game → Runner options → Enable Easy Anti-Cheat",
+                "lutris.wine.eac",
+            ),
+            (
+                "lutris.wine.battleye",
+                has_battleye,
+                "BattlEye",
+                "Lutris → Configure game → Runner options → Enable BattlEye Anti-Cheat",
+                "lutris.wine.battleye",
+            ),
+        ],
+        _ => return results,
+    };
+
+    for &(tool_key, ac_detected, ac_label, ui_path, target) in checks {
+        if ac_detected
+            && report.configuration.tools.get(tool_key) == Some(&SettingValue::Boolean(false))
+        {
+            let mut finding = super::super::finding_base(rule, report, context, catalog);
+            finding.basis.push(format!(
+                "{ac_label} files were detected in this game, but {tool_key} is disabled (false) in your launcher settings."
+            ));
+            let act = action(
+                Operation::Set,
+                target,
+                Some(Value::Boolean(true)),
+                &format!(
+                    "Enable {ac_label} runtime support in {ui_path} so Proton loads the Linux {ac_label} bridge instead of failing multiplayer integrity checks."
+                ),
+                &[
+                    "Requires the matching Proton anti-cheat runtime to be installed when playing online.",
+                ],
+                Some(&format!(
+                    "Turn the {ac_label} toggle back off in {ui_path} to undo."
+                )),
+            );
+            results.push((finding, Some(act)));
+        }
+    }
+    results
+}
+
+pub(super) fn eval_lutris_missing_umu(
+    report: &AutomaticReport,
+    finding: &mut Finding,
+) -> Option<Action> {
+    use gsa_collect::collection::lutris_wine::Layout;
+    if report.integration.launcher != Launcher::Lutris || !is_windows(report) {
+        return None;
+    }
+    let wine = report
+        .launch
+        .launcher_configuration
+        .as_ref()
+        .and_then(|lc| lc.wine.as_ref())?;
+    if wine.layout != Layout::Proton || wine.umu_found {
+        return None;
+    }
+    finding.basis.push(
+        "Lutris is configured with a Proton runner, but no executable umu-run / umu-launcher binary was found in Lutris's checked paths."
+            .into(),
+    );
+    Some(action(
+        Operation::Trial,
+        "lutris.umu_launcher",
+        None,
+        "Install `umu-launcher` via your distribution package manager (or Lutris runtime updates) so Lutris can run Proton builds inside the Steam Linux Runtime container.",
+        &[
+            "Running Proton outside umu-launcher in Lutris often breaks Protonfixes, runtime libraries, and anti-cheat bridges.",
+        ],
+        Some(
+            "Switch the Lutris runner back to a non-Proton Wine build if you prefer not to install umu-launcher.",
+        ),
+    ))
+}
+
+pub(super) fn eval_missing_umu_runtime(
+    report: &AutomaticReport,
+    finding: &mut Finding,
+) -> Option<Action> {
+    use gsa_collect::collection::lutris_wine::Layout;
+    use gsa_core::model::SettingValue;
+    if !is_windows(report) || report.integration.launcher == Launcher::Steam {
+        return None;
+    }
+    let lutris_umu = report.integration.launcher == Launcher::Lutris
+        && report
+            .launch
+            .launcher_configuration
+            .as_ref()
+            .and_then(|lc| lc.wine.as_ref())
+            .is_some_and(|w| w.layout == Layout::Proton && w.umu_found);
+    if !report.launch.chain.umu_requested && !lutris_umu {
+        return None;
+    }
+    let has_probe = report.system.host_capabilities.is_some()
+        || report
+            .configuration
+            .tools
+            .contains_key("umu.runtime_present");
+    if !has_probe {
+        return None;
+    }
+    let runtime_missing = report
+        .system
+        .host_capabilities
+        .as_ref()
+        .is_some_and(|c| !c.umu_runtime_present)
+        || report.configuration.tools.get("umu.runtime_present")
+            == Some(&SettingValue::Boolean(false));
+    if !runtime_missing {
+        return None;
+    }
+    finding.basis.push(
+        "This non-Steam game uses umu-run / Proton via umu-launcher, but the umu steamrt3 runtime directory (~/.local/share/umu/steamrt3) was not found."
+            .into(),
+    );
+    Some(action(
+        Operation::Trial,
+        "umu.runtime",
+        None,
+        "Ensure `umu-launcher` (`umu-run`) is installed and initialize its Steam Linux Runtime container (run `umu-run --version` or launch once while online so `~/.local/share/umu/steamrt3` downloads).",
+        &[
+            "Without the steamrt3 runtime, standalone umu-run Proton launches cannot start offline or inside strict sandboxes.",
+        ],
+        None,
+    ))
+}
+
+pub(super) fn eval_prefix_arch_mismatch(
+    report: &AutomaticReport,
+    facts: &FactView<'_>,
+    finding: &mut Finding,
+) -> Option<Action> {
+    use gsa_collect::collection::prefix_integrity::PrefixArch;
+    use gsa_core::model::SettingValue;
+    if !is_windows(report) || !facts.has_64bit_exe {
+        return None;
+    }
+    let system_reg_win32 = report
+        .system
+        .telemetry
+        .as_ref()
+        .and_then(|t| t.prefix_integrity.as_ref())
+        .and_then(|p| p.arch)
+        == Some(PrefixArch::Win32);
+    let bottles_win32 = report.configuration.game_declarations.get("bottles.arch")
+        == Some(&SettingValue::Integer(32))
+        || report.configuration.tools.get("bottles.arch_win32")
+            == Some(&SettingValue::Boolean(true));
+    if !system_reg_win32 && !bottles_win32 {
+        return None;
+    }
+    let detail = if bottles_win32 && !system_reg_win32 {
+        "Bottles bottle is configured as 32-bit (Arch: win32)"
+    } else {
+        "Wine prefix system.reg declares #arch=win32"
+    };
+    finding.basis.push(format!(
+        "{detail}, while static PE inspection found a 64-bit Windows executable."
+    ));
+    Some(action(
+        Operation::Trial,
+        "prefix.arch",
+        None,
+        "Back up any local saves inside the prefix and recreate the Wine prefix / bottle as 64-bit (win64) so the 64-bit game executable can run.",
+        &["A 32-bit Wine prefix cannot load 64-bit Windows binaries or 64-bit DXVK/VKD3D DLLs."],
+        Some("Keep a backup of your original prefix folder before recreating it."),
+    ))
+}
+
+pub(super) fn eval_prefix_dll_overrides(
+    report: &AutomaticReport,
+    facts: &FactView<'_>,
+    finding: &mut Finding,
+) -> Option<Action> {
+    use gsa_collect::collection::prefix_integrity::{PrefixDllKey, PrefixDllMode};
+    if !is_windows(report) {
+        return None;
+    }
+    let integrity = report
+        .system
+        .telemetry
+        .as_ref()
+        .and_then(|t| t.prefix_integrity.as_ref())?;
+    let mut bad = Vec::new();
+    for ov in &integrity.dll_overrides {
+        let is_problematic = match ov.dll {
+            PrefixDllKey::Dxgi | PrefixDllKey::D3d12 | PrefixDllKey::D3d12Core => {
+                matches!(
+                    ov.mode,
+                    PrefixDllMode::NativeBuiltin | PrefixDllMode::Native
+                )
+            }
+            PrefixDllKey::Nvapi64 | PrefixDllKey::Nvapi => {
+                facts.has_nvidia && ov.mode == PrefixDllMode::Disabled
+            }
+        };
+        if is_problematic {
+            bad.push(format!("{}={}", ov.dll.name(), ov.mode.label()));
+        }
+    }
+    if bad.is_empty() {
+        return None;
+    }
+    let joined = bad.join(", ");
+    finding.basis.push(format!(
+        "Prefix user.reg [Software\\Wine\\DllOverrides] contains leftover overrides: {joined}."
+    ));
+    Some(action(
+        Operation::Trial,
+        "prefix.user_reg",
+        None,
+        &format!(
+            "Review [Software\\Wine\\DllOverrides] in this prefix's user.reg and remove unintended entries ({joined}) so Proton's own DXVK, VKD3D-Proton, and NVAPI DLLs are not overridden or disabled."
+        ),
+        &[
+            "Keep an override only if an intentional mod loader (such as OptiScaler, ReShade, or Special K) requires that exact DLL hook.",
+        ],
+        Some("Back up user.reg before editing so you can restore any removed override."),
+    ))
+}
+
+pub(super) fn eval_retired_vkd3d_heap(
+    report: &AutomaticReport,
+    context: &Context,
+    finding: &mut Finding,
+) -> Option<Action> {
+    if !is_windows(report) || !context.environment.contains_key("PROTON_VKD3D_HEAP") {
+        return None;
+    }
+    finding.basis.push(
+        "PROTON_VKD3D_HEAP is configured, but this experimental flag was retired and superseded by VKD3D-Proton 3.2+ and VKD3D_CONFIG."
+            .into(),
+    );
+    if let Some(location) = edit_location(report) {
+        Some(remove_env_action(
+            "PROTON_VKD3D_HEAP",
+            location,
+            "PROTON_VKD3D_HEAP is retired and ignored by current Proton/VKD3D-Proton releases.",
+            &[
+                "VKD3D-Proton 3.2+ enables VK_EXT_descriptor_heap automatically when supported; use VKD3D_CONFIG=no_descriptor_heap only if you need to disable it.",
+            ],
+        ))
+    } else {
+        Some(action(
+            Operation::Trial,
+            "PROTON_VKD3D_HEAP",
+            None,
+            "Remove the retired PROTON_VKD3D_HEAP variable from your launch options.",
+            &[
+                "VKD3D-Proton 3.2+ handles VK_EXT_descriptor_heap via VKD3D_CONFIG rather than PROTON_VKD3D_HEAP.",
+            ],
+            None,
+        ))
+    }
 }

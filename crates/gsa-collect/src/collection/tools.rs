@@ -7,12 +7,7 @@ use gsa_core::model::SettingValue;
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path, sync::OnceLock};
 
-const UNREAL_ENGINE_TOML: &str = include_str!("../../../../data/engines/unreal.toml");
-const BODYCAM_GAME_TOML: &str = include_str!("../../../../data/games/bodycam.toml");
-const CS2_GAME_TOML: &str = include_str!("../../../../data/games/cs2.toml");
-const CYBERPUNK_GAME_TOML: &str = include_str!("../../../../data/games/cyberpunk.toml");
-const DARKTIDE_GAME_TOML: &str = include_str!("../../../../data/games/darktide.toml");
-const SPACE_MARINE_2_GAME_TOML: &str = include_str!("../../../../data/games/space_marine_2.toml");
+include!(concat!(env!("OUT_DIR"), "/game_probes_gen.rs"));
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,13 +95,7 @@ pub fn game_catalog() -> Option<&'static [GameSpec]> {
     GAME_CATALOG
         .get_or_init(|| {
             let mut specs = Vec::new();
-            for raw in [
-                BODYCAM_GAME_TOML,
-                CS2_GAME_TOML,
-                CYBERPUNK_GAME_TOML,
-                DARKTIDE_GAME_TOML,
-                SPACE_MARINE_2_GAME_TOML,
-            ] {
+            for &(_, raw) in GAME_TOML_FILES {
                 let parsed: GameSpec =
                     toml::from_str(raw).map_err(|_| "invalid builtin game catalog")?;
                 specs.push(parsed);
@@ -120,7 +109,12 @@ pub fn game_catalog() -> Option<&'static [GameSpec]> {
 fn unreal_spec() -> Option<&'static UnrealEngineSpec> {
     UNREAL_SPEC
         .get_or_init(|| {
-            toml::from_str(UNREAL_ENGINE_TOML).map_err(|_| "invalid builtin unreal catalog")
+            let raw = ENGINE_TOML_FILES
+                .iter()
+                .find(|&&(name, _)| name == "unreal.toml")
+                .map(|&(_, raw)| raw)
+                .ok_or("missing builtin unreal catalog")?;
+            toml::from_str(raw).map_err(|_| "invalid builtin unreal catalog")
         })
         .as_ref()
         .ok()

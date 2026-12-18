@@ -1,25 +1,22 @@
 use super::LauncherProvider;
-use crate::{
-    collection::{
-        adapters::{Collector, Configuration},
-        discovery::{self, Candidate, Paths, Policies},
-        formats,
-        host_snapshot::HostSnapshot,
-        io::{Host, Kind, MAX_CONFIG},
-        model::*,
-        sqlite,
-    },
-    launcher_setup::LauncherTarget,
+use crate::collection::{
+    adapters::{Collector, Configuration},
+    discovery::{self, Candidate, Paths, Policies},
+    formats,
+    host_snapshot::HostSnapshot,
+    io::{Host, Kind, MAX_CONFIG},
+    model::*,
+    sqlite,
 };
 use serde_json::Value;
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 use std::time::Duration;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
 };
 
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 const MAX_BUTLER_DB: u64 = 64 * 1024 * 1024;
 
 pub struct ItchProvider;
@@ -114,10 +111,6 @@ impl LauncherProvider for ItchProvider {
             root.join("cache").join(format!("{id}.png")),
         ]
     }
-
-    fn setup_gsa_run(&self, _game: &Game) -> Option<LauncherTarget> {
-        None
-    }
 }
 
 struct DiscoveredItchCave {
@@ -189,7 +182,7 @@ fn discover_root(
     Ok(())
 }
 
-#[cfg(not(feature = "lutris-sqlite"))]
+#[cfg(not(feature = "sqlite"))]
 fn discover_from_butler_db(
     host: &dyn Host,
     db_path: &Path,
@@ -207,7 +200,7 @@ fn discover_from_butler_db(
     }
 }
 
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 fn discover_from_butler_db(
     host: &dyn Host,
     db_path: &Path,
@@ -221,7 +214,7 @@ fn discover_from_butler_db(
     Ok(out)
 }
 
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 fn decode_butler_db(
     bytes: &[u8],
     db_path: &Path,
@@ -498,7 +491,7 @@ fn collect_itch<H: Host + ?Sized>(
     Ok(())
 }
 
-#[cfg(all(test, feature = "lutris-sqlite"))]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
     use crate::collection::io::ReadOnly;

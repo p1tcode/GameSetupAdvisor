@@ -23,6 +23,7 @@ pub enum AdviceCardKind {
     GameSpecific,
     FrameLimit,
     Vsync,
+    PacingCleanup,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,6 +230,18 @@ impl SettingView {
                         | AdviceCardKind::Sm2Vkd3dContext,
                     ..
                 }
+        )
+    }
+
+    /// True when this card is a `pacing.conflicting_fps_caps` finding with at least one
+    /// `MangoHud.conf` or GOverlay `bgmod.conf` target eligible for bounded `fps_limit` cleanup.
+    pub fn is_pacing_cleanup_eligible(&self) -> bool {
+        matches!(
+            self.kind,
+            CardKind::Advice {
+                kind: AdviceCardKind::PacingCleanup,
+                ..
+            }
         )
     }
 }

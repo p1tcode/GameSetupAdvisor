@@ -57,16 +57,16 @@ rollback = "Re-select {actual} in launcher compatibility settings if the newer r
 
 [[rules]]
 id = "proton.stale_prefix_version"
-version = 1
+version = 2
 target = "proton.prefix_version"
 priority = 60
-title = "Refresh a Wine prefix created by an older Proton release"
-rationale = "This game's Wine prefix was initialized by an older Proton major release than the runner now selected, which can leave outdated Windows runtime files behind."
+title = "Refresh a Wine prefix after a Proton downgrade or multi-major jump"
+rationale = "This game's Wine prefix was initialized by a newer Proton release (prefix downgrade) or an older release at least two major versions behind the selected runner, which can leave incompatible registry entries or runtime files behind. Normal 1-major forward migrations are handled automatically by Proton."
 limitations = ["Recreating a Wine prefix removes prefix-local saves or installed redistributables unless backed up first."]
 sources = ["K003"]
 [rules.review]
 reviewer = "Teamwork S3-M2 maintainer"
-date = "2026-12-11"
+date = "2026-12-18"
 [rules.review.source_revisions]
 K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
 
@@ -75,7 +75,7 @@ when = { op = "all", conditions = [{ op = "windows_platform", expected = true },
 operation = "trial"
 target = "proton.prefix_version"
 basis = "Detected {actual}."
-instruction = "If you hit crashes or missing DLL errors, back up any prefix-only saves and let Proton regenerate the prefix cleanly."
+instruction = "If you hit crashes, launch failures, or missing DLL errors, back up any prefix-only saves and let Proton regenerate the prefix cleanly."
 conditions = ["Games with Steam Cloud saves remain safe, but local-only prefix saves should be backed up before resetting."]
 rollback = "Keep your backup copy of the old pfx folder until you confirm the refreshed prefix launches cleanly."
 
@@ -84,8 +84,8 @@ id = "proton.missing_wrapper"
 version = 1
 target = "launch.wrapper"
 priority = 88
-title = "Install or remove missing launch wrapper commands"
-rationale = "Your launch configuration requests wrapper tools that were not found on this host, which can silently break launches or disable overlays."
+title = "Install, fix, or remove missing launch wrapper commands"
+rationale = "Your launch configuration requests wrapper tools or explicit wrapper scripts that were not found or lack executable permissions on this host, which can silently break launches or disable overlays."
 limitations = ["If you launch inside a custom container or Flatpak sandbox that bundles these tools, ignore host absence."]
 sources = ["K033"]
 [rules.review]
@@ -99,9 +99,9 @@ when = { op = "missing_requested_wrapper" }
 operation = "trial"
 target = "launch.wrapper"
 basis = "Requested wrapper(s) not found on host PATH: {details}."
-instruction = "Install {details} through your distro package manager, or remove it from {location} so launches do not fail."
+instruction = "Install {details} through your distro package manager (or check that explicit wrapper script paths exist and have executable permissions), or remove it from {location} so launches do not fail."
 conditions = ["Verify the command runs from a normal terminal before re-enabling it."]
-rollback = "Re-add the wrapper command once the package is installed."
+rollback = "Re-add the wrapper command once the package or script is executable."
 
 [[sources]]
 id = "K047"
@@ -134,3 +134,123 @@ basis = "Required runtime {actual} (App ID {details}) was not found in your Stea
 instruction = "Open Steam → Library (enable Tools in the filter) and install {actual} (App ID {details}), or verify its files before launching."
 conditions = ["Steam downloads runtimes into your Steam library folders; wait for the download to finish before testing."]
 rollback = "No launch option was changed; switch compatibility tools in Steam if you no longer need this runtime."
+
+[[sources]]
+id = "K049"
+url = "https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/blob/main/src/backend/storeManagers/legendary/games.ts"
+revision = "heroic-anticheat-dxvk-2026-12-18"
+checked = "2026-12-18"
+strength = "a"
+scope = "Heroic per-game/global toggles for eacRuntime, battlEyeRuntime, autoInstallDxvk, autoInstallVkd3d, and autoInstallNvapi."
+
+[[sources]]
+id = "K050"
+url = "https://github.com/Open-Wine-Components/umu-launcher/blob/main/README.md"
+revision = "umu-launcher-2026-12-18"
+checked = "2026-12-18"
+strength = "a"
+scope = "umu-launcher (umu-run) Proton execution outside Steam and ~/.local/share/umu/steamrt3 runtime container layout."
+
+[[sources]]
+id = "K051"
+url = "https://wiki.winehq.org/Wine_User%27s_Guide#Wine_Registry"
+revision = "wine-registry-2026-12-18"
+checked = "2026-12-18"
+strength = "a"
+scope = "Wine prefix architecture (#arch=win32/win64 in system.reg) and [Software\\Wine\\DllOverrides] entries in user.reg."
+
+[[rules]]
+id = "proton.launcher_anticheat_runtime"
+version = 1
+evaluator = "proactive"
+launchers = ["heroic", "lutris"]
+priority = 92
+title = "Enable launcher Easy Anti-Cheat or BattlEye runtime support"
+rationale = "Anti-cheat files (Easy Anti-Cheat or BattlEye) were detected in this game, while your launcher explicitly disables the Proton anti-cheat runtime bridge."
+limitations = ["Requires the matching Proton anti-cheat runtime when playing online; single-player/offline modes may not need it."]
+sources = ["K049", "K031"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K049 = "heroic-anticheat-dxvk-2026-12-18"
+K031 = "159d7a21e5f171b815328e7e85aa40cfc3125ac8"
+
+[[rules]]
+id = "proton.lutris_missing_umu"
+version = 1
+evaluator = "proactive"
+launchers = ["lutris"]
+priority = 89
+title = "Install umu-launcher for Lutris Proton runners"
+rationale = "Lutris is configured to launch this game with a Proton build, but no executable umu-run / umu-launcher binary was found in Lutris's checked paths."
+limitations = ["Checks standard host and Lutris runtime directories; custom PATH entries outside standard locations are unverified."]
+sources = ["K050", "K031"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K050 = "umu-launcher-2026-12-18"
+K031 = "159d7a21e5f171b815328e7e85aa40cfc3125ac8"
+
+[[rules]]
+id = "proton.missing_umu_runtime"
+version = 1
+evaluator = "proactive"
+launchers = ["lutris", "heroic", "faugus", "bottles", "itch"]
+priority = 89
+title = "Initialize the umu steamrt3 runtime for non-Steam Proton launches"
+rationale = "This non-Steam game uses umu-run / umu-launcher, but the required ~/.local/share/umu/steamrt3 runtime container was not detected on disk."
+limitations = ["umu-run downloads steamrt3 on first online launch; offline launches fail without it."]
+sources = ["K050"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K050 = "umu-launcher-2026-12-18"
+
+[[rules]]
+id = "proton.prefix_arch_mismatch"
+version = 1
+evaluator = "proactive"
+priority = 91
+title = "Recreate 32-bit Wine prefix for 64-bit game executable"
+rationale = "The Wine prefix (system.reg #arch=win32) or Bottles configuration (Arch: win32) is 32-bit, which cannot execute a 64-bit Windows game binary."
+limitations = ["Recreating a prefix removes local non-cloud saves unless backed up first."]
+sources = ["K051"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K051 = "wine-registry-2026-12-18"
+
+[[rules]]
+id = "proton.prefix_dll_overrides"
+version = 1
+evaluator = "proactive"
+priority = 80
+title = "Review leftover DLL overrides in prefix user.reg"
+rationale = "Leftover [Software\\Wine\\DllOverrides] entries such as dxgi=n,b, d3d12=n,b, or nvapi64=d in user.reg can override or disable Proton's DXVK, VKD3D-Proton, and NVAPI translation layers."
+limitations = ["Keep overrides that are intentionally required by a mod loader such as OptiScaler, ReShade, or Special K."]
+sources = ["K051"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K051 = "wine-registry-2026-12-18"
+
+[[rules]]
+id = "proton.retired_vkd3d_heap"
+version = 1
+evaluator = "proactive"
+priority = 75
+title = "Remove retired PROTON_VKD3D_HEAP variable"
+rationale = "PROTON_VKD3D_HEAP was an experimental Proton flag that has been retired and superseded by VKD3D-Proton 3.2+ and VKD3D_CONFIG (descriptor_heap / no_descriptor_heap)."
+limitations = ["Keep only if launching a pinned legacy Proton build that explicitly still reads PROTON_VKD3D_HEAP."]
+sources = ["K004", "K032"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K004 = "0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506"
+K032 = "0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506"

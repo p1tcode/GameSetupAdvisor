@@ -4,10 +4,10 @@ use super::{
     io::{Data, Host},
     model::CollectionIssue as Issue,
 };
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 use rusqlite::{Connection, MAIN_DB, config::DbConfig, limits::Limit};
 use std::path::Path;
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
@@ -79,7 +79,7 @@ pub(crate) fn read_database_bytes(
     }
 }
 
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 pub(crate) fn sql_error(error: rusqlite::Error) -> Issue {
     match error.sqlite_error_code() {
         Some(rusqlite::ErrorCode::OperationInterrupted | rusqlite::ErrorCode::TooBig) => {
@@ -89,7 +89,7 @@ pub(crate) fn sql_error(error: rusqlite::Error) -> Issue {
     }
 }
 
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 pub(crate) fn open_readonly_memory(
     bytes: &[u8],
     max_bytes: u64,
@@ -159,7 +159,7 @@ pub(crate) fn open_readonly_memory(
     Ok(db)
 }
 
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 pub(crate) fn validate_tables(
     db: &Connection,
     tables: &[&str],
@@ -199,7 +199,7 @@ pub(crate) fn validate_tables(
     Ok(result)
 }
 
-#[cfg(all(test, feature = "lutris-sqlite"))]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
 

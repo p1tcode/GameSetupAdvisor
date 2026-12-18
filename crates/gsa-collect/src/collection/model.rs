@@ -213,13 +213,6 @@ impl Game {
         entry.validate().ok()?;
         Some(entry)
     }
-
-    /// Build a strictly local, never-exported opt-in launcher setup target for
-    /// Steam (offline `localconfig.vdf`), Lutris, Heroic, or Faugus.
-    #[doc(hidden)]
-    pub fn launcher_target(&self) -> Option<crate::launcher_setup::LauncherTarget> {
-        crate::providers::launcher_target_for_game(self)
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -375,6 +368,10 @@ pub struct HostCapabilities {
     pub mangohud_installed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gamescope_installed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub umu_runtime_present: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub umu_launcher_installed: bool,
     #[serde(skip)]
     pub mangoapp_installed: Option<bool>,
     #[serde(skip)]
@@ -391,6 +388,8 @@ impl HostCapabilities {
             && !self.gamemoderun_installed
             && !self.mangohud_installed
             && !self.gamescope_installed
+            && !self.umu_runtime_present
+            && !self.umu_launcher_installed
     }
 }
 
@@ -736,6 +735,9 @@ pub struct LaunchChain {
     /// Target GSA launch profile ID when `gsa-run --game <id>` is present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gsa_profile_id: Option<String>,
+    /// True when `umu-run` appears in the literal launch chain.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub umu_requested: bool,
 }
 
 vocabulary!(SteamWrapperSpelling {

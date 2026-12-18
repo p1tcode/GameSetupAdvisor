@@ -1,20 +1,16 @@
 use super::LauncherProvider;
-use crate::{
-    collection::{
-        adapters::{self, Collector, Configuration},
-        discovery::{self, Candidate, Paths, Policies},
-        formats,
-        host_snapshot::HostSnapshot,
-        io::{Host, Kind},
-        launcher_config::{
-            self, ControlSource, EnvironmentOrder, LauncherConfiguration, LauncherControl,
-        },
-        lutris_library::{self, Runner},
-        lutris_wine,
-        model::*,
+use crate::collection::{
+    adapters::{self, Collector, Configuration},
+    discovery::{self, Candidate, Paths, Policies},
+    formats,
+    host_snapshot::HostSnapshot,
+    io::{Host, Kind},
+    launcher_config::{
+        self, ControlSource, EnvironmentOrder, LauncherConfiguration, LauncherControl,
     },
-    guard::physical_syntax,
-    launcher_setup::LauncherTarget,
+    lutris_library::{self, Runner},
+    lutris_wine,
+    model::*,
 };
 use gsa_core::model::FactKind;
 use std::{
@@ -129,21 +125,6 @@ impl LauncherProvider for LutrisProvider {
             root.join("banners").join(format!("{id}.png")),
             root.join("coverart").join(format!("{id}.jpg")),
         ]
-    }
-
-    fn setup_gsa_run(&self, game: &Game) -> Option<LauncherTarget> {
-        if game.instance.installation != InstallationKind::Native {
-            return None;
-        }
-        let system_yaml = game.launcher_root.join("system.yml");
-        if physical_syntax(&game.index) && physical_syntax(&system_yaml) {
-            Some(LauncherTarget::Lutris {
-                game_yaml: game.index.clone(),
-                system_yaml,
-            })
-        } else {
-            None
-        }
     }
 }
 
@@ -380,6 +361,8 @@ fn collect_lutris<H: Host + ?Sized>(
     };
     let mut selected_hooks = BTreeMap::new();
     let mut runner_wine = None;
+    let mut system_gamescope: BTreeMap<&'static str, (serde_json::Value, &'static str)> =
+        BTreeMap::new();
     for (file, source) in [
         (game.launcher_root.join("system.yml"), "lutris.system"),
         (
@@ -414,6 +397,18 @@ fn collect_lutris<H: Host + ?Sized>(
                             ControlSource::LutrisRunner
                         },
                     );
+                }
+                for gs_field in [
+                    "gamescope_output_res",
+                    "gamescope_game_res",
+                    "gamescope_fps_limiter",
+                    "gamescope_hdr",
+                ] {
+                    if let Some(val) = formats::at(&value, &["system", gs_field])
+                        && !val.is_null()
+                    {
+                        system_gamescope.insert(gs_field, (val.clone(), source));
+                    }
                 }
                 for field in ["prefix_command", "prelaunch_command", "postexit_command"] {
                     if let Some(value) = formats::at(&value, &["system", field]) {
@@ -476,6 +471,32 @@ fn collect_lutris<H: Host + ?Sized>(
             ControlSource::LutrisGame,
         );
     }
+    for gs_field in [
+        "gamescope_output_res",
+        "gamescope_game_res",
+        "gamescope_fps_limiter",
+        "gamescope_hdr",
+    ] {
+        if let Some(val) = formats::at(&selected, &["system", gs_field])
+            && !val.is_null()
+        {
+            system_gamescope.insert(gs_field, (val.clone(), "lutris.game"));
+        }
+    }
+    let gamescope_enabled = config
+        .launcher_configuration
+        .as_ref()
+        .and_then(|lc| {
+            lc.controls
+                .iter()
+                .rev()
+                .find(|ctrl| ctrl.key == LauncherControl::Gamescope)
+                .and_then(|ctrl| ctrl.value)
+        })
+        .unwrap_or(false);
+    if gamescope_enabled && !config.chain.wrappers.contains(&Wrapper::Gamescope) {
+        collect_lutris_gamescope(config, &system_gamescope);
+    }
     if runner == "wine" {
         config.prefix = adapters::path(formats::string(&selected, &["game", "prefix"]));
         lutris_wine::collect(
@@ -494,4 +515,86 @@ fn collect_lutris<H: Host + ?Sized>(
         CollectionIssue::NotCollected,
     );
     Ok(())
+}
+
+fn parse_res_pair(val: &serde_json::Value) -> Option<(String, String)> {
+    let raw = val.as_str()?.trim();
+    let (w_raw, h_raw) = raw.split_once(['x', 'X'])?;
+    let w = w_raw.trim();
+    let h = h_raw.trim();
+    if w.is_empty()
+        || h.is_empty()
+        || !w.bytes().all(|b| b.is_ascii_digit())
+        || !h.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let wn = w.parse::<u32>().ok()?;
+    let hn = h.parse::<u32>().ok()?;
+    ((1..=65536).contains(&wn) && (1..=65536).contains(&hn))
+        .then(|| (wn.to_string(), hn.to_string()))
+}
+
+fn collect_lutris_gamescope(
+    config: &mut Configuration,
+    system_gamescope: &BTreeMap<&'static str, (serde_json::Value, &'static str)>,
+) {
+    let mut tokens = Vec::new();
+    let push_plain = |tokens: &mut Vec<gsa_core::launch::Token>, text: String| {
+        tokens.push(gsa_core::launch::Token {
+            text,
+            unquoted_name: true,
+            plain: true,
+        });
+    };
+
+    if let Some((val, _)) = system_gamescope.get("gamescope_output_res")
+        && let Some((w, h)) = parse_res_pair(val)
+    {
+        push_plain(&mut tokens, "-W".into());
+        push_plain(&mut tokens, w);
+        push_plain(&mut tokens, "-H".into());
+        push_plain(&mut tokens, h);
+    }
+    if let Some((val, _)) = system_gamescope.get("gamescope_game_res")
+        && let Some((w, h)) = parse_res_pair(val)
+    {
+        push_plain(&mut tokens, "-w".into());
+        push_plain(&mut tokens, w);
+        push_plain(&mut tokens, "-h".into());
+        push_plain(&mut tokens, h);
+    }
+    if let Some((val, _)) = system_gamescope.get("gamescope_fps_limiter") {
+        let cap = val
+            .as_u64()
+            .or_else(|| val.as_str().and_then(|s| s.trim().parse::<u64>().ok()));
+        if let Some(fps) = cap.filter(|&n| (1..=65536).contains(&n)) {
+            push_plain(&mut tokens, "--framerate-limit".into());
+            push_plain(&mut tokens, fps.to_string());
+        }
+    }
+    if system_gamescope.get("gamescope_hdr").is_some_and(|(v, _)| {
+        v.as_bool() == Some(true)
+            || v.as_str()
+                .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1"))
+    }) {
+        push_plain(&mut tokens, "--hdr-enabled".into());
+    }
+
+    let source = system_gamescope
+        .get("gamescope_fps_limiter")
+        .or_else(|| system_gamescope.get("gamescope_output_res"))
+        .or_else(|| system_gamescope.get("gamescope_game_res"))
+        .or_else(|| system_gamescope.get("gamescope_hdr"))
+        .map(|(_, s)| *s)
+        .unwrap_or("lutris.game");
+
+    push_plain(&mut tokens, "--".into());
+    let mut at = 0usize;
+    if let Some(mut inv) = crate::collection::gamescope::parse(&tokens, &mut at) {
+        inv.wrapper_index = config.chain.wrappers.len();
+        inv.source = source.into();
+        config.chain.wrappers.push(Wrapper::Gamescope);
+        config.chain.gamescope.push(inv);
+    }
 }

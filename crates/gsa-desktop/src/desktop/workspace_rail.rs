@@ -13,7 +13,7 @@ use super::{
     show_toast,
 };
 use adw::prelude::*;
-use gsa_collect::launcher_setup::LauncherTarget;
+use gsa_actions::launcher_setup::LauncherTarget;
 use gsa_launch::launch_profile::{ApplyOperation, GsaLookupEntry, GsaProfileStore};
 use gsa_workspace::InstallationView;
 use gtk::{accessible::Property, glib};

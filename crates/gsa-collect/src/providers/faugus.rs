@@ -1,19 +1,15 @@
 use super::LauncherProvider;
-use crate::{
-    collection::{
-        adapters::{self, Collector, Configuration},
-        discovery::{self, Candidate, Paths, Policies},
-        formats,
-        host_snapshot::HostSnapshot,
-        io::{Host, Kind},
-        launcher_config::{
-            self, ControlSource, EnvironmentOrder, LauncherConfiguration, LauncherControl,
-        },
-        model::*,
-        steam::sanitize_runner_display_name,
+use crate::collection::{
+    adapters::{self, Collector, Configuration},
+    discovery::{self, Candidate, Paths, Policies},
+    formats,
+    host_snapshot::HostSnapshot,
+    io::{Host, Kind},
+    launcher_config::{
+        self, ControlSource, EnvironmentOrder, LauncherConfiguration, LauncherControl,
     },
-    guard::physical_syntax,
-    launcher_setup::LauncherTarget,
+    model::*,
+    steam::sanitize_runner_display_name,
 };
 use serde_json::Value;
 use std::{
@@ -127,20 +123,6 @@ impl LauncherProvider for FaugusProvider {
             root.join("banners").join(format!("{id}.jpg")),
             root.join("covers").join(format!("{id}.png")),
         ]
-    }
-
-    fn setup_gsa_run(&self, game: &Game) -> Option<LauncherTarget> {
-        if game.instance.installation != InstallationKind::Native {
-            return None;
-        }
-        if !game.local_id.is_empty() && physical_syntax(&game.index) {
-            Some(LauncherTarget::Faugus {
-                local_id: game.local_id.clone(),
-                games_json: game.index.clone(),
-            })
-        } else {
-            None
-        }
     }
 }
 

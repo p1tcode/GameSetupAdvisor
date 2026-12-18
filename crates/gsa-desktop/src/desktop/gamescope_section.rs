@@ -403,7 +403,7 @@ impl GamescopeSection {
         adv_titles.append(&adv_sub_lbl);
         adv_head_row.append(&adv_titles);
 
-        let adv_badge = gtk::Label::new(Some("31 options"));
+        let adv_badge = gtk::Label::new(Some("32 options"));
         adv_badge.add_css_class("gsa-tweak-micro-chip");
         adv_badge.add_css_class("gsa-accent");
         adv_badge.set_valign(gtk::Align::Center);
@@ -421,7 +421,7 @@ impl GamescopeSection {
 
         let adv_toggle_btn = gtk::Button::builder()
             .child(&adv_head_row)
-            .tooltip_text("Expand or collapse all 31 advanced Gamescope flags")
+            .tooltip_text("Expand or collapse all 32 advanced Gamescope flags")
             .build();
         adv_toggle_btn.add_css_class("flat");
         adv_toggle_btn.add_css_class("gsa-gamescope-advanced-btn");
@@ -596,6 +596,19 @@ impl GamescopeSection {
                 "Format must be 4-hex:4-hex (e.g. 1002:7300).",
                 |s| s.prefer_vk_device.clone(),
                 |c, v| c.prefer_vk_device = v,
+            ),
+            build_validated_text_row(
+                &ctx,
+                "Prefer output",
+                "-O",
+                "Comma-separated preferred display connector(s) in priority order (e.g. DP-1 or DP-1,HDMI-A-1).",
+                "display output monitor connector prefer dp hdmi edp",
+                &["DP-1", "HDMI-A-1", "eDP-1"],
+                "DP-1,HDMI-A-1",
+                gsa_launch::env_registry::is_valid_gamescope_output_list,
+                "Enter connector name(s) such as DP-1 or DP-1,HDMI-A-1.",
+                |s| s.prefer_output.clone(),
+                |c, v| c.prefer_output = v,
             ),
             build_enum_row(
                 &ctx,
@@ -1151,7 +1164,7 @@ impl GamescopeSection {
         } else {
             self.adv_card
                 .remove_css_class("gsa-gamescope-advanced-has-active");
-            self.adv_badge.set_label("31 options");
+            self.adv_badge.set_label("32 options");
             set_tone_class(&self.adv_badge, "gsa-accent");
         }
         self.adv_card.set_visible(adv_visible > 0);
@@ -1827,6 +1840,18 @@ fn build_resolution_row(
             .valign(gtk::Align::Center)
             .build();
         menu_btn.add_css_class("gsa-tweak-ctrl");
+        let slug: String = flag_hint
+            .trim_start_matches('-')
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        menu_btn.set_widget_name(&format!("gsa-gamescope-ctrl-{slug}"));
         menu_btn.update_property(&[Property::Description(&format!("{title}: {tooltip}"))]);
         shell.ctrl_box.prepend(&menu_btn);
         Some(PopRefs {
@@ -2066,6 +2091,18 @@ fn build_u32_row(
             .valign(gtk::Align::Center)
             .build();
         menu_btn.add_css_class("gsa-tweak-ctrl");
+        let slug: String = flag_hint
+            .trim_start_matches('-')
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        menu_btn.set_widget_name(&format!("gsa-gamescope-ctrl-{slug}"));
         menu_btn.update_property(&[Property::Description(&format!("{title}: {tooltip}"))]);
         shell.ctrl_box.prepend(&menu_btn);
         Some(PopRefs {
@@ -2276,6 +2313,18 @@ fn build_i32_row(
             .valign(gtk::Align::Center)
             .build();
         menu_btn.add_css_class("gsa-tweak-ctrl");
+        let slug: String = flag_hint
+            .trim_start_matches('-')
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        menu_btn.set_widget_name(&format!("gsa-gamescope-ctrl-{slug}"));
         menu_btn.update_property(&[Property::Description(&format!("{title}: {tooltip}"))]);
         shell.ctrl_box.prepend(&menu_btn);
         Some(PopRefs {
@@ -2338,7 +2387,7 @@ fn build_i32_row(
 
 fn build_sharpness_scale_row(ctx: &SharedCtx) -> RowHandle {
     let title = "Upscaler sharpness";
-    let flag_hint = "--fsr-sharpness";
+    let flag_hint = "--sharpness";
     let tooltip = "Sharpness for FSR/NIS from 0 (maximum sharpness) to 20 (minimum sharpness).";
     let keywords = "essentials fsr nis sharpness upscaler";
     let shell = Rc::new(field_shell(title, flag_hint, tooltip));
@@ -2828,6 +2877,18 @@ fn build_validated_text_row(
             .valign(gtk::Align::Center)
             .build();
         menu_btn.add_css_class("gsa-tweak-ctrl");
+        let slug: String = flag_hint
+            .trim_start_matches('-')
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        menu_btn.set_widget_name(&format!("gsa-gamescope-ctrl-{slug}"));
         menu_btn.update_property(&[Property::Description(&format!("{title}: {tooltip}"))]);
         shell.ctrl_box.prepend(&menu_btn);
         Some(PopRefs {
@@ -2997,6 +3058,115 @@ mod tests {
             settle();
             assert!(sharpness_scale.is_visible());
             assert!(gs.body.is_visible());
+
+            window.close();
+            settle();
+        });
+    }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn gamescope_section_shows_sharpness_flag_and_validates_prefer_output() {
+        use crate::desktop::tests::{all_labels, descendants, on_gtk_thread, settle, until};
+
+        on_gtk_thread(|| {
+            let window = adw::Window::builder()
+                .default_width(900)
+                .default_height(700)
+                .build();
+            window.add_css_class("gsa-workspace");
+            let adv_expanded = Rc::new(Cell::new(Some(true)));
+            let staged_cfg: Rc<RefCell<Option<GsaGamescopeConfig>>> = Rc::new(RefCell::new(None));
+            let staged_slot = staged_cfg.clone();
+            let gs = GamescopeSection::new(GamescopeSectionArgs {
+                is_global_page: false,
+                read_only: false,
+                two_cols: false,
+                query: String::new(),
+                global_cfg: GsaGamescopeConfig::default(),
+                game_cfg: GsaGamescopeConfig::default(),
+                external_steam_cfg: None,
+                host_gamescope_installed: Some(true),
+                profile_paused: false,
+                adv_expanded,
+                on_update: Rc::new(move |cfg| {
+                    staged_slot.replace(cfg);
+                    true
+                }),
+            });
+            window.set_content(Some(&crate::desktop::scroll(&gs.root)));
+            window.present();
+            until(|| window.is_mapped());
+            settle();
+
+            let labels = all_labels(&gs.root);
+            assert!(
+                labels.iter().any(|l| l == "--sharpness"),
+                "GamescopeSection must display --sharpness instead of --fsr-sharpness"
+            );
+            assert!(
+                !labels.iter().any(|l| l == "--fsr-sharpness"),
+                "GamescopeSection must not display deprecated --fsr-sharpness"
+            );
+
+            let out_btn = descendants(&gs.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-gamescope-ctrl-o")
+                .and_then(|w| w.downcast::<gtk::MenuButton>().ok())
+                .expect("Gamescope -O / prefer_output MenuButton");
+            let pop = out_btn.popover().expect("prefer_output popover");
+            let entry = descendants(&pop)
+                .into_iter()
+                .find_map(|w| w.downcast::<gtk::Entry>().ok())
+                .expect("prefer_output entry");
+            let stage_btn = descendants(&pop)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                .find(|b| b.label().as_deref() == Some("Stage"))
+                .expect("Stage button");
+
+            // Invalid connector list displays inline error and does not stage.
+            out_btn.popup();
+            settle();
+            entry.set_text("-bad connector!");
+            stage_btn.emit_clicked();
+            settle();
+            assert!(
+                staged_cfg.borrow().is_none(),
+                "invalid connector list must not stage"
+            );
+            assert!(
+                all_labels(&pop)
+                    .iter()
+                    .any(|l| l.contains("DP-1") && l.contains("HDMI-A-1")),
+                "expected inline validation error for prefer_output"
+            );
+
+            // Valid connector list stages prefer_output and updates command preview.
+            entry.set_text("DP-1,HDMI-A-1");
+            stage_btn.emit_clicked();
+            settle();
+            let cfg = staged_cfg
+                .borrow()
+                .clone()
+                .expect("valid prefer_output must stage");
+            assert_eq!(cfg.prefer_output.as_deref(), Some("DP-1,HDMI-A-1"));
+            assert!(
+                cfg.to_argv()
+                    .windows(2)
+                    .any(|w| w == ["-O", "DP-1,HDMI-A-1"])
+            );
+
+            gs.update(GamescopeUpdateArgs {
+                query: String::new(),
+                global_cfg: GsaGamescopeConfig::default(),
+                game_cfg: cfg,
+                external_steam_cfg: None,
+                host_gamescope_installed: Some(true),
+                profile_paused: false,
+            });
+            settle();
+            assert!(gs.preview_lbl.label().contains("-O DP-1,HDMI-A-1"));
 
             window.close();
             settle();

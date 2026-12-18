@@ -7,9 +7,7 @@ use super::{
     async_guard::{RequestGate, spawn_gated_result},
     clear,
     detail_view::DetailContent,
-    expander, heading,
-    ignored_rules::{IgnoredRules, rule_key_for_profile_item_name},
-    label,
+    expander, heading, label,
     profile_switch::ProfileSwitchGuard,
     show_toast, show_undo_toast,
     tweaks_view::{
@@ -26,6 +24,7 @@ use crate::{
     workspace::HostWrappersDiagnostic,
 };
 use adw::prelude::*;
+use gsa_workspace::ignored_rules::{IgnoredRules, rule_key_for_profile_item_name};
 use gtk::{accessible::Property, glib};
 use std::{
     cell::{Cell, RefCell},

@@ -7,11 +7,12 @@ use super::{
     tweaks_view::{CatalogFilter, TweaksContext, TweaksView},
 };
 use adw::prelude::*;
-use gsa_collect::launcher_setup::LauncherTarget;
+use gsa_actions::launcher_setup::LauncherTarget;
 use gsa_launch::{
     launch_profile::{GsaLookupEntry, resolve_gsa_run_command},
     tweak_catalog::RelevanceContext,
 };
+use gsa_workspace::ignored_rules::IgnoredRules;
 use gsa_workspace::*;
 use gtk::{accessible::Property, glib};
 use std::{
@@ -34,9 +35,23 @@ type IgnoredChangedSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 type OpenDetail = Rc<dyn Fn(DetailContent)>;
 pub(super) type RecheckAction = Rc<dyn Fn(AttemptToken, String)>;
 pub(super) type RemediateCallback =
-    Box<dyn FnOnce(Result<gsa_collect::remediation::RemediationOutcome, String>)>;
+    Box<dyn FnOnce(Result<gsa_actions::remediation::RemediationOutcome, String>)>;
 pub(super) type RemediateAction =
-    Rc<dyn Fn(gsa_collect::remediation::RemediationAction, Vec<String>, RemediateCallback)>;
+    Rc<dyn Fn(gsa_actions::remediation::RemediationAction, Vec<String>, RemediateCallback)>;
+
+#[derive(Clone, Debug)]
+pub(super) enum CleanFpsConflictResult {
+    Preview(Vec<gsa_actions::pacing_cleanup::PacingCleanupPreview>),
+    Applied {
+        modified_files: usize,
+        removed_entries: Vec<String>,
+    },
+}
+pub(super) type CleanFpsConflictCallback =
+    Box<dyn FnOnce(Result<CleanFpsConflictResult, String>) + 'static>;
+pub(super) type CleanFpsConflictAction = Rc<dyn Fn(bool, CleanFpsConflictCallback)>;
+pub(super) type CleanFpsConflictHandler = Rc<dyn Fn(String, bool, CleanFpsConflictCallback)>;
+type CleanFpsConflictSlot = Rc<RefCell<Option<CleanFpsConflictHandler>>>;
 
 #[derive(Clone, Default)]
 struct ViewFilters {
@@ -150,7 +165,8 @@ pub(super) struct SettingsView {
     active_tweaks: Rc<RefCell<Option<TweaksView>>>,
     on_pending_changed: PendingChangedSlot,
     on_profile_saved: ProfileSavedSlot,
-    ignored_rules: RefCell<Rc<RefCell<super::ignored_rules::IgnoredRules>>>,
+    on_clean_fps_conflict: CleanFpsConflictSlot,
+    ignored_rules: RefCell<Rc<RefCell<IgnoredRules>>>,
     on_ignored_changed: IgnoredChangedSlot,
     default_tweaks_filter: Rc<Cell<CatalogFilter>>,
     diagnostics_notes: Rc<RefCell<Vec<String>>>,
@@ -296,6 +312,7 @@ impl SettingsView {
             active_tweaks,
             on_pending_changed: Rc::default(),
             on_profile_saved: Rc::default(),
+            on_clean_fps_conflict: Rc::default(),
             ignored_rules: RefCell::new(Rc::default()),
             on_ignored_changed: Rc::default(),
             default_tweaks_filter: Rc::new(Cell::new(CatalogFilter::RecommendedAndActive)),
@@ -419,6 +436,13 @@ impl SettingsView {
         *self.on_profile_saved.borrow_mut() = Some(Rc::new(cb));
     }
 
+    pub fn set_on_clean_fps_conflict(
+        &self,
+        cb: impl Fn(String, bool, CleanFpsConflictCallback) + 'static,
+    ) {
+        *self.on_clean_fps_conflict.borrow_mut() = Some(Rc::new(cb));
+    }
+
     #[cfg(test)]
     pub(in crate::desktop) fn on_profile_saved_for_test(&self) -> Option<ProfileSavedCallback> {
         self.on_profile_saved.borrow().clone()
@@ -434,7 +458,7 @@ impl SettingsView {
 
     pub fn set_ignored_rules(
         &self,
-        rules: Rc<RefCell<super::ignored_rules::IgnoredRules>>,
+        rules: Rc<RefCell<IgnoredRules>>,
         on_changed: impl Fn() + 'static,
     ) {
         self.ignored_rules.replace(rules);
@@ -471,7 +495,10 @@ impl SettingsView {
     }
 
     pub fn wrapper_active(&self) -> Option<bool> {
-        self.advice_view.borrow().as_ref().map(|v| v.wrapper_active)
+        self.advice_view
+            .borrow()
+            .as_ref()
+            .and_then(|v| v.wrapper_active)
     }
 
     fn build_diagnostics_export_card(&self) -> adw::PreferencesGroup {
@@ -800,7 +827,7 @@ impl SettingsView {
         recheck: Option<(RecheckAction, &gtk::Button)>,
         on_reassess: Option<Rc<dyn Fn()>>,
         lookup: Option<gsa_launch::launch_profile::GsaLookupEntry>,
-        launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
+        launcher_target: Option<LauncherTarget>,
         on_remediate: Option<RemediateAction>,
     ) {
         self.render_with_recheck_and_inventory(
@@ -822,9 +849,9 @@ impl SettingsView {
         recheck: Option<(RecheckAction, &gtk::Button)>,
         on_reassess: Option<Rc<dyn Fn()>>,
         lookup: Option<gsa_launch::launch_profile::GsaLookupEntry>,
-        launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
+        launcher_target: Option<LauncherTarget>,
         on_remediate: Option<RemediateAction>,
-        remediation_inventory: Option<gsa_collect::remediation::RemediationInventory>,
+        remediation_inventory: Option<gsa_actions::remediation::RemediationInventory>,
     ) {
         self.render_with_full_context(
             view,
@@ -847,9 +874,9 @@ impl SettingsView {
         recheck: Option<(RecheckAction, &gtk::Button)>,
         on_reassess: Option<Rc<dyn Fn()>>,
         lookup: Option<gsa_launch::launch_profile::GsaLookupEntry>,
-        launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
+        launcher_target: Option<LauncherTarget>,
         on_remediate: Option<RemediateAction>,
-        remediation_inventory: Option<gsa_collect::remediation::RemediationInventory>,
+        remediation_inventory: Option<gsa_actions::remediation::RemediationInventory>,
         discovered_titles: BTreeMap<String, String>,
     ) {
         clear(&self.advice_page);
@@ -871,6 +898,13 @@ impl SettingsView {
                 st.set_visible_child_name(tab);
             }
         });
+        let bound_clean_fps: Option<CleanFpsConflictAction> =
+            self.on_clean_fps_conflict.borrow().clone().map(|handler| {
+                let key = view.installation.key.clone();
+                Rc::new(move |dry_run: bool, on_done: CleanFpsConflictCallback| {
+                    handler(key.clone(), dry_run, on_done);
+                }) as CleanFpsConflictAction
+            });
         let advice = workspace_view::build(
             view,
             open.clone(),
@@ -878,6 +912,7 @@ impl SettingsView {
             on_switch_tab,
             on_reassess,
             self.on_profile_saved.borrow().clone(),
+            bound_clean_fps,
             self.default_tweaks_filter.get(),
             lookup,
             launcher_target,

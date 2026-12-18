@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 mod lutris_libraries;
 
 use super::test_fixtures::*;

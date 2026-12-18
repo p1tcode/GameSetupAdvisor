@@ -1,14 +1,14 @@
 use super::LauncherProvider;
-use crate::{
-    collection::{
-        adapters::{self, Collector, Configuration},
-        discovery::{self, Candidate, Paths, Policies},
-        formats,
-        host_snapshot::HostSnapshot,
-        io::{Host, Kind},
-        model::*,
+use crate::collection::{
+    adapters::{self, Collector, Configuration},
+    discovery::{self, Candidate, Paths, Policies},
+    formats,
+    host_snapshot::HostSnapshot,
+    io::{Host, Kind},
+    launcher_config::{
+        self, ControlSource, EnvironmentOrder, LauncherConfiguration, LauncherControl,
     },
-    launcher_setup::LauncherTarget,
+    model::*,
 };
 use gsa_core::model::SettingValue;
 use serde_json::Value;
@@ -117,10 +117,6 @@ impl LauncherProvider for BottlesProvider {
             root.join("grid").join(format!("{prog_id}.png")),
             root.join("icons").join(format!("{prog_id}.png")),
         ]
-    }
-
-    fn setup_gsa_run(&self, _game: &Game) -> Option<LauncherTarget> {
-        None
     }
 }
 
@@ -250,6 +246,8 @@ fn collect_bottle_program<H: Host + ?Sized>(
         return Err(CollectionIssue::Changed);
     }
     config.identity_changed = false;
+    config.launcher_configuration =
+        Some(LauncherConfiguration::new(EnvironmentOrder::BottlesBottle));
     config.prefix = Some(bottle_dir.clone());
     config.execution = Execution {
         platform: LaunchPlatform::Windows,
@@ -289,6 +287,28 @@ fn collect_bottle_program<H: Host + ?Sized>(
         }
     }
 
+    if let Some(arch) = formats::string(&doc, &["Arch"]).map(str::trim) {
+        match arch.to_ascii_lowercase().as_str() {
+            "win32" => {
+                config
+                    .game_declarations
+                    .insert("bottles.arch".into(), SettingValue::Integer(32));
+                config
+                    .tools
+                    .insert("bottles.arch_win32".into(), SettingValue::Boolean(true));
+            }
+            "win64" => {
+                config
+                    .game_declarations
+                    .insert("bottles.arch".into(), SettingValue::Integer(64));
+                config
+                    .tools
+                    .insert("bottles.arch_win32".into(), SettingValue::Boolean(false));
+            }
+            _ => {}
+        }
+    }
+
     if let Some(params) = doc.get("Parameters").and_then(Value::as_object) {
         if let Some(env_map) = params.get("environment_variables") {
             adapters::env(
@@ -298,9 +318,12 @@ fn collect_bottle_program<H: Host + ?Sized>(
             );
         }
         if let Some(sync) = params.get("sync").and_then(Value::as_str) {
-            match sync.to_ascii_lowercase().as_str() {
+            match sync.trim().to_ascii_lowercase().as_str() {
                 "esync" => adapters::env(config, &["WINEESYNC=1".into()], "bottles.bottle"),
                 "fsync" => adapters::env(config, &["WINEFSYNC=1".into()], "bottles.bottle"),
+                "ntsync" => {
+                    adapters::env(config, &["PROTON_USE_NTSYNC=1".into()], "bottles.bottle")
+                }
                 "wine" => adapters::env(
                     config,
                     &["PROTON_NO_ESYNC=1".into(), "PROTON_NO_FSYNC=1".into()],
@@ -317,15 +340,24 @@ fn collect_bottle_program<H: Host + ?Sized>(
             ("vkd3d", "bottles.vkd3d"),
             ("dxvk_nvapi", "bottles.nvapi"),
             ("fsr", "bottles.fsr"),
-            ("gamemode", "gamemode.launcher_requested"),
-            ("mangohud", "mangohud.launcher_requested"),
-            ("gamescope", "gamescope.launcher_requested"),
         ] {
             if let Some(b) = params.get(param_key).and_then(Value::as_bool) {
                 config
                     .tools
                     .insert(tool_key.into(), SettingValue::Boolean(b));
             }
+        }
+        for key in [
+            LauncherControl::GameMode,
+            LauncherControl::MangoHud,
+            LauncherControl::Gamescope,
+        ] {
+            launcher_config::control(
+                config,
+                key,
+                params.get(key.field(Launcher::Bottles)),
+                ControlSource::BottlesBottle,
+            );
         }
     }
 

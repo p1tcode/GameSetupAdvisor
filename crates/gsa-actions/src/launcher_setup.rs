@@ -6,7 +6,10 @@
 //!
 //! All writes are pinned with `O_NOFOLLOW`, directory-locked with `flock`, backed up to
 //! `<file>.bak`, validated before publish, and strictly user-initiated.
-use crate::collection::{adapters, formats};
+use gsa_collect::{
+    collection::{Game, InstallationKind, Launcher, adapters, formats},
+    providers::steam::resolve_single_or_active_account_readonly,
+};
 use gsa_core::launch;
 use gsa_launch::launch_profile::{
     display_compact_path, ensure_persistent_gsa_run, resolve_gsa_run_command,
@@ -243,7 +246,22 @@ pub fn enable_gsa_run(
 ) -> Result<LauncherSetupOutcome, String> {
     let _ = ensure_persistent_gsa_run()?;
     let gsa_cmd = resolve_gsa_run_command();
-    enable_gsa_run_with_command(target, scope, &gsa_cmd)
+    let res = enable_gsa_run_with_command(target, scope, &gsa_cmd);
+    match &res {
+        Ok(out) => tracing::info!(
+            launcher = target.launcher_name(),
+            ?scope,
+            already_enabled = out.already_enabled,
+            has_backup = out.backup_file.is_some(),
+            "enable_gsa_run completed"
+        ),
+        Err(_) => tracing::warn!(
+            launcher = target.launcher_name(),
+            ?scope,
+            "enable_gsa_run failed"
+        ),
+    }
+    res
 }
 
 /// Human-readable preview block describing the `gsa-run` removal before confirmation.
@@ -292,7 +310,7 @@ pub fn disable_gsa_run(
     scope: LauncherWriteScope,
 ) -> Result<LauncherSetupOutcome, String> {
     ensure_launcher_not_running(target)?;
-    match target {
+    let res = match target {
         LauncherTarget::Lutris {
             game_yaml,
             system_yaml,
@@ -321,7 +339,21 @@ pub fn disable_gsa_run(
             app_id,
             localconfig_vdf,
         } => disable_steam(target, localconfig_vdf, app_id),
+    };
+    match &res {
+        Ok(out) => tracing::info!(
+            launcher = target.launcher_name(),
+            ?scope,
+            has_backup = out.backup_file.is_some(),
+            "disable_gsa_run completed"
+        ),
+        Err(_) => tracing::warn!(
+            launcher = target.launcher_name(),
+            ?scope,
+            "disable_gsa_run failed"
+        ),
     }
+    res
 }
 
 fn check_backup_path(
@@ -2804,13 +2836,104 @@ pub fn is_gsa_run_enabled_for_steam_app(
         .unwrap_or(false))
 }
 
+/// Resolve an opt-in, strictly local `gsa-run` launcher configuration target for `game`
+/// (Lutris, Heroic, Faugus, or offline Steam `localconfig.vdf`).
+pub fn launcher_target_for_game(game: &Game) -> Option<LauncherTarget> {
+    match game.instance.launcher {
+        Launcher::Steam => {
+            if !matches!(
+                game.instance.installation,
+                InstallationKind::Native | InstallationKind::Snap
+            ) || game.index.ends_with("shortcuts.vdf")
+            {
+                return None;
+            }
+            let app_id = game.steam_app_id()?;
+            let account_id = resolve_single_or_active_account_readonly(&game.launcher_root)?;
+            let localconfig_vdf = game
+                .launcher_root
+                .join("userdata")
+                .join(account_id)
+                .join("config/localconfig.vdf");
+            physical_syntax(&localconfig_vdf).then_some(LauncherTarget::Steam {
+                app_id: app_id.to_string(),
+                localconfig_vdf,
+            })
+        }
+        Launcher::Lutris => {
+            if game.instance.installation != InstallationKind::Native {
+                return None;
+            }
+            let system_yaml = game.launcher_root.join("system.yml");
+            if physical_syntax(&game.index) && physical_syntax(&system_yaml) {
+                Some(LauncherTarget::Lutris {
+                    game_yaml: game.index.clone(),
+                    system_yaml,
+                })
+            } else {
+                None
+            }
+        }
+        Launcher::Heroic => {
+            if game.instance.installation != InstallationKind::Native {
+                return None;
+            }
+            if game.local_id.is_empty()
+                || game.local_id.contains(['/', '\\'])
+                || game.local_id == "."
+                || game.local_id == ".."
+            {
+                return None;
+            }
+            let game_json = game
+                .config_root
+                .join("GamesConfig")
+                .join(format!("{}.json", game.local_id));
+            let global_json = game.config_root.join("config.json");
+            if physical_syntax(&game_json) && physical_syntax(&global_json) {
+                Some(LauncherTarget::Heroic {
+                    local_id: game.local_id.clone(),
+                    game_json,
+                    global_json,
+                })
+            } else {
+                None
+            }
+        }
+        Launcher::Faugus => {
+            if game.instance.installation != InstallationKind::Native {
+                return None;
+            }
+            if !game.local_id.is_empty() && physical_syntax(&game.index) {
+                Some(LauncherTarget::Faugus {
+                    local_id: game.local_id.clone(),
+                    games_json: game.index.clone(),
+                })
+            } else {
+                None
+            }
+        }
+        Launcher::Bottles | Launcher::Itch | Launcher::Manual => None,
+    }
+}
+
 /// Enable `gsa-run` offline across a batch of `(app_id, localconfig_vdf)` Steam targets.
 /// Refuses safely if Steam is running, groups updates per `localconfig.vdf`, locks once,
 /// and preserves `.gsa-orig.bak` + rotated `.bak` backups.
 pub fn enable_steam_bulk(targets: &[(&str, &Path)]) -> Result<SteamBulkOutcome, String> {
     let _ = ensure_persistent_gsa_run()?;
     let gsa_cmd = resolve_gsa_run_command();
-    enable_steam_bulk_with_command(targets, &gsa_cmd)
+    let res = enable_steam_bulk_with_command(targets, &gsa_cmd);
+    match &res {
+        Ok(out) => tracing::info!(
+            target_count = targets.len(),
+            updated = out.updated_apps,
+            already_enabled = out.skipped_already_enabled,
+            "enable_steam_bulk completed"
+        ),
+        Err(_) => tracing::warn!(target_count = targets.len(), "enable_steam_bulk failed"),
+    }
+    res
 }
 
 fn find_vdf_child_blocks_bulk<'a>(

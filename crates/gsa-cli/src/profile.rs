@@ -4,13 +4,16 @@ use super::{
     get,
 };
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
-use gsa_collect::{
-    collection::{self, InstallationKind, Launcher},
-    launcher_setup::{
-        LauncherTarget, LauncherWriteScope, disable_gsa_run, enable_gsa_run, has_launcher_backup,
-        preview_disable_gsa_run, preview_enable_gsa_run, restore_launcher_backup,
-    },
+use gsa_actions::launcher_setup::{
+    LauncherTarget, LauncherWriteScope, disable_gsa_run, enable_gsa_run, has_launcher_backup,
+    is_steam_running, launcher_target_for_game, preview_disable_gsa_run, preview_enable_gsa_run,
+    restore_launcher_backup,
 };
+use gsa_actions::pacing_cleanup::{
+    PacingCleanupTarget, PacingConfigKind, apply_cleanup, discover_cleanup_targets_for_game,
+    preview_cleanup,
+};
+use gsa_collect::collection::{self, InstallationKind, Launcher};
 use gsa_launch::{
     gamescope_profile::{
         GamescopeBackend, GamescopeDrmMode, GamescopeFilter, GamescopeOrientation, GamescopeScaler,
@@ -31,7 +34,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const GAMESCOPE_SET_ARGS: [&str; 25] = [
+const GAMESCOPE_SET_ARGS: [&str; 26] = [
     "gamescope-enable",
     "gamescope-width",
     "gamescope-height",
@@ -55,6 +58,7 @@ const GAMESCOPE_SET_ARGS: [&str; 25] = [
     "gamescope-rt",
     "gamescope-immediate-flips",
     "gamescope-prefer-vk-device",
+    "gamescope-prefer-output",
     "gamescope-orientation",
     "gamescope-drm-mode",
 ];
@@ -220,9 +224,10 @@ pub(super) fn command() -> Command {
         .arg(
             Arg::new("gamescope-sharpness")
                 .long("gamescope-sharpness")
+                .visible_alias("sharpness")
                 .value_name("-1..20")
                 .value_parser(clap::value_parser!(i32).range(-1..=20))
-                .help("Gamescope FSR sharpness (0..20, or -1 to clear)"),
+                .help("Gamescope upscaler sharpness (0..20, or -1 to clear)"),
         )
         .arg(
             Arg::new("gamescope-scaler")
@@ -279,6 +284,14 @@ pub(super) fn command() -> Command {
                 .long("gamescope-prefer-vk-device")
                 .value_name("VENDOR:DEVICE")
                 .help("Preferred Vulkan device PCI ID in hex (e.g. 1002:744c, or empty to clear)"),
+        )
+        .arg(
+            Arg::new("gamescope-prefer-output")
+                .long("gamescope-prefer-output")
+                .visible_alias("prefer-output")
+                .short('O')
+                .value_name("OUTPUTS")
+                .help("Preferred Gamescope output connector(s) (e.g. DP-1 or DP-1,HDMI-A-1, or empty to clear)"),
         )
         .arg(
             Arg::new("gamescope-orientation")
@@ -476,6 +489,24 @@ pub(super) fn command() -> Command {
                 .arg(dry_run())
                 .arg(json()),
         )
+        .subcommand(
+            Command::new("enable-steam-all")
+                .about("Enable gsa-run offline across all discovered native/Snap Steam games")
+                .arg(dry_run())
+                .arg(json()),
+        )
+        .subcommand(
+            Command::new("clean-fps-conflict")
+                .about("Remove conflicting fps_limit entries from MangoHud.conf or GOverlay bgmod.conf with backups")
+                .arg(
+                    Arg::new("game")
+                        .value_name("GAME_KEY")
+                        .required(true)
+                        .help("Exact game key printed by discover"),
+                )
+                .arg(dry_run())
+                .arg(json()),
+        )
 }
 
 #[derive(Serialize)]
@@ -648,6 +679,8 @@ pub(super) fn execute(args: &ArgMatches) -> Result<i32, (i32, String)> {
         "enable-launcher" => exec_launcher(subargs, LauncherVerb::Enable),
         "disable-launcher" => exec_launcher(subargs, LauncherVerb::Disable),
         "restore-launcher" => exec_launcher(subargs, LauncherVerb::Restore),
+        "enable-steam-all" => exec_enable_steam_all(subargs),
+        "clean-fps-conflict" => exec_clean_fps_conflict(subargs),
         _ => Err((2, format!("Unknown profile subcommand: {subcmd}"))),
     }
 }
@@ -1077,6 +1110,9 @@ fn merge_gamescope_args(
     }
     if let Some(dev) = args.get_one::<String>("gamescope-prefer-vk-device") {
         gs.prefer_vk_device = Some(dev.clone());
+    }
+    if let Some(out) = args.get_one::<String>("gamescope-prefer-output") {
+        gs.prefer_output = Some(out.clone());
     }
     if let Some(ori) = args.get_one::<String>("gamescope-orientation") {
         gs.force_orientation = Some(
@@ -1734,7 +1770,7 @@ fn discover_game_info(key: &str) -> Result<DiscoveredGameInfo, (i32, String)> {
                 InstallationKind::Native | InstallationKind::Snap
             );
         let lookup = game.lookup_entry();
-        let launcher_target = game.launcher_target();
+        let launcher_target = launcher_target_for_game(&game);
         Ok(DiscoveredGameInfo {
             found: true,
             is_native_steam,
@@ -1749,6 +1785,335 @@ fn discover_game_info(key: &str) -> Result<DiscoveredGameInfo, (i32, String)> {
             launcher_target: None,
         })
     }
+}
+
+#[derive(Serialize)]
+struct SteamBulkCandidateJson {
+    key: String,
+    app_id: String,
+    localconfig_vdf: PathBuf,
+    gsa_run_enabled: bool,
+}
+
+#[derive(Serialize)]
+struct SteamBulkDryRunOutput {
+    dry_run: bool,
+    total_candidates: usize,
+    pending_count: usize,
+    already_enabled_count: usize,
+    candidates: Vec<SteamBulkCandidateJson>,
+}
+
+#[derive(Serialize)]
+struct SteamBulkFailedFileJson {
+    path: PathBuf,
+    error: String,
+}
+
+#[derive(Serialize)]
+struct SteamBulkApplyOutput {
+    dry_run: bool,
+    total_candidates: usize,
+    updated_apps: usize,
+    skipped_already_enabled: usize,
+    modified_files: Vec<PathBuf>,
+    backup_files: Vec<PathBuf>,
+    failed_files: Vec<SteamBulkFailedFileJson>,
+}
+
+fn exec_enable_steam_all(args: &ArgMatches) -> Result<i32, (i32, String)> {
+    let dry_run = args.get_flag("dry-run");
+    let json = args.get_flag("json");
+
+    let mut service =
+        gsa_workspace::WorkspaceService::spawn().map_err(|e| (2, e.message().to_owned()))?;
+    let events = service.subscribe();
+    if let Err(err) = service.try_submit(gsa_workspace::JobRequest::Discover {
+        token: gsa_workspace::AttemptToken(1),
+    }) {
+        service.shutdown();
+        return Err((2, err.message().to_owned()));
+    }
+    let event = match events.recv_blocking() {
+        Ok(ev) => ev,
+        Err(_) => {
+            service.shutdown();
+            return Err((
+                1,
+                "Workspace discovery channel closed unexpectedly.".to_owned(),
+            ));
+        }
+    };
+    service.acknowledge_event(&event);
+    if let gsa_workspace::JobEvent::Discovered {
+        result: Err(err), ..
+    } = event
+    {
+        service.shutdown();
+        return Err((2, err.message().to_owned()));
+    }
+
+    let executor = service.steam_bulk_executor();
+    let candidates = executor.candidates();
+    let total_candidates = candidates.len();
+
+    if dry_run {
+        service.shutdown();
+        let already_enabled_count = candidates.iter().filter(|c| c.gsa_run_enabled).count();
+        let pending_count = total_candidates.saturating_sub(already_enabled_count);
+        if json {
+            let out = SteamBulkDryRunOutput {
+                dry_run: true,
+                total_candidates,
+                pending_count,
+                already_enabled_count,
+                candidates: candidates
+                    .into_iter()
+                    .map(|c| SteamBulkCandidateJson {
+                        key: c.key,
+                        app_id: c.app_id,
+                        localconfig_vdf: c.localconfig_vdf,
+                        gsa_run_enabled: c.gsa_run_enabled,
+                    })
+                    .collect(),
+            };
+            emit_owned(&to_json(&out)?)?;
+        } else if candidates.is_empty() {
+            emit_owned(
+                "No offline-editable Steam games discovered.\n(dry-run: no launcher files modified)\n",
+            )?;
+        } else {
+            let rows: Vec<Vec<TableCell>> = candidates
+                .iter()
+                .map(|c| {
+                    let (status, tone) = if c.gsa_run_enabled {
+                        ("already enabled", CellTone::Positive)
+                    } else {
+                        ("pending", CellTone::Warning)
+                    };
+                    vec![
+                        TableCell::plain(&c.key),
+                        TableCell::plain(&c.app_id),
+                        TableCell::styled(status, tone),
+                    ]
+                })
+                .collect();
+            let mut out =
+                render_table(&["GAME KEY", "APP ID", "STATUS"], &rows, should_use_color());
+            let _ = writeln!(
+                out,
+                "\nWould enable gsa-run for {pending_count} Steam game(s) ({already_enabled_count} already enabled).\n(dry-run: no launcher files modified)"
+            );
+            emit_owned(&out)?;
+        }
+        return Ok(0);
+    }
+
+    match is_steam_running() {
+        Ok(true) => {
+            service.shutdown();
+            return Err((
+                4,
+                "Steam is currently running. Close Steam before modifying localconfig.vdf so changes are not overwritten."
+                    .to_owned(),
+            ));
+        }
+        Ok(false) => {}
+        Err(err) => {
+            service.shutdown();
+            return Err((2, err));
+        }
+    }
+
+    if candidates.is_empty() {
+        service.shutdown();
+        if json {
+            let out = SteamBulkApplyOutput {
+                dry_run: false,
+                total_candidates: 0,
+                updated_apps: 0,
+                skipped_already_enabled: 0,
+                modified_files: Vec::new(),
+                backup_files: Vec::new(),
+                failed_files: Vec::new(),
+            };
+            emit_owned(&to_json(&out)?)?;
+        } else {
+            emit_owned("No offline-editable Steam games discovered.\n")?;
+        }
+        return Ok(0);
+    }
+
+    let keys: Vec<String> = candidates.iter().map(|c| c.key.clone()).collect();
+    let outcome = match executor.enable_bulk(&keys) {
+        Ok(outcome) => {
+            service.shutdown();
+            outcome
+        }
+        Err(err) => {
+            service.shutdown();
+            let code = if err.contains("currently running") {
+                4
+            } else {
+                2
+            };
+            return Err((code, err));
+        }
+    };
+
+    let has_failures = !outcome.failed_files.is_empty();
+    if json {
+        let out = SteamBulkApplyOutput {
+            dry_run: false,
+            total_candidates,
+            updated_apps: outcome.updated_apps,
+            skipped_already_enabled: outcome.skipped_already_enabled,
+            modified_files: outcome.modified_files,
+            backup_files: outcome.backup_files,
+            failed_files: outcome
+                .failed_files
+                .into_iter()
+                .map(|(path, error)| SteamBulkFailedFileJson { path, error })
+                .collect(),
+        };
+        emit_owned(&to_json(&out)?)?;
+    } else {
+        let mut msg = format!(
+            "Steam bulk enable complete: {} updated, {} already enabled ({} candidate(s)).\n",
+            outcome.updated_apps, outcome.skipped_already_enabled, total_candidates
+        );
+        for path in &outcome.modified_files {
+            let _ = writeln!(msg, "Modified: {}", path.display());
+        }
+        for bak in &outcome.backup_files {
+            let _ = writeln!(msg, "Backup: {}", bak.display());
+        }
+        for (path, err) in &outcome.failed_files {
+            let _ = writeln!(msg, "Failed {}: {err}", path.display());
+        }
+        emit_owned(&msg)?;
+    }
+    Ok(if has_failures { 1 } else { 0 })
+}
+
+#[derive(Serialize)]
+struct CleanFpsTargetJson {
+    kind: &'static str,
+    file: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backup_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original_backup_file: Option<PathBuf>,
+    removed_entries: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview_content: Option<String>,
+}
+
+#[derive(Serialize)]
+struct CleanFpsConflictOutput {
+    game_key: String,
+    dry_run: bool,
+    targets_found: usize,
+    results: Vec<CleanFpsTargetJson>,
+}
+
+fn pacing_kind_slug(kind: PacingConfigKind) -> &'static str {
+    match kind {
+        PacingConfigKind::MangoHudConf => "mangohud_conf",
+        PacingConfigKind::GoverlayBgmodConf => "goverlay_bgmod_conf",
+    }
+}
+
+fn run_clean_fps_conflict(
+    game_key: &str,
+    targets: &[PacingCleanupTarget],
+    dry_run: bool,
+) -> Result<CleanFpsConflictOutput, (i32, String)> {
+    let mut results = Vec::with_capacity(targets.len());
+    for target in targets {
+        if dry_run {
+            let preview = preview_cleanup(target).map_err(|e| (2, e))?;
+            if preview.changed {
+                results.push(CleanFpsTargetJson {
+                    kind: pacing_kind_slug(preview.target.kind),
+                    file: preview.target.path,
+                    backup_file: None,
+                    original_backup_file: None,
+                    removed_entries: preview.removed_entries,
+                    preview_content: Some(preview.updated_content),
+                });
+            }
+        } else {
+            let outcome = apply_cleanup(target).map_err(|e| (2, e))?;
+            results.push(CleanFpsTargetJson {
+                kind: pacing_kind_slug(target.kind),
+                file: outcome.written_file,
+                backup_file: Some(outcome.backup_file),
+                original_backup_file: outcome.original_backup_file,
+                removed_entries: outcome.removed_entries,
+                preview_content: None,
+            });
+        }
+    }
+    Ok(CleanFpsConflictOutput {
+        game_key: game_key.to_owned(),
+        dry_run,
+        targets_found: results.len(),
+        results,
+    })
+}
+
+fn exec_clean_fps_conflict(args: &ArgMatches) -> Result<i32, (i32, String)> {
+    let game_key = args
+        .get_one::<String>("game")
+        .ok_or_else(|| (2, "Missing GAME_KEY.".to_owned()))?;
+    let dry_run = args.get_flag("dry-run");
+    let json = args.get_flag("json");
+
+    let (games, _) = collection::discover().map_err(|e| (2, e.to_owned()))?;
+    let game = games
+        .into_iter()
+        .find(|g| g.key == *game_key)
+        .ok_or_else(|| {
+            (
+                2,
+                format!(
+                    "No discovered game matching key '{game_key}'. Run `gsadvisor discover` first."
+                ),
+            )
+        })?;
+
+    let targets = discover_cleanup_targets_for_game(&game);
+    let out = run_clean_fps_conflict(game_key, &targets, dry_run)?;
+    if json {
+        emit_owned(&to_json(&out)?)?;
+    } else if out.results.is_empty() {
+        emit_owned(&format!(
+            "No cleanup-eligible fps_limit conflicts found in MangoHud.conf or bgmod.conf for {game_key}.\n"
+        ))?;
+    } else {
+        let mut msg = String::new();
+        for item in &out.results {
+            let _ = writeln!(
+                msg,
+                "{} ({}): removed {}",
+                item.file.display(),
+                item.kind,
+                item.removed_entries.join(", ")
+            );
+            if let Some(bak) = &item.backup_file {
+                let _ = writeln!(msg, "  Backup: {}", bak.display());
+            }
+            if let Some(orig) = &item.original_backup_file {
+                let _ = writeln!(msg, "  Original backup: {}", orig.display());
+            }
+        }
+        if dry_run {
+            let _ = writeln!(msg, "(dry-run: no configuration files modified)");
+        }
+        emit_owned(&msg)?;
+    }
+    Ok(0)
 }
 
 #[cfg(test)]
@@ -2029,5 +2394,147 @@ mod tests {
         assert!(!text.contains("(no effective overrides)"));
         assert!(text.contains("  MY_CUSTOM_FLAG=alpha [Global custom]\n"));
         assert!(text.contains("  GAME_CUSTOM_FLAG=beta [This game custom]\n"));
+    }
+
+    #[test]
+    fn profile_set_accepts_upscaler_version_pins_and_gamescope_prefer_output_and_sharpness() {
+        let matches = command()
+            .try_get_matches_from([
+                "profile",
+                "set",
+                "demo-game",
+                "--env",
+                "PROTON_DLSS_UPGRADE=310.2.1",
+                "--env",
+                "PROTON_FSR4_UPGRADE=4.0.2",
+                "--env",
+                "PROTON_XESS_UPGRADE=latest",
+                "--env",
+                "PROTON_FSR4_RDNA3_UPGRADE=1",
+                "--prefer-output",
+                "DP-1,HDMI-A-1",
+                "--sharpness",
+                "6",
+            ])
+            .unwrap();
+        let (_, sub) = matches.subcommand().unwrap();
+        let (ops, _) = parse_set_operations_with_existing(sub, None).unwrap();
+        assert!(ops.contains(&ApplyOperation::SetEnv {
+            key: "PROTON_DLSS_UPGRADE".into(),
+            value: "310.2.1".into(),
+        }));
+        assert!(ops.contains(&ApplyOperation::SetEnv {
+            key: "PROTON_FSR4_UPGRADE".into(),
+            value: "4.0.2".into(),
+        }));
+        assert!(ops.contains(&ApplyOperation::SetEnv {
+            key: "PROTON_XESS_UPGRADE".into(),
+            value: "latest".into(),
+        }));
+        assert!(ops.contains(&ApplyOperation::SetEnv {
+            key: "PROTON_FSR4_RDNA3_UPGRADE".into(),
+            value: "1".into(),
+        }));
+        let gs = ops
+            .iter()
+            .find_map(|op| match op {
+                ApplyOperation::SetGamescope(cfg) => Some(cfg),
+                _ => None,
+            })
+            .expect("SetGamescope");
+        assert_eq!(gs.prefer_output.as_deref(), Some("DP-1,HDMI-A-1"));
+        assert_eq!(gs.sharpness, Some(6));
+
+        let short_matches = command()
+            .try_get_matches_from(["profile", "set", "demo-game", "-O", "DP-2"])
+            .unwrap();
+        let (_, ssub) = short_matches.subcommand().unwrap();
+        let (sops, _) = parse_set_operations_with_existing(ssub, None).unwrap();
+        let sgs = sops
+            .iter()
+            .find_map(|op| match op {
+                ApplyOperation::SetGamescope(cfg) => Some(cfg),
+                _ => None,
+            })
+            .expect("SetGamescope -O");
+        assert_eq!(sgs.prefer_output.as_deref(), Some("DP-2"));
+
+        let bad_out = command()
+            .try_get_matches_from(["profile", "set", "demo-game", "-O", "DP-1;rm -rf"])
+            .unwrap();
+        let (_, bsub) = bad_out.subcommand().unwrap();
+        assert!(parse_set_operations_with_existing(bsub, None).is_err());
+
+        let bad_pin = command()
+            .try_get_matches_from([
+                "profile",
+                "set",
+                "demo-game",
+                "--env",
+                "PROTON_DLSS_UPGRADE=bad;pin",
+            ])
+            .unwrap();
+        let (_, psub) = bad_pin.subcommand().unwrap();
+        assert!(parse_set_operations_with_existing(psub, None).is_err());
+    }
+
+    #[test]
+    fn clean_fps_conflict_dry_run_and_apply_preserve_comments_and_create_backups() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mango_path = tmp.path().join("MangoHud.conf");
+        let bgmod_path = tmp.path().join("bgmod.conf");
+        let mango_orig = "# Personal header\ngpu_stats\nfps_limit=60\nvsync=1\n";
+        let bgmod_orig = "[Config]\nGOVERLAY_MANGOHUD=1\n[Env]\nMANGOHUD_CONFIG=fps_only,fps_limit=120,cpu_temp\nMANGOHUD_FPS_LIMIT=90\nPROTON_USE_NTSYNC=1\n";
+        std::fs::write(&mango_path, mango_orig).unwrap();
+        std::fs::write(&bgmod_path, bgmod_orig).unwrap();
+
+        let targets = vec![
+            PacingCleanupTarget {
+                kind: PacingConfigKind::MangoHudConf,
+                path: mango_path.clone(),
+            },
+            PacingCleanupTarget {
+                kind: PacingConfigKind::GoverlayBgmodConf,
+                path: bgmod_path.clone(),
+            },
+        ];
+
+        let dry = run_clean_fps_conflict("demo-game", &targets, true).unwrap();
+        assert!(dry.dry_run);
+        assert_eq!(dry.targets_found, 2);
+        assert_eq!(std::fs::read_to_string(&mango_path).unwrap(), mango_orig);
+        assert_eq!(std::fs::read_to_string(&bgmod_path).unwrap(), bgmod_orig);
+        assert!(dry.results[0].backup_file.is_none());
+        assert!(dry.results[0].preview_content.is_some());
+
+        let applied = run_clean_fps_conflict("demo-game", &targets, false).unwrap();
+        assert!(!applied.dry_run);
+        assert_eq!(applied.targets_found, 2);
+        let mango_after = std::fs::read_to_string(&mango_path).unwrap();
+        assert!(mango_after.contains("# Personal header\n"));
+        assert!(mango_after.contains("# Removed by GameSetupAdvisor: fps_limit=60\n"));
+        assert!(mango_after.contains("gpu_stats\n"));
+        assert!(mango_after.contains("vsync=1\n"));
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("MangoHud.conf.gsa-orig.bak")).unwrap(),
+            mango_orig
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("MangoHud.conf.bak")).unwrap(),
+            mango_orig
+        );
+
+        let bgmod_after = std::fs::read_to_string(&bgmod_path).unwrap();
+        assert!(bgmod_after.contains("MANGOHUD_CONFIG=fps_only,cpu_temp\n"));
+        assert!(bgmod_after.contains("# Removed by GameSetupAdvisor: MANGOHUD_FPS_LIMIT=90\n"));
+        assert!(bgmod_after.contains("PROTON_USE_NTSYNC=1\n"));
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("bgmod.conf.gsa-orig.bak")).unwrap(),
+            bgmod_orig
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("bgmod.conf.bak")).unwrap(),
+            bgmod_orig
+        );
     }
 }

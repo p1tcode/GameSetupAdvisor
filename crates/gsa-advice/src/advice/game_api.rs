@@ -35,6 +35,52 @@ pub(crate) fn classify_d3d12(report: &AutomaticReport, context: &Context) -> D3d
             reason: "The launcher selects a native Linux build rather than Windows Direct3D 12.",
         };
     }
+    let mut arg_api: Option<GraphicsApi> = None;
+    let mut conflicting_args = false;
+    for arg in &report.launch.chain.trailing_args {
+        let lower = arg.to_ascii_lowercase();
+        let next = if matches!(lower.as_str(), "-dx11" | "-d3d11" | "-force-d3d11") {
+            Some(GraphicsApi::D3d11)
+        } else if matches!(lower.as_str(), "-dx12" | "-d3d12" | "-force-d3d12") {
+            Some(GraphicsApi::D3d12)
+        } else if matches!(lower.as_str(), "-vulkan" | "-force-vulkan") {
+            Some(GraphicsApi::Vulkan)
+        } else {
+            None
+        };
+        if let Some(api) = next {
+            if let Some(prev) = arg_api
+                && prev != api
+            {
+                conflicting_args = true;
+            }
+            arg_api = Some(api);
+        }
+    }
+    if !conflicting_args && let Some(api) = arg_api {
+        match api {
+            GraphicsApi::D3d11 => {
+                return D3d12Evidence::ConfirmedNonD3d12 {
+                    reason: "Launch arguments explicitly request Direct3D 11 (-dx11/-d3d11) rather than Direct3D 12.",
+                };
+            }
+            GraphicsApi::Vulkan => {
+                return D3d12Evidence::ConfirmedNonD3d12 {
+                    reason: "Launch arguments explicitly request Vulkan (-vulkan) rather than Direct3D 12.",
+                };
+            }
+            GraphicsApi::D3d12 => {
+                if let Some((game, source)) = super::graphics::d3d12_requirement(report, context) {
+                    return D3d12Evidence::Documented { game, source };
+                }
+                return D3d12Evidence::StaticPeD3d12 {
+                    multi_api: false,
+                    executable_imports: true,
+                    bundled_dll: false,
+                };
+            }
+        }
+    }
     match report.launch.facts.features.graphics_api.value {
         Some(GraphicsApi::D3d11) => {
             return D3d12Evidence::ConfirmedNonD3d12 {

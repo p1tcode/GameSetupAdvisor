@@ -62,6 +62,12 @@ pub trait Host {
     ) -> Result<Vec<super::vulkan_probe::ExtendedVulkanDevice>, Issue> {
         Err(Issue::NotCollected)
     }
+    fn statvfs(&self, _path: &Path) -> Result<u64, Issue> {
+        Err(Issue::NotCollected)
+    }
+    fn is_live_host(&self) -> bool {
+        false
+    }
 }
 
 #[doc(hidden)]
@@ -367,6 +373,16 @@ impl Host for ReadOnly<'_> {
         self.check()?;
         super::vulkan_probe::probe_host_extended(self.guard)
     }
+    fn statvfs(&self, path: &Path) -> Result<u64, Issue> {
+        if !gsa_storage::physical_syntax(path) || path.as_os_str().len() > 4096 {
+            return Err(Issue::UnsafePath);
+        }
+        let stat = self.admitted(|| rustix::fs::statvfs(path).map_err(std::io::Error::from))?;
+        Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+    }
+    fn is_live_host(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
@@ -418,6 +434,22 @@ mod tests {
         assert!(matches!(
             host.stream(&path, &mut |_| Err(Issue::UnsupportedFormat)),
             Err(Issue::UnsupportedFormat)
+        ));
+    }
+
+    #[test]
+    fn readonly_statvfs_measures_available_bytes_and_rejects_unsafe_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = ReadOnly::new(None);
+        let free = host.statvfs(temp.path()).unwrap();
+        assert!(free > 0);
+        assert!(matches!(
+            host.statvfs(&temp.path().join("nonexistent-subdir")),
+            Err(Issue::Missing)
+        ));
+        assert!(matches!(
+            host.statvfs(Path::new("relative/path")),
+            Err(Issue::UnsafePath)
         ));
     }
 }

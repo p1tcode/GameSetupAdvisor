@@ -1,7 +1,9 @@
 //! User-triggered, guarded, atomic remediation of conflicting mod/proxy files.
-use crate::{
+use gsa_collect::{
     collection::{
+        Game,
         game_tree::{MAX_DEPTH as TREE_MAX_DEPTH, MAX_DIRS as TREE_MAX_DIRS, is_pruned_asset_dir},
+        launcher_mod_indicator_for_game,
         mod_hygiene::{safe_relative_label, scan_for_remediation},
         selection::{is_disabled_name, is_gsa_internal_dir},
     },
@@ -648,9 +650,9 @@ pub fn remediate_with_test_guard(
     )
 }
 
-/// Perform user-triggered remediation for a discovered [`crate::collection::Game`].
+/// Perform user-triggered remediation for a discovered [`gsa_collect::collection::Game`].
 pub fn remediate_game(
-    game: &crate::collection::Game,
+    game: &Game,
     action: RemediationAction,
     files: Option<&[String]>,
     dry_run: bool,
@@ -663,7 +665,7 @@ pub fn remediate_game(
     );
     let guard = ActiveGuard::start(&canonical_root, GuardPolicy::Strict)?;
     let indicator = if files.is_none() && action != RemediationAction::Restore {
-        crate::collection::launcher_mod_indicator_for_game(game)
+        launcher_mod_indicator_for_game(game)
     } else {
         false
     };
@@ -762,9 +764,19 @@ fn remediate_with_active_guard(
     match outcome {
         Ok(res) => {
             finish_res?;
+            tracing::info!(
+                ?action,
+                dry_run,
+                processed = res.processed.len(),
+                skipped = res.skipped.len(),
+                "remediation completed"
+            );
             Ok(res)
         }
-        Err(err) => Err(err),
+        Err(err) => {
+            tracing::warn!(?action, dry_run, "remediation failed");
+            Err(err)
+        }
     }
 }
 

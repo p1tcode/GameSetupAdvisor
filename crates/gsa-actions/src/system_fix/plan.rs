@@ -1,13 +1,13 @@
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-pub(super) const DROPIN_VM_MAX_MAP_COUNT: &str =
-    "/etc/sysctl.d/99-gamesetupadvisor-vm-max-map-count.conf";
-pub(super) const DROPIN_SPLIT_LOCK: &str = "/etc/sysctl.d/99-gamesetupadvisor-split-lock.conf";
-pub(super) const DROPIN_SYSTEMD_SYSTEM_NOFILE: &str =
+pub const DROPIN_VM_MAX_MAP_COUNT: &str = "/etc/sysctl.d/99-gamesetupadvisor-vm-max-map-count.conf";
+pub const DROPIN_SPLIT_LOCK: &str = "/etc/sysctl.d/99-gamesetupadvisor-split-lock.conf";
+pub const DROPIN_SYSTEMD_SYSTEM_NOFILE: &str =
     "/etc/systemd/system.conf.d/99-gamesetupadvisor-nofile.conf";
-pub(super) const DROPIN_SYSTEMD_USER_NOFILE: &str =
+pub const DROPIN_SYSTEMD_USER_NOFILE: &str =
     "/etc/systemd/user.conf.d/99-gamesetupadvisor-nofile.conf";
-pub(super) const DROPIN_PAM_NOFILE: &str = "/etc/security/limits.d/99-gamesetupadvisor-nofile.conf";
+pub const DROPIN_PAM_NOFILE: &str = "/etc/security/limits.d/99-gamesetupadvisor-nofile.conf";
 
 const VM_MAX_MAP_COUNT_CONTENTS: &str = "# Managed by GameSetupAdvisor — safe to delete to restore distro defaults.\nvm.max_map_count = 2147483642\n";
 const SPLIT_LOCK_CONTENTS: &str = "# Managed by GameSetupAdvisor — safe to delete to restore distro defaults.\nkernel.split_lock_mitigate = 0\n";
@@ -23,15 +23,15 @@ const TRUSTED_SYSCTL_PATHS: &[&str] = &[
 ];
 
 /// Closed allowlist of OS-level recommendations that have a safe drop-in command/apply flow.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::desktop) enum SystemFixKind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum SystemFixKind {
     VmMaxMapCount,
     SplitLockMitigate,
     RlimitNofile,
 }
 
 impl SystemFixKind {
-    pub(in crate::desktop) fn from_targets(targets: &[String]) -> Option<Self> {
+    pub fn from_targets(targets: &[String]) -> Option<Self> {
         targets.iter().find_map(|t| match t.as_str() {
             "vm.max_map_count" => Some(Self::VmMaxMapCount),
             "kernel.split_lock_mitigate" => Some(Self::SplitLockMitigate),
@@ -42,8 +42,8 @@ impl SystemFixKind {
 }
 
 /// Pure-data host environment snapshot used to pick exact distro commands and pre-flight admin apply.
-#[derive(Clone, Debug, Default)]
-pub(in crate::desktop) struct HostSystemEnv {
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct HostSystemEnv {
     pub is_flatpak: bool,
     pub is_nixos: bool,
     pub is_steamos: bool,
@@ -58,7 +58,7 @@ pub(in crate::desktop) struct HostSystemEnv {
 
 impl HostSystemEnv {
     /// Detect live host capabilities without scanning untrusted user `$PATH` directories.
-    pub(in crate::desktop) fn detect() -> Self {
+    pub fn detect() -> Self {
         let is_flatpak = Path::new("/.flatpak-info").exists();
         let os_release = if is_flatpak {
             std::fs::read_to_string("/run/host/etc/os-release")
@@ -83,49 +83,49 @@ impl HostSystemEnv {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct DropInFile {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DropInFile {
     pub path: &'static str,
     pub contents: &'static str,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::desktop) enum AdminApplyAvailability {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub enum AdminApplyAvailability {
     Available,
     Unavailable(&'static str),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FixBackend {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum FixBackend {
     Sysctl,
     SystemdNofile,
     PamNofile,
     ManualOnly,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ApplyTiming {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum ApplyTiming {
     Immediate,
     RequiresReboot,
     RequiresRelogin,
 }
 
 /// Complete, immutable plan driving both the preview dialog and privileged execution from one source.
-#[derive(Clone, Debug)]
-pub(in crate::desktop) struct SystemFixPlan {
+#[derive(Clone, Debug, Serialize)]
+pub struct SystemFixPlan {
     pub kind: SystemFixKind,
-    pub(super) backend: FixBackend,
+    pub backend: FixBackend,
     pub title: &'static str,
     pub why_manual: &'static str,
     pub copy_label: &'static str,
     pub copy_command: String,
     pub undo_command: String,
-    pub(super) files: Vec<DropInFile>,
-    pub(super) timing: ApplyTiming,
+    pub files: Vec<DropInFile>,
+    pub timing: ApplyTiming,
     pub admin_apply: AdminApplyAvailability,
 }
 
-pub(in crate::desktop) fn build_plan(kind: SystemFixKind, env: &HostSystemEnv) -> SystemFixPlan {
+pub fn build_plan(kind: SystemFixKind, env: &HostSystemEnv) -> SystemFixPlan {
     match kind {
         SystemFixKind::VmMaxMapCount => build_sysctl_plan(
             kind,

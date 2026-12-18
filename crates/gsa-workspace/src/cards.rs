@@ -342,7 +342,7 @@ fn description(row: &SettingView) -> &'static str {
         )
         | CardKind::Declaration(Some(DeclarationCardKind::FrameLimit))
         | CardKind::Advice {
-            kind: AdviceCardKind::FrameLimit,
+            kind: AdviceCardKind::FrameLimit | AdviceCardKind::PacingCleanup,
             ..
         } => "Sets a frame-rate cap. Other limiters can also affect the game.",
         CardKind::Pacing(OptionKey::MangoVsync | OptionKey::MangoGlVsync)
@@ -644,6 +644,38 @@ pub(super) fn environment_with(
         "ENABLE_HDR_WSI" => (
             "ENABLE_HDR_WSI",
             "Legacy vk_hdr_layer Vulkan WSI switch (obsolete on Mesa 25.1+ and NVIDIA 595+ native Wayland color management).",
+        ),
+        "PROTON_NO_D3D11" => (
+            "PROTON_NO_D3D11",
+            "Disables Direct3D 11 in Proton so multi-API games fall back to Direct3D 12 or Vulkan.",
+        ),
+        "PROTON_VKD3D_HEAP" => (
+            "PROTON_VKD3D_HEAP",
+            "Retired experimental VKD3D descriptor-heap flag (superseded by VKD3D-Proton 3.2+ and VKD3D_CONFIG).",
+        ),
+        "NVPRESENT_ENABLE_SMOOTH_MOTION" => (
+            "NVPRESENT_ENABLE_SMOOTH_MOTION",
+            "Enables NVIDIA driver-level Smooth Motion frame generation (do not stack with in-game DLSS Frame Generation).",
+        ),
+        "WINE_CPU_TOPOLOGY" => (
+            "WINE_CPU_TOPOLOGY",
+            "Restricts Wine/Proton visible logical CPU IDs (useful for pinning AMD X3D V-Cache CCDs or Intel P-cores).",
+        ),
+        "MANGOHUD" => (
+            "MANGOHUD",
+            "Requests the MangoHud overlay via environment variable.",
+        ),
+        "MANGOHUD_DLSYM" => (
+            "MANGOHUD_DLSYM",
+            "Requests MangoHud's dlsym hooking mode via environment variable.",
+        ),
+        "ENABLE_VKBASALT" => (
+            "ENABLE_VKBASALT",
+            "Requests the vkBasalt Vulkan post-processing layer.",
+        ),
+        "MESA_VK_WSI_PRESENT_MODE" => (
+            "MESA_VK_WSI_PRESENT_MODE",
+            "Overrides Mesa's Vulkan WSI swapchain presentation mode.",
         ),
         _ => return None,
     };

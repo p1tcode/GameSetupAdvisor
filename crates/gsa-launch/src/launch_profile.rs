@@ -407,22 +407,10 @@ pub fn is_allowed_env_key(key: &str) -> bool {
     ) {
         return false;
     }
-    if let Some(private) = env_registry::graphics_key_private_path(key) {
-        return !private;
-    }
-    env_registry::is_proton_key(key)
-        || env_registry::is_advice_key(key)
-        || env_registry::is_nvapi_key(key)
-        || matches!(
-            key,
-            "MANGOHUD"
-                | "MANGOHUD_DLSYM"
-                | "MANGOHUD_CONFIG"
-                | "MANGOHUD_FPS_LIMIT"
-                | "DXVK_CONFIG"
-                | "ENABLE_VKBASALT"
-                | "MESA_VK_WSI_PRESENT_MODE"
-        )
+    env_registry::find_var(key).is_some_and(|entry| {
+        !entry.private_path
+            && (entry.tier == env_registry::EnvTier::Tier1 || entry.key == "DXVK_FRAME_RATE")
+    })
 }
 
 /// Hard-denied environment variables that must NEVER be set even in Tier 2 `custom_env`
@@ -621,6 +609,16 @@ pub fn normalize_env_value(key: &str, value: &str) -> Result<String, String> {
         "MANGOHUD_CONFIG" => crate::env_registry::validate_mangohud_config(value),
         "DXVK_CONFIG" => crate::env_registry::validate_dxvk_config(value),
         "WINE_CPU_TOPOLOGY" => crate::env_registry::validate_wine_cpu_topology(value),
+        "DXVK_FRAME_RATE" => {
+            let trimmed = value.trim();
+            let parsed = trimmed
+                .parse::<i64>()
+                .map_err(|_| "DXVK_FRAME_RATE must be a whole number (0..1000).".to_owned())?;
+            if !(0..=1000).contains(&parsed) {
+                return Err("DXVK_FRAME_RATE must be between 0 and 1000.".into());
+            }
+            Ok(parsed.to_string())
+        }
         _ => {
             if let Some(spec) = crate::tweak_catalog::find_spec(key)
                 && matches!(spec.target, crate::tweak_catalog::TweakTarget::Env(_))
@@ -695,6 +693,7 @@ const KNOWN_GAMESCOPE_FIELDS: &[&str] = &[
     "force_windows_fullscreen",
     "display_index",
     "prefer_vk_device",
+    "prefer_output",
     "generate_drm_mode",
     "unfocused_refresh_rate",
     "framerate_limit",
@@ -2959,6 +2958,9 @@ mod tests {
             "MESA_SHADER_CACHE_DIR",
             "WINEPREFIX",
             "PROTONPATH",
+            "PROTON_VKD3D_HEAP",
+            "GAMEID",
+            "STORE",
             "ARBITRARY_SECRET",
         ] {
             assert!(
@@ -2966,6 +2968,8 @@ mod tests {
                 "{forbidden} must be rejected"
             );
         }
+        assert!(is_hard_denied_env_key("PROTONPATH"));
+        assert!(!is_allowed_custom_env_key("PROTONPATH"));
         for allowed in [
             "PROTON_USE_NTSYNC",
             "PROTON_ENABLE_WAYLAND",
@@ -2974,6 +2978,13 @@ mod tests {
             "MESA_SHADER_CACHE_MAX_SIZE",
             "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP",
             "PROTON_DLSS_UPGRADE",
+            "DXVK_FILTER_DEVICE_NAME",
+            "NVPRESENT_ENABLE_SMOOTH_MOTION",
+            "PROTON_FSR4_MODEL",
+            "SDL_VIDEO_DRIVER",
+            "SDL_AUDIO_DRIVER",
+            "WINE_AUDIO_DRIVER",
+            "DXVK_FRAME_RATE",
         ] {
             assert!(is_allowed_env_key(allowed), "{allowed} should be allowed");
         }
@@ -4144,6 +4155,7 @@ mod tests {
             force_windows_fullscreen: Some(true),
             display_index: Some(0),
             prefer_vk_device: Some("1002:744c".into()),
+            prefer_output: Some("DP-1".into()),
             generate_drm_mode: Some(GamescopeDrmMode::Cvt),
             unfocused_refresh_rate: Some(60),
             framerate_limit: Some(120),

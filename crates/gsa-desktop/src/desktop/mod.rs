@@ -955,6 +955,56 @@ fn build_workspace_page(
             }
         });
     }
+    {
+        let clean_slot = env.controller_slot.clone();
+        settings.set_on_clean_fps_conflict(move |game_key, dry_run, on_done| {
+            let Some(c) = clean_slot
+                .borrow()
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+            else {
+                on_done(Err("Window closed.".to_owned()));
+                return;
+            };
+            let Some(executor) = c
+                .service
+                .borrow()
+                .as_ref()
+                .map(gsa_workspace::WorkspaceService::pacing_cleanup_executor)
+            else {
+                on_done(Err("Workspace service unavailable.".to_owned()));
+                return;
+            };
+            let (tx, rx) =
+                async_channel::bounded::<Result<settings_view::CleanFpsConflictResult, String>>(1);
+            std::thread::spawn(move || {
+                let res = if dry_run {
+                    executor
+                        .preview_for_game(&game_key)
+                        .map(settings_view::CleanFpsConflictResult::Preview)
+                } else {
+                    executor.apply_for_game(&game_key).map(|outcomes| {
+                        let modified_files = outcomes.len();
+                        let removed_entries = outcomes
+                            .into_iter()
+                            .flat_map(|o| o.removed_entries)
+                            .collect();
+                        settings_view::CleanFpsConflictResult::Applied {
+                            modified_files,
+                            removed_entries,
+                        }
+                    })
+                };
+                let _ = tx.send_blocking(res);
+            });
+            glib::MainContext::default().spawn_local(async move {
+                let res = rx.recv().await.unwrap_or_else(|_| {
+                    Err("Background fps_limit cleanup task failed unexpectedly.".to_owned())
+                });
+                on_done(res);
+            });
+        });
+    }
     let assess = workspace_rail.assess_btn.clone();
     assess.set_sensitive(false);
 
@@ -3001,7 +3051,7 @@ impl DesktopController {
                         let res = gtk::gio::spawn_blocking(move || {
                             let install_root = PathBuf::from(&entry.install_dir);
                             let executable = entry.executable.as_deref().map(PathBuf::from);
-                            gsa_collect::remediation::remediate(
+                            gsa_actions::remediation::remediate(
                                 &install_root,
                                 executable.as_deref(),
                                 action,

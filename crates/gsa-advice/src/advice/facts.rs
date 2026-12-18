@@ -208,7 +208,16 @@ impl<'a> FactView<'a> {
             "__GLX_VENDOR_LIBRARY_NAME",
         )
         .is_some_and(|v| v.eq_ignore_ascii_case("nvidia"));
-        let filter_nvidia = context_env_has("DXVK_FILTER_DEVICE_NAME", "nvidia")
+        let dxvk_filter_device_name = env_value_in(
+            &graphics_settings,
+            &graphics_index,
+            &proton_settings,
+            &proton_index,
+            "DXVK_FILTER_DEVICE_NAME",
+        );
+        let filter_nvidia = dxvk_filter_device_name
+            .is_some_and(|v| v.to_ascii_lowercase().contains("nvidia"))
+            || context_env_has("DXVK_FILTER_DEVICE_NAME", "nvidia")
             || optimus_nvidia_only
             || glx_nvidia
             || env_value_in(
@@ -226,7 +235,10 @@ impl<'a> FactView<'a> {
             has_nvidia && (!is_hybrid_gpu || prime_offload_on || filter_nvidia);
         let non_nvidia_selector = !prime_offload_on
             && !filter_nvidia
-            && (context_env_has("DXVK_FILTER_DEVICE_NAME", "amd")
+            && (dxvk_filter_device_name.is_some_and(|v| {
+                let low = v.to_ascii_lowercase();
+                low.contains("amd") || low.contains("radeon") || low.contains("intel")
+            }) || context_env_has("DXVK_FILTER_DEVICE_NAME", "amd")
                 || context_env_has("DXVK_FILTER_DEVICE_NAME", "radeon")
                 || context_env_has("DXVK_FILTER_DEVICE_NAME", "intel")
                 || optimus_non_nvidia
@@ -390,8 +402,45 @@ impl<'a> FactView<'a> {
                 .tools
                 .get("mangohud.launcher_requested")
                 == Some(&SettingValue::Boolean(true));
-        let has_mangohud =
-            mangohud_wrapper_requested || mangoapp_requested || tool_mangohud || pacing_mangohud;
+        let mangohud_env_val = env_value_in(
+            &graphics_settings,
+            &graphics_index,
+            &proton_settings,
+            &proton_index,
+            "MANGOHUD",
+        );
+        let mangohud_explicitly_off =
+            mangohud_env_val.is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("false"));
+        let mangohud_env_on = env_truthy_in(&graphics_settings, &graphics_index, GKey::Mangohud)
+            || report.configuration.game_declarations.get("env.MANGOHUD")
+                == Some(&SettingValue::Boolean(true))
+            || context
+                .environment
+                .get("MANGOHUD")
+                .is_some_and(|d| matches!(d.value, super::Value::Integer(n) if n != 0));
+        let mangohud_dlsym_on =
+            env_truthy_in(&graphics_settings, &graphics_index, GKey::MangohudDlsym)
+                || report
+                    .configuration
+                    .game_declarations
+                    .get("env.MANGOHUD_DLSYM")
+                    == Some(&SettingValue::Boolean(true))
+                || context
+                    .environment
+                    .get("MANGOHUD_DLSYM")
+                    .is_some_and(|d| matches!(d.value, super::Value::Integer(n) if n != 0));
+        let mangohud_config_env = report.configuration.pacing.iter().any(|l| {
+            l.source == pacing::Source::MangoEnvironment
+                && l.selection == pacing::Selection::Configured
+                && l.issue.is_none()
+        });
+        let has_mangohud = mangohud_wrapper_requested
+            || mangoapp_requested
+            || tool_mangohud
+            || pacing_mangohud
+            || mangohud_env_on
+            || mangohud_dlsym_on
+            || (mangohud_config_env && !mangohud_explicitly_off);
         let launcher_gamescope = report.launch.launcher_configuration.as_ref().and_then(|c| {
             c.controls
                 .iter()
@@ -447,6 +496,14 @@ impl<'a> FactView<'a> {
             }
             if has_gamescope && !caps.gamescope_installed {
                 missing_wrappers.push("gamescope");
+            }
+        }
+        for wf in &report.launch.wrapper_files {
+            if wf.blocks_setup() {
+                let wname = gsa_collect::collection::wrappers::name(wf.wrapper);
+                if !missing_wrappers.contains(&wname) {
+                    missing_wrappers.push(wname);
+                }
             }
         }
 

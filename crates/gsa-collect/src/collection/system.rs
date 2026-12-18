@@ -215,6 +215,27 @@ pub struct HostTelemetry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "schema", schemars(length(max = 16)))]
     pub extended_vulkan: Vec<super::vulkan_probe::ExtendedVulkanDevice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(length(max = 16)))]
+    pub gpu_pci_health: Vec<super::host_health::GpuPciHealth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nvidia_module_health: Option<super::host_health::NvidiaModuleHealth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_free: Option<super::host_health::DiskFreeSpace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<super::host_health::MemoryTelemetry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_audio_daemon: Option<super::host_health::ActiveAudioDaemon>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amd_dpm_performance_level: Option<super::host_health::AmdDpmPerformanceLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amd_x3d_mode: Option<super::host_health::AmdX3dMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub displays: Option<super::host_health::DisplayTelemetry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flatpak_overrides: Option<super::flatpak_overrides::FlatpakOverrides>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_integrity: Option<super::prefix_integrity::PrefixIntegrity>,
 }
 
 impl HostTelemetry {
@@ -228,6 +249,16 @@ impl HostTelemetry {
             && self.vulkan_icd_has_32bit.is_none()
             && self.cpu_topology.is_none()
             && self.extended_vulkan.is_empty()
+            && self.gpu_pci_health.is_empty()
+            && self.nvidia_module_health.is_none()
+            && self.disk_free.is_none()
+            && self.memory.is_none()
+            && self.active_audio_daemon.is_none()
+            && self.amd_dpm_performance_level.is_none()
+            && self.amd_x3d_mode.is_none()
+            && self.displays.is_none()
+            && self.flatpak_overrides.is_none()
+            && self.prefix_integrity.is_none()
     }
 }
 
@@ -434,13 +465,19 @@ pub(crate) fn collect_with_telemetry<H: Host>(
                         )
                     })
                     .and_then(|s| version(&s));
+                let gpu_vendor = match vendor {
+                    0x10de => GpuVendor::Nvidia,
+                    0x1002 => GpuVendor::Amd,
+                    0x8086 => GpuVendor::Intel,
+                    _ => GpuVendor::Other,
+                };
+                if let Some(pci_health) =
+                    super::host_health::collect_gpu_pci_health(c.host, &root, gpu_vendor, device_id)
+                {
+                    telemetry.gpu_pci_health.push(pci_health);
+                }
                 result.gpus.push(Gpu {
-                    vendor: match vendor {
-                        0x10de => GpuVendor::Nvidia,
-                        0x1002 => GpuVendor::Amd,
-                        0x8086 => GpuVendor::Intel,
-                        _ => GpuVendor::Other,
-                    },
+                    vendor: gpu_vendor,
                     pci_device: format!("{device:04x}"),
                     name: None,
                     driver,
@@ -495,6 +532,19 @@ pub(crate) fn collect_with_telemetry<H: Host>(
     let (cpu_topology, split_or_bus_lock_detect) = collect_cpu_topology(c, paths);
     telemetry.cpu_topology = cpu_topology;
     telemetry.cpu_has_split_or_bus_lock_detect = split_or_bus_lock_detect;
+    telemetry.nvidia_module_health =
+        super::host_health::collect_nvidia_module_health(c.host, paths);
+    let cache_dir = super::host_health::resolve_cache_dir(paths);
+    if let Some(cache_free) = super::host_health::probe_free_bytes(c.host, &cache_dir) {
+        telemetry.disk_free = Some(super::host_health::DiskFreeSpace {
+            cache_free_bytes: Some(cache_free),
+            ..Default::default()
+        });
+    }
+    telemetry.memory = super::host_health::collect_memory_telemetry(c.host, paths);
+    telemetry.amd_dpm_performance_level = super::host_health::collect_amd_dpm_level(c.host, paths);
+    telemetry.amd_x3d_mode = super::host_health::collect_amd_x3d_mode(c.host, paths);
+    telemetry.displays = super::host_health::collect_display_telemetry(c.host, paths);
 
     result.session = session
         .filter(|s| matches!(*s, "wayland" | "x11"))
@@ -659,7 +709,10 @@ pub(crate) fn collect_with_telemetry<H: Host>(
             );
         }
     }
-    let host_caps = collect_host_capabilities(c, paths);
+    let (host_caps, active_audio_daemon) = collect_host_capabilities_with_audio(c, paths);
+    if active_audio_daemon.is_some() {
+        telemetry.active_audio_daemon = active_audio_daemon;
+    }
     if !host_caps.is_empty() {
         result.host_capabilities = Some(host_caps);
     }
@@ -894,7 +947,13 @@ fn any_host_tool_executable<H: Host>(c: &Collector<'_, H>, dirs: &[PathBuf], nam
     dirs.iter().any(|dir| host_tool_executable(c, dir, name))
 }
 
-fn collect_host_capabilities<H: Host>(c: &mut Collector<'_, H>, paths: &Paths) -> HostCapabilities {
+fn collect_host_capabilities_with_audio<H: Host>(
+    c: &mut Collector<'_, H>,
+    paths: &Paths,
+) -> (
+    HostCapabilities,
+    Option<super::host_health::ActiveAudioDaemon>,
+) {
     let path_env = std::env::var_os("PATH");
     collect_host_capabilities_with(c, paths, path_env.as_deref())
 }
@@ -903,7 +962,10 @@ fn collect_host_capabilities_with<H: Host>(
     c: &mut Collector<'_, H>,
     paths: &Paths,
     path_env: Option<&OsStr>,
-) -> HostCapabilities {
+) -> (
+    HostCapabilities,
+    Option<super::host_health::ActiveAudioDaemon>,
+) {
     let mut caps = HostCapabilities::default();
 
     // 1. Distro family from os-release (prefer Flatpak's host os-release mount when sandboxed).
@@ -943,16 +1005,29 @@ fn collect_host_capabilities_with<H: Host>(
         caps.sched_ext_active = true;
     }
 
-    // 4. Executable host tools across FHS, NixOS, Linuxbrew, and safe $PATH directories.
+    // 4. Executable host tools across FHS, NixOS, Linuxbrew, and safe $PATH directories,
+    //    active audio daemon ($XDG_RUNTIME_DIR/pipewire-0 + /proc), and umu runtime/launcher.
     let tool_dirs = candidate_tool_dirs(paths, path_env);
-    caps.pipewire_present = any_host_tool_executable(c, &tool_dirs, "pipewire");
+    let runtime_dir = (paths.etc == Path::new("/etc"))
+        .then(|| std::env::var_os("XDG_RUNTIME_DIR"))
+        .flatten()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| gsa_storage::physical_syntax(p));
+    let (active_audio_daemon, pipewire_active) =
+        super::host_health::collect_audio_daemon(c.host, paths, runtime_dir.as_deref());
+    caps.pipewire_present = pipewire_active;
     caps.game_performance_installed = any_host_tool_executable(c, &tool_dirs, "game-performance");
     caps.gamemoderun_installed = any_host_tool_executable(c, &tool_dirs, "gamemoderun");
     caps.mangohud_installed = any_host_tool_executable(c, &tool_dirs, "mangohud");
     caps.gamescope_installed = any_host_tool_executable(c, &tool_dirs, "gamescope");
+    let (umu_runtime_present, umu_launcher_installed) =
+        super::host_health::collect_umu_presence(c.host, paths, &tool_dirs);
+    caps.umu_runtime_present = umu_runtime_present;
+    caps.umu_launcher_installed = umu_launcher_installed;
     caps.mangoapp_installed = Some(any_host_tool_executable(c, &tool_dirs, "mangoapp"));
 
-    caps
+    (caps, active_audio_daemon)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1169,7 +1244,7 @@ mod host_caps_tests {
             etc: "/fixture/etc".into(),
         };
         let mut collector = Collector::new(&host);
-        let caps = collect_host_capabilities_with(
+        let (caps, _) = collect_host_capabilities_with(
             &mut collector,
             &paths,
             Some(OsStr::new("relative/ignored:/fixture/guix-profile/bin")),
@@ -1381,5 +1456,86 @@ mod host_caps_tests {
             existing: BTreeSet::new(),
         };
         assert_eq!(probe_bare_sonames_32bit(&host_unknown, &sonames), None);
+    }
+
+    #[test]
+    fn host_telemetry_and_capabilities_is_empty_covers_every_new_field() {
+        let mut t = HostTelemetry::default();
+        assert!(t.is_empty());
+
+        t.gpu_pci_health
+            .push(super::super::host_health::GpuPciHealth {
+                vendor: GpuVendor::Amd,
+                pci_device: "744c".into(),
+                vram_bar_bytes: Some(256 * 1024 * 1024),
+                rebar_enabled: Some(false),
+                current_link_width: Some(16),
+                max_link_width: Some(16),
+            });
+        assert!(!t.is_empty());
+        t.gpu_pci_health.clear();
+
+        t.nvidia_module_health = Some(super::super::host_health::NvidiaModuleHealth {
+            modeset: Some(false),
+            ..Default::default()
+        });
+        assert!(!t.is_empty());
+        t.nvidia_module_health = None;
+
+        t.disk_free = Some(super::super::host_health::DiskFreeSpace {
+            cache_free_bytes: Some(1024),
+            ..Default::default()
+        });
+        assert!(!t.is_empty());
+        t.disk_free = None;
+
+        t.memory = Some(super::super::host_health::MemoryTelemetry {
+            mem_total_kib: Some(16_000_000),
+            ..Default::default()
+        });
+        assert!(!t.is_empty());
+        t.memory = None;
+
+        t.active_audio_daemon = Some(super::super::host_health::ActiveAudioDaemon::PipeWire);
+        assert!(!t.is_empty());
+        t.active_audio_daemon = None;
+
+        t.amd_dpm_performance_level = Some(super::super::host_health::AmdDpmPerformanceLevel::Low);
+        assert!(!t.is_empty());
+        t.amd_dpm_performance_level = None;
+
+        t.amd_x3d_mode = Some(super::super::host_health::AmdX3dMode::Frequency);
+        assert!(!t.is_empty());
+        t.amd_x3d_mode = None;
+
+        t.displays = Some(super::super::host_health::DisplayTelemetry {
+            connected_count: 0,
+            ..Default::default()
+        });
+        assert!(!t.is_empty());
+        t.displays = None;
+
+        t.flatpak_overrides = Some(super::super::flatpak_overrides::FlatpakOverrides {
+            has_device_all: Some(false),
+            ..Default::default()
+        });
+        assert!(!t.is_empty());
+        t.flatpak_overrides = None;
+
+        t.prefix_integrity = Some(super::super::prefix_integrity::PrefixIntegrity {
+            arch: Some(super::super::prefix_integrity::PrefixArch::Win32),
+            ..Default::default()
+        });
+        assert!(!t.is_empty());
+        t.prefix_integrity = None;
+        assert!(t.is_empty());
+
+        let mut caps = HostCapabilities::default();
+        assert!(caps.is_empty());
+        caps.umu_runtime_present = true;
+        assert!(!caps.is_empty());
+        caps.umu_runtime_present = false;
+        caps.umu_launcher_installed = true;
+        assert!(!caps.is_empty());
     }
 }

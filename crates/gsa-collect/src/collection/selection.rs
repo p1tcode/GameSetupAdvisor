@@ -33,7 +33,8 @@ pub(super) fn role(name: &str) -> Option<&'static str> {
 
 type Candidate = (Area, PathBuf, PathBuf, String);
 
-pub(crate) fn is_disabled_name(lower_name: &str) -> bool {
+#[doc(hidden)]
+pub fn is_disabled_name(lower_name: &str) -> bool {
     lower_name.ends_with(".disabled")
         || lower_name
             .rsplit_once(".disabled.")
@@ -42,7 +43,8 @@ pub(crate) fn is_disabled_name(lower_name: &str) -> bool {
             })
 }
 
-pub(crate) fn is_gsa_internal_dir(lower_name: &str) -> bool {
+#[doc(hidden)]
+pub fn is_gsa_internal_dir(lower_name: &str) -> bool {
     lower_name == ".gsa-quarantine" || lower_name.starts_with(".gsa-")
 }
 

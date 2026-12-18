@@ -12,7 +12,6 @@ use crate::{
         model::*,
     },
     guard::physical_syntax,
-    launcher_setup::LauncherTarget,
 };
 use serde_json::Value;
 #[cfg(feature = "desktop")]
@@ -270,33 +269,6 @@ impl LauncherProvider for HeroicProvider {
             }
         }
         candidates
-    }
-
-    fn setup_gsa_run(&self, game: &Game) -> Option<LauncherTarget> {
-        if game.instance.installation != InstallationKind::Native {
-            return None;
-        }
-        if game.local_id.is_empty()
-            || game.local_id.contains(['/', '\\'])
-            || game.local_id == "."
-            || game.local_id == ".."
-        {
-            return None;
-        }
-        let game_json = game
-            .config_root
-            .join("GamesConfig")
-            .join(format!("{}.json", game.local_id));
-        let global_json = game.config_root.join("config.json");
-        if physical_syntax(&game_json) && physical_syntax(&global_json) {
-            Some(LauncherTarget::Heroic {
-                local_id: game.local_id.clone(),
-                game_json,
-                global_json,
-            })
-        } else {
-            None
-        }
     }
 }
 
@@ -953,7 +925,7 @@ fn collect_heroic<H: Host + ?Sized>(
                 ("W", "-W"),
                 ("H", "-H"),
                 ("r", "-r"),
-                ("fpsLimit", "-r"),
+                ("fpsLimit", "--framerate-limit"),
             ] {
                 if let Some(val) = gs_obj.get(json_key).and_then(|v| {
                     v.as_u64()

@@ -1,5 +1,5 @@
 //! Pluggable `LauncherProvider` registry across discovery, config collection,
-//! artwork resolution, and opt-in `gsa-run` launcher integration.
+//! and artwork resolution.
 
 pub mod bottles;
 pub mod faugus;
@@ -8,15 +8,12 @@ pub mod itch;
 pub mod lutris;
 pub mod steam;
 
-use crate::{
-    collection::{
-        adapters::{Collector, Configuration},
-        discovery::{Paths, Policies},
-        host_snapshot::HostSnapshot,
-        io::Host,
-        model::*,
-    },
-    launcher_setup::LauncherTarget,
+use crate::collection::{
+    adapters::{Collector, Configuration},
+    discovery::{Paths, Policies},
+    host_snapshot::HostSnapshot,
+    io::Host,
+    model::*,
 };
 #[cfg(any(feature = "desktop", test))]
 use std::path::Path;
@@ -59,9 +56,6 @@ pub trait LauncherProvider: Sync {
     fn banner_candidates(&self, host: &dyn Host, root: &Path, id: &str) -> Vec<PathBuf> {
         self.artwork_candidates(host, root, id)
     }
-
-    /// Build an opt-in local launcher config target for enabling/disabling `gsa-run`.
-    fn setup_gsa_run(&self, game: &Game) -> Option<LauncherTarget>;
 }
 
 static STEAM_PROVIDER: steam::SteamProvider = steam::SteamProvider;
@@ -88,11 +82,6 @@ pub fn all() -> &'static [&'static dyn LauncherProvider] {
 /// Look up the provider responsible for `launcher` (`None` for `Launcher::Manual`).
 pub fn for_launcher(launcher: Launcher) -> Option<&'static dyn LauncherProvider> {
     PROVIDERS.iter().copied().find(|p| p.launcher() == launcher)
-}
-
-/// Resolve an opt-in `gsa-run` launcher configuration target for `game`.
-pub fn launcher_target_for_game(game: &Game) -> Option<LauncherTarget> {
-    for_launcher(game.instance.launcher).and_then(|p| p.setup_gsa_run(game))
 }
 
 #[cfg(test)]
@@ -323,5 +312,255 @@ mod tests {
             itch_game,
         );
         assert_eq!(itch_cfg.execution.platform, LaunchPlatform::NativeLinux);
+    }
+
+    #[test]
+    fn collects_heroic_fps_limit_lutris_gamescope_wine_toggles_bottles_config_and_steam_shortcut_global_mapping()
+     {
+        use crate::collection::gamescope::GamescopeLimitKind;
+        use crate::collection::launcher_config::{
+            ControlSource, EnvironmentOrder, LauncherControl,
+        };
+        use crate::collection::proton_config::Key as PKey;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let paths = test_paths(home);
+        let host = ReadOnly::new(None);
+
+        // 1. Heroic Gamescope fpsLimit -> RefreshDivisor (--framerate-limit)
+        write_file(
+            &home.join(".config/heroic/config.json"),
+            br#"{"version":"v0","defaultSettings":{}}"#,
+        );
+        write_file(
+            &home.join(".config/heroic/gog_store/installed.json"),
+            format!(
+                r#"{{"installed":[{{"appName":"9001","title":"Heroic GS","install_path":"{}/games/hgs","executable":"game.exe","platform":"windows","is_dlc":false}}]}}"#,
+                home.display()
+            )
+            .as_bytes(),
+        );
+        write_file(
+            &home.join(".config/heroic/GamesConfig/9001.json"),
+            br#"{"version":"v0","9001":{"gamescope":{"enable":true,"enableLimiter":true,"fpsLimit":90,"r":144}}}"#,
+        );
+
+        // 2. Lutris gamescope_* + wine toggles (esync/fsync/nvapi/eac/battleye/wayland/hdr)
+        let lutris_exe = home.join("games/lutris_gs/game.exe");
+        write_file(&lutris_exe, b"MZ");
+        write_file(
+            &home.join(".config/lutris/games/lutris-gs-1700000000.yml"),
+            format!(
+                concat!(
+                    "name: Lutris GS\n",
+                    "runner: wine\n",
+                    "game:\n",
+                    "  exe: {}\n",
+                    "system:\n",
+                    "  gamescope: true\n",
+                    "  gamescope_output_res: 2560x1440\n",
+                    "  gamescope_game_res: 1920x1080\n",
+                    "  gamescope_fps_limiter: '120'\n",
+                    "  gamescope_hdr: true\n",
+                    "wine:\n",
+                    "  version: GE-Proton9-27\n",
+                    "  esync: false\n",
+                    "  fsync: false\n",
+                    "  nvapi: false\n",
+                    "  eac: false\n",
+                    "  battleye: true\n",
+                    "  wayland: true\n",
+                    "  hdr: true\n",
+                ),
+                lutris_exe.display()
+            )
+            .as_bytes(),
+        );
+
+        // 3. Bottles launcher_configuration, ntsync, Arch: win32
+        let bottle_exe = home.join("games/b32/game.exe");
+        write_file(&bottle_exe, b"MZ");
+        write_file(
+            &home.join(".local/share/bottles/bottles/Win32Bottle/bottle.yml"),
+            format!(
+                concat!(
+                    "Name: Win32Bottle\n",
+                    "Arch: win32\n",
+                    "Runner: soda-9.0-1\n",
+                    "Parameters:\n",
+                    "  sync: ntsync\n",
+                    "  gamemode: true\n",
+                    "  mangohud: true\n",
+                    "  gamescope: false\n",
+                    "External_Programs:\n",
+                    "  p1:\n",
+                    "    id: p1\n",
+                    "    name: Win32 Bottle Game\n",
+                    "    path: {}\n",
+                ),
+                bottle_exe.display()
+            )
+            .as_bytes(),
+        );
+
+        // 4. Steam non-Steam shortcut falling back to compattoolmapping["0"]
+        let steam_root = home.join(".local/share/Steam");
+        write_file(
+            &steam_root.join("steamapps/libraryfolders.vdf"),
+            format!(
+                "\"libraryfolders\" {{ \"0\" {{ \"path\" \"{}\" }} }}",
+                steam_root.display()
+            )
+            .as_bytes(),
+        );
+        let sc_exe = home.join("games/sc_global/app.exe");
+        write_file(&sc_exe, b"MZ");
+        let mut sc = Vec::new();
+        sc.push(0x00);
+        sc.extend_from_slice(b"shortcuts\0");
+        sc.push(0x00);
+        sc.extend_from_slice(b"0\0");
+        push_b_u32(&mut sc, "appid", 0x8123_4567);
+        push_b_str(&mut sc, "AppName", "Shortcut Global Mapping");
+        push_b_str(&mut sc, "Exe", &format!("\"{}\"", sc_exe.display()));
+        push_b_str(
+            &mut sc,
+            "StartDir",
+            &home.join("games/sc_global").display().to_string(),
+        );
+        sc.push(0x08);
+        sc.push(0x08);
+        sc.push(0x08);
+        write_file(&steam_root.join("userdata/1001/config/shortcuts.vdf"), &sc);
+        write_file(
+            &steam_root.join("config/config.vdf"),
+            b"\"InstallConfigStore\" { \"Software\" { \"Valve\" { \"Steam\" { \"CompatToolMapping\" { \"0\" { \"name\" \"proton_experimental\" } } } } } }",
+        );
+
+        let policies: discovery::Policies = INSTANCE_IDS
+            .iter()
+            .map(|id| ((*id).to_owned(), IntegrationPolicy::Enabled))
+            .collect();
+        let (games, _) = discovery::discover(&host, &paths, &policies);
+
+        let h_game = games
+            .iter()
+            .find(|g| g.instance.id == "heroic-native" && g.local_id == "9001")
+            .unwrap();
+        let h_cfg = collect(
+            &mut Collector::with_paths(&host, &paths, &h_game.key),
+            &paths,
+            h_game,
+        );
+        assert!(h_cfg.chain.gamescope.iter().any(|gs| {
+            gs.limits
+                .iter()
+                .any(|l| l.kind == GamescopeLimitKind::RefreshDivisor && l.value == 90)
+        }));
+
+        let l_game = games
+            .iter()
+            .find(|g| g.instance.id == "lutris-native")
+            .unwrap();
+        let l_cfg = collect(
+            &mut Collector::with_paths(&host, &paths, &l_game.key),
+            &paths,
+            l_game,
+        );
+        assert_eq!(l_cfg.chain.gamescope.len(), 1);
+        let gs = &l_cfg.chain.gamescope[0];
+        assert!(
+            gs.limits
+                .iter()
+                .any(|l| { l.kind == GamescopeLimitKind::RefreshDivisor && l.value == 120 })
+        );
+        assert!(gs.flags.contains(&"--hdr-enabled".to_owned()));
+        assert!(gs.flags.contains(&"-W".to_owned()) && gs.flags.contains(&"2560".to_owned()));
+        assert!(gs.flags.contains(&"-w".to_owned()) && gs.flags.contains(&"1920".to_owned()));
+        for (key, expected) in [
+            ("lutris.wine.esync", false),
+            ("lutris.wine.fsync", false),
+            ("lutris.wine.nvapi", false),
+            ("lutris.wine.eac", false),
+            ("lutris.wine.battleye", true),
+            ("lutris.wine.wayland", true),
+            ("lutris.wine.hdr", true),
+        ] {
+            assert_eq!(
+                l_cfg.tools.get(key),
+                Some(&SettingValue::Boolean(expected)),
+                "{key}"
+            );
+        }
+        for pk in [
+            PKey::NoEsync,
+            PKey::NoFsync,
+            PKey::EnableWayland,
+            PKey::EnableHdr,
+        ] {
+            assert!(
+                l_cfg
+                    .proton_configuration
+                    .iter()
+                    .any(|d| d.key == pk && d.value.as_deref() == Some("1")),
+                "expected {pk:?}=1"
+            );
+        }
+
+        let b_game = games
+            .iter()
+            .find(|g| g.instance.id == "bottles-native")
+            .unwrap();
+        let b_cfg = collect(
+            &mut Collector::with_paths(&host, &paths, &b_game.key),
+            &paths,
+            b_game,
+        );
+        let lc = b_cfg.launcher_configuration.as_ref().unwrap();
+        assert_eq!(lc.environment_order, EnvironmentOrder::BottlesBottle);
+        assert!(lc.complete);
+        assert!(lc.controls.iter().any(|c| {
+            c.key == LauncherControl::GameMode
+                && c.value == Some(true)
+                && c.source == ControlSource::BottlesBottle
+        }));
+        assert!(
+            lc.controls
+                .iter()
+                .any(|c| { c.key == LauncherControl::MangoHud && c.value == Some(true) })
+        );
+        assert!(
+            lc.controls
+                .iter()
+                .any(|c| { c.key == LauncherControl::Gamescope && c.value == Some(false) })
+        );
+        assert!(
+            b_cfg
+                .proton_configuration
+                .iter()
+                .any(|d| { d.key == PKey::UseNtsync && d.value.as_deref() == Some("1") })
+        );
+        assert_eq!(
+            b_cfg.game_declarations.get("bottles.arch"),
+            Some(&SettingValue::Integer(32))
+        );
+        assert_eq!(
+            b_cfg.tools.get("bottles.arch_win32"),
+            Some(&SettingValue::Boolean(true))
+        );
+
+        let sc_game = games
+            .iter()
+            .find(|g| g.title == "Shortcut Global Mapping")
+            .unwrap();
+        let sc_cfg = collect(
+            &mut Collector::with_paths(&host, &paths, &sc_game.key),
+            &paths,
+            sc_game,
+        );
+        let sel = sc_cfg.runner_selection.as_ref().unwrap();
+        assert_eq!(sel.name, "Proton Experimental");
+        assert_eq!(sel.source, "steam.global_mapping");
     }
 }

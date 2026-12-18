@@ -196,6 +196,14 @@ fn setting(report: &AutomaticReport, key: Key) -> Option<Setting> {
                 "Ignored when a driver-file override is set"
             }
             (Key::VulkanAddFiles, _) => "Adds driver manifests · paths private",
+            (Key::DxvkFilterDeviceName, _) => "DXVK GPU device-name filter",
+            (Key::Mangohud, Some("1")) => "MangoHud overlay requested via environment",
+            (Key::Mangohud, Some("0")) => "MangoHud environment override disabled",
+            (Key::MangohudDlsym, Some("1")) => "MangoHud dlsym hooking requested",
+            (Key::MangohudDlsym, Some("0")) => "MangoHud dlsym hooking disabled",
+            (Key::EnableVkbasalt, Some("1")) => "vkBasalt post-processing requested",
+            (Key::EnableVkbasalt, Some("0")) => "vkBasalt post-processing disabled",
+            (Key::MesaVkWsiPresentMode, _) => "Mesa Vulkan WSI present-mode override",
             _ => "GPU request · active renderer unverified",
         }
     };
@@ -300,7 +308,14 @@ pub fn inventory(report: &AutomaticReport) -> Vec<GpuView> {
         .filter(|s| {
             !matches!(
                 s.key,
-                Key::MesaCache | Key::Software | Key::GlxVendor | Key::Vkd3dCache
+                Key::MesaCache
+                    | Key::Software
+                    | Key::GlxVendor
+                    | Key::Vkd3dCache
+                    | Key::Mangohud
+                    | Key::MangohudDlsym
+                    | Key::EnableVkbasalt
+                    | Key::MesaVkWsiPresentMode
             )
         })
         .collect();

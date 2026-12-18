@@ -33,6 +33,7 @@ pub struct Configuration {
     pub tool_sources: BTreeMap<String, String>,
     // Private raw inputs are discarded after allowlisted projection.
     pub tool_environment: BTreeMap<String, String>,
+    pub tool_environment_sources: BTreeMap<String, String>,
     pub pacing: Vec<super::pacing::Layer>,
     pub pacing_environment: Vec<super::pacing::Layer>,
     pub graphics_configuration: Vec<super::graphics_config::Declaration>,
@@ -48,6 +49,8 @@ pub struct Configuration {
     pub chain: LaunchChain,
     pub runner_selection: Option<RunnerSelection>,
     pub execution: Execution,
+    // In-memory umu GAMEID hint for local protonfixes lookup; never serialized.
+    pub umu_game_id: Option<String>,
 }
 impl Configuration {
     #[doc(hidden)]
@@ -186,6 +189,37 @@ pub fn env(config: &mut Configuration, assignments: &[String], source: &str) {
                 "MANGOHUD_CONFIG" | "MANGOHUD_FPS_LIMIT" | "DXVK_CONFIG"
             ) {
                 config.tool_environment.insert(key.into(), value.into());
+                config
+                    .tool_environment_sources
+                    .insert(key.into(), source.into());
+            }
+            if matches!(key, "MANGOHUD" | "MANGOHUD_DLSYM" | "ENABLE_VKBASALT")
+                && matches!(value, "0" | "1")
+            {
+                config
+                    .game_declarations
+                    .insert(format!("env.{key}"), SettingValue::Boolean(value == "1"));
+            }
+            if key == "GAMEID" {
+                let trimmed = value.trim();
+                config.tools.insert(
+                    "umu.gameid_declared".into(),
+                    SettingValue::Boolean(!trimmed.is_empty()),
+                );
+                if !trimmed.is_empty()
+                    && trimmed.len() <= 64
+                    && trimmed
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                {
+                    config.umu_game_id = Some(trimmed.to_owned());
+                }
+            } else if key == "STORE" {
+                let trimmed = value.trim();
+                config.tools.insert(
+                    "umu.store_declared".into(),
+                    SettingValue::Boolean(!trimmed.is_empty()),
+                );
             }
             super::nvapi::declaration(config, key, value, source);
             if let Some(value) =
@@ -444,7 +478,84 @@ pub(crate) fn collect_with_snapshot<H: Host>(
             CollectionIssue::UnknownVersion,
         );
     }
+    if !config.identity_changed
+        && config.execution.platform == LaunchPlatform::Windows
+        && let Some(prefix) = config.prefix.clone()
+    {
+        collect_prefix_proton_major(c, &prefix, &mut config);
+    }
     config
+}
+
+fn parse_leading_proton_major(text: &str) -> Option<u32> {
+    let trimmed = text.trim_start_matches(['v', 'V', '-', ' ']);
+    let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let n = digits.parse::<u32>().ok()?;
+    (3..=30).contains(&n).then_some(n)
+}
+
+pub(crate) fn parse_proton_major(bytes: &[u8]) -> Option<u32> {
+    let text = std::str::from_utf8(bytes).ok()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    for token in text.split_whitespace() {
+        // Skip unix build timestamps (e.g. "1730000000 proton-10.0-1")
+        if token.len() >= 6 && token.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if let Some(m) = parse_leading_proton_major(token) {
+            return Some(m);
+        }
+        let low = token.to_ascii_lowercase();
+        for prefix in ["ge-proton", "proton-", "experimental-", "cachyos-"] {
+            if let Some(rest) = low.strip_prefix(prefix) {
+                for part in rest.split(['-', '_']) {
+                    if matches!(part, "v2" | "v3" | "v4" | "x86" | "64" | "slr") {
+                        continue;
+                    }
+                    if let Some(m) = parse_leading_proton_major(part) {
+                        return Some(m);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn collect_prefix_proton_major<H: Host>(
+    c: &mut Collector<'_, H>,
+    prefix: &Path,
+    config: &mut Configuration,
+) {
+    let compat_version = prefix.parent().map(|p| p.join("version"));
+    let fallback_version = prefix.join("version");
+    let bytes = if let Some(path) = compat_version.as_deref() {
+        match c.optional_bytes(path, Area::Prefix, "prefix.version") {
+            Ok(Some(b)) => Some(b),
+            Ok(None) => c
+                .optional_bytes(&fallback_version, Area::Prefix, "prefix.version")
+                .ok()
+                .flatten(),
+            Err(_) => None,
+        }
+    } else {
+        c.optional_bytes(&fallback_version, Area::Prefix, "prefix.version")
+            .ok()
+            .flatten()
+    };
+    if let Some(bytes) = bytes
+        && let Some(major) = parse_proton_major(&bytes)
+    {
+        config.game_declarations.insert(
+            "prefix.proton_major".into(),
+            SettingValue::Integer(major as i32),
+        );
+    }
 }
 
 pub(crate) fn active_steam_account_from_loginusers_value(
@@ -489,7 +600,8 @@ pub(crate) fn active_steam_account_from_loginusers_value(
     }
 }
 
-pub(crate) fn parse_localconfig_launch_options(
+#[doc(hidden)]
+pub fn parse_localconfig_launch_options(
     bytes: &[u8],
 ) -> Result<Option<BTreeMap<String, Option<String>>>, CollectionIssue> {
     let value = formats::vdf(bytes)?;
@@ -812,5 +924,110 @@ mod tests {
             &by_id("1441974651"),
         );
         assert!(changed_cfg.identity_changed);
+    }
+
+    #[test]
+    fn prefix_proton_major_and_overlay_present_env_routing() {
+        assert_eq!(parse_proton_major(b"10.0-4\n"), Some(10));
+        assert_eq!(parse_proton_major(b"GE-Proton9-27\n"), Some(9));
+        assert_eq!(
+            parse_proton_major(b"1730000000 cachyos-10.0-20260101-slr\n"),
+            Some(10)
+        );
+        assert_eq!(parse_proton_major(b"proton-8.0-5\n"), Some(8));
+
+        let mut cfg = Configuration::default();
+        env(
+            &mut cfg,
+            &[
+                "MANGOHUD=1".into(),
+                "MANGOHUD_DLSYM=1".into(),
+                "ENABLE_VKBASALT=1".into(),
+                "MESA_VK_WSI_PRESENT_MODE=MAILBOX".into(),
+                "DXVK_FILTER_DEVICE_NAME=NVIDIA GeForce RTX 4090".into(),
+                "GAMEID=umu-271590".into(),
+                "STORE=egs".into(),
+            ],
+            "steam.launch_options",
+        );
+
+        use super::super::graphics_config::Key as GKey;
+        assert_eq!(
+            cfg.game_declarations.get("env.MANGOHUD"),
+            Some(&SettingValue::Boolean(true))
+        );
+        assert_eq!(
+            cfg.game_declarations.get("env.MANGOHUD_DLSYM"),
+            Some(&SettingValue::Boolean(true))
+        );
+        assert_eq!(
+            cfg.game_declarations.get("env.ENABLE_VKBASALT"),
+            Some(&SettingValue::Boolean(true))
+        );
+        assert_eq!(
+            cfg.tools.get("umu.gameid_declared"),
+            Some(&SettingValue::Boolean(true))
+        );
+        assert_eq!(
+            cfg.tools.get("umu.store_declared"),
+            Some(&SettingValue::Boolean(true))
+        );
+        assert_eq!(cfg.umu_game_id.as_deref(), Some("umu-271590"));
+
+        let has_gkey = |k: GKey, v: &str| {
+            cfg.graphics_configuration
+                .iter()
+                .any(|d| d.key == k && d.value.as_deref() == Some(v))
+        };
+        assert!(has_gkey(GKey::Mangohud, "1"));
+        assert!(has_gkey(GKey::MangohudDlsym, "1"));
+        assert!(has_gkey(GKey::EnableVkbasalt, "1"));
+        assert!(has_gkey(GKey::MesaVkWsiPresentMode, "mailbox"));
+        assert!(has_gkey(
+            GKey::DxvkFilterDeviceName,
+            "NVIDIA GeForce RTX 4090"
+        ));
+
+        // End-to-end compatdata/version -> prefix.proton_major
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let paths = test_paths(home);
+        let host = ReadOnly::new(None);
+        write_test_file(
+            home,
+            ".config/heroic/config.json",
+            r#"{"version":"v0","defaultSettings":{}}"#,
+        );
+        write_test_file(
+            home,
+            ".config/heroic/gog_store/installed.json",
+            &format!(
+                r#"{{"installed":[{{"appName":"111","title":"Pfx Test","install_path":"{}/games/p","executable":"g.exe","platform":"windows","is_dlc":false}}]}}"#,
+                home.display()
+            ),
+        );
+        write_test_file(
+            home,
+            ".config/heroic/GamesConfig/111.json",
+            &format!(
+                r#"{{"version":"v0","111":{{"winePrefix":"{}/compat/111/pfx"}}}}"#,
+                home.display()
+            ),
+        );
+        write_test_file(home, "compat/111/version", "10.0-4\n");
+        let policies: discovery::Policies = [("heroic-native".into(), IntegrationPolicy::Enabled)]
+            .into_iter()
+            .collect();
+        let (games, _) = discovery::discover(&host, &paths, &policies);
+        let game = &games[0];
+        let collected = collect(
+            &mut Collector::with_paths(&host, &paths, &game.key),
+            &paths,
+            game,
+        );
+        assert_eq!(
+            collected.game_declarations.get("prefix.proton_major"),
+            Some(&SettingValue::Integer(10))
+        );
     }
 }

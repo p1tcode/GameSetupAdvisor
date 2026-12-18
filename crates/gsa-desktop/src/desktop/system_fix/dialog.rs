@@ -1,8 +1,9 @@
 use adw::prelude::*;
 
-use super::exec::{SystemFixOutcome, execute_apply};
-use super::plan::{ApplyTiming, HostSystemEnv, SystemFixPlan};
 use crate::desktop::{code_preview_block, heading, label, show_toast};
+use gsa_actions::system_fix::{
+    ApplyTiming, HostSystemEnv, SystemFixOutcome, SystemFixPlan, execute_apply,
+};
 
 /// Present the confirmation warning dialog before invoking `pkexec` for a system fix.
 pub(in crate::desktop) fn present_apply_dialog(
@@ -266,10 +267,24 @@ fn present_error_dialog(
 
 #[cfg(test)]
 mod tests {
-    use super::super::plan::{
-        DROPIN_VM_MAX_MAP_COUNT, SystemFixKind, build_plan, test_helpers::systemd_host,
-    };
     use super::*;
+    use gsa_actions::system_fix::{DROPIN_VM_MAX_MAP_COUNT, SystemFixKind, build_plan};
+    use std::path::PathBuf;
+
+    fn systemd_host(is_steamos: bool) -> HostSystemEnv {
+        HostSystemEnv {
+            is_flatpak: false,
+            is_nixos: false,
+            is_steamos,
+            is_ostree: false,
+            has_systemd: true,
+            has_limits_d: true,
+            pkexec_path: Some(PathBuf::from("/usr/bin/pkexec")),
+            has_sysctl: true,
+            has_vm_max_map_count_knob: true,
+            has_split_lock_knob: true,
+        }
+    }
 
     #[test]
     #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
@@ -302,9 +317,10 @@ mod tests {
             let mut report = rich_steam_report();
             if let Some(caps) = report.system.host_capabilities.as_mut() {
                 // cpu.rlimit_nofile is suppressed on kernels with /dev/ntsync (NTSync
-                // does not depend on ESync eventfd descriptors).
+                // does not depend on ESync eventfd descriptors) or active FSync (>= 5.16).
                 caps.ntsync_device = false;
             }
+            report.system.kernel = Some("5.10.0".into());
             report.system.telemetry = Some(gsa_collect::collection::system::HostTelemetry {
                 vm_max_map_count: Some(65_530),
                 split_lock_mitigate: Some(1),

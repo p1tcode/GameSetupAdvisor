@@ -30,3 +30,64 @@ basis = "{details}."
 instruction = "Prefer leaving CPU scheduling to sched_ext (using only game-performance for power profiles if installed) instead of combining GameMode or ananicy-cpp."
 conditions = ["Keep GameMode only for non-scheduler tweaks like screensaver inhibition if you specifically need it."]
 rollback = "Re-enable GameMode or ananicy-cpp if you turn off sched_ext later."
+
+[[sources]]
+id = "K057"
+url = "https://www.kernel.org/doc/html/latest/admin-guide/pm/cpufreq.html"
+revision = "linux-cpufreq-amd-pstate-2026-12-18"
+checked = "2026-12-18"
+strength = "a"
+scope = "Linux cpufreq scaling drivers (acpi-cpufreq powersave vs schedutil/performance and amd-pstate-epp on modern AMD CPUs)."
+
+[[sources]]
+id = "K058"
+url = "https://www.kernel.org/doc/html/latest/arch/x86/topology.html"
+revision = "linux-x86-topology-x3d-2026-12-18"
+checked = "2026-12-18"
+strength = "a"
+scope = "AMD dual-CCD Ryzen X3D amd_x3d_vcache mode (cache vs frequency) and Intel Hybrid P+E CPU topology scheduling / WINE_CPU_TOPOLOGY."
+
+[[rules]]
+id = "cpu.scaling_driver_policy"
+version = 1
+evaluator = "proactive"
+priority = 84
+title = "Check CPU scaling driver and governor policy"
+rationale = "Using legacy acpi-cpufreq with the powersave governor pins CPU clocks to minimum, and modern AMD Ryzen CPUs (Zen 2+ with CPPC) perform better with amd-pstate-epp than legacy acpi-cpufreq."
+limitations = ["Pre-Zen AMD CPUs without CPPC remain on acpi-cpufreq."]
+sources = ["K057"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K057 = "linux-cpufreq-amd-pstate-2026-12-18"
+
+[[rules]]
+id = "cpu.amd_x3d_vcache_mode"
+version = 1
+evaluator = "proactive"
+priority = 74
+title = "Prefer 3D V-Cache CCD scheduling on dual-CCD AMD X3D CPUs"
+rationale = "On dual-CCD AMD Ryzen X3D processors (such as 7950X3D and 9950X3D), amd_x3d_mode=frequency biases scheduling toward the non-3D CCD rather than the 3D V-Cache CCD."
+limitations = ["Switch back to frequency mode if non-gaming compute workloads benefit from higher boost clocks."]
+sources = ["K058"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K058 = "linux-x86-topology-x3d-2026-12-18"
+
+[[rules]]
+id = "cpu.hybrid_pe_topology"
+version = 1
+evaluator = "proactive"
+priority = 40
+title = "Consider WINE_CPU_TOPOLOGY P-core pinning if hybrid Intel CPUs stutter"
+rationale = "On Intel Hybrid P+E CPUs, Windows games under Wine/Proton can occasionally schedule render threads onto Efficiency cores unless constrained with WINE_CPU_TOPOLOGY."
+limitations = ["Apply only if frame pacing stutters; modern Linux kernels with EEVDF and Intel Thread Director handle many titles automatically."]
+sources = ["K058"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K058 = "linux-x86-topology-x3d-2026-12-18"

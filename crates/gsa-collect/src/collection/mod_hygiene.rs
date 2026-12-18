@@ -501,7 +501,8 @@ pub(crate) fn collect_with_index<H: Host>(
 
 /// Read-only scan used by user-triggered remediation after the guard preflight
 /// has verified the game is not running (allowing `HostVisibility` in sandboxes).
-pub(crate) fn scan_for_remediation(
+#[doc(hidden)]
+pub fn scan_for_remediation(
     install_root: &Path,
     executable: Option<&Path>,
     launcher_mod_indicator: bool,

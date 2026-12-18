@@ -125,3 +125,202 @@ basis = "{details}"
 instruction = "Remove {target} from {location} so your NVAPI configuration matches this GPU and game."
 conditions = ["Keep this override only if it was set deliberately for troubleshooting or a compatibility workaround."]
 rollback = "Restore {target} in {location} to undo."
+
+[[sources]]
+id = "K052"
+url = "https://github.com/bottlesdevs/Bottles/blob/main/bottles/backend/models/config.py"
+revision = "bottles-config-2026-12-18"
+checked = "2026-12-18"
+strength = "a"
+scope = "Bottles bottle.yml dxvk, vkd3d, and dxvk_nvapi switches."
+
+[[sources]]
+id = "K053"
+url = "https://www.kernel.org/doc/html/latest/PCI/pci.html"
+revision = "linux-pci-rebar-2026-12-18"
+checked = "2026-12-18"
+strength = "a"
+scope = "Linux sysfs PCI device resource BAR apertures (Resizable BAR) and current_link_width / max_link_width reporting."
+
+[[sources]]
+id = "K054"
+url = "https://download.nvidia.com/XFree86/Linux-x86_64/580.82.09/README/kernel_open.html"
+revision = "nvidia-kernel-module-2026-12-18"
+checked = "2026-12-18"
+strength = "a"
+scope = "NVIDIA kernel module parameters (nvidia_drm.modeset=1, PreserveVideoMemoryAllocations=1) and Open vs Proprietary kernel module guidance."
+
+[[sources]]
+id = "K055"
+url = "https://www.kernel.org/doc/html/latest/gpu/amdgpu/thermal.html"
+revision = "amdgpu-dpm-2026-12-18"
+checked = "2026-12-18"
+strength = "a"
+scope = "Linux amdgpu power_dpm_force_performance_level sysfs control and drm vrr_capable reporting."
+
+[[sources]]
+id = "K056"
+url = "https://download.nvidia.com/XFree86/Linux-x86_64/595.45/README/openglenvvariables.html"
+revision = "nvidia-smooth-motion-2026-12-18"
+checked = "2026-12-18"
+strength = "a"
+scope = "NVIDIA driver Smooth Motion (NVPRESENT_ENABLE_SMOOTH_MOTION=1) interaction with in-game DLSS Frame Generation."
+
+[[rules]]
+id = "graphics.launcher_dxvk_vkd3d_disabled"
+version = 1
+evaluator = "proactive"
+launchers = ["heroic", "lutris", "bottles"]
+priority = 84
+title = "Re-enable DXVK or VKD3D-Proton in launcher settings"
+rationale = "Your launcher explicitly disables DXVK or VKD3D-Proton for a confirmed Direct3D 9-11 or Direct3D 12 Windows title, forcing slow WineD3D OpenGL fallback or breaking Direct3D 12."
+limitations = ["Keep DXVK disabled only if you intentionally prefer WineD3D OpenGL for a specific compatibility workaround."]
+sources = ["K049", "K031", "K052"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K049 = "heroic-anticheat-dxvk-2026-12-18"
+K031 = "159d7a21e5f171b815328e7e85aa40cfc3125ac8"
+K052 = "bottles-config-2026-12-18"
+
+[[rules]]
+id = "graphics.launcher_nvapi_disabled"
+version = 1
+evaluator = "proactive"
+launchers = ["heroic", "lutris", "bottles"]
+priority = 73
+title = "Keep DXVK-NVAPI enabled in launcher settings for DLSS titles"
+rationale = "Your launcher explicitly disables DXVK-NVAPI on a proprietary NVIDIA RTX setup for a title bundling DLSS or Streamline libraries, hiding DLSS and NVIDIA Reflex."
+limitations = ["Keep NVAPI disabled only if deliberately troubleshooting a crash in this title."]
+sources = ["K043", "K049", "K052"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K043 = "0f26995d8126617d4d99f62c9571715fc7765da1"
+K049 = "heroic-anticheat-dxvk-2026-12-18"
+K052 = "bottles-config-2026-12-18"
+
+[[rules]]
+id = "graphics.vkd3d_dxr_unsupported"
+version = 1
+evaluator = "proactive"
+priority = 78
+title = "Remove VKD3D_CONFIG DXR flags when Vulkan ray tracing is unavailable"
+rationale = "VKD3D_CONFIG enables DXR ray tracing, but the probed Vulkan hardware device does not expose VK_KHR_ray_tracing_pipeline and VK_KHR_acceleration_structure."
+limitations = ["Host vulkaninfo probe reflects the host Vulkan loader; container runtimes may expose different ICDs."]
+sources = ["K004", "K041"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K004 = "0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506"
+K041 = "khronos-vulkan-loader-2026-12-01"
+
+[[rules]]
+id = "graphics.proton_no_d3d11_on_d3d11_only"
+version = 1
+evaluator = "proactive"
+priority = 93
+title = "Remove PROTON_NO_D3D11=1 on Direct3D 11-only games"
+rationale = "PROTON_NO_D3D11=1 disables Direct3D 11, but completed static PE inspection found only Direct3D 11 imports and no Direct3D 12, Vulkan, or OpenGL fallback."
+limitations = ["Keep PROTON_NO_D3D11=1 only if an external launcher argument or plugin switches the game to a non-D3D11 backend."]
+sources = ["K003"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K003 = "26827b131c93a1ef9e29f27e0260f1051fccbff5"
+
+[[rules]]
+id = "graphics.gpu_rebar_and_pcie"
+version = 1
+evaluator = "proactive"
+priority = 68
+title = "Check GPU Resizable BAR and PCIe link width"
+rationale = "Sysfs PCI device telemetry indicates either Resizable BAR is disabled (BAR1 <= 256 MiB) or the GPU is running at a narrower PCIe link width than its hardware maximum."
+limitations = ["Integrated GPUs sharing system memory can report <= 256 MiB BAR1 apertures normally."]
+sources = ["K053"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K053 = "linux-pci-rebar-2026-12-18"
+
+[[rules]]
+id = "graphics.nvidia_module_health"
+version = 1
+evaluator = "proactive"
+priority = 87
+title = "Check NVIDIA kernel module settings (modeset, VRAM preservation, open module)"
+rationale = "Missing nvidia_drm.modeset=1 breaks Wayland/Gamescope presentation, PreserveVideoMemoryAllocations=0 risks VRAM corruption on resume, and NVIDIA 560+ recommends the open kernel module for RTX 20+ GPUs."
+limitations = ["Keep the proprietary module on pre-Turing GTX 10/older GPUs or when a specific system workaround requires it."]
+sources = ["K054"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K054 = "nvidia-kernel-module-2026-12-18"
+
+[[rules]]
+id = "graphics.amd_dpm_low"
+version = 1
+evaluator = "proactive"
+priority = 88
+title = "Reset AMD GPU DPM performance level from low to auto"
+rationale = "Sysfs power_dpm_force_performance_level is set to low, pinning AMD GPU clocks to minimum frequencies during play."
+limitations = ["Keep low only when deliberately testing ultra-low-power limits."]
+sources = ["K055"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K055 = "amdgpu-dpm-2026-12-18"
+
+[[rules]]
+id = "graphics.vrr_not_capable"
+version = 1
+evaluator = "proactive"
+priority = 64
+title = "Check display VRR capability for Gamescope --adaptive-sync"
+rationale = "Gamescope requests --adaptive-sync, while connected AMD/Intel DRM outputs report vrr_capable=0 in sysfs."
+limitations = ["vrr_capable sysfs reporting is checked for AMD and Intel DRM connectors only; NVIDIA proprietary connectors do not reliably expose vrr_capable in sysfs."]
+sources = ["K055", "K029"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K055 = "amdgpu-dpm-2026-12-18"
+K029 = "309eee74f967d458cf71836619132010f88ee796"
+
+[[rules]]
+id = "graphics.smooth_motion_dlss_fg_conflict"
+version = 1
+evaluator = "proactive"
+priority = 82
+title = "Avoid combining NVIDIA Smooth Motion with in-game DLSS Frame Generation"
+rationale = "NVPRESENT_ENABLE_SMOOTH_MOTION=1 enables driver-level frame generation while the game's saved configuration already enables DLSS Frame Generation, causing double-interpolated frames and extra latency."
+limitations = ["Keep NVPRESENT_ENABLE_SMOOTH_MOTION=1 only if you turn off in-game DLSS Frame Generation."]
+sources = ["K056"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K056 = "nvidia-smooth-motion-2026-12-18"
+
+[[rules]]
+id = "graphics.gamescope_double_upscaling"
+version = 1
+evaluator = "proactive"
+target = "gamescope.resolution_scaling"
+priority = 62
+title = "Avoid Gamescope upscaling when the game includes a built-in temporal upscaler"
+rationale = "Running Gamescope at a lower nested game resolution (-w/-h below -W/-H, or with a spatial -F fsr/nis/sgsr filter) adds a second post-UI spatial scaling pass on top of the game's built-in temporal upscaler (DLSS, FSR 2/3/4, or XeSS), softening the image and HUD while adding GPU filter overhead. Matching Gamescope's game resolution to the display output and letting the game's temporal upscaler handle scaling in a single pass yields sharper visuals, native-resolution UI, and lower overhead."
+limitations = ["Skips pixel-art Nearest/Pixel integer filters and downsampling (nested resolution higher than output).", "DLSS is only counted on NVIDIA GPUs; FSR and XeSS apply across vendors. Keep Gamescope scaling only if a specific title's built-in upscaler is broken or fails to scale its UI."]
+sources = ["K029"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K029 = "309eee74f967d458cf71836619132010f88ee796"

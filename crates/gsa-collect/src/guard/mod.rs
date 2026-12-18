@@ -283,7 +283,8 @@ impl RunningGameCheck {
     }
 
     /// Perform an on-demand `/proc` snapshot check without holding any mutex across syscalls.
-    pub(crate) fn recheck(&self) -> Option<GuardReason> {
+    #[doc(hidden)]
+    pub fn recheck(&self) -> Option<GuardReason> {
         {
             let state = self.lock_shared();
             if state.finished || state.summary.reason.is_some() {
@@ -323,7 +324,8 @@ impl RunningGameCheck {
         self.lock_shared().summary.clone()
     }
 
-    pub(crate) fn finish(&self, failed: bool) -> GuardSummary {
+    #[doc(hidden)]
+    pub fn finish(&self, failed: bool) -> GuardSummary {
         let should_post_check = {
             let state = self.lock_shared();
             !state.finished && state.summary.reason.is_none()

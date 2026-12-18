@@ -1,11 +1,7 @@
 //! Canonical environment-variable registry and literal validators shared by
 //! `gsa-launch`, `gsa-run`, `gsa-collect`, `gsa-core`, and `gsa-advice`.
 //!
-//! Driven by `data/knowledge/env_vars.toml` as the single source of truth.
-
-use std::sync::OnceLock;
-
-const ENV_VARS_TOML: &str = include_str!("../../../data/knowledge/env_vars.toml");
+//! Driven by `data/knowledge/env_vars.toml` via compile-time `build.rs` codegen.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnvTier {
@@ -38,268 +34,10 @@ pub struct EnvVarEntry {
     pub default_value: Option<&'static str>,
 }
 
-static REGISTRY: OnceLock<Vec<EnvVarEntry>> = OnceLock::new();
-
-fn parse_toml_string(
-    raw: &'static str,
-    field: &str,
-    line_num: usize,
-) -> Result<&'static str, String> {
-    let trimmed = raw.trim();
-    let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
-        return Err(format!(
-            "Line {line_num}: expected double-quoted string for '{field}', got '{trimmed}'"
-        ));
-    };
-    if inner.contains('"') || inner.contains('\\') {
-        return Err(format!(
-            "Line {line_num}: unsupported quote or escape in '{field}'"
-        ));
-    }
-    Ok(inner)
-}
-
-fn parse_toml_bool(raw: &str, field: &str, line_num: usize) -> Result<bool, String> {
-    match raw.trim() {
-        "true" => Ok(true),
-        "false" => Ok(false),
-        other => Err(format!(
-            "Line {line_num}: invalid boolean '{other}' for '{field}' (expected true or false)"
-        )),
-    }
-}
-
-fn strip_toml_comment(raw: &'static str, line_num: usize) -> Result<&'static str, String> {
-    let bytes = raw.as_bytes();
-    let mut in_quotes = false;
-    let mut escaped = false;
-    for (idx, &b) in bytes.iter().enumerate() {
-        if in_quotes {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_quotes = false;
-            }
-        } else if b == b'#' {
-            return Ok(raw[..idx].trim());
-        } else if b == b'"' {
-            in_quotes = true;
-        }
-    }
-    if in_quotes {
-        return Err(format!("Line {line_num}: unclosed double-quoted string"));
-    }
-    Ok(raw.trim())
-}
-
-pub fn parse_registry_from(src: &'static str) -> Result<Vec<EnvVarEntry>, String> {
-    #[derive(Default)]
-    struct Draft {
-        key: Option<&'static str>,
-        tier: Option<EnvTier>,
-        scope: Option<EnvScope>,
-        windows_only: Option<bool>,
-        private_path: Option<bool>,
-        advice_key: Option<bool>,
-        nvapi: Option<bool>,
-        conflict_group: Option<&'static str>,
-        grammar: Option<&'static str>,
-        default_value: Option<&'static str>,
-    }
-
-    fn flush(draft: &mut Option<Draft>, out: &mut Vec<EnvVarEntry>) -> Result<(), String> {
-        let Some(d) = draft.take() else {
-            return Ok(());
-        };
-        let key = d
-            .key
-            .ok_or_else(|| "[[vars]] entry missing required field 'key'".to_owned())?;
-        let tier = d
-            .tier
-            .ok_or_else(|| format!("[[vars]] entry '{key}' missing required field 'tier'"))?;
-        let scope = d
-            .scope
-            .ok_or_else(|| format!("[[vars]] entry '{key}' missing required field 'scope'"))?;
-        out.push(EnvVarEntry {
-            key,
-            tier,
-            scope,
-            windows_only: d.windows_only.unwrap_or(false),
-            private_path: d.private_path.unwrap_or(false),
-            advice_key: d.advice_key.unwrap_or(false),
-            nvapi: d.nvapi.unwrap_or(false),
-            conflict_group: d.conflict_group,
-            grammar: d.grammar.unwrap_or(""),
-            default_value: d.default_value,
-        });
-        Ok(())
-    }
-
-    let mut entries = Vec::new();
-    let mut current: Option<Draft> = None;
-    let mut seen_version = false;
-
-    for (idx, raw_line) in src.lines().enumerate() {
-        let line_num = idx + 1;
-        let line = strip_toml_comment(raw_line, line_num)?;
-        if line.is_empty() {
-            continue;
-        }
-        if line == "[[vars]]" {
-            flush(&mut current, &mut entries)?;
-            current = Some(Draft::default());
-            continue;
-        }
-        if line.starts_with('[') {
-            return Err(format!(
-                "Line {line_num}: unexpected table header '{line}' (expected [[vars]])"
-            ));
-        }
-        let Some((lhs, rhs)) = line.split_once('=') else {
-            return Err(format!("Line {line_num}: malformed TOML line '{line}'"));
-        };
-        let field = lhs.trim();
-        let val = rhs.trim();
-        let Some(draft) = current.as_mut() else {
-            if field == "version" {
-                if seen_version {
-                    return Err(format!(
-                        "Line {line_num}: duplicate top-level key 'version'"
-                    ));
-                }
-                let version = parse_toml_string(val, "version", line_num)?;
-                if version.is_empty() {
-                    return Err(format!(
-                        "Line {line_num}: top-level 'version' must not be empty"
-                    ));
-                }
-                seen_version = true;
-                continue;
-            }
-            return Err(format!(
-                "Line {line_num}: unexpected top-level key '{field}' outside [[vars]]"
-            ));
-        };
-        match field {
-            "key" => {
-                if draft.key.is_some() {
-                    return Err(format!(
-                        "Line {line_num}: duplicate field 'key' in [[vars]]"
-                    ));
-                }
-                let k = parse_toml_string(val, "key", line_num)?;
-                if k.is_empty() {
-                    return Err(format!("Line {line_num}: 'key' must not be empty"));
-                }
-                draft.key = Some(k);
-            }
-            "tier" => {
-                if draft.tier.is_some() {
-                    return Err(format!(
-                        "Line {line_num}: duplicate field 'tier' in [[vars]]"
-                    ));
-                }
-                draft.tier = Some(match parse_toml_string(val, "tier", line_num)? {
-                    "tier1" => EnvTier::Tier1,
-                    "collect_only" => EnvTier::CollectOnly,
-                    other => {
-                        return Err(format!("Line {line_num}: unknown tier '{other}'"));
-                    }
-                });
-            }
-            "scope" => {
-                if draft.scope.is_some() {
-                    return Err(format!(
-                        "Line {line_num}: duplicate field 'scope' in [[vars]]"
-                    ));
-                }
-                draft.scope = Some(match parse_toml_string(val, "scope", line_num)? {
-                    "graphics" => EnvScope::Graphics,
-                    "proton" => EnvScope::Proton,
-                    "nvapi" => EnvScope::Nvapi,
-                    "pacing" => EnvScope::Pacing,
-                    "wine" => EnvScope::Wine,
-                    "wsi" => EnvScope::Wsi,
-                    "overlay" => EnvScope::Overlay,
-                    other => {
-                        return Err(format!("Line {line_num}: unknown scope '{other}'"));
-                    }
-                });
-            }
-            "windows_only" => {
-                if draft.windows_only.is_some() {
-                    return Err(format!(
-                        "Line {line_num}: duplicate field 'windows_only' in [[vars]]"
-                    ));
-                }
-                draft.windows_only = Some(parse_toml_bool(val, "windows_only", line_num)?);
-            }
-            "private_path" => {
-                if draft.private_path.is_some() {
-                    return Err(format!(
-                        "Line {line_num}: duplicate field 'private_path' in [[vars]]"
-                    ));
-                }
-                draft.private_path = Some(parse_toml_bool(val, "private_path", line_num)?);
-            }
-            "advice_key" => {
-                if draft.advice_key.is_some() {
-                    return Err(format!(
-                        "Line {line_num}: duplicate field 'advice_key' in [[vars]]"
-                    ));
-                }
-                draft.advice_key = Some(parse_toml_bool(val, "advice_key", line_num)?);
-            }
-            "nvapi" => {
-                if draft.nvapi.is_some() {
-                    return Err(format!(
-                        "Line {line_num}: duplicate field 'nvapi' in [[vars]]"
-                    ));
-                }
-                draft.nvapi = Some(parse_toml_bool(val, "nvapi", line_num)?);
-            }
-            "conflict_group" => {
-                if draft.conflict_group.is_some() {
-                    return Err(format!(
-                        "Line {line_num}: duplicate field 'conflict_group' in [[vars]]"
-                    ));
-                }
-                draft.conflict_group = Some(parse_toml_string(val, "conflict_group", line_num)?);
-            }
-            "grammar" => {
-                if draft.grammar.is_some() {
-                    return Err(format!(
-                        "Line {line_num}: duplicate field 'grammar' in [[vars]]"
-                    ));
-                }
-                draft.grammar = Some(parse_toml_string(val, "grammar", line_num)?);
-            }
-            "default_value" => {
-                if draft.default_value.is_some() {
-                    return Err(format!(
-                        "Line {line_num}: duplicate field 'default_value' in [[vars]]"
-                    ));
-                }
-                draft.default_value = Some(parse_toml_string(val, "default_value", line_num)?);
-            }
-            other => {
-                return Err(format!("Line {line_num}: unknown [[vars]] field '{other}'"));
-            }
-        }
-    }
-    flush(&mut current, &mut entries)?;
-    Ok(entries)
-}
-
-fn parse_registry() -> Vec<EnvVarEntry> {
-    parse_registry_from(ENV_VARS_TOML)
-        .unwrap_or_else(|err| panic!("Invalid embedded env_vars.toml: {err}"))
-}
+include!(concat!(env!("OUT_DIR"), "/env_registry_gen.rs"));
 
 pub fn registry() -> &'static [EnvVarEntry] {
-    REGISTRY.get_or_init(parse_registry)
+    REGISTRY
 }
 
 pub fn find_var(key: &str) -> Option<&'static EnvVarEntry> {
@@ -328,20 +66,26 @@ pub fn is_windows_only_key(key: &str) -> bool {
     find_var(key).is_some_and(|entry| entry.windows_only)
 }
 
-/// Documented upstream VKD3D-Proton `VKD3D_CONFIG` token allowlist.
+/// Documented upstream VKD3D-Proton `VKD3D_CONFIG` token allowlist (including 3.2+ tokens).
 pub const VKD3D_CONFIG_TOKENS: &[&str] = &[
+    "breadcrumbs",
     "descriptor_heap",
+    "descriptor_heap_robustness",
     "dxr",
     "dxr11",
+    "dxr12",
     "force_host_cached",
+    "force_raw_va_cbv",
     "force_static_cbv",
     "no_descriptor_heap",
+    "no_gpu_upload_heap",
     "no_invariant_position",
     "no_staggered_submit",
     "no_upload_hvv",
     "nodxr",
     "pipeline_library_app_cache",
     "single_queue",
+    "small_vram_rebar",
     "upload_hvv",
 ];
 
@@ -651,10 +395,317 @@ pub fn driver_filter(raw: &str) -> Option<String> {
     safe.then(|| raw.to_owned())
 }
 
+/// Validate `"0"`, `"1"`, `"latest"`, or `v?<digits>(.<digits>)*` upscaler version pin.
+pub fn is_upscaler_version_pin(value: &str) -> bool {
+    if value.eq_ignore_ascii_case("latest") {
+        return true;
+    }
+    let trimmed = value.strip_prefix('v').unwrap_or(value);
+    !trimmed.is_empty()
+        && trimmed.len() <= 24
+        && trimmed != "00"
+        && trimmed
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Validate and normalize an upscaler toggle or version pin (`0`, `1`, `latest`, or `v?<digits>(.<digits>)*`).
+pub fn validate_bool_or_version_pin(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if matches!(trimmed, "0" | "1") {
+        return Ok(trimmed.to_owned());
+    }
+    if trimmed.eq_ignore_ascii_case("latest") {
+        return Ok("latest".to_owned());
+    }
+    if is_upscaler_version_pin(trimmed) {
+        return Ok(trimmed.to_owned());
+    }
+    Err("Must be 0, 1, latest, or a numeric version pin (e.g. 310.2.1 or v4.0.2).".into())
+}
+
+/// Validate a bounded safe device-name substring for `DXVK_FILTER_DEVICE_NAME` (`1..=64` printable ASCII,
+/// no control or shell metacharacters).
+pub fn validate_safe_device_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return Err("DXVK_FILTER_DEVICE_NAME must be 1..=64 bytes.".into());
+    }
+    let valid = trimmed.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_' | b'.' | b':' | b'(' | b')')
+    });
+    if !valid {
+        return Err(
+            "DXVK_FILTER_DEVICE_NAME must contain only printable ASCII device characters (letters, digits, spaces, - _ . : ( ))."
+                .into(),
+        );
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Validate a single display connector/output name (e.g. `DP-1`, `HDMI-A-1`, `eDP-1`).
+pub fn validate_connector_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 32 {
+        return Err("Display connector name must be 1..=32 bytes (e.g. DP-1, HDMI-A-1).".into());
+    }
+    let bytes = trimmed.as_bytes();
+    if !bytes[0].is_ascii_alphanumeric()
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(
+            "Display connector name must use only letters, digits, '-', '_', or '.'.".into(),
+        );
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Validate a Gamescope `-O` / `--prefer-output` connector preference list (`DP-1` or `DP-1,HDMI-A-1`).
+pub fn is_valid_gamescope_output_list(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return false;
+    }
+    let parts: Vec<_> = trimmed.split(',').collect();
+    if parts.len() > 8 {
+        return false;
+    }
+    parts
+        .into_iter()
+        .all(|part| !part.is_empty() && validate_connector_name(part).is_ok())
+}
+
+/// Validate `WINEDEBUG` channel specification (e.g. `-all`, `err+all`, `+fps,-d3d`).
+pub fn validate_winedebug(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err("WINEDEBUG must be 1..=128 bytes (e.g. -all, err+all).".into());
+    }
+    let mut normalized = Vec::new();
+    for part in trimmed.split(',') {
+        let tok = part.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        let valid = tok.len() <= 48
+            && tok
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'+' | b'-'))
+            && tok
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'_'));
+        if !valid {
+            return Err(format!("Unsupported WINEDEBUG token '{tok}'."));
+        }
+        if !normalized.contains(&tok) {
+            normalized.push(tok);
+        }
+        if normalized.len() > 16 {
+            return Err("WINEDEBUG exceeds maximum of 16 tokens.".into());
+        }
+    }
+    if normalized.is_empty() {
+        return Err("Enter at least one WINEDEBUG channel (e.g. -all).".into());
+    }
+    Ok(normalized.join(","))
+}
+
+/// Validate `VKD3D_DISABLE_EXTENSIONS` (comma-separated `VK_*` extension names).
+pub fn validate_vk_extensions(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return Err("VKD3D_DISABLE_EXTENSIONS must be 1..=256 bytes.".into());
+    }
+    let mut normalized = Vec::new();
+    for part in trimmed.split(',') {
+        let tok = part.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        let valid = tok.starts_with("VK_")
+            && (4..=64).contains(&tok.len())
+            && tok.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if !valid {
+            return Err(format!(
+                "Unsupported Vulkan extension '{tok}' (expected VK_* identifier)."
+            ));
+        }
+        if !normalized.contains(&tok) {
+            normalized.push(tok);
+        }
+        if normalized.len() > 16 {
+            return Err("VKD3D_DISABLE_EXTENSIONS exceeds maximum of 16 extensions.".into());
+        }
+    }
+    if normalized.is_empty() {
+        return Err(
+            "Enter at least one Vulkan extension name (e.g. VK_KHR_ray_tracing_pipeline).".into(),
+        );
+    }
+    Ok(normalized.join(","))
+}
+
+/// Validate `DXVK_NVAPI_DRS_SETTINGS` (comma-separated `key=value` NVIDIA DRS overrides).
+pub fn validate_drs_settings(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return Err("DXVK_NVAPI_DRS_SETTINGS must be 1..=256 bytes.".into());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c == '\0') {
+        return Err("DXVK_NVAPI_DRS_SETTINGS contains invalid control characters.".into());
+    }
+    let mut normalized = Vec::new();
+    for part in trimmed.split([',', ';']) {
+        let entry = part.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = entry.split_once('=') else {
+            return Err(format!(
+                "DXVK_NVAPI_DRS_SETTINGS entry '{entry}' must use key=value."
+            ));
+        };
+        let key = k.trim();
+        let val = v.trim();
+        let valid_key = !key.is_empty()
+            && key.len() <= 64
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'));
+        let valid_val = !val.is_empty()
+            && val.len() <= 64
+            && val
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'+'));
+        if !valid_key || !valid_val {
+            return Err(format!(
+                "Unsupported DXVK_NVAPI_DRS_SETTINGS entry '{entry}'."
+            ));
+        }
+        let item = format!("{key}={val}");
+        if !normalized.contains(&item) {
+            normalized.push(item);
+        }
+        if normalized.len() > 16 {
+            return Err("DXVK_NVAPI_DRS_SETTINGS exceeds maximum of 16 entries.".into());
+        }
+    }
+    if normalized.is_empty() {
+        return Err("Enter at least one DXVK_NVAPI_DRS_SETTINGS key=value pair.".into());
+    }
+    Ok(normalized.join(","))
+}
+
+/// Validate `NVPRESENT_QUEUE_FAMILY` (`graphics`, `compute`, `transfer`, or `0..=15`).
+pub fn validate_nvpresent_queue_family(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if let Some(canon) = ["graphics", "compute", "transfer"]
+        .into_iter()
+        .find(|v| v.eq_ignore_ascii_case(trimmed))
+    {
+        return Ok(canon.to_owned());
+    }
+    if !trimmed.is_empty()
+        && trimmed.len() <= 2
+        && trimmed.bytes().all(|b| b.is_ascii_digit())
+        && trimmed.parse::<u8>().is_ok_and(|n| n <= 15)
+    {
+        return Ok(trimmed.to_owned());
+    }
+    Err("NVPRESENT_QUEUE_FAMILY must be graphics, compute, transfer, or 0..=15.".into())
+}
+
+pub fn mesa_vk_wsi_present_mode(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "fifo" => Some("fifo"),
+        "fifo_relaxed" => Some("fifo_relaxed"),
+        "mailbox" => Some("mailbox"),
+        "immediate" => Some("immediate"),
+        _ => None,
+    }
+}
+
+pub fn proton_fsr4_model(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "fp8" => Some("fp8"),
+        "int8" => Some("int8"),
+        "int8_lite" => Some("int8_lite"),
+        "int8_rdna2" => Some("int8_rdna2"),
+        _ => None,
+    }
+}
+
+pub fn vkd3d_feature_level(raw: &str) -> Option<&'static str> {
+    match raw.trim() {
+        "12_2" => Some("12_2"),
+        "12_1" => Some("12_1"),
+        "12_0" => Some("12_0"),
+        "11_1" => Some("11_1"),
+        "11_0" => Some("11_0"),
+        _ => None,
+    }
+}
+
+pub fn wine_audio_driver(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "pipewire" => Some("pipewire"),
+        "pulse" => Some("pulse"),
+        "alsa" => Some("alsa"),
+        "pipewire,pulse,alsa" => Some("pipewire,pulse,alsa"),
+        _ => None,
+    }
+}
+
+pub fn sdl_video_driver(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "wayland" => Some("wayland"),
+        "x11" => Some("x11"),
+        "wayland,x11" => Some("wayland,x11"),
+        _ => None,
+    }
+}
+
+pub fn sdl_audio_driver(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "pipewire" => Some("pipewire"),
+        "pulseaudio" => Some("pulseaudio"),
+        "alsa" => Some("alsa"),
+        "pipewire,pulseaudio" => Some("pipewire,pulseaudio"),
+        _ => None,
+    }
+}
+
 /// Reused at the display/evaluation boundary so crafted inputs cannot expose arbitrary strings.
 pub fn graphics_literal(key: &str, raw: &str) -> Option<String> {
     if key == "VKD3D_CONFIG" {
         return vkd3d_config_tokens(raw).map(|tokens| tokens.join(","));
+    }
+    if key == "DXVK_FILTER_DEVICE_NAME" {
+        return validate_safe_device_name(raw).ok();
+    }
+    if key == "VKD3D_DISABLE_EXTENSIONS" {
+        return validate_vk_extensions(raw).ok();
+    }
+    if key == "DXVK_NVAPI_DRS_SETTINGS" {
+        return validate_drs_settings(raw).ok();
+    }
+    if key == "VKD3D_FEATURE_LEVEL" {
+        return vkd3d_feature_level(raw).map(str::to_owned);
+    }
+    if key == "MESA_VK_WSI_PRESENT_MODE" {
+        return mesa_vk_wsi_present_mode(raw).map(str::to_owned);
+    }
+    if key == "NVPRESENT_QUEUE_FAMILY" {
+        return validate_nvpresent_queue_family(raw).ok();
+    }
+    if matches!(key, "SDL_VIDEO_DRIVER" | "SDL_VIDEODRIVER") {
+        return sdl_video_driver(raw).map(str::to_owned);
+    }
+    if key == "SDL_AUDIO_DRIVER" {
+        return sdl_audio_driver(raw).map(str::to_owned);
     }
     if matches!(
         key,
@@ -731,10 +782,16 @@ pub fn graphics_literal(key: &str, raw: &str) -> Option<String> {
     let valid = match key {
         "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE"
         | "__NV_PRIME_RENDER_OFFLOAD"
+        | "__GL_SHADER_DISK_CACHE"
         | "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"
         | "DXVK_ASYNC"
         | "DXVK_STATE_CACHE"
-        | "DXVK_HDR" => matches!(raw, "0" | "1"),
+        | "DXVK_SHADER_CACHE"
+        | "DXVK_HDR"
+        | "MANGOHUD"
+        | "MANGOHUD_DLSYM"
+        | "ENABLE_VKBASALT"
+        | "NVPRESENT_ENABLE_SMOOTH_MOTION" => matches!(raw, "0" | "1"),
         "RADV_PERFTEST" => {
             !raw.is_empty()
                 && raw.split(',').all(|t| {
@@ -826,6 +883,69 @@ mod tests {
 
         assert_eq!(validate_wine_cpu_topology("4:0-3").unwrap(), "4:0,1,2,3");
         assert!(validate_wine_cpu_topology("4:0,1").is_err());
+
+        assert_eq!(
+            validate_safe_device_name("  AMD Radeon RX 7900 XTX  ").unwrap(),
+            "AMD Radeon RX 7900 XTX"
+        );
+        assert!(validate_safe_device_name("NVIDIA;rm -rf /").is_err());
+        assert!(validate_safe_device_name("").is_err());
+        assert!(validate_safe_device_name(&"A".repeat(65)).is_err());
+
+        assert_eq!(validate_bool_or_version_pin("1").unwrap(), "1");
+        assert_eq!(validate_bool_or_version_pin("LATEST").unwrap(), "latest");
+        assert_eq!(validate_bool_or_version_pin("310.2.1").unwrap(), "310.2.1");
+        assert_eq!(validate_bool_or_version_pin("v4.0.2").unwrap(), "v4.0.2");
+        assert!(validate_bool_or_version_pin("00").is_err());
+        assert!(validate_bool_or_version_pin("310..1").is_err());
+
+        assert_eq!(validate_connector_name("HDMI-A-1").unwrap(), "HDMI-A-1");
+        assert!(validate_connector_name("DP-1;x").is_err());
+        assert!(is_valid_gamescope_output_list("DP-1,HDMI-A-1"));
+        assert!(!is_valid_gamescope_output_list("DP-1,bad/out"));
+
+        assert_eq!(validate_winedebug("-all, err+all").unwrap(), "-all,err+all");
+        assert!(validate_winedebug("bad/channel").is_err());
+
+        assert_eq!(
+            validate_vk_extensions("VK_KHR_ray_tracing_pipeline, VK_EXT_descriptor_buffer")
+                .unwrap(),
+            "VK_KHR_ray_tracing_pipeline,VK_EXT_descriptor_buffer"
+        );
+        assert!(validate_vk_extensions("NOT_VK_EXT").is_err());
+
+        assert_eq!(
+            validate_drs_settings("0x10E41E01=1, NGX_DLSS_SR_OVERRIDE=on").unwrap(),
+            "0x10E41E01=1,NGX_DLSS_SR_OVERRIDE=on"
+        );
+        assert!(validate_drs_settings("missing_eq").is_err());
+
+        assert_eq!(
+            validate_nvpresent_queue_family("COMPUTE").unwrap(),
+            "compute"
+        );
+        assert_eq!(validate_nvpresent_queue_family("2").unwrap(), "2");
+        assert!(validate_nvpresent_queue_family("99").is_err());
+
+        assert_eq!(
+            graphics_literal("DXVK_FILTER_DEVICE_NAME", "NVIDIA GeForce RTX 4090").as_deref(),
+            Some("NVIDIA GeForce RTX 4090")
+        );
+        assert_eq!(
+            graphics_literal("MESA_VK_WSI_PRESENT_MODE", "MAILBOX").as_deref(),
+            Some("mailbox")
+        );
+        assert_eq!(graphics_literal("MANGOHUD", "1").as_deref(), Some("1"));
+        assert_eq!(
+            graphics_literal("NVPRESENT_ENABLE_SMOOTH_MOTION", "1").as_deref(),
+            Some("1")
+        );
+        assert!(
+            vkd3d_config_tokens(
+                "dxr12,small_vram_rebar,no_gpu_upload_heap,descriptor_heap_robustness,force_raw_va_cbv,breadcrumbs"
+            )
+            .is_some()
+        );
     }
 
     #[test]
@@ -861,7 +981,8 @@ mod tests {
         }
 
         let parsed_toml: TomlRegistry =
-            toml::from_str(ENV_VARS_TOML).expect("ENV_VARS_TOML must be valid TOML");
+            toml::from_str(include_str!("../../../data/knowledge/env_vars.toml"))
+                .expect("env_vars.toml must be valid TOML");
         let reg = registry();
         assert_eq!(
             reg.len(),
@@ -912,99 +1033,5 @@ mod tests {
                 "entry {idx} default_value"
             );
         }
-    }
-
-    #[test]
-    fn parse_registry_from_strips_inline_comments_and_rejects_malformed_entries() {
-        let valid_with_comments = r#"
-version = "1.0.0" # schema version
-
-[[vars]] # first entry
-key = "PROTON_USE_NTSYNC" # inline comment
-tier = "tier1" # tier comment
-scope = "proton"
-windows_only = true # bool comment
-private_path = false
-advice_key = true
-nvapi = false
-grammar = "bool01"
-default_value = "1"
-
-[[vars]]
-key = "HASH_IN_VALUE"
-tier = "collect_only"
-scope = "graphics"
-default_value = "foo#bar" # comment after quoted #
-"#;
-        let parsed = parse_registry_from(valid_with_comments).unwrap();
-        assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[0].key, "PROTON_USE_NTSYNC");
-        assert_eq!(parsed[0].tier, EnvTier::Tier1);
-        assert_eq!(parsed[0].scope, EnvScope::Proton);
-        assert!(parsed[0].windows_only);
-        assert!(parsed[0].advice_key);
-        assert_eq!(parsed[0].grammar, "bool01");
-        assert_eq!(parsed[0].default_value, Some("1"));
-        assert_eq!(parsed[1].key, "HASH_IN_VALUE");
-        assert_eq!(parsed[1].default_value, Some("foo#bar"));
-
-        // Unknown field inside [[vars]].
-        assert!(
-            parse_registry_from(
-                "[[vars]]\nkey = \"FOO\"\ntier = \"tier1\"\nscope = \"proton\"\nunknown_field = true\n"
-            )
-            .is_err()
-        );
-        // Unexpected top-level key outside [[vars]].
-        assert!(
-            parse_registry_from(
-                "unexpected_top = \"x\"\n[[vars]]\nkey = \"FOO\"\ntier = \"tier1\"\nscope = \"proton\"\n"
-            )
-            .is_err()
-        );
-        // Unexpected table header.
-        assert!(parse_registry_from("[other]\nkey = \"FOO\"\n").is_err());
-        // Missing required key / tier / scope.
-        assert!(parse_registry_from("[[vars]]\ntier = \"tier1\"\nscope = \"proton\"\n").is_err());
-        assert!(parse_registry_from("[[vars]]\nkey = \"FOO\"\nscope = \"proton\"\n").is_err());
-        assert!(parse_registry_from("[[vars]]\nkey = \"FOO\"\ntier = \"tier1\"\n").is_err());
-        // Invalid tier / scope / boolean / unclosed quotes / unquoted string.
-        assert!(
-            parse_registry_from("[[vars]]\nkey = \"FOO\"\ntier = \"tier99\"\nscope = \"proton\"\n")
-                .is_err()
-        );
-        assert!(
-            parse_registry_from("[[vars]]\nkey = \"FOO\"\ntier = \"tier1\"\nscope = \"audio\"\n")
-                .is_err()
-        );
-        for (label, src) in [
-            (
-                "yes",
-                "[[vars]]\nkey = \"FOO\"\ntier = \"tier1\"\nscope = \"proton\"\nwindows_only = yes\n",
-            ),
-            (
-                "1",
-                "[[vars]]\nkey = \"FOO\"\ntier = \"tier1\"\nscope = \"proton\"\nwindows_only = 1\n",
-            ),
-            (
-                "\"true\"",
-                "[[vars]]\nkey = \"FOO\"\ntier = \"tier1\"\nscope = \"proton\"\nwindows_only = \"true\"\n",
-            ),
-        ] {
-            assert!(
-                parse_registry_from(src).is_err(),
-                "windows_only={label} must fail"
-            );
-        }
-        assert!(
-            parse_registry_from(
-                "[[vars]]\nkey = \"UNCLOSED\ntier = \"tier1\"\nscope = \"proton\"\n"
-            )
-            .is_err()
-        );
-        assert!(
-            parse_registry_from("[[vars]]\nkey = UNQUOTED\ntier = \"tier1\"\nscope = \"proton\"\n")
-                .is_err()
-        );
     }
 }

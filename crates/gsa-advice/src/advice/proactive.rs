@@ -18,16 +18,26 @@ mod cpu;
 mod graphics;
 mod proton;
 mod upscalers;
-use cpu::eval_power_wrapper;
-#[doc(hidden)]
-pub use graphics::gamescope_nvidia_upscale_summary;
-use graphics::{
-    eval_amd_vulkan_icd, eval_gamescope_nvidia_upscale_fifo, eval_leftover_debug_flags,
-    eval_nvidia_shader_cache_many, eval_obsolete_dxvk_many, eval_shader_cache_size,
+use cpu::{
+    eval_amd_x3d_vcache_mode, eval_flatpak_sandbox_overrides_many, eval_headless_display,
+    eval_hybrid_pe_topology, eval_low_disk_space, eval_memory_swap_health, eval_power_wrapper,
+    eval_scaling_driver_policy_many,
 };
+use graphics::{
+    eval_amd_dpm_low, eval_amd_vulkan_icd, eval_gamescope_double_upscaling,
+    eval_gamescope_nvidia_upscale_fifo, eval_gpu_rebar_and_pcie_many,
+    eval_launcher_dxvk_vkd3d_disabled_many, eval_launcher_nvapi_disabled,
+    eval_leftover_debug_flags, eval_nvidia_module_health_many, eval_nvidia_shader_cache_many,
+    eval_obsolete_dxvk_many, eval_proton_no_d3d11_on_d3d11_only, eval_shader_cache_size,
+    eval_smooth_motion_dlss_fg_conflict, eval_vkd3d_dxr_unsupported, eval_vrr_not_capable,
+};
+#[doc(hidden)]
+pub use graphics::{gamescope_double_upscaling_summary, gamescope_nvidia_upscale_summary};
 use proton::{
-    eval_dxvk_d3d8, eval_hdr, eval_local_shader_cache, eval_ntsync, eval_nvapi_policy,
-    eval_optiscaler_anticheat_many, eval_pipewire, eval_sdl_alias, eval_unsupported_flag,
+    eval_dxvk_d3d8, eval_hdr_many, eval_launcher_anticheat_runtime_many, eval_local_shader_cache,
+    eval_lutris_missing_umu, eval_missing_umu_runtime, eval_ntsync, eval_nvapi_policy,
+    eval_optiscaler_anticheat_many, eval_pipewire, eval_prefix_arch_mismatch,
+    eval_prefix_dll_overrides, eval_retired_vkd3d_heap, eval_sdl_alias, eval_unsupported_flag,
     eval_wayland, eval_wow64_and_laa_many,
 };
 use upscalers::{eval_dlss_upgrade, eval_fsr4_upgrade, eval_xess_upgrade};
@@ -55,6 +65,12 @@ pub fn is_proactive_rule(rule_id: &str) -> bool {
             | "proton.stale_prefix_version"
             | "proton.missing_wrapper"
             | "proton.missing_steam_runtime"
+            | "proton.launcher_anticheat_runtime"
+            | "proton.lutris_missing_umu"
+            | "proton.missing_umu_runtime"
+            | "proton.prefix_arch_mismatch"
+            | "proton.prefix_dll_overrides"
+            | "proton.retired_vkd3d_heap"
             | "pacing.conflicting_fps_caps"
             | "graphics.nvidia_shader_cache"
             | "graphics.shader_cache_size"
@@ -66,12 +82,29 @@ pub fn is_proactive_rule(rule_id: &str) -> bool {
             | "graphics.obsolete_radv_perftest"
             | "graphics.nvapi_capability"
             | "graphics.gamescope_nvidia_upscale_fifo"
+            | "graphics.gamescope_double_upscaling"
+            | "graphics.launcher_dxvk_vkd3d_disabled"
+            | "graphics.launcher_nvapi_disabled"
+            | "graphics.vkd3d_dxr_unsupported"
+            | "graphics.proton_no_d3d11_on_d3d11_only"
+            | "graphics.gpu_rebar_and_pcie"
+            | "graphics.nvidia_module_health"
+            | "graphics.amd_dpm_low"
+            | "graphics.vrr_not_capable"
+            | "graphics.smooth_motion_dlss_fg_conflict"
             | "cpu.power_wrapper"
             | "cpu.windows_filesystem"
             | "cpu.vm_max_map_count"
             | "cpu.split_lock_mitigate"
             | "cpu.rlimit_nofile"
             | "cpu.sched_ext_conflict"
+            | "cpu.scaling_driver_policy"
+            | "cpu.amd_x3d_vcache_mode"
+            | "cpu.hybrid_pe_topology"
+            | "cpu.flatpak_sandbox_overrides"
+            | "cpu.low_disk_space"
+            | "cpu.memory_swap_health"
+            | "cpu.headless_display"
     )
 }
 
@@ -468,6 +501,10 @@ pub fn rule_summary_with_basis(
             "Disable in-game VSync or Gamescope upscaler filter on NVIDIA",
             "On NVIDIA, Gamescope scaling with a non-default -F filter crashes gamescope-wl only if the game presents with strict VSync (FIFO); turn off in-game VSync or leave -F unset.",
         ),
+        ("graphics.gamescope_double_upscaling", _, _) => (
+            "Avoid double-upscaling with Gamescope and in-game upscalers",
+            "Gamescope is upscaling a lower nested resolution on a game that already ships a built-in temporal upscaler (DLSS/FSR/XeSS), adding extra scaling overhead and softening image/HUD clarity.",
+        ),
         ("cpu.power_wrapper", Operation::Set, "game-performance") => (
             "Add the game-performance CPU wrapper",
             "Automatically switches your system power profile to performance while playing for higher boost clocks and steadier frame times.",
@@ -489,12 +526,120 @@ pub fn rule_summary_with_basis(
             "Your launch options already request game-performance to hold the performance power profile while playing.",
         ),
         ("cpu.power_wrapper", Operation::RemoveDeclaration, "launcher.gamemode") => (
-            "Turn off GameMode on Bazzite",
-            "Bazzite documents GameMode as unsupported and manages performance policies without it.",
+            "Turn off GameMode",
+            "Removes the conflicting GameMode toggle so your primary power-profile policy manages CPU clocks cleanly.",
         ),
         ("cpu.power_wrapper", Operation::RemoveDeclaration, _) => (
-            "Remove gamemoderun on Bazzite",
-            "Bazzite documents gamemoderun as unsupported and manages performance policies without it.",
+            "Remove gamemoderun",
+            "Removes gamemoderun where unsupported or overlapping with game-performance.",
+        ),
+        ("proton.launcher_anticheat_runtime", _, _) => (
+            "Enable launcher anti-cheat runtime",
+            "Enables Easy Anti-Cheat or BattlEye runtime bridging in your launcher for this title.",
+        ),
+        ("proton.lutris_missing_umu", _, _) => (
+            "Install umu-launcher for Lutris Proton",
+            "Lutris relies on umu-run to launch Proton builds inside the Steam Linux Runtime container.",
+        ),
+        ("proton.missing_umu_runtime", _, _) => (
+            "Initialize umu steamrt3 runtime",
+            "Non-Steam Proton launches via umu-run require the umu steamrt3 runtime container.",
+        ),
+        ("proton.prefix_arch_mismatch", _, _) => (
+            "Use a 64-bit Wine prefix for 64-bit games",
+            "A 32-bit (#arch=win32) prefix or bottle cannot run 64-bit Windows executables.",
+        ),
+        ("proton.prefix_dll_overrides", _, _) => (
+            "Clean up leftover user.reg DLL overrides",
+            "Leftover native/disabled DLL overrides in user.reg can block DXVK, VKD3D-Proton, or NVAPI.",
+        ),
+        ("proton.retired_vkd3d_heap", _, _) => (
+            "Remove retired PROTON_VKD3D_HEAP flag",
+            "PROTON_VKD3D_HEAP is retired and superseded by VKD3D-Proton 3.2+ and VKD3D_CONFIG.",
+        ),
+        ("graphics.launcher_dxvk_vkd3d_disabled", _, _) => (
+            "Re-enable launcher DXVK / VKD3D toggle",
+            "Disabling DXVK or VKD3D-Proton in launcher settings forces WineD3D OpenGL or breaks Direct3D 12.",
+        ),
+        ("graphics.launcher_nvapi_disabled", _, _) => (
+            "Re-enable launcher DXVK-NVAPI toggle",
+            "Enabling DXVK-NVAPI restores DLSS and NVIDIA Reflex for supported NVIDIA RTX titles.",
+        ),
+        ("graphics.vkd3d_dxr_unsupported", _, _) => (
+            "Remove unsupported VKD3D DXR flags",
+            "Your probed Vulkan device lacks hardware ray-tracing extensions required by VKD3D_CONFIG=dxr.",
+        ),
+        ("graphics.proton_no_d3d11_on_d3d11_only", _, _) => (
+            "Remove PROTON_NO_D3D11 on D3D11-only game",
+            "PROTON_NO_D3D11=1 disables Direct3D 11 on a game that has no alternate graphics API.",
+        ),
+        ("graphics.gpu_rebar_and_pcie", _, "gpu.rebar") => (
+            "Enable Resizable BAR in BIOS/UEFI",
+            "GPU BAR1 is capped at <= 256 MiB; enabling Resizable BAR improves VRAM mapping for D3D12/VKD3D.",
+        ),
+        ("graphics.gpu_rebar_and_pcie", _, _) => (
+            "Check GPU PCIe link width",
+            "Your GPU is running at a narrower PCIe link width than its slot maximum.",
+        ),
+        ("graphics.nvidia_module_health", _, "nvidia_drm.modeset") => (
+            "Enable nvidia_drm.modeset=1",
+            "Wayland and Gamescope require DRM kernel modesetting (nvidia_drm.modeset=1).",
+        ),
+        ("graphics.nvidia_module_health", _, "nvidia.preserve_vram") => (
+            "Enable NVIDIA PreserveVideoMemoryAllocations",
+            "Preserving video memory allocations avoids VRAM corruption after system suspend/resume.",
+        ),
+        ("graphics.nvidia_module_health", _, _) => (
+            "Consider NVIDIA open kernel modules",
+            "NVIDIA 560+ recommends the open kernel module (nvidia-open) for RTX 20+ GPUs.",
+        ),
+        ("graphics.amd_dpm_low", _, _) => (
+            "Reset AMD GPU DPM from low to auto",
+            "power_dpm_force_performance_level=low locks AMD GPU clocks to minimum.",
+        ),
+        ("graphics.vrr_not_capable", _, _) => (
+            "Verify display VRR / Adaptive Sync capability",
+            "Connected AMD/Intel DRM outputs report vrr_capable=0 while Gamescope --adaptive-sync is enabled.",
+        ),
+        ("graphics.smooth_motion_dlss_fg_conflict", _, _) => (
+            "Avoid stacking Smooth Motion with DLSS Frame Gen",
+            "NVPRESENT_ENABLE_SMOOTH_MOTION=1 should not be combined with in-game DLSS Frame Generation.",
+        ),
+        ("cpu.scaling_driver_policy", _, "cpu.scaling_governor") => (
+            "Switch acpi-cpufreq off powersave",
+            "acpi-cpufreq with powersave locks CPU frequency to minimum instead of scaling dynamically.",
+        ),
+        ("cpu.scaling_driver_policy", _, _) => (
+            "Prefer amd-pstate-epp over acpi-cpufreq",
+            "Modern AMD Ryzen CPUs benefit from amd_pstate=active (amd-pstate-epp) on Linux 6.3+.",
+        ),
+        ("cpu.amd_x3d_vcache_mode", _, _) => (
+            "Prefer 3D V-Cache CCD for dual-CCD X3D CPUs",
+            "Switching amd_x3d_mode to cache (or pinning with WINE_CPU_TOPOLOGY) biases games to the V-Cache CCD.",
+        ),
+        ("cpu.hybrid_pe_topology", _, _) => (
+            "Pin Intel P-cores if hybrid E-core scheduling stutters",
+            "WINE_CPU_TOPOLOGY can restrict Wine threads to Performance cores on Intel Hybrid P+E CPUs.",
+        ),
+        ("cpu.flatpak_sandbox_overrides", _, _) => (
+            "Fix missing Flatpak sandbox permissions",
+            "Granting missing Flatpak device, filesystem, or Wayland socket overrides unblocks Proton features.",
+        ),
+        ("cpu.low_disk_space", _, _) => (
+            "Free disk space on tight game/prefix/cache drive",
+            "Less than 5 GiB free on game, prefix, or shader-cache storage can break launches and caching.",
+        ),
+        ("cpu.memory_swap_health", _, "vm.swappiness") => (
+            "Tune vm.swappiness for disk-only swap",
+            "High vm.swappiness on disk-only swap (without ZRAM) can cause gameplay stuttering.",
+        ),
+        ("cpu.memory_swap_health", _, _) => (
+            "Configure ZRAM or swap on <= 16 GiB RAM",
+            "Zero swap on <= 16 GiB RAM increases out-of-memory crash risk in modern games.",
+        ),
+        ("cpu.headless_display", _, _) => (
+            "Check connected display output",
+            "No connected DRM display was detected, which can break fullscreen or Gamescope output negotiation.",
         ),
         _ => return None,
     })
@@ -525,6 +670,14 @@ pub fn rule_target_name(rule_id: &str) -> Option<(&'static str, &'static str)> {
         ),
         "proton.sdl_alias" => ("Proton SDL input flag precedence", "PROTON_PREFER_SDL"),
         "proton.unsupported_flag" => ("Unsupported Proton option", "PROTON_OPTION"),
+        "proton.launcher_anticheat_runtime" => {
+            ("Launcher anti-cheat runtime toggle", "heroic.eacRuntime")
+        }
+        "proton.lutris_missing_umu" => ("Lutris umu-launcher dependency", "lutris.umu_launcher"),
+        "proton.missing_umu_runtime" => ("Standalone umu steamrt3 runtime", "umu.runtime"),
+        "proton.prefix_arch_mismatch" => ("Wine prefix architecture check", "prefix.arch"),
+        "proton.prefix_dll_overrides" => ("Wine prefix DLL overrides", "prefix.user_reg"),
+        "proton.retired_vkd3d_heap" => ("Retired PROTON_VKD3D_HEAP option", "PROTON_VKD3D_HEAP"),
         "graphics.nvidia_shader_cache" => {
             ("NVIDIA shader cache limit", "__GL_SHADER_DISK_CACHE_SIZE")
         }
@@ -542,12 +695,49 @@ pub fn rule_target_name(rule_id: &str) -> Option<(&'static str, &'static str)> {
         "graphics.gamescope_nvidia_upscale_fifo" => {
             ("Gamescope upscaler with VSync on NVIDIA", "DXVK_CONFIG")
         }
+        "graphics.gamescope_double_upscaling" => (
+            "Gamescope + in-game double-upscaling",
+            "gamescope.resolution_scaling",
+        ),
+        "graphics.launcher_dxvk_vkd3d_disabled" => {
+            ("Launcher DXVK / VKD3D toggle", "heroic.autoInstallDxvk")
+        }
+        "graphics.launcher_nvapi_disabled" => {
+            ("Launcher DXVK-NVAPI toggle", "heroic.autoInstallNvapi")
+        }
+        "graphics.vkd3d_dxr_unsupported" => ("VKD3D DXR capability check", "VKD3D_CONFIG"),
+        "graphics.proton_no_d3d11_on_d3d11_only" => {
+            ("PROTON_NO_D3D11 on D3D11-only game", "PROTON_NO_D3D11")
+        }
+        "graphics.gpu_rebar_and_pcie" => ("GPU Resizable BAR & PCIe link", "gpu.rebar"),
+        "graphics.nvidia_module_health" => {
+            ("NVIDIA kernel module parameters", "nvidia_drm.modeset")
+        }
+        "graphics.amd_dpm_low" => (
+            "AMD GPU DPM performance level",
+            "amdgpu.power_dpm_force_performance_level",
+        ),
+        "graphics.vrr_not_capable" => (
+            "Display VRR / Adaptive Sync capability",
+            "display.vrr_capable",
+        ),
+        "graphics.smooth_motion_dlss_fg_conflict" => (
+            "Smooth Motion & DLSS Frame Gen overlap",
+            "NVPRESENT_ENABLE_SMOOTH_MOTION",
+        ),
         "cpu.power_wrapper" => ("CPU power-profile wrapper", "game-performance"),
         "cpu.windows_filesystem" => ("Game/prefix filesystem check", "system.filesystem"),
         "cpu.vm_max_map_count" => ("Virtual memory map limit", "vm.max_map_count"),
         "cpu.split_lock_mitigate" => ("Intel split-lock mitigation", "kernel.split_lock_mitigate"),
         "cpu.rlimit_nofile" => ("Open file descriptor limit (ESync)", "RLIMIT_NOFILE"),
         "cpu.sched_ext_conflict" => ("sched_ext CPU scheduler overlap", "cpu.sched_ext"),
+        "cpu.scaling_driver_policy" => ("CPU scaling driver & governor", "cpu.scaling_governor"),
+        "cpu.amd_x3d_vcache_mode" => ("AMD dual-CCD X3D V-Cache mode", "amd_x3d_mode"),
+        "cpu.hybrid_pe_topology" => ("Intel hybrid P+E CPU topology", "WINE_CPU_TOPOLOGY"),
+        "cpu.flatpak_sandbox_overrides" => ("Flatpak sandbox permissions", "flatpak.device_all"),
+        "cpu.low_disk_space" => ("Disk free space check", "system.disk_space"),
+        "cpu.memory_swap_health" => ("System memory, swap & ZRAM health", "system.memory_swap"),
+        "cpu.headless_display" => ("Connected display check", "system.display"),
         "pacing.conflicting_fps_caps" => ("Conflicting FPS limiters", "pacing.fps_cap"),
         "proton.local_protonfix_overlap" => ("Protonfixes overlap", "proton.protonfixes"),
         "proton.outdated_runner" => ("Outdated Proton version", "proton.runner_version"),
@@ -1094,13 +1284,32 @@ pub(super) fn evaluate_many(
                 vec![(finding, act)]
             }
         }
+        "proton.hdr_prerequisites" => eval_hdr_many(report, context, facts, rule, catalog),
+        "proton.launcher_anticheat_runtime" => {
+            eval_launcher_anticheat_runtime_many(report, context, rule, catalog)
+        }
+        "graphics.launcher_dxvk_vkd3d_disabled" => {
+            eval_launcher_dxvk_vkd3d_disabled_many(report, context, facts, rule, catalog)
+        }
+        "graphics.gpu_rebar_and_pcie" => {
+            eval_gpu_rebar_and_pcie_many(report, context, rule, catalog)
+        }
+        "graphics.nvidia_module_health" => {
+            eval_nvidia_module_health_many(report, context, facts, rule, catalog)
+        }
+        "cpu.scaling_driver_policy" => {
+            eval_scaling_driver_policy_many(report, context, rule, catalog)
+        }
+        "cpu.flatpak_sandbox_overrides" => {
+            eval_flatpak_sandbox_overrides_many(report, context, facts, rule, catalog)
+        }
         "proton.wow64_and_laa" => eval_wow64_and_laa_many(report, context, facts, rule, catalog),
         "proton.optiscaler_anticheat" => {
             eval_optiscaler_anticheat_many(report, context, facts, rule, catalog)
         }
         "proton.pipewire" => {
             let mut finding = super::finding_base(rule, report, context, catalog);
-            let act = eval_pipewire(report, facts, &mut finding);
+            let act = eval_pipewire(report, context, facts, &mut finding);
             if act.is_none() && finding.missing.is_empty() {
                 Vec::new()
             } else {
@@ -1135,7 +1344,6 @@ fn evaluate_single(
     match rule_id {
         "proton.ntsync" => eval_ntsync(report, context, facts, finding),
         "proton.wayland" => eval_wayland(report, facts, finding),
-        "proton.hdr_prerequisites" => eval_hdr(report, context, facts, finding),
         "proton.dlss_upgrade" => eval_dlss_upgrade(report, facts, finding),
         "proton.fsr4_upgrade" => eval_fsr4_upgrade(report, facts, finding),
         "proton.xess_upgrade" => eval_xess_upgrade(report, facts, finding),
@@ -1144,11 +1352,36 @@ fn evaluate_single(
         "proton.nvapi_policy" => eval_nvapi_policy(report, facts, finding),
         "proton.sdl_alias" => eval_sdl_alias(report, facts, finding),
         "proton.unsupported_flag" => eval_unsupported_flag(report, facts, finding),
+        "proton.lutris_missing_umu" => eval_lutris_missing_umu(report, finding),
+        "proton.missing_umu_runtime" => eval_missing_umu_runtime(report, finding),
+        "proton.prefix_arch_mismatch" => eval_prefix_arch_mismatch(report, facts, finding),
+        "proton.prefix_dll_overrides" => eval_prefix_dll_overrides(report, facts, finding),
+        "proton.retired_vkd3d_heap" => eval_retired_vkd3d_heap(report, context, finding),
         "graphics.leftover_debug_flags" => eval_leftover_debug_flags(report, facts, finding),
         "graphics.gamescope_nvidia_upscale_fifo" => {
             eval_gamescope_nvidia_upscale_fifo(report, context, facts, finding)
         }
+        "graphics.gamescope_double_upscaling" => {
+            eval_gamescope_double_upscaling(report, facts, finding)
+        }
+        "graphics.launcher_nvapi_disabled" => eval_launcher_nvapi_disabled(report, facts, finding),
+        "graphics.vkd3d_dxr_unsupported" => {
+            eval_vkd3d_dxr_unsupported(report, context, facts, finding)
+        }
+        "graphics.proton_no_d3d11_on_d3d11_only" => {
+            eval_proton_no_d3d11_on_d3d11_only(report, context, facts, finding)
+        }
+        "graphics.amd_dpm_low" => eval_amd_dpm_low(report, facts, finding),
+        "graphics.vrr_not_capable" => eval_vrr_not_capable(report, facts, finding),
+        "graphics.smooth_motion_dlss_fg_conflict" => {
+            eval_smooth_motion_dlss_fg_conflict(report, context, facts, finding)
+        }
         "cpu.power_wrapper" => eval_power_wrapper(report, finding),
+        "cpu.amd_x3d_vcache_mode" => eval_amd_x3d_vcache_mode(report, context, finding),
+        "cpu.hybrid_pe_topology" => eval_hybrid_pe_topology(report, context, finding),
+        "cpu.low_disk_space" => eval_low_disk_space(report, finding),
+        "cpu.memory_swap_health" => eval_memory_swap_health(report, finding),
+        "cpu.headless_display" => eval_headless_display(report, finding),
         _ => None,
     }
 }
@@ -1161,6 +1394,15 @@ pub(super) fn has_handler(rule_id: &str) -> bool {
             | "graphics.obsolete_dxvk"
             | "graphics.shader_cache_size"
             | "graphics.amd_vulkan_icd"
+            | "graphics.launcher_dxvk_vkd3d_disabled"
+            | "graphics.launcher_nvapi_disabled"
+            | "graphics.vkd3d_dxr_unsupported"
+            | "graphics.proton_no_d3d11_on_d3d11_only"
+            | "graphics.gpu_rebar_and_pcie"
+            | "graphics.nvidia_module_health"
+            | "graphics.amd_dpm_low"
+            | "graphics.vrr_not_capable"
+            | "graphics.smooth_motion_dlss_fg_conflict"
             | "proton.wow64_and_laa"
             | "proton.optiscaler_anticheat"
             | "proton.pipewire"
@@ -1175,9 +1417,23 @@ pub(super) fn has_handler(rule_id: &str) -> bool {
             | "proton.nvapi_policy"
             | "proton.sdl_alias"
             | "proton.unsupported_flag"
+            | "proton.launcher_anticheat_runtime"
+            | "proton.lutris_missing_umu"
+            | "proton.missing_umu_runtime"
+            | "proton.prefix_arch_mismatch"
+            | "proton.prefix_dll_overrides"
+            | "proton.retired_vkd3d_heap"
             | "graphics.leftover_debug_flags"
             | "graphics.gamescope_nvidia_upscale_fifo"
+            | "graphics.gamescope_double_upscaling"
             | "cpu.power_wrapper"
+            | "cpu.scaling_driver_policy"
+            | "cpu.amd_x3d_vcache_mode"
+            | "cpu.hybrid_pe_topology"
+            | "cpu.flatpak_sandbox_overrides"
+            | "cpu.low_disk_space"
+            | "cpu.memory_swap_health"
+            | "cpu.headless_display"
     )
 }
 
@@ -2071,6 +2327,133 @@ mod tests {
                 .findings
                 .iter()
                 .any(|f| f.rule_id == "graphics.gamescope_nvidia_upscale_fifo")
+        );
+    }
+
+    #[test]
+    fn gamescope_double_upscaling_fires_only_when_upscaling_with_usable_ingame_upscaler() {
+        use gsa_launch::gamescope_types::GamescopeInvocation;
+
+        let mut r = crate::test_fixtures::ReportBuilder::windows_steam(2406770)
+            .with_gpu(GpuVendor::Nvidia, "2c02", "nvidia")
+            .build();
+        r.launch.chain.wrappers = vec![Wrapper::GsaRun, Wrapper::Gamescope];
+        r.launch.chain.gamescope = vec![GamescopeInvocation {
+            wrapper_index: 1,
+            source: "gsa.game".into(),
+            limits: Vec::new(),
+            mangoapp_requested: false,
+            flags: vec![
+                "-W".into(),
+                "3840".into(),
+                "-H".into(),
+                "2160".into(),
+                "-w".into(),
+                "2560".into(),
+                "-h".into(),
+                "1440".into(),
+                "-F".into(),
+                "fsr".into(),
+            ],
+        }];
+        r.inspection.binaries.push(pe_binary("dlss_component"));
+
+        // 1. NVIDIA + DLSS + Gamescope 1440p -> 4K with -F fsr -> fires.
+        let out = crate::advice::assess(&r, false).unwrap();
+        let f = out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "graphics.gamescope_double_upscaling")
+            .expect("expected gamescope_double_upscaling finding");
+        let act = f.action.as_ref().expect("expected action");
+        assert_eq!(act.target, "gamescope.resolution_scaling");
+        assert!(act.instruction.contains("DLSS"));
+        assert!(act.instruction.contains("3840x2160"));
+        assert!(
+            f.basis
+                .iter()
+                .any(|b| b.contains("Explicit spatial filter (-F fsr)"))
+        );
+
+        // 2. Same setup without -F (bilinear 1440p -> 4K) -> still fires with bilinear note.
+        let mut linear = r.clone();
+        linear.launch.chain.gamescope[0].flags.truncate(8);
+        let out_lin = crate::advice::assess(&linear, false).unwrap();
+        let f_lin = out_lin
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "graphics.gamescope_double_upscaling")
+            .expect("expected finding for lower nested res without -F");
+        assert!(
+            f_lin
+                .basis
+                .iter()
+                .any(|b| b.contains("bilinear scaling pass"))
+        );
+
+        // 3. Matching native resolution (3840x2160 -> 3840x2160) -> suppressed.
+        let mut native = r.clone();
+        native.launch.chain.gamescope[0].flags[5] = "3840".into();
+        native.launch.chain.gamescope[0].flags[7] = "2160".into();
+        assert!(
+            !crate::advice::assess(&native, false)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "graphics.gamescope_double_upscaling")
+        );
+
+        // 4. Retro pixel filter (-F pixel) -> suppressed.
+        let mut pixel = r.clone();
+        pixel.launch.chain.gamescope[0].flags[9] = "pixel".into();
+        assert!(
+            !crate::advice::assess(&pixel, false)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "graphics.gamescope_double_upscaling")
+        );
+
+        // 5. AMD-only host with DLSS-only game -> suppressed (DLSS unusable on AMD).
+        let mut amd_dlss_only = r.clone();
+        amd_dlss_only.system.gpus[0].vendor = GpuVendor::Amd;
+        amd_dlss_only.system.gpus[0].driver = Some("amdgpu".into());
+        assert!(
+            !crate::advice::assess(&amd_dlss_only, false)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "graphics.gamescope_double_upscaling")
+        );
+
+        // 6. AMD host with FSR/XeSS game -> fires mentioning FSR and XeSS (not DLSS).
+        amd_dlss_only
+            .inspection
+            .binaries
+            .push(pe_binary("fsr31_component"));
+        amd_dlss_only
+            .inspection
+            .binaries
+            .push(pe_binary("xess_component"));
+        let out_amd = crate::advice::assess(&amd_dlss_only, false).unwrap();
+        let f_amd = out_amd
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "graphics.gamescope_double_upscaling")
+            .expect("expected finding on AMD with FSR/XeSS");
+        let instr = &f_amd.action.as_ref().unwrap().instruction;
+        assert!(instr.contains("FSR and XeSS"), "{instr}");
+        assert!(!instr.contains("DLSS"), "{instr}");
+
+        // 7. Game without any temporal upscaler DLLs -> suppressed.
+        let mut no_upscaler = r;
+        no_upscaler.inspection.binaries.clear();
+        assert!(
+            !crate::advice::assess(&no_upscaler, false)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "graphics.gamescope_double_upscaling")
         );
     }
 }

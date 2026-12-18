@@ -1,11 +1,12 @@
+use serde::Serialize;
 use std::process::Command;
 
 use super::plan::{
     AdminApplyAvailability, ApplyTiming, FixBackend, HostSystemEnv, SystemFixKind, SystemFixPlan,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum SystemFixOutcome {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub enum SystemFixOutcome {
     Applied {
         message: String,
     },
@@ -151,8 +152,15 @@ fn build_elevated_argv(plan: &SystemFixPlan) -> Option<Vec<&'static str>> {
     }
 }
 
+/// Execute an allowlisted system drop-in fix via `pkexec` using live host detection.
+pub fn execute_plan(plan: &SystemFixPlan) -> SystemFixOutcome {
+    let env = HostSystemEnv::detect();
+    execute_apply(plan, &env)
+}
+
 /// Execute an allowlisted system drop-in fix via `pkexec` with atomic rollback and live verification.
-pub(super) fn execute_apply(plan: &SystemFixPlan, env: &HostSystemEnv) -> SystemFixOutcome {
+pub fn execute_apply(plan: &SystemFixPlan, env: &HostSystemEnv) -> SystemFixOutcome {
+    tracing::info!(kind = ?plan.kind, backend = ?plan.backend, "system_fix execute_apply");
     if let AdminApplyAvailability::Unavailable(reason) = plan.admin_apply {
         return SystemFixOutcome::Failed {
             step: "Pre-flight check",

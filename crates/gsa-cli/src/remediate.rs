@@ -1,9 +1,7 @@
 use super::{emit, get, usage};
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
-use gsa_collect::{
-    collection,
-    remediation::{RemediationAction, RemediationOutcome, remediate_game},
-};
+use gsa_actions::remediation::{RemediationAction, RemediationOutcome, remediate_game};
+use gsa_collect::collection;
 use std::fmt::Write;
 
 pub(super) fn command() -> Command {

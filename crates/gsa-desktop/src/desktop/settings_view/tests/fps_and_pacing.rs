@@ -85,6 +85,7 @@ pub(super) fn fps_overview_is_paused_and_optional_context_remains_accessible() {
         game_rules: None,
         power: None,
         falcond: None,
+        gamemode_active_clients: None,
     });
     input.launch.chain.wrappers = vec![
         collection::Wrapper::Gamemode,
@@ -351,7 +352,7 @@ pub(super) fn low_latency_setup_proof_is_visible_and_neutral() {
         .set_text("VK_LOADER_DRIVERS_DISABLE");
     let cards = visible_cards(&settings.root);
     assert_eq!(cards.len(), 1);
-    assert!(cards[0].has_css_class("gsa-medium"));
+    assert!(cards[0].has_css_class("gsa-high"));
     let text = descendants(&cards[0])
         .into_iter()
         .filter_map(|w| w.downcast::<gtk::Label>().ok())
@@ -710,6 +711,172 @@ pub(super) fn gamescope_limits_are_readable() {
         assert!(card.width() <= window.width());
     }
     screenshot(&window, "gamescope-limits-narrow-dark.png");
+    window.close();
+    settle();
+}
+
+pub(super) fn pacing_cleanup_button_previews_and_applies_via_async_channel() {
+    use crate::desktop::tests::until;
+    use gsa_actions::pacing_cleanup::{
+        PacingCleanupTarget, PacingConfigKind, apply_cleanup, preview_cleanup,
+    };
+    use gsa_collect::collection::pacing::{
+        Declaration as PacingDecl, Layer as PacingLayer, OptionKey, Scope as PacingScope,
+        Selection, Source as PacingSource, Value as PacingVal,
+    };
+    use gsa_launch::gamescope_types::{GamescopeInvocation, GamescopeLimit, GamescopeLimitKind};
+    use std::cell::Cell;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mango_path = tmp.path().join("MangoHud.conf");
+    let bgmod_path = tmp.path().join("bgmod.conf");
+    let mango_orig = "# Header comment\ngpu_stats\nfps_limit=60\nvsync=3\n";
+    let bgmod_orig = "[Config]\nGOVERLAY_MANGOHUD=1\n[Env]\nMANGOHUD_CONFIG=fps_only,fps_limit=120\nMANGOHUD_FPS_LIMIT=90\nPROTON_USE_NTSYNC=1\n";
+    std::fs::write(&mango_path, mango_orig).unwrap();
+    std::fs::write(&bgmod_path, bgmod_orig).unwrap();
+
+    let targets = vec![
+        PacingCleanupTarget {
+            kind: PacingConfigKind::MangoHudConf,
+            path: mango_path.clone(),
+        },
+        PacingCleanupTarget {
+            kind: PacingConfigKind::GoverlayBgmodConf,
+            path: bgmod_path.clone(),
+        },
+    ];
+
+    let mut input = gsa_advice::test_fixtures::defaults_clean();
+    input.launch.chain.gamescope.push(GamescopeInvocation {
+        wrapper_index: 1,
+        source: "steam.launch_options".into(),
+        limits: vec![GamescopeLimit {
+            kind: GamescopeLimitKind::RefreshDivisor,
+            value: 120,
+        }],
+        mangoapp_requested: false,
+        flags: Vec::new(),
+    });
+    input.configuration.pacing.push(PacingLayer {
+        source: PacingSource::MangoExplicit,
+        origin: None,
+        preset: None,
+        selection: Selection::Configured,
+        declarations: vec![PacingDecl {
+            option: OptionKey::MangoFpsLimit,
+            value: PacingVal::Rates(vec![60.0]),
+            section: 1,
+            scope: PacingScope::MatchingExecutable,
+        }],
+        issue: None,
+    });
+    input.configuration.tools.insert(
+        "pacing.fps_cleanup_eligible".into(),
+        model::SettingValue::Boolean(true),
+    );
+    input.assessment.advice = Some(gsa_advice::advice::assess(&input, false).unwrap());
+    let report = ReportView::project(input, AttemptToken(95)).unwrap();
+
+    let settings = SettingsView::new();
+    let reassess_count = Rc::new(Cell::new(0usize));
+    let targets_for_cb = targets.clone();
+    settings.set_on_clean_fps_conflict(move |_game_key, dry_run, on_done| {
+        let targets_bg = targets_for_cb.clone();
+        let (tx, rx) = async_channel::bounded::<Result<CleanFpsConflictResult, String>>(1);
+        std::thread::spawn(move || {
+            let res = if dry_run {
+                targets_bg
+                    .iter()
+                    .map(preview_cleanup)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(CleanFpsConflictResult::Preview)
+            } else {
+                targets_bg
+                    .iter()
+                    .map(apply_cleanup)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(|outcomes| CleanFpsConflictResult::Applied {
+                        modified_files: outcomes.len(),
+                        removed_entries: outcomes
+                            .into_iter()
+                            .flat_map(|o| o.removed_entries)
+                            .collect(),
+                    })
+            };
+            let _ = tx.send_blocking(res);
+        });
+        glib::MainContext::default().spawn_local(async move {
+            let res = rx.recv().await.unwrap();
+            on_done(res);
+        });
+    });
+
+    let reassess_cb_cnt = reassess_count.clone();
+    settings.render_with_recheck(
+        &report,
+        |_| {},
+        None,
+        Some(Rc::new(move || {
+            reassess_cb_cnt.set(reassess_cb_cnt.get() + 1);
+        })),
+        None,
+        None,
+        None,
+    );
+
+    let overlay = adw::ToastOverlay::new();
+    overlay.set_child(Some(&settings.root));
+    let window = adw::Window::builder()
+        .title("Pacing cleanup")
+        .default_width(760)
+        .default_height(900)
+        .content(&overlay)
+        .build();
+    window.add_css_class("gsa-workspace");
+    window.present();
+    settle();
+
+    let clean_btn = descendants(&settings.root)
+        .into_iter()
+        .find(|w| w.widget_name() == "gsa-clean-fps-conflict")
+        .and_then(|w| w.downcast::<gtk::Button>().ok())
+        .expect("gsa-clean-fps-conflict button");
+    clean_btn.emit_clicked();
+
+    until(|| {
+        descendants(&window)
+            .into_iter()
+            .filter_map(|w| w.downcast::<adw::AlertDialog>().ok())
+            .any(|d| d.is_mapped())
+    });
+    let alert = descendants(&window)
+        .into_iter()
+        .filter_map(|w| w.downcast::<adw::AlertDialog>().ok())
+        .find(|d| d.is_mapped())
+        .unwrap();
+    settle();
+    let body = alert.body();
+    assert!(body.contains("MangoHud.conf"), "body: {body}");
+    assert!(body.contains("bgmod.conf"), "body: {body}");
+    assert!(body.contains("fps_limit=60"), "body: {body}");
+
+    button_by_label(&alert, "Clean fps_limit").emit_clicked();
+    until(|| reassess_count.get() == 1 && !alert.is_mapped());
+
+    let mango_after = std::fs::read_to_string(&mango_path).unwrap();
+    assert!(mango_after.contains("# Header comment\n"));
+    assert!(mango_after.contains("# Removed by GameSetupAdvisor: fps_limit=60\n"));
+    assert!(mango_after.contains("vsync=3\n"));
+    assert!(tmp.path().join("MangoHud.conf.gsa-orig.bak").is_file());
+    assert!(tmp.path().join("MangoHud.conf.bak").is_file());
+
+    let bgmod_after = std::fs::read_to_string(&bgmod_path).unwrap();
+    assert!(bgmod_after.contains("MANGOHUD_CONFIG=fps_only\n"));
+    assert!(bgmod_after.contains("# Removed by GameSetupAdvisor: MANGOHUD_FPS_LIMIT=90\n"));
+    assert!(bgmod_after.contains("PROTON_USE_NTSYNC=1\n"));
+    assert!(tmp.path().join("bgmod.conf.gsa-orig.bak").is_file());
+    assert!(tmp.path().join("bgmod.conf.bak").is_file());
+
     window.close();
     settle();
 }

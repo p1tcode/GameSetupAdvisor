@@ -66,7 +66,7 @@ impl SteamBulkExecutor {
             BTreeMap::new();
         for (vdf_path, app_ids) in &app_ids_by_file {
             let refs: Vec<&str> = app_ids.iter().map(String::as_str).collect();
-            let map = gsa_collect::launcher_setup::gsa_run_enabled_for_steam_apps(vdf_path, &refs)
+            let map = gsa_actions::launcher_setup::gsa_run_enabled_for_steam_apps(vdf_path, &refs)
                 .unwrap_or_default();
             enabled_by_file.insert(vdf_path.clone(), map);
         }
@@ -90,7 +90,7 @@ impl SteamBulkExecutor {
     pub fn enable_bulk(
         &self,
         selected_keys: &[String],
-    ) -> Result<gsa_collect::launcher_setup::SteamBulkOutcome, String> {
+    ) -> Result<gsa_actions::launcher_setup::SteamBulkOutcome, String> {
         let targets: Vec<(String, std::path::PathBuf)> = {
             let guard = self
                 .lookup_slot
@@ -115,15 +115,72 @@ impl SteamBulkExecutor {
             .iter()
             .map(|(id, path)| (id.as_str(), path.as_path()))
             .collect();
-        gsa_collect::launcher_setup::enable_steam_bulk(&borrowed)
+        gsa_actions::launcher_setup::enable_steam_bulk(&borrowed)
     }
 }
 
-#[derive(Clone, Debug)]
+/// Thread-safe handle backed by the workspace's private lookup table for running bounded
+/// `MangoHud.conf` / GOverlay `bgmod.conf` `fps_limit` conflict cleanup off the UI thread.
+#[derive(Clone)]
+pub struct PacingCleanupExecutor {
+    lookup_slot: LookupSlot,
+}
+
+impl PacingCleanupExecutor {
+    fn game_for_key(&self, key: &str) -> Result<Game, String> {
+        let guard = self
+            .lookup_slot
+            .lock()
+            .map_err(|_| "Workspace service state unavailable.".to_owned())?;
+        guard.get(key).and_then(|t| t.game.clone()).ok_or_else(|| {
+            "Installation unavailable. Refresh the library and try again.".to_owned()
+        })
+    }
+
+    pub fn targets_for_game(
+        &self,
+        key: &str,
+    ) -> Result<Vec<gsa_actions::pacing_cleanup::PacingCleanupTarget>, String> {
+        let game = self.game_for_key(key)?;
+        Ok(gsa_actions::pacing_cleanup::discover_cleanup_targets_for_game(&game))
+    }
+
+    pub fn preview_for_game(
+        &self,
+        key: &str,
+    ) -> Result<Vec<gsa_actions::pacing_cleanup::PacingCleanupPreview>, String> {
+        let targets = self.targets_for_game(key)?;
+        targets
+            .iter()
+            .map(gsa_actions::pacing_cleanup::preview_cleanup)
+            .collect()
+    }
+
+    pub fn apply_for_game(
+        &self,
+        key: &str,
+    ) -> Result<Vec<gsa_actions::pacing_cleanup::PacingCleanupOutcome>, String> {
+        let targets = self.targets_for_game(key)?;
+        if targets.is_empty() {
+            return Err(
+                "No active fps_limit entries found to clean in MangoHud.conf or bgmod.conf."
+                    .to_owned(),
+            );
+        }
+        let mut outcomes = Vec::with_capacity(targets.len());
+        for target in &targets {
+            outcomes.push(gsa_actions::pacing_cleanup::apply_cleanup(target)?);
+        }
+        Ok(outcomes)
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct PrivateGameTargets {
     lookup: Option<GsaLookupEntry>,
     launcher: Option<LauncherTarget>,
     mod_remediation: Option<ModRemediationTarget>,
+    game: Option<Game>,
 }
 
 type LookupSlot = Arc<Mutex<BTreeMap<String, PrivateGameTargets>>>;
@@ -229,7 +286,7 @@ impl Backend for ProductionBackend {
             map.clear();
             for game in &games {
                 let lookup = game.lookup_entry();
-                let launcher = game.launcher_target();
+                let launcher = gsa_actions::launcher_setup::launcher_target_for_game(game);
                 let mod_remediation =
                     gsa_collect::guard::physical_syntax(&game.installation).then(|| {
                         ModRemediationTarget {
@@ -237,16 +294,15 @@ impl Backend for ProductionBackend {
                             executable: game.executable.clone(),
                         }
                     });
-                if lookup.is_some() || launcher.is_some() || mod_remediation.is_some() {
-                    map.insert(
-                        game.key.clone(),
-                        PrivateGameTargets {
-                            lookup,
-                            launcher,
-                            mod_remediation,
-                        },
-                    );
-                }
+                map.insert(
+                    game.key.clone(),
+                    PrivateGameTargets {
+                        lookup,
+                        launcher,
+                        mod_remediation,
+                        game: Some(game.clone()),
+                    },
+                );
             }
         }
         self.games = games;
@@ -343,6 +399,14 @@ impl WorkspaceService {
         self.lookup_slot.lock().ok()?.get(key)?.launcher.clone()
     }
 
+    /// Return a thread-safe `Send + Sync` handle for bounded `MangoHud.conf` / `bgmod.conf`
+    /// `fps_limit` conflict cleanup executed off the UI thread.
+    pub fn pacing_cleanup_executor(&self) -> PacingCleanupExecutor {
+        PacingCleanupExecutor {
+            lookup_slot: self.lookup_slot.clone(),
+        }
+    }
+
     /// Return a thread-safe `Send + Sync` handle for bulk offline Steam launcher operations
     /// executed on background worker threads.
     pub fn steam_bulk_executor(&self) -> SteamBulkExecutor {
@@ -362,7 +426,7 @@ impl WorkspaceService {
     pub fn enable_steam_gsa_run_bulk(
         &self,
         selected_keys: &[String],
-    ) -> Result<gsa_collect::launcher_setup::SteamBulkOutcome, String> {
+    ) -> Result<gsa_actions::launcher_setup::SteamBulkOutcome, String> {
         self.steam_bulk_executor().enable_bulk(selected_keys)
     }
 
@@ -383,9 +447,9 @@ impl WorkspaceService {
     pub fn remediation_inventory(
         &self,
         key: &str,
-    ) -> Result<gsa_collect::remediation::RemediationInventory, String> {
+    ) -> Result<gsa_actions::remediation::RemediationInventory, String> {
         let target = self.mod_remediation_target(key)?;
-        gsa_collect::remediation::inspect_remediation_state(&target.install_root)
+        gsa_actions::remediation::inspect_remediation_state(&target.install_root)
             .map_err(|e| e.to_string())
     }
 
@@ -393,9 +457,9 @@ impl WorkspaceService {
     pub fn remediate_mods(
         &self,
         key: &str,
-        action: gsa_collect::remediation::RemediationAction,
+        action: gsa_actions::remediation::RemediationAction,
         files: Option<Vec<String>>,
-    ) -> Result<gsa_collect::remediation::RemediationOutcome, String> {
+    ) -> Result<gsa_actions::remediation::RemediationOutcome, String> {
         self.remediate_mods_with_preview(key, action, files, false)
     }
 
@@ -403,12 +467,12 @@ impl WorkspaceService {
     pub fn remediate_mods_with_preview(
         &self,
         key: &str,
-        action: gsa_collect::remediation::RemediationAction,
+        action: gsa_actions::remediation::RemediationAction,
         files: Option<Vec<String>>,
         dry_run: bool,
-    ) -> Result<gsa_collect::remediation::RemediationOutcome, String> {
+    ) -> Result<gsa_actions::remediation::RemediationOutcome, String> {
         let target = self.mod_remediation_target(key)?;
-        gsa_collect::remediation::remediate(
+        gsa_actions::remediation::remediate(
             &target.install_root,
             target.executable.as_deref(),
             action,
@@ -635,7 +699,7 @@ impl WorkspaceService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gsa_collect::remediation::{RemediationAction, remediate_with_test_guard};
+    use gsa_actions::remediation::{RemediationAction, remediate_with_test_guard};
 
     #[test]
     fn remediation_inventory_reads_quarantined_and_disabled_files() {
@@ -675,6 +739,7 @@ mod tests {
                     install_root: root.to_path_buf(),
                     executable: None,
                 }),
+                game: None,
             },
         );
 

@@ -710,23 +710,50 @@ pub(super) fn collect_non_steam<H: Host>(
     game: &Game,
     config: &mut Configuration,
 ) {
-    let id = game.local_id.strip_suffix(".yml").unwrap_or(&game.local_id);
-    if id.is_empty() || id.len() > 128 || id == "." || id == ".." || id.contains(['/', '\\', '\0'])
+    let steamrt3 = paths.data.join("umu/steamrt3");
+    let umu_runtime_present = c.host.resolve_root(&steamrt3).is_ok()
+        || c.host.list(&steamrt3).is_ok()
+        || c.host.file_info(&steamrt3.join("run")).is_ok();
+    config.tools.insert(
+        "umu.runtime_present".into(),
+        gsa_core::model::SettingValue::Boolean(umu_runtime_present),
+    );
+
+    let raw_id = game.local_id.strip_suffix(".yml").unwrap_or(&game.local_id);
+    let mut candidate_ids = Vec::new();
+    if let Some(umu_id) = config.umu_game_id.as_deref() {
+        candidate_ids.push(umu_id);
+        if let Some(stripped) = umu_id.strip_prefix("umu-") {
+            candidate_ids.push(stripped);
+        }
+    }
+    if !raw_id.is_empty()
+        && raw_id.len() <= 128
+        && raw_id != "."
+        && raw_id != ".."
+        && !raw_id.contains(['/', '\\', '\0'])
+        && !candidate_ids.contains(&raw_id)
     {
+        candidate_ids.push(raw_id);
+    }
+    if candidate_ids.is_empty() {
         return;
     }
     let store_dir = non_steam_store_dir(game);
-    let numeric_id = id.parse::<u32>().ok().filter(|&n| n > 0).unwrap_or(0);
-    let tool_relatives = [
-        format!("protonfixes/{store_dir}/{id}.py"),
-        format!("files/share/protonfixes/{store_dir}/{id}.py"),
-        format!("protonfixes/gamefixes-umu/{id}.py"),
-        format!("files/share/protonfixes/gamefixes-umu/{id}.py"),
-    ];
-    let umu_relatives = [
-        format!("{store_dir}/{id}.py"),
-        format!("gamefixes-umu/{id}.py"),
-    ];
+    let numeric_id = candidate_ids
+        .iter()
+        .find_map(|id| id.parse::<u32>().ok().filter(|&n| n > 0))
+        .unwrap_or(0);
+    let mut tool_relatives = Vec::new();
+    let mut umu_relatives = Vec::new();
+    for id in &candidate_ids {
+        tool_relatives.push(format!("protonfixes/{store_dir}/{id}.py"));
+        tool_relatives.push(format!("files/share/protonfixes/{store_dir}/{id}.py"));
+        tool_relatives.push(format!("protonfixes/gamefixes-umu/{id}.py"));
+        tool_relatives.push(format!("files/share/protonfixes/gamefixes-umu/{id}.py"));
+        umu_relatives.push(format!("{store_dir}/{id}.py"));
+        umu_relatives.push(format!("gamefixes-umu/{id}.py"));
+    }
     let mut seen_roots: BTreeSet<PathBuf> = BTreeSet::new();
     let mut found: Vec<LocalProtonfix> = Vec::new();
     if let Some(runner_root) = config.runner.as_deref() {
@@ -747,6 +774,7 @@ pub(super) fn collect_non_steam<H: Host>(
     }
     for umu_base in [
         paths.data.join("umu/protonfixes"),
+        paths.data.join("umu/steamrt3/protonfixes"),
         paths.share.join("umu/protonfixes"),
     ] {
         if found.len() >= MAX_LOCAL_PROTONFIXES {

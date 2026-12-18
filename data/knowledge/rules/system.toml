@@ -109,3 +109,79 @@ basis = "Current hard open-file limit (RLIMIT_NOFILE) is {actual} (ESync require
 instruction = "Raise the hard open-file limit to at least 524288 (for example DefaultLimitNOFILE=1024:524288 in systemd and reboot, or '* hard nofile 524288' in limits.d and log out/back in)."
 conditions = ["Not needed if you already run with FSync or NTSync active."]
 rollback = "Remove the drop-in file and reboot (or restart your session)."
+
+[[sources]]
+id = "K059"
+url = "https://docs.flatpak.org/en/latest/sandbox-permissions.html"
+revision = "flatpak-sandbox-2026-12-18"
+checked = "2026-12-18"
+strength = "a"
+scope = "Flatpak sandbox overrides (--device=all for /dev/ntsync, --filesystem=..., and --socket=wayland)."
+
+[[sources]]
+id = "K060"
+url = "https://www.kernel.org/doc/html/latest/admin-guide/blockdev/zram.html"
+revision = "linux-zram-sysctl-2026-12-18"
+checked = "2026-12-18"
+strength = "a"
+scope = "Linux ZRAM swap, vm.swappiness tuning (high swappiness intended for ZRAM vs low swappiness for disk swap), and free disk space."
+
+[[rules]]
+id = "cpu.flatpak_sandbox_overrides"
+version = 1
+evaluator = "proactive"
+priority = 88
+title = "Grant missing Flatpak sandbox permissions"
+rationale = "Flatpak sandboxes isolate devices, filesystems, and sockets by default, blocking /dev/ntsync, external game/config paths, or native Wine Wayland unless granted via overrides."
+limitations = ["Grant only the specific device, filesystem, or socket permissions needed by your launcher."]
+sources = ["K059"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K059 = "flatpak-sandbox-2026-12-18"
+
+[[rules]]
+id = "cpu.low_disk_space"
+version = 1
+evaluator = "proactive"
+priority = 90
+title = "Free up disk space on game, prefix, or shader-cache drive"
+rationale = "Less than 5 GiB of free space was detected on your game library, Wine prefix, or shader cache filesystem, risking shader compilation failures, save corruption, or out-of-space crashes."
+limitations = ["Measured via read-only statvfs on the resolved mount point."]
+sources = ["K060"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K060 = "linux-zram-sysctl-2026-12-18"
+
+[[rules]]
+id = "cpu.memory_swap_health"
+version = 1
+evaluator = "proactive"
+priority = 78
+title = "Check system swap and vm.swappiness configuration"
+rationale = "Systems with <= 16 GiB RAM and zero swap risk out-of-memory kills during heavy shader compilation, while high vm.swappiness on disk-only swap (without ZRAM) causes gameplay stuttering."
+limitations = ["High vm.swappiness values (such as 150) are intentional and exempted when ZRAM swap is active."]
+sources = ["K060"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K060 = "linux-zram-sysctl-2026-12-18"
+
+[[rules]]
+id = "cpu.headless_display"
+version = 1
+evaluator = "proactive"
+priority = 65
+title = "Verify display output connection"
+rationale = "DRM connector sysfs inspection detected zero connected physical displays, which can prevent fullscreen or Gamescope output negotiation."
+limitations = ["Ignore if running intentionally inside a headless streaming host with a virtual compositor."]
+sources = ["K055"]
+[rules.review]
+reviewer = "Project owner (conversation approval)"
+date = "2026-12-18"
+[rules.review.source_revisions]
+K055 = "amdgpu-dpm-2026-12-18"

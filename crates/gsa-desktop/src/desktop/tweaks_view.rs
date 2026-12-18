@@ -2503,7 +2503,7 @@ impl TweaksInner {
                         description: spec.description.into(),
                         effective_summary: eff_text_slot.borrow().clone(),
                         external_summary: ext_text.clone(),
-                        grammar_hint: grammar_description(spec.control),
+                        grammar_hint: spec_grammar_description(spec),
                         badges,
                         inheritance_note: match spec.target {
                             TweakTarget::Env(_) => {
@@ -2696,6 +2696,9 @@ impl TweaksInner {
                 (sw.upcast(), sync)
             }
             TweakControl::Enum(options) => {
+                if spec.id == "WINE_CPU_TOPOLOGY" {
+                    return self.build_validated_value_button(spec, is_global_page);
+                }
                 let mut labels: Vec<&str> = vec!["Not set"];
                 labels.extend(options.iter().map(|(_, label)| *label));
                 let model = gtk::StringList::new(&labels);
@@ -2745,12 +2748,215 @@ impl TweaksInner {
                 self.build_multi_token_button(spec, tokens, is_global_page, false)
             }
             TweakControl::DxvkHud => self.build_dxvk_hud_button(spec, is_global_page),
+            TweakControl::BoolOrVersionPin => {
+                self.build_bool_or_version_pin_control(spec, is_global_page)
+            }
             TweakControl::SizeWithUnit
             | TweakControl::IntRange { .. }
-            | TweakControl::GpuSelector { .. } => {
-                self.build_validated_value_button(spec, is_global_page)
-            }
+            | TweakControl::GpuSelector { .. }
+            | TweakControl::Text { .. } => self.build_validated_value_button(spec, is_global_page),
         }
+    }
+
+    fn build_bool_or_version_pin_control(
+        &self,
+        spec: &'static TweakSpec,
+        is_global_page: bool,
+    ) -> RowControlPair {
+        let group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        group.add_css_class("linked");
+        group.add_css_class("gsa-mode-toggle");
+        group.set_valign(gtk::Align::Center);
+        group.set_widget_name(&format!("gsa-ctrl-{}", spec.id));
+
+        let off_btn = gtk::ToggleButton::with_label("0");
+        off_btn.set_widget_name(&format!("gsa-pin-{}-0", spec.id));
+        off_btn.set_tooltip_text(Some(&format!("Disable ({}=0)", spec.id)));
+        off_btn.update_property(&[Property::Label(&format!("{}: 0 (Disabled)", spec.title))]);
+
+        let on_btn = gtk::ToggleButton::with_label("1");
+        on_btn.set_widget_name(&format!("gsa-pin-{}-1", spec.id));
+        on_btn.set_tooltip_text(Some(&format!("Enable ({}=1)", spec.id)));
+        on_btn.update_property(&[Property::Label(&format!("{}: 1 (Enabled)", spec.title))]);
+
+        let latest_btn = gtk::ToggleButton::with_label("Latest");
+        latest_btn.set_widget_name(&format!("gsa-pin-{}-latest", spec.id));
+        latest_btn.set_tooltip_text(Some(&format!(
+            "Use latest available version ({}=latest)",
+            spec.id
+        )));
+        latest_btn.update_property(&[Property::Label(&format!("{}: latest", spec.title))]);
+
+        let pop_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        pop_box.set_margin_top(8);
+        pop_box.set_margin_bottom(8);
+        pop_box.set_margin_start(10);
+        pop_box.set_margin_end(10);
+        pop_box.append(&label(&format!("{} version pin", spec.id), "heading"));
+        pop_box.append(&label(&spec_grammar_description(spec), "caption"));
+
+        let entry = gtk::Entry::new();
+        entry.set_placeholder_text(Some("e.g. 310.2.1 or v4.0.2"));
+        entry.set_widget_name(&format!("gsa-entry-{}", spec.id));
+        entry.update_property(&[Property::Label(&format!("{} version pin", spec.title))]);
+        pop_box.append(&entry);
+
+        let pop_err = label("", "error");
+        pop_err.set_widget_name(&format!("gsa-error-{}", spec.id));
+        pop_err.set_visible(false);
+        pop_box.append(&pop_err);
+
+        let btn_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let clear_btn = gtk::Button::with_label("Clear");
+        let stage_btn = gtk::Button::with_label("Stage");
+        stage_btn.add_css_class("suggested-action");
+        btn_row.append(&clear_btn);
+        btn_row.append(&stage_btn);
+        pop_box.append(&btn_row);
+
+        let popover = gtk::Popover::builder().child(&pop_box).build();
+        let pin_btn = gtk::MenuButton::builder()
+            .label("Pin…")
+            .popover(&popover)
+            .valign(gtk::Align::Center)
+            .build();
+        pin_btn.set_widget_name(&format!("gsa-pin-{}-custom", spec.id));
+        pin_btn.set_tooltip_text(Some(
+            "Pin a specific version (e.g. 310.2.1, v4.0.2) or clear",
+        ));
+        pin_btn.update_property(&[Property::Label(&format!(
+            "{}: custom version pin",
+            spec.title
+        ))]);
+
+        group.append(&off_btn);
+        group.append(&on_btn);
+        group.append(&latest_btn);
+        group.append(&pin_btn);
+
+        let wire_toggle = |btn: &gtk::ToggleButton, val: &'static str| {
+            let v_w = self.weak();
+            let sup = self.suppress_control_signal.clone();
+            btn.connect_toggled(move |b| {
+                if sup.get() {
+                    return;
+                }
+                let Some(v) = v_w.upgrade() else { return };
+                let res = if b.is_active() {
+                    v.apply_set_value(spec, val, is_global_page)
+                } else {
+                    let explicit_unset = !is_global_page && v.global_has_spec(spec);
+                    v.apply_clear_or_unset(spec, is_global_page, explicit_unset)
+                };
+                v.record_stage_result(res);
+                v.sync_in_place();
+            });
+        };
+        wire_toggle(&off_btn, "0");
+        wire_toggle(&on_btn, "1");
+        wire_toggle(&latest_btn, "latest");
+
+        {
+            let err_w = pop_err.downgrade();
+            entry.connect_changed(move |_| {
+                if let Some(l) = err_w.upgrade() {
+                    l.set_visible(false);
+                }
+            });
+        }
+        {
+            let v_w = self.weak();
+            let e_w = entry.downgrade();
+            let err_w = pop_err.downgrade();
+            let pop_w = popover.downgrade();
+            stage_btn.connect_clicked(move |_| {
+                let Some(v) = v_w.upgrade() else { return };
+                let raw = e_w
+                    .upgrade()
+                    .map(|e| e.text().to_string())
+                    .unwrap_or_default();
+                match validate_control_value(spec, &raw) {
+                    Ok(normalized) => {
+                        if let Err(err) = v.apply_set_value(spec, &normalized, is_global_page) {
+                            if let Some(l) = err_w.upgrade() {
+                                l.set_label(&err);
+                                l.set_visible(true);
+                            }
+                            return;
+                        }
+                        if let Some(l) = err_w.upgrade() {
+                            l.set_visible(false);
+                        }
+                        if let Some(p) = pop_w.upgrade() {
+                            p.popdown();
+                        }
+                        v.sync_in_place();
+                    }
+                    Err(err) => {
+                        if let Some(l) = err_w.upgrade() {
+                            l.set_label(&err);
+                            l.set_visible(true);
+                        }
+                    }
+                }
+            });
+        }
+        {
+            let stage_w = stage_btn.downgrade();
+            entry.connect_activate(move |_| {
+                if let Some(b) = stage_w.upgrade() {
+                    b.emit_clicked();
+                }
+            });
+        }
+        {
+            let v_w = self.weak();
+            let pop_w = popover.downgrade();
+            clear_btn.connect_clicked(move |_| {
+                let Some(v) = v_w.upgrade() else { return };
+                let explicit_unset = !is_global_page && v.global_has_spec(spec);
+                let res = v.apply_clear_or_unset(spec, is_global_page, explicit_unset);
+                v.record_stage_result(res);
+                if let Some(p) = pop_w.upgrade() {
+                    p.popdown();
+                }
+                v.sync_in_place();
+            });
+        }
+
+        let off_c = off_btn;
+        let on_c = on_btn;
+        let latest_c = latest_btn;
+        let pin_c = pin_btn;
+        let entry_c = entry;
+        let err_c = pop_err;
+        let sync: Rc<dyn Fn(&EffectiveRowState)> = Rc::new(move |eff| {
+            let current_val = effective_value(eff);
+            off_c.set_active(current_val == Some("0"));
+            on_c.set_active(current_val == Some("1"));
+            latest_c.set_active(current_val.is_some_and(|v| v.eq_ignore_ascii_case("latest")));
+
+            let custom_pin = current_val
+                .filter(|v| !matches!(*v, "0" | "1") && !v.eq_ignore_ascii_case("latest"));
+            if let Some(pin) = custom_pin {
+                let caption = if pin.chars().count() <= 12 {
+                    pin.to_owned()
+                } else {
+                    format!("{}…", pin.chars().take(10).collect::<String>())
+                };
+                pin_c.set_label(&caption);
+                pin_c.add_css_class("gsa-accent");
+            } else {
+                pin_c.set_label("Pin…");
+                pin_c.remove_css_class("gsa-accent");
+            }
+            let next_text = current_val.unwrap_or("");
+            if entry_c.text().as_str() != next_text {
+                entry_c.set_text(next_text);
+            }
+            err_c.set_visible(false);
+        });
+        (group.upcast(), sync)
     }
 
     fn build_multi_token_button(
@@ -2760,6 +2966,10 @@ impl TweaksInner {
         is_global_page: bool,
         exclude_descriptor_heap: bool,
     ) -> RowControlPair {
+        let is_dxvk_config = spec.id == "DXVK_CONFIG";
+        let supports_freeform = matches!(spec.id, "DXVK_CONFIG" | "MANGOHUD_CONFIG");
+        let sep = if is_dxvk_config { ";" } else { "," };
+
         let pop_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
         pop_box.set_margin_top(8);
         pop_box.set_margin_bottom(8);
@@ -2767,19 +2977,64 @@ impl TweaksInner {
         pop_box.set_margin_end(10);
         let pop_heading = if exclude_descriptor_heap {
             format!("Extra {} flags", spec.id)
+        } else if supports_freeform {
+            format!("{} options", spec.id)
         } else {
             format!("Allowed {} flags", spec.id)
         };
         pop_box.append(&label(&pop_heading, "heading"));
 
+        let (entry_opt, err_opt) = if supports_freeform {
+            pop_box.append(&label(&spec_grammar_description(spec), "caption"));
+            let entry = gtk::Entry::new();
+            entry.set_placeholder_text(Some(if is_dxvk_config {
+                "e.g. dxgi.syncInterval=0;dxvk.maxFrameRate=120"
+            } else {
+                "e.g. fps_only,preset=2,font_size=24"
+            }));
+            entry.set_widget_name(&format!("gsa-entry-{}", spec.id));
+            entry.update_property(&[Property::Label(spec.title)]);
+            pop_box.append(&entry);
+            pop_box.append(&label("Quick presets:", "caption"));
+
+            let pop_err = label("", "error");
+            pop_err.set_widget_name(&format!("gsa-error-{}", spec.id));
+            pop_err.set_visible(false);
+            (Some(entry), Some(pop_err))
+        } else {
+            (None, None)
+        };
+
         let mut checks: Vec<(&'static str, gtk::CheckButton)> = Vec::new();
-        for &tok in tokens {
-            if exclude_descriptor_heap && matches!(tok, "descriptor_heap" | "no_descriptor_heap") {
-                continue;
+        let visible_tokens: Vec<&'static str> = tokens
+            .iter()
+            .copied()
+            .filter(|tok| {
+                !exclude_descriptor_heap
+                    || !matches!(*tok, "descriptor_heap" | "no_descriptor_heap")
+            })
+            .collect();
+        if visible_tokens.len() > 8 {
+            let grid = gtk::Grid::builder()
+                .column_spacing(10)
+                .row_spacing(2)
+                .build();
+            for (idx, &tok) in visible_tokens.iter().enumerate() {
+                let chk = gtk::CheckButton::with_label(tok);
+                grid.attach(&chk, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
+                checks.push((tok, chk));
             }
-            let chk = gtk::CheckButton::with_label(tok);
-            pop_box.append(&chk);
-            checks.push((tok, chk));
+            pop_box.append(&grid);
+        } else {
+            for &tok in &visible_tokens {
+                let chk = gtk::CheckButton::with_label(tok);
+                pop_box.append(&chk);
+                checks.push((tok, chk));
+            }
+        }
+
+        if let Some(pop_err) = &err_opt {
+            pop_box.append(pop_err);
         }
 
         let btn_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -2808,6 +3063,7 @@ impl TweaksInner {
         ))]);
 
         let checks_rc = Rc::new(checks);
+        let syncing = Rc::new(Cell::new(false));
         if exclude_descriptor_heap {
             let mutex_guard = Rc::new(Cell::new(false));
             for &(tok, ref chk) in checks_rc.iter() {
@@ -2837,12 +3093,125 @@ impl TweaksInner {
                 });
             }
         }
+        if let (Some(entry), Some(pop_err)) = (&entry_opt, &err_opt) {
+            for &(tok, ref chk) in checks_rc.iter() {
+                let e_w = entry.downgrade();
+                let err_w = pop_err.downgrade();
+                let sync_flag = syncing.clone();
+                let sup_ctrl = self.suppress_control_signal.clone();
+                chk.connect_toggled(move |c| {
+                    if sync_flag.get() || sup_ctrl.get() {
+                        return;
+                    }
+                    let Some(e) = e_w.upgrade() else { return };
+                    sync_flag.set(true);
+                    let raw = e.text().to_string();
+                    let mut current: Vec<String> = if is_dxvk_config {
+                        raw.split([';', ','])
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    } else {
+                        raw.split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    };
+                    if c.is_active() {
+                        if !current.iter().any(|t| t == tok) {
+                            current.push(tok.to_owned());
+                        }
+                    } else {
+                        current.retain(|t| t != tok);
+                    }
+                    e.set_text(&current.join(sep));
+                    if let Some(l) = err_w.upgrade() {
+                        l.set_visible(false);
+                    }
+                    sync_flag.set(false);
+                });
+            }
+            {
+                let chks = checks_rc.clone();
+                let err_w = pop_err.downgrade();
+                let sync_flag = syncing.clone();
+                let sup_ctrl = self.suppress_control_signal.clone();
+                entry.connect_changed(move |e| {
+                    if sync_flag.get() || sup_ctrl.get() {
+                        return;
+                    }
+                    sync_flag.set(true);
+                    if let Some(l) = err_w.upgrade() {
+                        l.set_visible(false);
+                    }
+                    let raw = e.text().to_string();
+                    let active_tokens: Vec<&str> = if is_dxvk_config {
+                        raw.split([';', ','])
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    } else {
+                        raw.split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    };
+                    for (tok, chk) in chks.iter() {
+                        chk.set_active(active_tokens.contains(tok));
+                    }
+                    sync_flag.set(false);
+                });
+            }
+            {
+                let apply_w = apply_btn.downgrade();
+                entry.connect_activate(move |_| {
+                    if let Some(b) = apply_w.upgrade() {
+                        b.emit_clicked();
+                    }
+                });
+            }
+        }
         {
             let v_w = self.weak();
             let pop_w = popover.downgrade();
             let chks = checks_rc.clone();
+            let e_w = entry_opt.as_ref().map(gtk::prelude::ObjectExt::downgrade);
+            let err_w = err_opt.as_ref().map(gtk::prelude::ObjectExt::downgrade);
             apply_btn.connect_clicked(move |_| {
                 let Some(v) = v_w.upgrade() else { return };
+                if let Some(e_weak) = &e_w {
+                    let raw = e_weak
+                        .upgrade()
+                        .map(|e| e.text().to_string())
+                        .unwrap_or_default();
+                    match validate_control_value(spec, &raw) {
+                        Ok(normalized) => {
+                            if let Err(err) = v.apply_set_value(spec, &normalized, is_global_page) {
+                                if let Some(l) = err_w.as_ref().and_then(glib::WeakRef::upgrade) {
+                                    l.set_label(&err);
+                                    l.set_visible(true);
+                                }
+                                return;
+                            }
+                            if let Some(l) = err_w.as_ref().and_then(glib::WeakRef::upgrade) {
+                                l.set_visible(false);
+                            }
+                            if let Some(p) = pop_w.upgrade() {
+                                p.popdown();
+                            }
+                            v.sync_in_place();
+                        }
+                        Err(err) => {
+                            if let Some(l) = err_w.as_ref().and_then(glib::WeakRef::upgrade) {
+                                l.set_label(&err);
+                                l.set_visible(true);
+                            }
+                        }
+                    }
+                    return;
+                }
                 let mut picked: Vec<&str> = chks
                     .iter()
                     .filter(|(_, c)| c.is_active())
@@ -2859,7 +3228,7 @@ impl TweaksInner {
                     let explicit_unset = !is_global_page && v.global_has_spec(spec);
                     v.apply_clear_or_unset(spec, is_global_page, explicit_unset)
                 } else {
-                    v.apply_set_value(spec, &picked.join(","), is_global_page)
+                    v.apply_set_value(spec, &picked.join(sep), is_global_page)
                 };
                 if let Err(err) = res {
                     v.error_label.set_label(&err);
@@ -2904,11 +3273,19 @@ impl TweaksInner {
         }
 
         let mb_c = menu_btn.clone();
+        let entry_c = entry_opt;
+        let err_c = err_opt;
+        let sync_flag = syncing;
         let sync: Rc<dyn Fn(&EffectiveRowState)> = Rc::new(move |eff| {
             let current_val = effective_value(eff);
             let active_tokens: Vec<&str> = current_val
                 .map(|val| {
-                    val.split(',')
+                    let parts: Box<dyn Iterator<Item = &str>> = if is_dxvk_config {
+                        Box::new(val.split([';', ',']))
+                    } else {
+                        Box::new(val.split(','))
+                    };
+                    parts
                         .map(str::trim)
                         .filter(|s| {
                             !s.is_empty()
@@ -2921,17 +3298,28 @@ impl TweaksInner {
             let caption = if active_tokens.is_empty() {
                 default_caption.to_owned()
             } else {
-                let joined = active_tokens.join(",");
-                if joined.len() <= 14 {
+                let joined = active_tokens.join(sep);
+                if joined.chars().count() <= 14 {
                     joined
                 } else {
                     format!("{} flags", active_tokens.len())
                 }
             };
             mb_c.set_label(&caption);
+            sync_flag.set(true);
             for (tok, chk) in checks_rc.iter() {
                 chk.set_active(active_tokens.contains(tok));
             }
+            if let Some(entry) = &entry_c {
+                let next_text = current_val.unwrap_or("");
+                if entry.text().as_str() != next_text {
+                    entry.set_text(next_text);
+                }
+            }
+            if let Some(err) = &err_c {
+                err.set_visible(false);
+            }
+            sync_flag.set(false);
         });
         (menu_btn.upcast(), sync)
     }
@@ -3068,45 +3456,89 @@ impl TweaksInner {
         pop_box.set_margin_start(10);
         pop_box.set_margin_end(10);
         pop_box.append(&label(spec.id, "heading"));
-        pop_box.append(&label(&grammar_description(spec.control), "caption"));
+        pop_box.append(&label(&spec_grammar_description(spec), "caption"));
 
         let gpus = self.ctx.borrow().gpus.clone();
-        let placeholder = if !has_safe_default_on(spec) {
-            gpus.first()
-                .map(|g| g.pci_id.as_str())
-                .unwrap_or("e.g. 1002:744c or 10de:2684")
+        let placeholder: String = if has_safe_default_on(spec) {
+            spec.default_on.to_owned()
         } else {
-            spec.default_on
+            match spec.control {
+                TweakControl::GpuSelector { .. } => gpus
+                    .first()
+                    .map(|g| g.pci_id.clone())
+                    .unwrap_or_else(|| "e.g. 1002:744c or 10de:2684".into()),
+                TweakControl::Text { presets, .. } => presets
+                    .first()
+                    .map(|p| format!("e.g. {p}"))
+                    .unwrap_or_else(|| "Enter value…".into()),
+                _ => spec.default_on.to_owned(),
+            }
         };
         let entry = gtk::Entry::new();
-        entry.set_placeholder_text(Some(placeholder));
+        entry.set_placeholder_text(Some(&placeholder));
+        entry.set_widget_name(&format!("gsa-entry-{}", spec.id));
         entry.update_property(&[Property::Label(spec.title)]);
         pop_box.append(&entry);
 
-        let presets: &[&str] = match spec.control {
-            TweakControl::SizeWithUnit => &["4G", "8G", "12G", "20G"],
-            TweakControl::IntRange { presets, .. } => presets,
-            TweakControl::GpuSelector {
-                allow_list: true, ..
-            } => &["list"],
-            TweakControl::GpuSelector {
-                allow_index: true, ..
-            } => &["0", "1", "1!"],
-            _ => &[],
-        };
-        if !presets.is_empty() {
-            let p_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-            for &p in presets {
-                let pb = gtk::Button::with_label(p);
-                let e_w = entry.downgrade();
-                pb.connect_clicked(move |_| {
-                    if let Some(e) = e_w.upgrade() {
-                        e.set_text(p);
-                    }
-                });
-                p_row.append(&pb);
+        if let TweakControl::Enum(opts) = spec.control {
+            if !opts.is_empty() {
+                let flow = gtk::FlowBox::builder()
+                    .selection_mode(gtk::SelectionMode::None)
+                    .max_children_per_line(2)
+                    .column_spacing(4)
+                    .row_spacing(4)
+                    .build();
+                for &(val, lbl) in opts {
+                    let pb = gtk::Button::with_label(lbl);
+                    pb.set_tooltip_text(Some(val));
+                    let e_w = entry.downgrade();
+                    pb.connect_clicked(move |_| {
+                        if let Some(e) = e_w.upgrade() {
+                            e.set_text(val);
+                        }
+                    });
+                    flow.insert(&pb, -1);
+                }
+                pop_box.append(&flow);
             }
-            pop_box.append(&p_row);
+        } else {
+            let presets: &[&str] = match spec.control {
+                TweakControl::BoolOrVersionPin => &["0", "1", "latest"],
+                TweakControl::SizeWithUnit => &["4G", "8G", "12G", "20G"],
+                TweakControl::IntRange { presets, .. } => presets,
+                TweakControl::Text { presets, .. } => presets,
+                TweakControl::GpuSelector {
+                    allow_list: true, ..
+                } => &["list"],
+                TweakControl::GpuSelector {
+                    allow_index: true, ..
+                } => &["0", "1", "1!"],
+                _ => &[],
+            };
+            if !presets.is_empty() {
+                let max_cols = if presets.iter().any(|p| p.len() > 14) {
+                    2
+                } else {
+                    4
+                };
+                let flow = gtk::FlowBox::builder()
+                    .selection_mode(gtk::SelectionMode::None)
+                    .max_children_per_line(max_cols)
+                    .column_spacing(4)
+                    .row_spacing(4)
+                    .build();
+                for &p in presets {
+                    let pb = gtk::Button::with_label(p);
+                    let e_w = entry.downgrade();
+                    pb.connect_clicked(move |_| {
+                        if let Some(e) = e_w.upgrade() {
+                            e.set_text(p);
+                        }
+                    });
+                    flow.insert(&pb, -1);
+                }
+                pop_box.append(&flow);
+            }
         }
         if matches!(
             spec.control,
@@ -3147,8 +3579,17 @@ impl TweaksInner {
         }
 
         let pop_err = label("", "error");
+        pop_err.set_widget_name(&format!("gsa-error-{}", spec.id));
         pop_err.set_visible(false);
         pop_box.append(&pop_err);
+        {
+            let err_w = pop_err.downgrade();
+            entry.connect_changed(move |_| {
+                if let Some(l) = err_w.upgrade() {
+                    l.set_visible(false);
+                }
+            });
+        }
 
         let btn_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let clear_btn = gtk::Button::with_label("Clear");
@@ -3571,10 +4012,30 @@ fn build_tweak_tooltip_markup(
     sections.join("\n\n")
 }
 
+fn spec_grammar_description(spec: &TweakSpec) -> String {
+    match spec.id {
+        "DXVK_CONFIG" => {
+            "Semicolon-separated DXVK key=value overrides (e.g. dxgi.syncInterval=0;dxvk.maxFrameRate=120)."
+                .into()
+        }
+        "MANGOHUD_CONFIG" => {
+            "Comma-separated MangoHud flags or key=value options (e.g. fps_only,preset=2,font_size=24)."
+                .into()
+        }
+        "WINE_CPU_TOPOLOGY" => {
+            "Logical CPU mask as <count>:<cpu_list> (e.g. 8:0-7 or 8:0,1,2,3,4,5,6,7).".into()
+        }
+        _ => grammar_description(spec.control),
+    }
+}
+
 fn grammar_description(control: TweakControl) -> String {
     match control {
         TweakControl::Bool01 => "Boolean toggle: 1 (enabled) or 0 (disabled).".into(),
         TweakControl::BoolTrueFalse => "Boolean toggle: true or false.".into(),
+        TweakControl::BoolOrVersionPin => {
+            "Toggle (1 or 0) or version pin (latest, 310.2.1, v4.0.2).".into()
+        }
         TweakControl::Enum(opts) => {
             let vals: Vec<&str> = opts.iter().map(|(v, _)| *v).collect();
             format!("Allowed values: {}.", vals.join(", "))
@@ -3611,6 +4072,7 @@ fn grammar_description(control: TweakControl) -> String {
                 modes.join(", ")
             )
         }
+        TweakControl::Text { grammar_hint, .. } => (*grammar_hint).to_owned(),
     }
 }
 
@@ -3896,7 +4358,7 @@ pub(super) fn is_global_item_effective_for_game(
 pub(super) fn aggregate_global_recommendations<'a>(
     reports: impl IntoIterator<Item = &'a gsa_workspace::ReportView>,
     total_games: usize,
-    ignored: &crate::desktop::ignored_rules::IgnoredRules,
+    ignored: &gsa_workspace::ignored_rules::IgnoredRules,
 ) -> GlobalAdviceSummary {
     let mut assessed_games = 0usize;
     let mut by_name: BTreeMap<String, AggregatedGlobalItem> = BTreeMap::new();
@@ -3918,7 +4380,7 @@ pub(super) fn aggregate_global_recommendations<'a>(
                 continue;
             }
             if ignored.is_ignored_globally(
-                &crate::desktop::ignored_rules::rule_key_for_profile_item_name(&item.name),
+                &gsa_workspace::ignored_rules::rule_key_for_profile_item_name(&item.name),
             ) {
                 continue;
             }
@@ -4174,7 +4636,9 @@ mod tests {
             store.save_global(&global).unwrap();
 
             let mut per_game = GsaLaunchProfile::new_empty();
-            per_game.env.insert("DXVK_FRAME_RATE".into(), "120".into());
+            per_game
+                .env
+                .insert("MANGOHUD_FPS_LIMIT".into(), "120".into());
             store
                 .save_game("steam-native-100-0123456789ab", &per_game)
                 .unwrap();
@@ -4286,10 +4750,10 @@ mod tests {
                 EffectiveRowState::PerGameOverride("no_descriptor_heap".into())
             );
 
-            // 3. "Set globally" preserves per-game value (DXVK_FRAME_RATE=120, not default_on=60).
+            // 3. "Set globally" preserves per-game value (MANGOHUD_FPS_LIMIT=120, not default_on=60).
             let cascade_fps = descendants(&view.root)
                 .into_iter()
-                .find(|w| w.widget_name() == "gsa-cascade-DXVK_FRAME_RATE")
+                .find(|w| w.widget_name() == "gsa-cascade-MANGOHUD_FPS_LIMIT")
                 .and_then(|w| w.downcast::<gtk::MenuButton>().ok())
                 .unwrap();
             let pop_fps = cascade_fps.popover().unwrap();
@@ -4297,7 +4761,7 @@ mod tests {
             assert!(
                 global_labels
                     .iter()
-                    .any(|l| l == "Set globally (DXVK_FRAME_RATE=120)"),
+                    .any(|l| l == "Set globally (MANGOHUD_FPS_LIMIT=120)"),
                 "Expected per-game value 120 in Set globally label: {global_labels:?}"
             );
 
@@ -4566,7 +5030,7 @@ mod tests {
         report.assessment.advice = Some(gsa_advice::advice::assess(&report, false).unwrap());
 
         let view = ReportView::project(report, gsa_workspace::AttemptToken(1)).unwrap();
-        let empty_ignored = crate::desktop::ignored_rules::IgnoredRules::default();
+        let empty_ignored = gsa_workspace::ignored_rules::IgnoredRules::default();
         let summary = aggregate_global_recommendations([&view], 1, &empty_ignored);
         assert!(
             summary
@@ -4608,7 +5072,7 @@ mod tests {
             "should be considered applied when no global.json exists"
         );
 
-        let mut ignored = crate::desktop::ignored_rules::IgnoredRules::default();
+        let mut ignored = gsa_workspace::ignored_rules::IgnoredRules::default();
         ignored.ignore_global("env:MESA_SHADER_CACHE_MAX_SIZE");
         let filtered = aggregate_global_recommendations([&view], 1, &ignored);
         assert!(
@@ -4777,7 +5241,7 @@ mod tests {
     #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
     fn undo_fires_on_saved_after_original_tweaks_view_is_dropped() {
         use crate::desktop::tests::{descendants, on_gtk_thread, settle, until};
-        use gsa_collect::launcher_setup::LauncherTarget;
+        use gsa_actions::launcher_setup::LauncherTarget;
 
         on_gtk_thread(|| {
             let tmp = tempfile::tempdir().unwrap();
@@ -5268,6 +5732,447 @@ mod tests {
                 .and_then(|w| w.downcast::<gtk::Label>().ok())
                 .expect("gsa-entries-counter pill");
             assert_eq!(counter.text(), "1 / 64 env");
+        });
+    }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn dxvk_config_semicolon_sync_and_freeform_validation() {
+        on_gtk_thread(|| {
+            let mut global = GsaLaunchProfile::new_empty();
+            global.env.insert(
+                "DXVK_CONFIG".into(),
+                "dxgi.syncInterval=0;dxvk.tearFree=True".into(),
+            );
+            let window = adw::Window::builder()
+                .default_width(960)
+                .default_height(780)
+                .build();
+            window.add_css_class("gsa-workspace");
+            let view = TweaksView::new_with_profiles(
+                None,
+                TweaksContext {
+                    is_global_page: true,
+                    initial_filter: CatalogFilter::All,
+                    ..Default::default()
+                },
+                Some((Some(global), None)),
+                |_| {},
+                |_| {},
+            );
+            window.set_content(Some(&crate::desktop::scroll(&view.root)));
+            window.present();
+            until(|| window.is_mapped());
+            settle();
+
+            let dxvk_btn = descendants(&view.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-ctrl-DXVK_CONFIG")
+                .and_then(|w| w.downcast::<gtk::MenuButton>().ok())
+                .expect("DXVK_CONFIG MenuButton");
+            let pop = dxvk_btn.popover().expect("DXVK_CONFIG popover");
+            let checks: Vec<gtk::CheckButton> = descendants(&pop)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::CheckButton>().ok())
+                .collect();
+            let sync0 = checks
+                .iter()
+                .find(|c| c.label().as_deref() == Some("dxgi.syncInterval=0"))
+                .expect("dxgi.syncInterval=0 check");
+            let tear_free = checks
+                .iter()
+                .find(|c| c.label().as_deref() == Some("dxvk.tearFree=True"))
+                .expect("dxvk.tearFree=True check");
+            let max_fps = checks
+                .iter()
+                .find(|c| c.label().as_deref() == Some("dxvk.maxFrameRate=120"))
+                .expect("dxvk.maxFrameRate=120 check");
+            assert!(
+                sync0.is_active() && tear_free.is_active(),
+                "DXVK_CONFIG checkboxes must sync from semicolon-separated value"
+            );
+            assert!(!max_fps.is_active());
+
+            let entry = descendants(&pop)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-entry-DXVK_CONFIG")
+                .and_then(|w| w.downcast::<gtk::Entry>().ok())
+                .expect("DXVK_CONFIG freeform entry");
+            assert_eq!(entry.text(), "dxgi.syncInterval=0;dxvk.tearFree=True");
+
+            dxvk_btn.popup();
+            settle();
+            // Toggle preset checkbox -> updates entry with `;` delimiter.
+            max_fps.set_active(true);
+            settle();
+            assert_eq!(
+                entry.text(),
+                "dxgi.syncInterval=0;dxvk.tearFree=True;dxvk.maxFrameRate=120"
+            );
+
+            // Invalid freeform entry displays inline error and keeps popover open.
+            let stage_btn = descendants(&pop)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                .find(|b| b.label().as_deref() == Some("Stage"))
+                .expect("Stage button");
+            let err_lbl = descendants(&pop)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-error-DXVK_CONFIG")
+                .and_then(|w| w.downcast::<gtk::Label>().ok())
+                .expect("DXVK_CONFIG error label");
+            entry.set_text("not_a_key_value");
+            stage_btn.emit_clicked();
+            settle();
+            assert!(err_lbl.is_visible());
+            assert!(err_lbl.label().contains("key=value"));
+
+            // Valid freeform + preset normalizes to `;`-separated value.
+            entry.set_text("dxgi.syncInterval=0,d3d11.invariantPosition=True");
+            assert!(sync0.is_active());
+            stage_btn.emit_clicked();
+            settle();
+            let spec = tweak_catalog::find_spec("DXVK_CONFIG").unwrap();
+            assert_eq!(
+                view.current_effective_for(spec),
+                EffectiveRowState::GlobalOnly(
+                    "dxgi.syncInterval=0;d3d11.invariantPosition=True".into()
+                )
+            );
+            assert!(sync0.is_active());
+            assert!(!tear_free.is_active());
+
+            window.close();
+            settle();
+        });
+    }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn bool_or_version_pin_supports_toggles_latest_and_custom_pins() {
+        on_gtk_thread(|| {
+            let window = adw::Window::builder()
+                .default_width(960)
+                .default_height(780)
+                .build();
+            window.add_css_class("gsa-workspace");
+            let view = TweaksView::new_with_profiles(
+                None,
+                TweaksContext {
+                    is_global_page: true,
+                    initial_filter: CatalogFilter::All,
+                    ..Default::default()
+                },
+                Some((None, None)),
+                |_| {},
+                |_| {},
+            );
+            window.set_content(Some(&crate::desktop::scroll(&view.root)));
+            window.present();
+            until(|| window.is_mapped());
+            settle();
+
+            for var_id in [
+                "PROTON_DLSS_UPGRADE",
+                "PROTON_FSR4_UPGRADE",
+                "PROTON_FSR4_RDNA3_UPGRADE",
+                "PROTON_XESS_UPGRADE",
+                "PROTON_MLFG_UPGRADE",
+            ] {
+                assert!(
+                    descendants(&view.root)
+                        .into_iter()
+                        .any(|w| w.widget_name() == format!("gsa-ctrl-{var_id}")),
+                    "missing BoolOrVersionPin control for {var_id}"
+                );
+            }
+
+            let spec = tweak_catalog::find_spec("PROTON_DLSS_UPGRADE").unwrap();
+            let btn_0 = descendants(&view.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-pin-PROTON_DLSS_UPGRADE-0")
+                .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
+                .expect("0 toggle");
+            let btn_1 = descendants(&view.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-pin-PROTON_DLSS_UPGRADE-1")
+                .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
+                .expect("1 toggle");
+            let btn_latest = descendants(&view.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-pin-PROTON_DLSS_UPGRADE-latest")
+                .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
+                .expect("latest toggle");
+            let pin_btn = descendants(&view.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-pin-PROTON_DLSS_UPGRADE-custom")
+                .and_then(|w| w.downcast::<gtk::MenuButton>().ok())
+                .expect("Pin menu button");
+
+            btn_1.set_active(true);
+            settle();
+            assert_eq!(
+                view.current_effective_for(spec),
+                EffectiveRowState::GlobalOnly("1".into())
+            );
+            assert!(btn_1.is_active() && !btn_0.is_active() && !btn_latest.is_active());
+
+            btn_latest.set_active(true);
+            settle();
+            assert_eq!(
+                view.current_effective_for(spec),
+                EffectiveRowState::GlobalOnly("latest".into())
+            );
+            assert!(btn_latest.is_active() && !btn_1.is_active());
+
+            btn_0.set_active(true);
+            settle();
+            assert_eq!(
+                view.current_effective_for(spec),
+                EffectiveRowState::GlobalOnly("0".into())
+            );
+            assert!(btn_0.is_active() && !btn_latest.is_active());
+
+            let pop = pin_btn.popover().expect("pin popover");
+            let entry = descendants(&pop)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-entry-PROTON_DLSS_UPGRADE")
+                .and_then(|w| w.downcast::<gtk::Entry>().ok())
+                .expect("pin entry");
+            let err_lbl = descendants(&pop)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-error-PROTON_DLSS_UPGRADE")
+                .and_then(|w| w.downcast::<gtk::Label>().ok())
+                .expect("pin error label");
+            let stage_btn = descendants(&pop)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                .find(|b| b.label().as_deref() == Some("Stage"))
+                .expect("Stage button");
+
+            pin_btn.popup();
+            settle();
+            entry.set_text("bad_pin!!");
+            stage_btn.emit_clicked();
+            settle();
+            assert!(err_lbl.is_visible());
+
+            entry.set_text("310.2.1");
+            stage_btn.emit_clicked();
+            settle();
+            assert_eq!(
+                view.current_effective_for(spec),
+                EffectiveRowState::GlobalOnly("310.2.1".into())
+            );
+            assert_eq!(pin_btn.label().as_deref(), Some("310.2.1"));
+            assert!(!btn_0.is_active() && !btn_1.is_active() && !btn_latest.is_active());
+
+            // Also verify FSR4 custom pin (4.0.2).
+            let fsr_spec = tweak_catalog::find_spec("PROTON_FSR4_UPGRADE").unwrap();
+            let fsr_pin = descendants(&view.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-pin-PROTON_FSR4_UPGRADE-custom")
+                .and_then(|w| w.downcast::<gtk::MenuButton>().ok())
+                .expect("FSR4 pin button");
+            let fsr_pop = fsr_pin.popover().unwrap();
+            let fsr_entry = descendants(&fsr_pop)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-entry-PROTON_FSR4_UPGRADE")
+                .and_then(|w| w.downcast::<gtk::Entry>().ok())
+                .unwrap();
+            let fsr_stage = descendants(&fsr_pop)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                .find(|b| b.label().as_deref() == Some("Stage"))
+                .unwrap();
+            fsr_pin.popup();
+            settle();
+            fsr_entry.set_text("4.0.2");
+            fsr_stage.emit_clicked();
+            settle();
+            assert_eq!(
+                view.current_effective_for(fsr_spec),
+                EffectiveRowState::GlobalOnly("4.0.2".into())
+            );
+
+            window.close();
+            settle();
+        });
+    }
+
+    #[test]
+    #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
+    fn freeform_inputs_and_track4_text_controls_validate_and_stage_cleanly() {
+        on_gtk_thread(|| {
+            let window = adw::Window::builder()
+                .default_width(960)
+                .default_height(780)
+                .build();
+            window.add_css_class("gsa-workspace");
+            let view = TweaksView::new_with_profiles(
+                None,
+                TweaksContext {
+                    is_global_page: true,
+                    initial_filter: CatalogFilter::All,
+                    ..Default::default()
+                },
+                Some((None, None)),
+                |_| {},
+                |_| {},
+            );
+            window.set_content(Some(&crate::desktop::scroll(&view.root)));
+            window.present();
+            until(|| window.is_mapped());
+            settle();
+
+            // 1. MANGOHUD_CONFIG freeform alongside presets + safety error.
+            let mh_btn = descendants(&view.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-ctrl-MANGOHUD_CONFIG")
+                .and_then(|w| w.downcast::<gtk::MenuButton>().ok())
+                .expect("MANGOHUD_CONFIG MenuButton");
+            let mh_pop = mh_btn.popover().unwrap();
+            let mh_entry = descendants(&mh_pop)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-entry-MANGOHUD_CONFIG")
+                .and_then(|w| w.downcast::<gtk::Entry>().ok())
+                .unwrap();
+            let mh_err = descendants(&mh_pop)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-error-MANGOHUD_CONFIG")
+                .and_then(|w| w.downcast::<gtk::Label>().ok())
+                .unwrap();
+            let mh_stage = descendants(&mh_pop)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                .find(|b| b.label().as_deref() == Some("Stage"))
+                .unwrap();
+            mh_btn.popup();
+            settle();
+            mh_entry.set_text("output_folder=/tmp");
+            mh_stage.emit_clicked();
+            settle();
+            assert!(mh_err.is_visible());
+
+            mh_entry.set_text("fps_only,font_size=24");
+            mh_stage.emit_clicked();
+            settle();
+            assert_eq!(
+                view.current_effective_for(tweak_catalog::find_spec("MANGOHUD_CONFIG").unwrap()),
+                EffectiveRowState::GlobalOnly("fps_only,font_size=24".into())
+            );
+
+            // 2. WINE_CPU_TOPOLOGY freeform range + preset + inline error.
+            let cpu_btn = descendants(&view.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-ctrl-WINE_CPU_TOPOLOGY")
+                .and_then(|w| w.downcast::<gtk::MenuButton>().ok())
+                .expect("WINE_CPU_TOPOLOGY MenuButton");
+            let cpu_pop = cpu_btn.popover().unwrap();
+            let cpu_entry = descendants(&cpu_pop)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-entry-WINE_CPU_TOPOLOGY")
+                .and_then(|w| w.downcast::<gtk::Entry>().ok())
+                .unwrap();
+            let cpu_err = descendants(&cpu_pop)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-error-WINE_CPU_TOPOLOGY")
+                .and_then(|w| w.downcast::<gtk::Label>().ok())
+                .unwrap();
+            let cpu_stage = descendants(&cpu_pop)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                .find(|b| b.label().as_deref() == Some("Stage"))
+                .unwrap();
+            cpu_btn.popup();
+            settle();
+            cpu_entry.set_text("4:0,1");
+            cpu_stage.emit_clicked();
+            settle();
+            assert!(cpu_err.is_visible());
+
+            cpu_entry.set_text("8:0-7");
+            cpu_stage.emit_clicked();
+            settle();
+            assert_eq!(
+                view.current_effective_for(tweak_catalog::find_spec("WINE_CPU_TOPOLOGY").unwrap()),
+                EffectiveRowState::GlobalOnly("8:0,1,2,3,4,5,6,7".into())
+            );
+
+            // 3. Track 4 Text & Enum options render cleanly with non-GPU placeholders.
+            for text_id in [
+                "WAYLANDDRV_PRIMARY_MONITOR",
+                "PROTON_WAYLAND_MONITOR",
+                "WINEDEBUG",
+                "NVPRESENT_QUEUE_FAMILY",
+                "DXVK_NVAPI_DRS_SETTINGS",
+                "DXVK_FILTER_DEVICE_NAME",
+                "VKD3D_DISABLE_EXTENSIONS",
+            ] {
+                let btn = descendants(&view.root)
+                    .into_iter()
+                    .find(|w| w.widget_name() == format!("gsa-ctrl-{text_id}"))
+                    .and_then(|w| w.downcast::<gtk::MenuButton>().ok())
+                    .unwrap_or_else(|| panic!("missing Text MenuButton for {text_id}"));
+                let pop = btn.popover().unwrap();
+                let entry = descendants(&pop)
+                    .into_iter()
+                    .find(|w| w.widget_name() == format!("gsa-entry-{text_id}"))
+                    .and_then(|w| w.downcast::<gtk::Entry>().ok())
+                    .unwrap_or_else(|| panic!("missing Entry for {text_id}"));
+                assert_ne!(
+                    entry.placeholder_text().as_deref(),
+                    Some("e.g. 1002:744c or 10de:2684"),
+                    "{text_id} must not show GPU PCI placeholder"
+                );
+            }
+            for enum_or_range_id in [
+                "PROTON_FSR4_MODEL",
+                "WINE_AUDIO_DRIVER",
+                "VKD3D_FEATURE_LEVEL",
+                "SDL_VIDEO_DRIVER",
+                "SDL_AUDIO_DRIVER",
+                "PULSE_LATENCY_MSEC",
+            ] {
+                assert!(
+                    descendants(&view.root)
+                        .into_iter()
+                        .any(|w| w.widget_name() == format!("gsa-ctrl-{enum_or_range_id}")),
+                    "missing Track 4 control for {enum_or_range_id}"
+                );
+            }
+
+            // Stage a Track 4 Text option (WAYLANDDRV_PRIMARY_MONITOR=DP-1).
+            let mon_btn = descendants(&view.root)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-ctrl-WAYLANDDRV_PRIMARY_MONITOR")
+                .and_then(|w| w.downcast::<gtk::MenuButton>().ok())
+                .unwrap();
+            let mon_pop = mon_btn.popover().unwrap();
+            let mon_entry = descendants(&mon_pop)
+                .into_iter()
+                .find(|w| w.widget_name() == "gsa-entry-WAYLANDDRV_PRIMARY_MONITOR")
+                .and_then(|w| w.downcast::<gtk::Entry>().ok())
+                .unwrap();
+            let mon_stage = descendants(&mon_pop)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                .find(|b| b.label().as_deref() == Some("Stage"))
+                .unwrap();
+            mon_btn.popup();
+            settle();
+            mon_entry.set_text("DP-1");
+            mon_stage.emit_clicked();
+            settle();
+            assert_eq!(
+                view.current_effective_for(
+                    tweak_catalog::find_spec("WAYLANDDRV_PRIMARY_MONITOR").unwrap()
+                ),
+                EffectiveRowState::GlobalOnly("DP-1".into())
+            );
+
+            window.close();
+            settle();
         });
     }
 }

@@ -1,15 +1,13 @@
 //! Read-only host/game discovery, process guard, PE/ELF inspection,
-//! opt-in launcher setup, mod remediation, and opt-in network lookups.
+//! and opt-in network lookups.
 
 #![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod collection;
 pub mod guard;
 pub mod inspection;
-pub mod launcher_setup;
 pub mod network;
 pub mod providers;
-pub mod remediation;
 
 pub use gsa_core::{DISPLAY_NAME, TOOL_ID, VERSION};
 

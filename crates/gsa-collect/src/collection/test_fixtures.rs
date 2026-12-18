@@ -43,6 +43,7 @@ pub struct Memory {
     pub files: BTreeMap<PathBuf, Vec<u8>>,
     pub executable_modes: BTreeMap<PathBuf, bool>,
     pub aliases: BTreeMap<PathBuf, PathBuf>,
+    pub fs_free_bytes: BTreeMap<PathBuf, u64>,
     pub opened: RefCell<Vec<PathBuf>>,
 }
 
@@ -134,6 +135,18 @@ impl Host for Memory {
             .any(|p| p.starts_with(path))
             .then(|| path.into())
             .ok_or(CollectionIssue::Missing)
+    }
+
+    fn statvfs(&self, path: &Path) -> Result<u64, CollectionIssue> {
+        if let Some(&bytes) = self.fs_free_bytes.get(path) {
+            return Ok(bytes);
+        }
+        self.fs_free_bytes
+            .iter()
+            .filter(|(prefix, _)| path.starts_with(prefix))
+            .max_by_key(|(prefix, _)| prefix.as_os_str().len())
+            .map(|(_, &bytes)| bytes)
+            .ok_or(CollectionIssue::NotCollected)
     }
 }
 
@@ -249,7 +262,7 @@ pub fn custom(host: &mut Memory, directory: &str, name: &str) {
     );
 }
 
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 pub fn lutris_runner_database(runner: &str) -> Vec<u8> {
     let mut db = rusqlite::Connection::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE games (id INTEGER PRIMARY KEY, name TEXT, configpath TEXT, installed INTEGER, runner TEXT);

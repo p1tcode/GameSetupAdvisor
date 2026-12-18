@@ -3,8 +3,9 @@
 //! Facade crate re-exporting the decoupled `gsa-*` workspace crates for root
 //! integration tests and `fuzz/`.
 
+pub use gsa_actions::{launcher_setup, pacing_cleanup, remediation, system_fix};
 pub use gsa_advice::{advice, rules};
-pub use gsa_collect::{catalog, guard, inspection, launcher_setup, network, remediation};
+pub use gsa_collect::{catalog, guard, inspection, network};
 pub use gsa_core::{
     DISPLAY_NAME, TOOL_ID, VERSION, error, launch, links, logging, model, privacy, versions,
 };

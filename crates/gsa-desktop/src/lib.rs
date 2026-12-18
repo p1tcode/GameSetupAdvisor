@@ -1,9 +1,11 @@
 //! GTK4/libadwaita desktop frontend for GameSetupAdvisor.
 
+#[cfg(feature = "desktop")]
+use gsa_actions::launcher_setup;
 #[cfg(all(test, feature = "desktop"))]
 use gsa_collect::inspection;
 #[cfg(feature = "desktop")]
-use gsa_collect::{collection, guard, launcher_setup, network};
+use gsa_collect::{collection, guard, network};
 #[cfg(all(test, feature = "desktop"))]
 use gsa_core::versions;
 #[cfg(feature = "desktop")]

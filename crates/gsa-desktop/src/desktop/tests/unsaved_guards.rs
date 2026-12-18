@@ -304,7 +304,7 @@ fn mod_restore_card_renders_when_conflicts_cleared_and_displays_all_anticheat_la
         let calls_cb = calls.clone();
         let reassessed = Rc::new(Cell::new(false));
         let reassessed_cb = reassessed.clone();
-        let inv = gsa_collect::remediation::RemediationInventory {
+        let inv = gsa_actions::remediation::RemediationInventory {
             quarantined_files: vec!["Binaries/Win64/dxgi.dll".into()],
             disabled_files: vec!["Binaries/Win64/ReShade.ini.disabled".into()],
         };
@@ -317,10 +317,10 @@ fn mod_restore_card_renders_when_conflicts_cleared_and_displays_all_anticheat_la
             None,
             Some(Rc::new(move |action, files, on_done| {
                 calls_cb.borrow_mut().push((action, files));
-                on_done(Ok(gsa_collect::remediation::RemediationOutcome {
+                on_done(Ok(gsa_actions::remediation::RemediationOutcome {
                     action,
                     dry_run: false,
-                    processed: vec![gsa_collect::remediation::RemediatedFile {
+                    processed: vec![gsa_actions::remediation::RemediatedFile {
                         relative_path: ".gsa-quarantine/Binaries/Win64/dxgi.dll".into(),
                         destination_path: Some("Binaries/Win64/dxgi.dll".into()),
                         sha256: None,
@@ -375,7 +375,7 @@ fn mod_restore_card_renders_when_conflicts_cleared_and_displays_all_anticheat_la
         assert_eq!(
             calls.borrow().as_slice(),
             &[(
-                gsa_collect::remediation::RemediationAction::Restore,
+                gsa_actions::remediation::RemediationAction::Restore,
                 Vec::new()
             )]
         );

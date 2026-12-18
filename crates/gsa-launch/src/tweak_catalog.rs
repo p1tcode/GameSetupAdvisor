@@ -1,7 +1,7 @@
 //! Closed, allowlisted catalog of `gsa-run` launch profile tweaks, value grammars,
 //! hardware/API relevance folding rules, and in-memory staging drafts.
 //!
-//! Strictly mirrors `crate::launch_profile::is_allowed_env_key` (83 env keys) and
+//! Strictly mirrors `crate::launch_profile::is_allowed_env_key` (all Tier-1 env keys) and
 //! `crate::launch_profile::GsaWrapper` (2 wrappers). Never permits arbitrary variables
 //! or CLI arguments.
 use crate::{
@@ -55,11 +55,12 @@ pub const DXVK_CONFIG_PRESETS: &[&str] = &[
     "dxgi.syncInterval=0",
     "dxgi.syncInterval=1",
     "dxgi.maxFrameLatency=1",
-    "dxgi.tearFree=True",
-    "dxgi.maxFrameRate=60",
-    "dxgi.maxFrameRate=120",
-    "d3d9.maxFrameRate=60",
-    "dxvk.enableGraphicsPipelineLibrary=True",
+    "dxvk.tearFree=True",
+    "dxvk.maxFrameRate=60",
+    "dxvk.maxFrameRate=120",
+    "dxgi.enableHDR=True",
+    "dxvk.latencySleep=True",
+    "dxvk.disableNvLowLatency2=True",
 ];
 
 pub const MANGOHUD_CONFIG_PRESETS: &[&str] = &[
@@ -85,6 +86,35 @@ pub const SDL_VIDEODRIVER_OPTIONS: &[(&str, &str)] = &[
     ("wayland", "Wayland"),
     ("x11", "X11"),
     ("wayland,x11", "Wayland, fallback X11"),
+];
+
+pub const SDL_AUDIO_DRIVER_OPTIONS: &[(&str, &str)] = &[
+    ("pipewire", "PipeWire"),
+    ("pulseaudio", "PulseAudio"),
+    ("alsa", "ALSA"),
+    ("pipewire,pulseaudio", "PipeWire, fallback PulseAudio"),
+];
+
+pub const FSR4_MODEL_OPTIONS: &[(&str, &str)] = &[
+    ("fp8", "FP8 (RDNA 4 native)"),
+    ("int8", "INT8 (RDNA 3)"),
+    ("int8_lite", "INT8 Lite"),
+    ("int8_rdna2", "INT8 RDNA 2"),
+];
+
+pub const WINE_AUDIO_DRIVER_OPTIONS: &[(&str, &str)] = &[
+    ("pipewire", "PipeWire"),
+    ("pulse", "PulseAudio"),
+    ("alsa", "ALSA"),
+    ("pipewire,pulse,alsa", "PipeWire, Pulse, ALSA"),
+];
+
+pub const VKD3D_FEATURE_LEVEL_OPTIONS: &[(&str, &str)] = &[
+    ("12_2", "12_2 (Direct3D 12.2)"),
+    ("12_1", "12_1 (Direct3D 12.1)"),
+    ("12_0", "12_0 (Direct3D 12.0)"),
+    ("11_1", "11_1 (Direct3D 11.1)"),
+    ("11_0", "11_0 (Direct3D 11.0)"),
 ];
 
 pub const WINE_CPU_TOPOLOGY_PRESETS: &[(&str, &str)] = &[
@@ -184,6 +214,7 @@ pub enum TweakTarget {
 pub enum TweakControl {
     Bool01,
     BoolTrueFalse,
+    BoolOrVersionPin,
     Enum(&'static [(&'static str, &'static str)]),
     MultiToken(&'static [&'static str]),
     DxvkHud,
@@ -197,6 +228,10 @@ pub enum TweakControl {
         allow_pci: bool,
         allow_index: bool,
         allow_list: bool,
+    },
+    Text {
+        presets: &'static [&'static str],
+        grammar_hint: &'static str,
     },
 }
 
@@ -362,7 +397,7 @@ const fn wrapper_spec(
     }
 }
 
-/// Complete closed catalog: 2 `GsaWrapper`s + all 83 env keys accepted by `is_allowed_env_key`.
+/// Complete closed catalog: 2 `GsaWrapper`s + all Tier-1 env keys from `env_vars.toml`.
 pub const CATALOG: &[TweakSpec] = &[
     // ── 1. Wrappers, Overlays & System ────────────────────────────────────
     wrapper_spec(
@@ -473,14 +508,14 @@ pub const CATALOG: &[TweakSpec] = &[
         "ENABLE_HDR_WSI",
         TweakCategory::ProtonRuntimeSync,
         "Enable Vulkan HDR WSI layer",
-        "Activates the vk-hdr-layer Vulkan WSI extension for HDR displays.",
+        "Legacy third-party vk-hdr-layer Vulkan WSI extension (superseded on Mesa 25.1+ / NVIDIA 595+ native Wayland HDR).",
         TweakControl::Bool01,
         "1",
         VendorRelevance::Any,
         ApiRelevance::Any,
+        true,
         false,
-        false,
-        &["HDR"],
+        &["HDR", "Legacy"],
     ),
     env_spec(
         "PROTON_USE_PIPEWIRE",
@@ -860,14 +895,14 @@ pub const CATALOG: &[TweakSpec] = &[
         "AMD_VULKAN_ICD",
         TweakCategory::ShaderCachesGpu,
         "Select AMD Vulkan ICD",
-        "Chooses between Mesa RADV and AMDVLK when multiple AMD Vulkan drivers are installed.",
+        "Chooses between Mesa RADV and AMDVLK when multiple AMD Vulkan drivers are installed (only needed for legacy/troubleshooting).",
         TweakControl::Enum(AMD_ICD_OPTIONS),
         "RADV",
         VendorRelevance::Amd,
         ApiRelevance::Any,
+        true,
         false,
-        false,
-        &["Radeon"],
+        &["Radeon", "Caution"],
     ),
     env_spec(
         "DRI_PRIME",
@@ -1025,8 +1060,8 @@ pub const CATALOG: &[TweakSpec] = &[
         "PROTON_DLSS_UPGRADE",
         TweakCategory::UpscalersNvapiLatency,
         "Automatically upgrade DLSS library",
-        "Uses the runner's newer DLSS library on NVIDIA RTX GPUs (avoid on strict anti-cheat titles).",
-        TweakControl::Bool01,
+        "Uses the runner's newer DLSS library or pinned version (e.g. 1, latest, 310.2.1) on NVIDIA RTX GPUs (avoid on strict anti-cheat titles).",
+        TweakControl::BoolOrVersionPin,
         "1",
         VendorRelevance::Nvidia,
         ApiRelevance::Any,
@@ -1038,8 +1073,8 @@ pub const CATALOG: &[TweakSpec] = &[
         "PROTON_FSR4_UPGRADE",
         TweakCategory::UpscalersNvapiLatency,
         "Automatically upgrade FSR to FSR 4",
-        "Uses the runner's FSR 4 replacement library on supported AMD GPUs.",
-        TweakControl::Bool01,
+        "Uses the runner's FSR 4 replacement library or pinned version (e.g. 1, latest, 4.0.2) on supported AMD GPUs.",
+        TweakControl::BoolOrVersionPin,
         "1",
         VendorRelevance::Amd,
         ApiRelevance::Any,
@@ -1051,21 +1086,21 @@ pub const CATALOG: &[TweakSpec] = &[
         "PROTON_FSR4_RDNA3_UPGRADE",
         TweakCategory::UpscalersNvapiLatency,
         "Enable FSR 4 RDNA 3 upgrade path",
-        "Requests CachyOS Proton's RDNA 3 FSR 4 upgrade path on compatible Radeon GPUs.",
-        TweakControl::Bool01,
+        "Requests CachyOS Proton's RDNA 3 FSR 4 upgrade path or pinned version (experimental/caution on RDNA 3).",
+        TweakControl::BoolOrVersionPin,
         "1",
         VendorRelevance::Amd,
         ApiRelevance::Any,
-        false,
         true,
-        &["Radeon", "CachyOS"],
+        true,
+        &["Radeon", "CachyOS", "Caution"],
     ),
     env_spec(
         "PROTON_XESS_UPGRADE",
         TweakCategory::UpscalersNvapiLatency,
         "Automatically upgrade XeSS library",
-        "Uses the runner's newer Intel XeSS library for games shipping XeSS.",
-        TweakControl::Bool01,
+        "Uses the runner's newer Intel XeSS library or pinned version (e.g. 1, latest, 2.0.1) for games shipping XeSS.",
+        TweakControl::BoolOrVersionPin,
         "1",
         VendorRelevance::Any,
         ApiRelevance::Any,
@@ -1141,23 +1176,6 @@ pub const CATALOG: &[TweakSpec] = &[
         false,
         false,
         &["DX12", "Pacing"],
-    ),
-    env_spec(
-        "DXVK_FRAME_RATE",
-        TweakCategory::UpscalersNvapiLatency,
-        "DXVK frame-rate limit (DX8–11)",
-        "Caps DX8–11 frame rate inside DXVK (0 disables the cap).",
-        TweakControl::IntRange {
-            min: 0,
-            max: 1000,
-            presets: &["60", "120", "144", "165", "240"],
-        },
-        "120",
-        VendorRelevance::Any,
-        ApiRelevance::D3d11,
-        true,
-        false,
-        &["DXVK", "Pacing"],
     ),
     env_spec(
         "VKD3D_LOW_LATENCY_OFFSET",
@@ -1380,14 +1398,14 @@ pub const CATALOG: &[TweakSpec] = &[
         "PROTON_PREFER_SDL",
         TweakCategory::ControllersCompat,
         "Prefer SDL controller input",
-        "Soft preference for SDL controller input (PROTON_USE_SDL takes precedence if set).",
+        "Legacy soft preference for SDL controller input (deprecated in favor of PROTON_USE_SDL).",
         TweakControl::Bool01,
         "1",
         VendorRelevance::Any,
         ApiRelevance::Any,
+        true,
         false,
-        false,
-        &["Controllers"],
+        &["Controllers", "Legacy"],
     ),
     env_spec(
         "RADV_PERFTEST",
@@ -1511,6 +1529,331 @@ pub const CATALOG: &[TweakSpec] = &[
         false,
         &["Gamescope", "WSI"],
     ),
+    // ── 8. Late-2026 Stack Additions (Track 1 + Track 4) ──────────────────
+    env_spec(
+        "DXVK_FILTER_DEVICE_NAME",
+        TweakCategory::ShaderCachesGpu,
+        "Filter DXVK GPU by device name substring",
+        "Selects the DXVK Vulkan device whose deviceName contains this substring (useful on hybrid GPU systems).",
+        TweakControl::Text {
+            presets: &["NVIDIA", "AMD", "Intel"],
+            grammar_hint: "1..=64 printable ASCII characters without control or shell metacharacters.",
+        },
+        "",
+        VendorRelevance::Any,
+        ApiRelevance::D3d11,
+        true,
+        false,
+        &["DXVK", "Multi-GPU"],
+    ),
+    env_spec(
+        "DXVK_SHADER_CACHE",
+        TweakCategory::ShaderCachesGpu,
+        "DXVK shader cache toggle",
+        "Controls DXVK's compiled shader cache (set 0 only for debugging shader cache corruption).",
+        TweakControl::Bool01,
+        "1",
+        VendorRelevance::Any,
+        ApiRelevance::D3d11,
+        true,
+        false,
+        &["DXVK", "Debug"],
+    ),
+    env_spec(
+        "VKD3D_FEATURE_LEVEL",
+        TweakCategory::DirectXRendering,
+        "Override VKD3D-Proton Direct3D feature level",
+        "Overrides the maximum Direct3D 12 feature level reported by VKD3D-Proton (e.g. 12_2, 12_1, 12_0).",
+        TweakControl::Enum(VKD3D_FEATURE_LEVEL_OPTIONS),
+        "12_2",
+        VendorRelevance::Any,
+        ApiRelevance::D3d12,
+        true,
+        false,
+        &["DX12", "Caution"],
+    ),
+    env_spec(
+        "VKD3D_DISABLE_EXTENSIONS",
+        TweakCategory::DirectXRendering,
+        "Disable specific Vulkan extensions in VKD3D-Proton",
+        "Comma-separated Vulkan extension names (VK_*) to disable in VKD3D-Proton for troubleshooting.",
+        TweakControl::Text {
+            presets: &["VK_KHR_ray_tracing_pipeline", "VK_EXT_descriptor_buffer"],
+            grammar_hint: "Comma-separated Vulkan extension names starting with VK_.",
+        },
+        "",
+        VendorRelevance::Any,
+        ApiRelevance::D3d12,
+        true,
+        false,
+        &["DX12", "Debug"],
+    ),
+    env_spec(
+        "NVPRESENT_ENABLE_SMOOTH_MOTION",
+        TweakCategory::UpscalersNvapiLatency,
+        "Enable NVIDIA Smooth Motion frame generation",
+        "Enables NVIDIA driver-level Smooth Motion frame generation on NVIDIA 580+ drivers (do not combine with in-game DLSS Frame Generation).",
+        TweakControl::Bool01,
+        "1",
+        VendorRelevance::Nvidia,
+        ApiRelevance::Any,
+        false,
+        false,
+        &["NVIDIA", "FrameGen"],
+    ),
+    env_spec(
+        "NVPRESENT_QUEUE_FAMILY",
+        TweakCategory::UpscalersNvapiLatency,
+        "NVIDIA Smooth Motion Vulkan queue family",
+        "Selects the Vulkan queue family used by NVIDIA Smooth Motion presentation (graphics, compute, transfer, or 0..15).",
+        TweakControl::Text {
+            presets: &["graphics", "compute", "0", "1"],
+            grammar_hint: "Queue family (graphics, compute, transfer) or index 0..=15.",
+        },
+        "graphics",
+        VendorRelevance::Nvidia,
+        ApiRelevance::Any,
+        true,
+        false,
+        &["NVIDIA", "Caution"],
+    ),
+    env_spec(
+        "DXVK_NVAPI_DRS_SETTINGS",
+        TweakCategory::UpscalersNvapiLatency,
+        "DXVK-NVAPI driver profile (DRS) overrides",
+        "Comma-separated key=value NVIDIA Driver Settings (DRS) overrides passed through dxvk-nvapi.",
+        TweakControl::Text {
+            presets: &["NGX_DLSS_SR_OVERRIDE=on", "NGX_DLSS_RR_OVERRIDE=on"],
+            grammar_hint: "Comma-separated key=value DRS entries (alphanumeric, _, .).",
+        },
+        "",
+        VendorRelevance::Nvidia,
+        ApiRelevance::Any,
+        true,
+        false,
+        &["NVIDIA", "NVAPI"],
+    ),
+    env_spec(
+        "__GL_SHADER_DISK_CACHE",
+        TweakCategory::ShaderCachesGpu,
+        "NVIDIA OpenGL/Vulkan shader disk cache toggle",
+        "Enables (1) or disables (0) the NVIDIA driver's on-disk shader cache.",
+        TweakControl::Bool01,
+        "1",
+        VendorRelevance::Nvidia,
+        ApiRelevance::Any,
+        true,
+        false,
+        &["NVIDIA", "Debug"],
+    ),
+    env_spec(
+        "PROTON_FSR4_MODEL",
+        TweakCategory::UpscalersNvapiLatency,
+        "Select Proton FSR 4 quantization model",
+        "Chooses the FSR 4 model variant (fp8 for RDNA 4, int8 / int8_lite / int8_rdna2 for RDNA 2/3).",
+        TweakControl::Enum(FSR4_MODEL_OPTIONS),
+        "fp8",
+        VendorRelevance::Amd,
+        ApiRelevance::Any,
+        false,
+        true,
+        &["Radeon", "Upscaler"],
+    ),
+    env_spec(
+        "PROTON_FSR4_INDICATOR",
+        TweakCategory::UpscalersNvapiLatency,
+        "Show FSR 4 debug indicator overlay",
+        "Displays an on-screen FSR 4 watermark/status indicator.",
+        TweakControl::Bool01,
+        "1",
+        VendorRelevance::Amd,
+        ApiRelevance::Any,
+        true,
+        false,
+        &["Radeon", "Debug"],
+    ),
+    env_spec(
+        "PROTON_MLFG_UPGRADE",
+        TweakCategory::UpscalersNvapiLatency,
+        "Upgrade AMD ML Frame Generation library",
+        "Upgrades AMD ML Frame Generation DLLs via the runner (1, latest, or version pin).",
+        TweakControl::BoolOrVersionPin,
+        "1",
+        VendorRelevance::Amd,
+        ApiRelevance::Any,
+        false,
+        true,
+        &["Radeon", "Upscaler"],
+    ),
+    env_spec(
+        "PROTON_NVIDIA_LIBS_NO_32BIT",
+        TweakCategory::UpscalersNvapiLatency,
+        "Skip 32-bit Proton NVIDIA libraries",
+        "Enables 64-bit Proton NVIDIA PhysX/CUDA libraries without 32-bit counterparts.",
+        TweakControl::Bool01,
+        "1",
+        VendorRelevance::Nvidia,
+        ApiRelevance::Any,
+        false,
+        false,
+        &["NVIDIA", "CachyOS"],
+    ),
+    env_spec(
+        "PROTON_NO_STEAMINPUT",
+        TweakCategory::ControllersCompat,
+        "Disable Steam Input inside Proton",
+        "Prevents Steam Input controller remapping inside Proton (useful when a game's native controller support conflicts).",
+        TweakControl::Bool01,
+        "1",
+        VendorRelevance::Any,
+        ApiRelevance::Any,
+        true,
+        false,
+        &["Controllers", "Caution"],
+    ),
+    env_spec(
+        "PROTON_NO_WM_DECORATION",
+        TweakCategory::ProtonRuntimeSync,
+        "Disable Wine window manager decorations",
+        "Requests borderless/undecorated Wine windows without WM titlebars.",
+        TweakControl::Bool01,
+        "1",
+        VendorRelevance::Any,
+        ApiRelevance::Any,
+        true,
+        false,
+        &["Wayland", "Compat"],
+    ),
+    env_spec(
+        "PROTON_MEDIA_FORCE_GST",
+        TweakCategory::ProtonRuntimeSync,
+        "Force GStreamer media foundation in Proton",
+        "Forces Proton to route Windows Media Foundation playback through GStreamer.",
+        TweakControl::Bool01,
+        "1",
+        VendorRelevance::Any,
+        ApiRelevance::Any,
+        true,
+        false,
+        &["Media", "Compat"],
+    ),
+    env_spec(
+        "WAYLANDDRV_PRIMARY_MONITOR",
+        TweakCategory::ProtonRuntimeSync,
+        "Wine Wayland primary monitor output",
+        "Pins Wine's Wayland driver primary monitor to a specific output connector (e.g. DP-1, HDMI-A-1).",
+        TweakControl::Text {
+            presets: &["DP-1", "HDMI-A-1", "eDP-1"],
+            grammar_hint: "Display output/connector name (e.g. DP-1, HDMI-A-1).",
+        },
+        "",
+        VendorRelevance::Any,
+        ApiRelevance::Any,
+        true,
+        false,
+        &["Wayland", "Display"],
+    ),
+    env_spec(
+        "PROTON_WAYLAND_MONITOR",
+        TweakCategory::ProtonRuntimeSync,
+        "Proton Wayland target monitor output",
+        "Selects the target Wayland output connector for Proton's native Wayland driver.",
+        TweakControl::Text {
+            presets: &["DP-1", "HDMI-A-1", "eDP-1"],
+            grammar_hint: "Display output/connector name (e.g. DP-1, HDMI-A-1).",
+        },
+        "",
+        VendorRelevance::Any,
+        ApiRelevance::Any,
+        true,
+        false,
+        &["Wayland", "Display"],
+    ),
+    env_spec(
+        "WINE_AUDIO_DRIVER",
+        TweakCategory::ProtonRuntimeSync,
+        "Wine audio driver backend",
+        "Selects the Wine audio backend priority list (pipewire, pulse, alsa).",
+        TweakControl::Enum(WINE_AUDIO_DRIVER_OPTIONS),
+        "pipewire",
+        VendorRelevance::Any,
+        ApiRelevance::Any,
+        false,
+        false,
+        &["Audio"],
+    ),
+    env_spec(
+        "SteamDeck",
+        TweakCategory::ControllersCompat,
+        "Spoof Steam Deck environment",
+        "Signals to games that they are running on Steam Deck (enables Deck presets/UI in supported titles).",
+        TweakControl::Bool01,
+        "1",
+        VendorRelevance::Any,
+        ApiRelevance::Any,
+        true,
+        false,
+        &["Compat"],
+    ),
+    env_spec(
+        "WINEDEBUG",
+        TweakCategory::ProtonRuntimeSync,
+        "Wine debug logging channels",
+        "Controls Wine diagnostic debug channels (e.g. -all to silence noise, or err+all for troubleshooting).",
+        TweakControl::Text {
+            presets: &["-all", "err+all", "warn+all", "+loaddll"],
+            grammar_hint: "Comma-separated Wine debug channels (e.g. -all, err+all).",
+        },
+        "-all",
+        VendorRelevance::Any,
+        ApiRelevance::Any,
+        true,
+        false,
+        &["Wine", "Debug"],
+    ),
+    env_spec(
+        "PULSE_LATENCY_MSEC",
+        TweakCategory::ProtonRuntimeSync,
+        "PulseAudio/PipeWire buffer latency (ms)",
+        "Sets PulseAudio/PipeWire-Pulse client buffer latency in milliseconds (helps fix crackling audio in Wine/Proton).",
+        TweakControl::IntRange {
+            min: 1,
+            max: 500,
+            presets: &["20", "30", "60", "90"],
+        },
+        "60",
+        VendorRelevance::Any,
+        ApiRelevance::Any,
+        true,
+        false,
+        &["Audio", "Compat"],
+    ),
+    env_spec(
+        "SDL_VIDEO_DRIVER",
+        TweakCategory::WrappersOverlaysSystem,
+        "SDL3 video backend driver",
+        "Selects the SDL3 display backend for native Linux SDL3 games (wayland or x11).",
+        TweakControl::Enum(SDL_VIDEODRIVER_OPTIONS),
+        "wayland",
+        VendorRelevance::Any,
+        ApiRelevance::Any,
+        true,
+        false,
+        &["SDL3", "Wayland"],
+    ),
+    env_spec(
+        "SDL_AUDIO_DRIVER",
+        TweakCategory::WrappersOverlaysSystem,
+        "SDL3 audio backend driver",
+        "Selects the SDL3 audio backend (pipewire, pulseaudio, alsa).",
+        TweakControl::Enum(SDL_AUDIO_DRIVER_OPTIONS),
+        "pipewire",
+        VendorRelevance::Any,
+        ApiRelevance::Any,
+        true,
+        false,
+        &["SDL3", "Audio"],
+    ),
 ];
 
 pub fn find_spec(id: &str) -> Option<&'static TweakSpec> {
@@ -1541,6 +1884,14 @@ pub fn validate_control_value(spec: &TweakSpec, raw: &str) -> Result<String, Str
         "DXVK_CONFIG" => return env_registry::validate_dxvk_config(trimmed),
         "MANGOHUD_CONFIG" => return env_registry::validate_mangohud_config(trimmed),
         "WINE_CPU_TOPOLOGY" => return env_registry::validate_wine_cpu_topology(trimmed),
+        "DXVK_FILTER_DEVICE_NAME" => return env_registry::validate_safe_device_name(trimmed),
+        "WAYLANDDRV_PRIMARY_MONITOR" | "PROTON_WAYLAND_MONITOR" => {
+            return env_registry::validate_connector_name(trimmed);
+        }
+        "WINEDEBUG" => return env_registry::validate_winedebug(trimmed),
+        "VKD3D_DISABLE_EXTENSIONS" => return env_registry::validate_vk_extensions(trimmed),
+        "DXVK_NVAPI_DRS_SETTINGS" => return env_registry::validate_drs_settings(trimmed),
+        "NVPRESENT_QUEUE_FAMILY" => return env_registry::validate_nvpresent_queue_family(trimmed),
         _ => {}
     }
     match spec.control {
@@ -1552,11 +1903,22 @@ pub fn validate_control_value(spec: &TweakSpec, raw: &str) -> Result<String, Str
             "true" | "false" => Ok(trimmed.to_owned()),
             _ => Err(format!("{} only accepts true or false.", spec.id)),
         },
+        TweakControl::BoolOrVersionPin => env_registry::validate_bool_or_version_pin(trimmed)
+            .map_err(|msg| format!("{} invalid: {msg}", spec.id)),
         TweakControl::Enum(options) => {
             if let Some((canonical, _)) = options.iter().find(|(val, _)| {
                 *val == trimmed
-                    || (matches!(spec.id, "AMD_VULKAN_ICD" | "VKD3D_SWAPCHAIN_PRESENT_MODE")
-                        && val.eq_ignore_ascii_case(trimmed))
+                    || (matches!(
+                        spec.id,
+                        "AMD_VULKAN_ICD"
+                            | "VKD3D_SWAPCHAIN_PRESENT_MODE"
+                            | "MESA_VK_WSI_PRESENT_MODE"
+                            | "PROTON_FSR4_MODEL"
+                            | "WINE_AUDIO_DRIVER"
+                            | "SDL_VIDEO_DRIVER"
+                            | "SDL_AUDIO_DRIVER"
+                            | "SDL_VIDEODRIVER"
+                    ) && val.eq_ignore_ascii_case(trimmed))
             }) {
                 Ok((*canonical).to_owned())
             } else {
@@ -1658,6 +2020,7 @@ pub fn validate_control_value(spec: &TweakSpec, raw: &str) -> Result<String, Str
             env_registry::graphics_literal(key, trimmed)
                 .ok_or_else(|| format!("Invalid GPU selector '{trimmed}' for {}.", spec.id))
         }
+        TweakControl::Text { .. } => Err(format!("No text validator configured for {}.", spec.id)),
     }
 }
 
@@ -2163,9 +2526,17 @@ mod tests {
                     "catalog key {key} is NOT in launch_profile::is_allowed_env_key"
                 );
                 if spec.default_on.is_empty() {
-                    assert_eq!(
-                        key, "MESA_VK_DEVICE_SELECT",
-                        "only MESA_VK_DEVICE_SELECT may omit a static default_on"
+                    assert!(
+                        matches!(
+                            key,
+                            "MESA_VK_DEVICE_SELECT"
+                                | "DXVK_FILTER_DEVICE_NAME"
+                                | "WAYLANDDRV_PRIMARY_MONITOR"
+                                | "PROTON_WAYLAND_MONITOR"
+                                | "VKD3D_DISABLE_EXTENSIONS"
+                                | "DXVK_NVAPI_DRS_SETTINGS"
+                        ),
+                        "unexpected empty default_on for {key}"
                     );
                 } else {
                     let normalized = validate_control_value(spec, spec.default_on)
@@ -2274,8 +2645,9 @@ mod tests {
         assert!(amd_d3d11.is_primary_visible(find_spec("PROTON_FSR4_UPGRADE").unwrap()));
         assert!(!amd_d3d11.is_primary_visible(find_spec("VKD3D_CONFIG").unwrap()));
         assert!(!amd_d3d11.is_primary_visible(find_spec("DXVK_HUD").unwrap()));
-        assert!(!amd_d3d11.is_primary_visible(find_spec("DXVK_FRAME_RATE").unwrap()));
+        assert!(!amd_d3d11.is_primary_visible(find_spec("DXVK_STATE_CACHE").unwrap()));
         assert!(!amd_d3d11.is_primary_visible(find_spec("RADV_DEBUG").unwrap()));
+        assert!(find_spec("DXVK_FRAME_RATE").is_none());
     }
 
     #[test]
@@ -2309,8 +2681,53 @@ mod tests {
         assert!(validate_control_value(ll_offset, "-1").is_err());
         assert!(validate_control_value(ll_offset, "1000").is_err());
 
-        assert!(find_spec("DXVK_FRAME_RATE").unwrap().debug_or_caution);
+        assert!(find_spec("DXVK_FRAME_RATE").is_none());
+        assert!(find_spec("PROTON_VKD3D_HEAP").is_none());
+        assert!(find_spec("GAMEID").is_none());
+        assert!(find_spec("STORE").is_none());
         assert!(find_spec("DXVK_HUD").unwrap().debug_or_caution);
+        for demoted in [
+            "DXVK_STATE_CACHE",
+            "ENABLE_HDR_WSI",
+            "AMD_VULKAN_ICD",
+            "PROTON_FSR4_RDNA3_UPGRADE",
+            "PROTON_PREFER_SDL",
+        ] {
+            assert!(
+                find_spec(demoted).unwrap().debug_or_caution,
+                "{demoted} must be marked debug_or_caution"
+            );
+        }
+
+        for upscaler in [
+            "PROTON_DLSS_UPGRADE",
+            "PROTON_FSR4_UPGRADE",
+            "PROTON_FSR4_RDNA3_UPGRADE",
+            "PROTON_XESS_UPGRADE",
+            "PROTON_MLFG_UPGRADE",
+        ] {
+            let spec = find_spec(upscaler).unwrap();
+            assert_eq!(spec.control, TweakControl::BoolOrVersionPin, "{upscaler}");
+            assert_eq!(validate_control_value(spec, "0").unwrap(), "0");
+            assert_eq!(validate_control_value(spec, "1").unwrap(), "1");
+            assert_eq!(validate_control_value(spec, "latest").unwrap(), "latest");
+            assert_eq!(validate_control_value(spec, "310.2.1").unwrap(), "310.2.1");
+            assert_eq!(validate_control_value(spec, "v4.0.2").unwrap(), "v4.0.2");
+            assert!(validate_control_value(spec, "bad;pin").is_err());
+        }
+
+        let dxvk_cfg = find_spec("DXVK_CONFIG").unwrap();
+        let all_presets = DXVK_CONFIG_PRESETS.join(";");
+        assert!(validate_control_value(dxvk_cfg, &all_presets).is_ok());
+
+        let vkd3d_cfg = find_spec("VKD3D_CONFIG").unwrap();
+        assert!(
+            validate_control_value(
+                vkd3d_cfg,
+                "dxr12,small_vram_rebar,no_gpu_upload_heap,descriptor_heap_robustness,force_raw_va_cbv,breadcrumbs"
+            )
+            .is_ok()
+        );
 
         let radv = find_spec("RADV_PERFTEST").unwrap();
         assert_eq!(radv.default_on, "transfer_queue");

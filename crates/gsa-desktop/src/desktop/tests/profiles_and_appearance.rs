@@ -372,7 +372,7 @@ fn relative_xdg_config_home_is_rejected_by_storage_and_preferences_path() {
             "unexpected error: {xdg_err}"
         );
         assert!(crate::desktop::default_preferences_path().is_none());
-        assert!(crate::desktop::ignored_rules::default_ignored_rules_path().is_none());
+        assert!(gsa_workspace::ignored_rules::default_ignored_rules_path().is_none());
         return;
     }
     let exe = std::env::current_exe().expect("current test exe");
@@ -600,7 +600,7 @@ fn preferences_and_ignored_rules_coalesce_rapid_edits_and_flush_on_shutdown() {
 
         let xdg_root = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap());
         let prefs_path = xdg_root.join("gamesetupadvisor/desktop.json");
-        let ignored_path = crate::desktop::ignored_rules::default_ignored_rules_path()
+        let ignored_path = gsa_workspace::ignored_rules::default_ignored_rules_path()
             .expect("isolated ignored_rules path");
 
         let app = adw::Application::builder()
@@ -660,7 +660,7 @@ fn preferences_and_ignored_rules_coalesce_rapid_edits_and_flush_on_shutdown() {
 
         until(|| {
             let p = DesktopPreferences::load_from(&prefs_path);
-            let r = crate::desktop::ignored_rules::IgnoredRules::load_from(&ignored_path);
+            let r = gsa_workspace::ignored_rules::IgnoredRules::load_from(&ignored_path);
             p.library_sort == "recent"
                 && p.color_scheme == "dark"
                 && p.palette == "cachyos-teal"
@@ -717,7 +717,7 @@ fn preferences_and_ignored_rules_coalesce_rapid_edits_and_flush_on_shutdown() {
         let flushed_prefs = DesktopPreferences::load_from(&prefs_path);
         assert_eq!(flushed_prefs.palette, "obsidian-copper");
         assert_eq!(flushed_prefs.default_tweaks_filter, "all");
-        let flushed_rules = crate::desktop::ignored_rules::IgnoredRules::load_from(&ignored_path);
+        let flushed_rules = gsa_workspace::ignored_rules::IgnoredRules::load_from(&ignored_path);
         assert!(flushed_rules.is_ignored_globally("env:PROTON_ENABLE_WAYLAND"));
         assert!(
             !crate::network::load_preferences()

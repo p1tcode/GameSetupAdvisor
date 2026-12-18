@@ -372,6 +372,77 @@ pub(super) fn project(
                     .and_then(|e| e.steam_runtime.as_ref())
                     .map(|rt| format!("{} not installed", rt.runtime.name()))
                     .unwrap_or_else(|| "Required Steam Linux Runtime not installed".into())
+            } else if finding.rule_id == "proton.lutris_missing_umu" {
+                "umu-run not found".into()
+            } else if finding.rule_id == "proton.missing_umu_runtime" {
+                "umu steamrt3 runtime missing".into()
+            } else if finding.rule_id == "proton.prefix_arch_mismatch" {
+                "32-bit prefix with 64-bit game".into()
+            } else if finding.rule_id == "proton.prefix_dll_overrides" {
+                finding
+                    .basis
+                    .iter()
+                    .find_map(|b| {
+                        b.strip_prefix(
+                            "Prefix user.reg [Software\\Wine\\DllOverrides] contains leftover overrides: ",
+                        )
+                    })
+                    .map(|s| s.trim_end_matches('.').to_owned())
+                    .unwrap_or_else(|| "Leftover user.reg DLL overrides".into())
+            } else if finding.rule_id == "graphics.gpu_rebar_and_pcie" {
+                if target == "gpu.rebar" {
+                    "BAR1 <= 256 MiB (ReBAR off)".into()
+                } else {
+                    "Narrow PCIe link width".into()
+                }
+            } else if finding.rule_id == "graphics.nvidia_module_health" {
+                match target {
+                    "nvidia_drm.modeset" => "nvidia_drm.modeset=N".into(),
+                    "nvidia.preserve_vram" => "PreserveVideoMemoryAllocations=0".into(),
+                    _ => "Proprietary NVIDIA kernel module".into(),
+                }
+            } else if finding.rule_id == "graphics.amd_dpm_low" {
+                "DPM performance level = low".into()
+            } else if finding.rule_id == "graphics.vrr_not_capable" {
+                "vrr_capable=0".into()
+            } else if finding.rule_id == "cpu.scaling_driver_policy" {
+                if target == "cpu.scaling_governor" {
+                    "acpi-cpufreq · powersave".into()
+                } else {
+                    "acpi-cpufreq".into()
+                }
+            } else if finding.rule_id == "cpu.amd_x3d_vcache_mode" && target == "amd_x3d_mode" {
+                "amd_x3d_mode = frequency".into()
+            } else if finding.rule_id == "cpu.flatpak_sandbox_overrides" {
+                match target {
+                    "flatpak.device_all" => "Missing devices=all".into(),
+                    "flatpak.filesystems" => "Missing filesystems=".into(),
+                    "flatpak.wayland_socket" => "Missing sockets=wayland".into(),
+                    _ => "Missing Flatpak override".into(),
+                }
+            } else if finding.rule_id == "cpu.low_disk_space" {
+                if finding.basis.iter().any(|b| b.contains("critical < 2 GiB")) {
+                    "< 2 GiB free (critical)".into()
+                } else {
+                    "< 5 GiB free".into()
+                }
+            } else if finding.rule_id == "cpu.memory_swap_health" {
+                if target == "vm.swappiness" {
+                    report
+                        .system
+                        .telemetry
+                        .as_ref()
+                        .and_then(|t| t.memory.as_ref())
+                        .and_then(|m| m.swappiness)
+                        .map_or_else(
+                            || "High swappiness on disk swap".into(),
+                            |v| format!("vm.swappiness = {v}"),
+                        )
+                } else {
+                    "SwapTotal=0 (<= 16 GiB RAM)".into()
+                }
+            } else if finding.rule_id == "cpu.headless_display" {
+                "0 connected displays".into()
             } else if finding.rule_id == "proton.outdated_runner" {
                 match &report.launch.facts.runner.version {
                     gsa_core::versions::VersionLabel::Parsed(v) => {
@@ -384,7 +455,11 @@ pub(super) fn project(
                     gsa_core::versions::VersionLabel::Unparsed => "Older Proton release".into(),
                 }
             } else if finding.rule_id == "proton.stale_prefix_version" {
-                "Older Wine prefix version".into()
+                if finding.basis.iter().any(|b| b.contains("downgraded")) {
+                    "Newer Wine prefix version".into()
+                } else {
+                    "Older Wine prefix version".into()
+                }
             } else if finding.rule_id == "proton.missing_wrapper" {
                 finding
                     .basis
@@ -405,6 +480,11 @@ pub(super) fn project(
             {
                 advice::proactive::gamescope_nvidia_upscale_summary(report)
                     .unwrap_or_else(|| "Gamescope upscaler filter enabled".into())
+            } else if finding.rule_id == "graphics.gamescope_double_upscaling"
+                && target == "gamescope.resolution_scaling"
+            {
+                advice::proactive::gamescope_double_upscaling_summary(report)
+                    .unwrap_or_else(|| "Gamescope resolution scaling active".into())
             } else if let Some(val) = &dxvk_active_value {
                 val.clone()
             } else if cache_default
@@ -470,6 +550,24 @@ pub(super) fn project(
                 }
             } else if let Some(value) = report.configuration.game_declarations.get(target) {
                 declaration_value(target, value)
+            } else if let Some(value) = report.configuration.tools.get(target) {
+                declaration_value(target, value)
+            } else if matches!(target, "lutris.wine.dxvk" | "lutris.wine.vkd3d")
+                && let Some(wine) = report
+                    .launch
+                    .launcher_configuration
+                    .as_ref()
+                    .and_then(|lc| lc.wine.as_ref())
+            {
+                let sw = if target == "lutris.wine.dxvk" {
+                    &wine.dxvk
+                } else {
+                    &wine.vkd3d
+                };
+                sw.as_ref().and_then(|s| s.value).map_or_else(
+                    || "Not collected".into(),
+                    |b| if b { "On" } else { "Off" }.into(),
+                )
             } else if let Some(val) = &proton_active_value {
                 val.clone()
             } else {
@@ -584,6 +682,15 @@ pub(super) fn project(
                         facts.push(format!("Undo: {}", display_text(undo)));
                     }
                 }
+            }
+            let pacing_cleanup_eligible = finding.rule_id == "pacing.conflicting_fps_caps"
+                && report
+                    .configuration
+                    .tools
+                    .get("pacing.fps_cleanup_eligible")
+                    == Some(&SettingValue::Boolean(true));
+            if pacing_cleanup_eligible {
+                facts.push("Cleanup eligible: MangoHud.conf or GOverlay bgmod.conf contains an active fps_limit entry that can be cleaned safely.".into());
             }
             // Only known public source records can become UI text. No captured URLs.
             for source in sources.iter().filter(|s| finding.sources.contains(&s.id)) {
@@ -751,7 +858,11 @@ pub(super) fn project(
                         })
                         .unwrap_or_else(|| "Check the change steps".into()),
                     advice::Operation::Trial => {
-                        "Older trial proposal · reassess for current guidance".into()
+                        if finding.rule_id == "sm2.upload_heap_trial" {
+                            "Older trial proposal · reassess for current guidance".into()
+                        } else {
+                            suggested.clone()
+                        }
                     }
                 });
             }
@@ -892,6 +1003,10 @@ pub(super) fn project(
                 "cs2.in_game_low_latency" => AdviceCardKind::Cs2LowLatency,
                 "cs2.native_proton_declarations" => AdviceCardKind::NativeProtonDeclarations,
                 "sm2.upload_heap_trial" => AdviceCardKind::Sm2Vkd3dContext,
+                "pacing.conflicting_fps_caps" if pacing_cleanup_eligible => {
+                    AdviceCardKind::PacingCleanup
+                }
+                "pacing.conflicting_fps_caps" => AdviceCardKind::FrameLimit,
                 "bodycam.dlss_frame_generation"
                 | "cyberpunk.frame_generation_gpu"
                 | "space_marine_2.frame_generation_pacing" => AdviceCardKind::GameSpecific,
@@ -1254,9 +1369,25 @@ fn classify_finding_priority(
             rule_id,
             "proton.missing_steam_runtime"
                 | "proton.missing_wrapper"
+                | "proton.launcher_anticheat_runtime"
+                | "proton.missing_umu_runtime"
+                | "proton.prefix_arch_mismatch"
                 | "graphics.vulkan_driver_filter"
                 | "graphics.mesa_software_rendering"
+                | "graphics.proton_no_d3d11_on_d3d11_only"
+                | "graphics.amd_dpm_low"
         )
+        || (rule_id == "graphics.launcher_dxvk_vkd3d_disabled"
+            && (act.target.ends_with("vkd3d") || act.target.ends_with("Vkd3d")))
+        || (rule_id == "graphics.nvidia_module_health" && act.target == "nvidia_drm.modeset")
+        || (rule_id == "cpu.scaling_driver_policy" && act.target == "cpu.scaling_governor")
+        || (rule_id == "cpu.low_disk_space"
+            && finding.basis.iter().any(|b| b.contains("critical < 2 GiB")))
+        || (rule_id == "cpu.flatpak_sandbox_overrides"
+            && matches!(
+                act.target.as_str(),
+                "flatpak.wayland_socket" | "flatpak.filesystems"
+            ))
         || (rule_id == "graphics.vulkan_icd_health" && act.target == "system.vulkan_icd")
         || (rule_id == "graphics.vkd3d_descriptor_heap"
             && has_d3d12_crash
@@ -1295,7 +1426,14 @@ fn classify_finding_priority(
         | "cpu.split_lock_mitigate"
         | "cpu.rlimit_nofile"
         | "cs2.native_proton_declarations"
-        | "cachyos.legacy_nvapi_toggle" => true,
+        | "cachyos.legacy_nvapi_toggle"
+        | "proton.retired_vkd3d_heap"
+        | "graphics.vrr_not_capable"
+        | "cpu.hybrid_pe_topology"
+        | "cpu.headless_display" => true,
+        "graphics.nvidia_module_health" => act.target == "nvidia.open_kernel_module",
+        "graphics.gpu_rebar_and_pcie" => act.target == "gpu.pcie_link_width",
+        "cpu.amd_x3d_vcache_mode" => act.target == "WINE_CPU_TOPOLOGY",
         "proton.hdr_prerequisites" => act.target == "ENABLE_HDR_WSI",
         "proton.dlss_upgrade" | "proton.dxvk_d3d8" => {
             act.operation == advice::Operation::RemoveDeclaration
@@ -1317,6 +1455,10 @@ fn classify_finding_priority(
             .basis
             .iter()
             .any(|b| b.contains("Confirmed VSync (FIFO):")),
+        "graphics.gamescope_double_upscaling" => !finding
+            .basis
+            .iter()
+            .any(|b| b.contains("Explicit spatial filter")),
         _ => false,
     };
     if is_low {
@@ -1839,5 +1981,180 @@ mod tests {
             "expected overlapping variable name in current, got: {}",
             pfix.current
         );
+    }
+
+    #[test]
+    fn pacing_cleanup_eligibility_bottles_order_and_m4_cards_project_cleanly() {
+        use gsa_collect::collection::{
+            AntiCheatHint, Launcher,
+            launcher_config::{
+                ControlSource, EnvironmentOrder, LauncherConfiguration, LauncherControl,
+                SavedControl,
+            },
+        };
+
+        let mut r = gsa_advice::test_fixtures::defaults_clean();
+        r.launch.chain.gamescope.push(GamescopeInvocation {
+            wrapper_index: 1,
+            source: "steam.launch_options".into(),
+            limits: vec![GamescopeLimit {
+                kind: GamescopeLimitKind::RefreshDivisor,
+                value: 120,
+            }],
+            mangoapp_requested: false,
+            flags: Vec::new(),
+        });
+        r.configuration.pacing.push(PacingLayer {
+            source: PacingSource::MangoExplicit,
+            origin: None,
+            preset: None,
+            selection: Selection::Configured,
+            declarations: vec![PacingDecl {
+                option: OptionKey::MangoFpsLimit,
+                value: PacingVal::Rates(vec![60.0]),
+                section: 1,
+                scope: PacingScope::MatchingExecutable,
+            }],
+            issue: None,
+        });
+        r.configuration.tools.insert(
+            "pacing.fps_cleanup_eligible".into(),
+            SettingValue::Boolean(true),
+        );
+        r.assessment.advice = Some(advice::assess(&r, false).expect("assess"));
+        let view = ReportView::project(r, AttemptToken(99)).expect("project");
+        let row = view
+            .settings
+            .iter()
+            .find(|s| s.title == "Conflicting FPS limiters")
+            .expect("pacing.conflicting_fps_caps card");
+        assert!(row.is_pacing_cleanup_eligible());
+        assert!(
+            row.detail
+                .facts
+                .iter()
+                .any(|f| f.contains("Cleanup eligible:")),
+            "expected cleanup eligible fact"
+        );
+        assert!(
+            !view
+                .settings
+                .iter()
+                .any(|s| s.kind == CardKind::UnmappedDeclaration),
+            "pacing.fps_cleanup_eligible must not become an UnmappedDeclaration card"
+        );
+
+        // Bottles launcher configuration + saved_order_known + Heroic anti-cheat runtime High priority
+        let mut bottles = gsa_advice::test_fixtures::defaults_clean();
+        bottles.integration.launcher = Launcher::Bottles;
+        bottles.integration.id = "bottles-native".into();
+        bottles.game.instance = "bottles-native".into();
+        bottles.game.key = "bottles-native-0123456789ab".into();
+        bottles.launch.launcher_configuration = Some(LauncherConfiguration {
+            environment_order: EnvironmentOrder::BottlesBottle,
+            wine: None,
+            complete: true,
+            launch_unresolved: false,
+            controls: vec![SavedControl {
+                key: LauncherControl::GameMode,
+                value: Some(true),
+                source: ControlSource::BottlesBottle,
+            }],
+        });
+        assert!(collection::launcher_config::saved_order_known(&bottles));
+        let b_view = ReportView::project(bottles, AttemptToken(101)).expect("bottles view");
+        assert!(b_view.settings.iter().any(|s| {
+            s.kind == CardKind::LauncherControl
+                && s.control.as_ref().and_then(|c| c.location) == Some("Bottles bottle settings")
+        }));
+
+        // M4 rules: Heroic EAC disabled -> High priority with current = "Off"
+        let mut heroic = gsa_advice::test_fixtures::defaults_clean();
+        heroic.integration.launcher = Launcher::Heroic;
+        heroic.integration.id = "heroic-native".into();
+        heroic.game.instance = "heroic-native".into();
+        heroic.game.key = "heroic-native-0123456789ab".into();
+        heroic
+            .inspection
+            .anti_cheat_hints
+            .push(AntiCheatHint::EasyAntiCheat);
+        heroic
+            .configuration
+            .tools
+            .insert("heroic.eacRuntime".into(), SettingValue::Boolean(false));
+        heroic.assessment.advice = Some(advice::assess(&heroic, false).expect("assess heroic"));
+        let h_view = ReportView::project(heroic, AttemptToken(102)).expect("heroic view");
+        let ac = h_view
+            .settings
+            .iter()
+            .find(|s| s.title == "Launcher anti-cheat runtime toggle")
+            .expect("heroic anti-cheat card");
+        assert_eq!(ac.priority, FindingPriority::High);
+        assert_eq!(ac.current, "Off");
+    }
+
+    #[test]
+    fn gate2_known_declarations_and_prefix_downgrade_label() {
+        // 1. All six config.tools keys from Lutris/Bottles/Heroic/umu-run map without UnmappedDeclaration.
+        let mut tools_report = gsa_advice::test_fixtures::defaults_clean();
+        for key in [
+            "lutris.wine.dxvk",
+            "lutris.wine.vkd3d",
+            "bottles.fsr",
+            "heroic.enableFSR",
+            "umu.gameid_declared",
+            "umu.store_declared",
+        ] {
+            tools_report
+                .configuration
+                .tools
+                .insert(key.into(), SettingValue::Boolean(true));
+        }
+        let tools_view =
+            ReportView::project(tools_report, AttemptToken(103)).expect("project tools");
+        assert!(
+            !tools_view
+                .settings
+                .iter()
+                .any(|s| s.kind == CardKind::UnmappedDeclaration),
+            "known config.tools keys must not project as UnmappedDeclaration"
+        );
+
+        // 2. proton.stale_prefix_version distinguishes downgrade (prefix > runner) from older prefix.
+        let mut downgrade = gsa_advice::test_fixtures::defaults_clean();
+        downgrade.launch.facts.runner.family = gsa_core::model::ComponentFamily::ValveProton;
+        downgrade.launch.facts.runner.version =
+            gsa_core::versions::VersionLabel::new("9.0-4").expect("runner version");
+        downgrade
+            .configuration
+            .game_declarations
+            .insert("prefix.proton_major".into(), SettingValue::Integer(10));
+        downgrade.assessment.advice =
+            Some(advice::assess(&downgrade, false).expect("assess downgrade"));
+        let downgrade_view =
+            ReportView::project(downgrade, AttemptToken(104)).expect("project downgrade");
+        let downgrade_card = downgrade_view
+            .settings
+            .iter()
+            .find(|s| s.title == "Stale Wine prefix version")
+            .expect("stale_prefix_version card on downgrade");
+        assert_eq!(downgrade_card.current, "Newer Wine prefix version");
+
+        let mut older = gsa_advice::test_fixtures::defaults_clean();
+        older.launch.facts.runner.family = gsa_core::model::ComponentFamily::ValveProton;
+        older.launch.facts.runner.version =
+            gsa_core::versions::VersionLabel::new("9.0-4").expect("runner version");
+        older
+            .configuration
+            .game_declarations
+            .insert("prefix.proton_major".into(), SettingValue::Integer(7));
+        older.assessment.advice = Some(advice::assess(&older, false).expect("assess older"));
+        let older_view = ReportView::project(older, AttemptToken(105)).expect("project older");
+        let older_card = older_view
+            .settings
+            .iter()
+            .find(|s| s.title == "Stale Wine prefix version")
+            .expect("stale_prefix_version card on older prefix");
+        assert_eq!(older_card.current, "Older Wine prefix version");
     }
 }

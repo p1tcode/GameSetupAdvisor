@@ -7,9 +7,9 @@ This catalog is generated directly from `data/knowledge/env_vars.toml` (the sing
 shared by `gsa-launch`, `gsa-run`, `gsa-collect`, `gsa-core`, and `gsa-advice`).
 
 - **Registry version:** `1.0.0`
-- **Total tracked environment variables:** **89**
-  - **Tier 1 (`gsa-run` allowlisted):** 83 variables selectable in `gsa-run` profiles (83 total Tier 1 entries)
-  - **Collection-only (`collect_only`):** 6 variables inspected read-only for diagnosis/redaction
+- **Total tracked environment variables:** **117**
+  - **Tier 1 (`gsa-run` allowlisted):** 106 variables selectable in `gsa-run` profiles (106 total Tier 1 entries)
+  - **Collection-only (`collect_only`):** 11 variables inspected read-only for diagnosis/redaction
 - **Allowlisted `gsa-run` system wrappers:** `game-performance`, `gamemoderun`
 
 ## Tier 1 vs Tier 2 (`custom_env`) vs Hard-Denied Variables
@@ -55,6 +55,13 @@ shared by `gsa-launch`, `gsa-run`, `gsa-collect`, `gsa-core`, and `gsa-advice`).
 | `DXVK_HUD` | `tier1` | `dxvk_hud` | `fps` | Yes | — | `advice-key` |
 | `DXVK_CONFIG` | `tier1` | `dxvk_config` | `dxgi.syncInterval=0` | Yes | — | — |
 | `VKD3D_FILTER_DEVICE_NAME` | `collect_only` | `presence_only` | — | Yes | — | `advice-key` |
+| `DXVK_FILTER_DEVICE_NAME` | `tier1` | `safe_substring` | — | Yes | — | `advice-key` |
+| `DXVK_SHADER_CACHE` | `tier1` | `bool01` | `1` | Yes | — | `advice-key` |
+| `VKD3D_FEATURE_LEVEL` | `tier1` | `enum` | `12_2` | Yes | — | `advice-key` |
+| `VKD3D_DISABLE_EXTENSIONS` | `tier1` | `vk_extensions` | — | Yes | — | `advice-key` |
+| `NVPRESENT_ENABLE_SMOOTH_MOTION` | `tier1` | `bool01` | `1` | No | — | `advice-key` |
+| `NVPRESENT_QUEUE_FAMILY` | `tier1` | `nvpresent_queue` | `graphics` | No | — | `advice-key` |
+| `__GL_SHADER_DISK_CACHE` | `tier1` | `bool01` | `1` | No | `nvidia_shader_cache` | `advice-key` |
 
 ## Proton Runtime & Compatibility (`proton`)
 
@@ -84,16 +91,28 @@ shared by `gsa-launch`, `gsa-run`, `gsa-collect`, `gsa-core`, and `gsa-advice`).
 | `PROTON_USE_PIPEWIRE` | `tier1` | `bool01` | `1` | Yes | — | `advice-key` |
 | `PROTON_USE_WOW64` | `tier1` | `bool01` | `1` | Yes | `wow64_nvidia_libs` | `advice-key` |
 | `PROTON_LOCAL_SHADER_CACHE` | `tier1` | `bool01` | `1` | Yes | — | `advice-key` |
-| `PROTON_FSR4_UPGRADE` | `tier1` | `bool01` | `1` | Yes | `fsr4_upgrade` | `advice-key` |
-| `PROTON_FSR4_RDNA3_UPGRADE` | `tier1` | `bool01` | `1` | Yes | `fsr4_upgrade` | `advice-key` |
-| `PROTON_DLSS_UPGRADE` | `tier1` | `bool01` | `1` | Yes | — | `advice-key` |
-| `PROTON_XESS_UPGRADE` | `tier1` | `bool01` | `1` | Yes | — | `advice-key` |
+| `PROTON_FSR4_UPGRADE` | `tier1` | `bool_or_version_pin` | `1` | Yes | `fsr4_upgrade` | `advice-key` |
+| `PROTON_FSR4_RDNA3_UPGRADE` | `tier1` | `bool_or_version_pin` | `1` | Yes | `fsr4_upgrade` | `advice-key` |
+| `PROTON_DLSS_UPGRADE` | `tier1` | `bool_or_version_pin` | `1` | Yes | — | `advice-key` |
+| `PROTON_XESS_UPGRADE` | `tier1` | `bool_or_version_pin` | `1` | Yes | — | `advice-key` |
 | `PROTON_USE_OPTISCALER` | `tier1` | `bool01` | `1` | Yes | — | `advice-key` |
 | `PROTON_DLSS_INDICATOR` | `tier1` | `bool01` | `1` | Yes | — | `advice-key` |
 | `PROTON_DXVK_D3D8` | `tier1` | `bool01` | `1` | Yes | — | `advice-key` |
 | `PROTON_NVIDIA_LIBS` | `tier1` | `bool01` | `1` | Yes | `wow64_nvidia_libs` | `advice-key` |
 | `PROTON_NO_D3D11` | `tier1` | `bool01` | `1` | Yes | — | `advice-key` |
 | `PROTON_NO_D3D10` | `tier1` | `bool01` | `1` | Yes | — | `advice-key` |
+| `PROTON_FSR4_MODEL` | `tier1` | `enum` | `fp8` | Yes | `fsr4_model` | `advice-key` |
+| `PROTON_FSR4_INDICATOR` | `tier1` | `bool01` | `1` | Yes | — | `advice-key` |
+| `PROTON_MLFG_UPGRADE` | `tier1` | `bool_or_version_pin` | `1` | Yes | — | `advice-key` |
+| `PROTON_NVIDIA_LIBS_NO_32BIT` | `tier1` | `bool01` | `1` | Yes | — | `advice-key` |
+| `PROTON_NO_STEAMINPUT` | `tier1` | `bool01` | `1` | Yes | — | `advice-key` |
+| `PROTON_NO_WM_DECORATION` | `tier1` | `bool01` | `1` | Yes | — | — |
+| `PROTON_MEDIA_FORCE_GST` | `tier1` | `bool01` | `1` | Yes | — | — |
+| `PROTON_WAYLAND_MONITOR` | `tier1` | `connector_name` | — | Yes | `wayland_monitor` | `advice-key` |
+| `SteamDeck` | `tier1` | `bool01` | `1` | Yes | — | `advice-key` |
+| `PROTON_VKD3D_HEAP` | `collect_only` | `bool01` | `1` | Yes | — | `advice-key` |
+| `GAMEID` | `collect_only` | `presence_only` | — | Yes | — | — |
+| `STORE` | `collect_only` | `presence_only` | — | Yes | — | — |
 
 ## NVIDIA NVAPI & DLSS (`nvapi`)
 
@@ -106,6 +125,7 @@ shared by `gsa-launch`, `gsa-run`, `gsa-collect`, `gsa-core`, and `gsa-advice`).
 | `DXVK_NVAPI_FAKE_VKREFLEX` | `tier1` | `bool01` | `1` | Yes | — | `nvapi`, `advice-key` |
 | `DISABLE_DXVK_NVAPI_VKREFLEX` | `tier1` | `bool01` | `1` | Yes | — | `nvapi`, `advice-key` |
 | `DXVK_NVAPI_DRIVER_VERSION` | `tier1` | `int_range` | `58000` | Yes | — | `nvapi` |
+| `DXVK_NVAPI_DRS_SETTINGS` | `tier1` | `drs_settings` | — | Yes | — | `nvapi`, `advice-key` |
 
 ## Frame Pacing, VSync & Overlays (`pacing`)
 
@@ -113,7 +133,8 @@ shared by `gsa-launch`, `gsa-run`, `gsa-collect`, `gsa-core`, and `gsa-advice`).
 | --- | --- | --- | --- | --- | --- | --- |
 | `VKD3D_LOW_LATENCY_OFFSET` | `tier1` | `int_range` | `100` | Yes | — | `advice-key` |
 | `VKD3D_FRAME_RATE` | `tier1` | `int_range` | `120` | Yes | `fps_cap` | `advice-key` |
-| `DXVK_FRAME_RATE` | `tier1` | `int_range` | `120` | Yes | `fps_cap` | `advice-key` |
+| `VKD3D_SWAPCHAIN_PRESENT_MODE` | `tier1` | `enum` | `IMMEDIATE` | Yes | — | `advice-key` |
+| `DXVK_FRAME_RATE` | `collect_only` | `int_range` | `120` | Yes | `fps_cap` | `advice-key` |
 | `LOW_LATENCY_LAYER` | `tier1` | `bool01` | `1` | Yes | — | `advice-key` |
 | `LOW_LATENCY_LAYER_REFLEX` | `tier1` | `bool01` | `1` | Yes | — | `advice-key` |
 
@@ -126,6 +147,10 @@ shared by `gsa-launch`, `gsa-run`, `gsa-collect`, `gsa-core`, and `gsa-advice`).
 | `WINE_DISABLE_FAST_SYNC` | `tier1` | `bool01` | `1` | Yes | `wine_sync` | `advice-key` |
 | `WINE_CPU_TOPOLOGY` | `tier1` | `cpu_topology` | `8:0,1,2,3,4,5,6,7` | Yes | — | `advice-key` |
 | `WINEDLLOVERRIDES` | `collect_only` | `presence_only` | — | Yes | — | `advice-key` |
+| `WAYLANDDRV_PRIMARY_MONITOR` | `tier1` | `connector_name` | — | Yes | `wayland_monitor` | `advice-key` |
+| `WINE_AUDIO_DRIVER` | `tier1` | `enum` | `pipewire` | Yes | — | `advice-key` |
+| `WINEDEBUG` | `tier1` | `winedebug` | `-all` | Yes | — | `advice-key` |
+| `PULSE_LATENCY_MSEC` | `tier1` | `int_range` | `60` | No | — | `advice-key` |
 
 ## Window System Integration (WSI) (`wsi`)
 
@@ -133,17 +158,20 @@ shared by `gsa-launch`, `gsa-run`, `gsa-collect`, `gsa-core`, and `gsa-advice`).
 | --- | --- | --- | --- | --- | --- | --- |
 | `ENABLE_HDR_WSI` | `tier1` | `bool01` | `1` | No | — | `advice-key` |
 | `ENABLE_GAMESCOPE_WSI` | `tier1` | `bool01` | `1` | No | — | `advice-key` |
-| `MESA_VK_WSI_PRESENT_MODE` | `tier1` | `enum` | `mailbox` | No | — | — |
+| `DISABLE_GAMESCOPE_WSI` | `collect_only` | `bool01` | `1` | No | — | `advice-key` |
+| `MESA_VK_WSI_PRESENT_MODE` | `tier1` | `enum` | `mailbox` | No | — | `advice-key` |
 | `SDL_VIDEODRIVER` | `tier1` | `enum` | `wayland` | No | — | `advice-key` |
+| `SDL_VIDEO_DRIVER` | `tier1` | `enum` | `wayland` | No | `sdl_video_driver` | `advice-key` |
+| `SDL_AUDIO_DRIVER` | `tier1` | `enum` | `pipewire` | No | — | `advice-key` |
 
 ## Overlays & Capture (`overlay`)
 
 | Variable | Tier | Grammar | Default | Windows-only | Conflict Group | Flags |
 | --- | --- | --- | --- | --- | --- | --- |
-| `MANGOHUD` | `tier1` | `bool01` | `1` | No | — | — |
-| `MANGOHUD_DLSYM` | `tier1` | `bool01` | `1` | No | — | — |
+| `MANGOHUD` | `tier1` | `bool01` | `1` | No | — | `advice-key` |
+| `MANGOHUD_DLSYM` | `tier1` | `bool01` | `1` | No | — | `advice-key` |
 | `MANGOHUD_CONFIG` | `tier1` | `mangohud_config` | `fps_only` | No | — | — |
 | `MANGOHUD_FPS_LIMIT` | `tier1` | `int_range` | `60` | No | `fps_cap` | — |
-| `ENABLE_VKBASALT` | `tier1` | `bool01` | `1` | No | — | — |
+| `ENABLE_VKBASALT` | `tier1` | `bool01` | `1` | No | — | `advice-key` |
 | `OBS_VKCAPTURE` | `tier1` | `bool01` | `1` | No | — | `advice-key` |
 

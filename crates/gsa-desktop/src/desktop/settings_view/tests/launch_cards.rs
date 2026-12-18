@@ -816,13 +816,13 @@ fn disable_gsa_run_and_restore_backup_run_via_spawn_blocking_and_reassess() {
         std::fs::create_dir_all(game_yaml.parent().unwrap()).unwrap();
         std::fs::write(&game_yaml, "game:\n  exe: /games/S/s.exe\n").unwrap();
 
-        let target = gsa_collect::launcher_setup::LauncherTarget::Lutris {
+        let target = gsa_actions::launcher_setup::LauncherTarget::Lutris {
             game_yaml: game_yaml.clone(),
             system_yaml,
         };
-        gsa_collect::launcher_setup::enable_gsa_run(
+        gsa_actions::launcher_setup::enable_gsa_run(
             &target,
-            gsa_collect::launcher_setup::LauncherWriteScope::PerGame,
+            gsa_actions::launcher_setup::LauncherWriteScope::PerGame,
         )
         .unwrap();
         assert!(

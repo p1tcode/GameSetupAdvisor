@@ -1630,3 +1630,427 @@ fn cli_debug_bundle_completions_manpage_and_help_drift_fixes() {
         Some(0)
     );
 }
+
+#[test]
+fn cli_system_fix_list_preview_and_never_elevates_on_dry_run_or_discovery() {
+    let sb = Sandbox::new();
+    let traps = sb.root().join("traps");
+    fs::create_dir_all(&traps).unwrap();
+    let marker = sb.root().join("elevation-attempted");
+    for tool in ["sudo", "pkexec", "su"] {
+        let trap = traps.join(tool);
+        fs::write(
+            &trap,
+            "#!/bin/sh\nprintf 'attempted\\n' >> \"$ELEVATION_MARKER\"\nexit 99\n",
+        )
+        .unwrap();
+        fs::set_permissions(&trap, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let traps_str = traps.to_str().unwrap();
+    let marker_str = marker.to_str().unwrap();
+
+    // --list --json
+    let list_json_out = sb.run_with_env(
+        BIN_ALIAS,
+        &["system-fix", "--list", "--json"],
+        &[("PATH", traps_str), ("ELEVATION_MARKER", marker_str)],
+    );
+    assert_eq!(
+        list_json_out.status.code(),
+        Some(0),
+        "{}",
+        stderr_str(&list_json_out)
+    );
+    let list_json = parse_json(&list_json_out);
+    let fixes = list_json["fixes"].as_array().unwrap();
+    assert_eq!(fixes.len(), 3);
+    assert!(fixes.iter().any(|f| f["id"] == "vm-max-map-count"));
+    assert!(fixes.iter().any(|f| f["id"] == "split-lock-mitigate"));
+    assert!(fixes.iter().any(|f| f["id"] == "rlimit-nofile"));
+
+    // --list NO_COLOR table
+    let list_txt_out = sb.run_with_env(
+        BIN_ALIAS,
+        &["system-fix", "--list"],
+        &[("NO_COLOR", "1"), ("PATH", traps_str)],
+    );
+    assert_eq!(list_txt_out.status.code(), Some(0));
+    let list_txt = stdout_str(&list_txt_out);
+    assert!(!list_txt.contains('\x1b'));
+    assert!(list_txt.contains("vm-max-map-count"));
+    assert!(list_txt.contains("split-lock-mitigate"));
+    assert!(list_txt.contains("rlimit-nofile"));
+
+    // Preview without --apply and with --dry-run --json
+    for fix in ["vm-max-map-count", "split-lock-mitigate", "rlimit-nofile"] {
+        let dry_out = sb.run_with_env(
+            BIN_ALIAS,
+            &["system-fix", fix, "--dry-run", "--json"],
+            &[("PATH", traps_str), ("ELEVATION_MARKER", marker_str)],
+        );
+        assert_eq!(dry_out.status.code(), Some(0), "{}", stderr_str(&dry_out));
+        let plan = parse_json(&dry_out);
+        assert_eq!(plan["id"], fix);
+        assert_eq!(plan["dry_run"], true);
+        assert!(plan["copy_command"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(plan["undo_command"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(plan.get("files").is_some());
+        assert!(plan.get("admin_apply").is_some());
+
+        let implicit_dry = sb.run_with_env(
+            BIN_ALIAS,
+            &["system-fix", fix],
+            &[("PATH", traps_str), ("ELEVATION_MARKER", marker_str)],
+        );
+        assert_eq!(implicit_dry.status.code(), Some(0));
+        assert!(stdout_str(&implicit_dry).contains("dry-run"));
+    }
+
+    // Invalid fix rejected with exit 2
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["system-fix", "unknown-fix"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert!(!marker.exists(), "system-fix preview attempted elevation");
+}
+
+#[test]
+fn cli_rules_ignore_restore_list_and_analyze_suppression_parity() {
+    let sb = Sandbox::new();
+    let steam = sb.data_home().join("Steam");
+    create_steam_game(
+        &steam,
+        900_000_021,
+        "Rules Parity Demo",
+        "RulesParityDemo",
+        "MESA_SHADER_CACHE_DISABLE=1 PROTON_USE_NTSYNC=1 %command%",
+        None,
+    );
+
+    let disc = parse_json(&sb.run(BIN_ALIAS, &["discover", "--json"]));
+    let key = disc["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["instance"] == "steam-native")
+        .unwrap()["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Baseline analyze has findings (e.g. graphics.mesa_shader_cache)
+    let base_out = sb.run(BIN_ALIAS, &["analyze", &key, "--json"]);
+    if is_host_visibility_blocked(&base_out, None) {
+        return;
+    }
+    let base_json = parse_json(&base_out);
+    let base_findings = base_json["assessment"]["advice"]["findings"]
+        .as_array()
+        .unwrap();
+    assert!(!base_findings.is_empty(), "expected baseline findings");
+    let target_finding = base_findings
+        .iter()
+        .find(|f| f["rule_id"] == "graphics.mesa_shader_cache")
+        .unwrap_or(&base_findings[0]);
+    let target_rule_id = target_finding["rule_id"].as_str().unwrap().to_owned();
+
+    // Empty rules list
+    let empty_rules = parse_json(&sb.run(BIN_ALIAS, &["rules", "list", "--json"]));
+    assert_eq!(empty_rules["global"], json!([]));
+    assert_eq!(empty_rules["per_game"], json!({}));
+
+    // Ignore per-game by env key when available, or rule_id
+    let ignore_key = if target_rule_id == "graphics.mesa_shader_cache" {
+        "env:MESA_SHADER_CACHE_DISABLE".to_owned()
+    } else {
+        target_rule_id.clone()
+    };
+    let ign = sb.run(
+        BIN_ALIAS,
+        &["rules", "ignore", &ignore_key, "--game", &key, "--json"],
+    );
+    assert_eq!(ign.status.code(), Some(0), "{}", stderr_str(&ign));
+    assert_eq!(parse_json(&ign)["changed"], true);
+
+    let rules_path = sb.config_home().join("gamesetupadvisor/ignored_rules.json");
+    assert_eq!(
+        fs::metadata(&rules_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    let listed = parse_json(&sb.run(BIN_ALIAS, &["rules", "list", "--game", &key, "--json"]));
+    assert_eq!(listed["per_game"][&key], json!([ignore_key]));
+
+    // Default analyze suppresses the ignored finding in JSON and text
+    let filtered_out = sb.run(BIN_ALIAS, &["analyze", &key, "--json"]);
+    let filtered_json = parse_json(&filtered_out);
+    let filtered_findings = filtered_json["assessment"]["advice"]["findings"]
+        .as_array()
+        .unwrap();
+    assert!(
+        !filtered_findings
+            .iter()
+            .any(|f| f["rule_id"] == target_rule_id),
+        "ignored finding `{target_rule_id}` should be suppressed"
+    );
+    assert_eq!(filtered_findings.len() + 1, base_findings.len());
+
+    let filtered_txt = stdout_str(&sb.run(BIN_ALIAS, &["analyze", &key]));
+    assert!(filtered_txt.contains("--include-ignored"));
+
+    // --include-ignored restores suppressed entry in output
+    let included_json =
+        parse_json(&sb.run(BIN_ALIAS, &["analyze", &key, "--include-ignored", "--json"]));
+    assert_eq!(
+        included_json["assessment"]["advice"]["findings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        base_findings.len()
+    );
+
+    // Restore rule -> back to baseline
+    let rest = sb.run(
+        BIN_ALIAS,
+        &["rules", "restore", &ignore_key, "--game", &key, "--json"],
+    );
+    assert_eq!(rest.status.code(), Some(0));
+    assert_eq!(parse_json(&rest)["removed_game"], true);
+
+    let after_restore = parse_json(&sb.run(BIN_ALIAS, &["analyze", &key, "--json"]));
+    assert_eq!(
+        after_restore["assessment"]["advice"]["findings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        base_findings.len()
+    );
+
+    // Global ignore + global restore
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["rules", "ignore", &target_rule_id, "--global"],)
+            .status
+            .code(),
+        Some(0)
+    );
+    let global_filtered = parse_json(&sb.run(BIN_ALIAS, &["analyze", "--all", "--json"]));
+    let all_findings = global_filtered["results"][0]["report"]["assessment"]["advice"]["findings"]
+        .as_array()
+        .unwrap();
+    assert!(!all_findings.iter().any(|f| f["rule_id"] == target_rule_id));
+
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["rules", "restore", &target_rule_id])
+            .status
+            .code(),
+        Some(0)
+    );
+
+    // Validation errors -> exit 2
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["rules", "ignore", "env:FOO"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        sb.run(BIN_ALIAS, &["rules", "ignore", "", "--global"])
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn cli_profile_enable_steam_all_and_track4_profile_inputs() {
+    let sb = Sandbox::new();
+    let steam = sb.data_home().join("Steam");
+    create_steam_game(&steam, 900_000_031, "Bulk One", "BulkOne", "-novid", None);
+    create_steam_game(
+        &steam,
+        900_000_032,
+        "Bulk Two",
+        "BulkTwo",
+        "gsa-run %command%",
+        None,
+    );
+    let vdf_path = steam.join("userdata/123456/config/localconfig.vdf");
+    write_file(
+        &vdf_path,
+        "\"UserLocalConfigStore\"\n{\n  \"Software\"\n  {\n    \"Valve\"\n    {\n      \"Steam\"\n      {\n        \"apps\"\n        {\n          \"900000031\" { \"LaunchOptions\" \"-novid\" }\n          \"900000032\" { \"LaunchOptions\" \"gsa-run %command%\" }\n        }\n      }\n    }\n  }\n}\n",
+    );
+    let orig_vdf = fs::read(&vdf_path).unwrap();
+
+    // --dry-run previews without modifying localconfig.vdf
+    let dry = sb.run(
+        BIN_ALIAS,
+        &["profile", "enable-steam-all", "--dry-run", "--json"],
+    );
+    assert_eq!(dry.status.code(), Some(0), "{}", stderr_str(&dry));
+    let dry_json = parse_json(&dry);
+    assert_eq!(dry_json["dry_run"], true);
+    assert_eq!(dry_json["total_candidates"], 2);
+    assert_eq!(dry_json["pending_count"], 1);
+    assert_eq!(dry_json["already_enabled_count"], 1);
+    assert_eq!(fs::read(&vdf_path).unwrap(), orig_vdf);
+
+    // Running-Steam guard returns exit 4 without modifying VDF
+    if let Some(sleep_bin) = find_system_tool(&["/usr/bin/sleep", "/bin/sleep"]) {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = Command::new(&sleep_bin);
+        cmd.arg0("steam")
+            .arg("30")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let _steam_guard = ChildGuard::new(cmd.spawn().unwrap());
+        let blocked = sb.run(BIN_ALIAS, &["profile", "enable-steam-all", "--json"]);
+        assert_eq!(blocked.status.code(), Some(4), "{}", stderr_str(&blocked));
+        assert_eq!(fs::read(&vdf_path).unwrap(), orig_vdf);
+    }
+
+    // Live bulk enable updates only the pending app and creates .gsa-orig.bak
+    let applied = sb.run(BIN_ALIAS, &["profile", "enable-steam-all", "--json"]);
+    assert_eq!(applied.status.code(), Some(0), "{}", stderr_str(&applied));
+    let applied_json = parse_json(&applied);
+    assert_eq!(applied_json["total_candidates"], 2);
+    assert_eq!(applied_json["updated_apps"], 1);
+    assert_eq!(applied_json["skipped_already_enabled"], 1);
+    let updated_vdf = fs::read_to_string(&vdf_path).unwrap();
+    assert!(updated_vdf.contains("gsa-run"));
+    assert!(
+        steam
+            .join("userdata/123456/config/localconfig.vdf.gsa-orig.bak")
+            .is_file()
+    );
+
+    // Track 4 profile set inputs: BoolOrVersionPin, --prefer-output/-O, and --sharpness
+    let set_t4 = sb.run(
+        BIN_ALIAS,
+        &[
+            "profile",
+            "set",
+            "track4-demo",
+            "--env",
+            "PROTON_DLSS_UPGRADE=310.2.1",
+            "--env",
+            "PROTON_FSR4_UPGRADE=4.0.2",
+            "--env",
+            "PROTON_XESS_UPGRADE=latest",
+            "--gamescope-enable",
+            "true",
+            "--gamescope-filter",
+            "fsr",
+            "--sharpness",
+            "6",
+            "--prefer-output",
+            "DP-1,HDMI-A-1",
+            "--json",
+        ],
+    );
+    assert_eq!(set_t4.status.code(), Some(0), "{}", stderr_str(&set_t4));
+
+    let set_short = sb.run(
+        BIN_ALIAS,
+        &["profile", "set", "track4-demo", "-O", "DP-2", "--json"],
+    );
+    assert_eq!(
+        set_short.status.code(),
+        Some(0),
+        "{}",
+        stderr_str(&set_short)
+    );
+
+    let shown = parse_json(&sb.run(BIN_ALIAS, &["profile", "show", "track4-demo", "--json"]));
+    assert_eq!(shown["profile"]["env"]["PROTON_DLSS_UPGRADE"], "310.2.1");
+    assert_eq!(shown["profile"]["env"]["PROTON_FSR4_UPGRADE"], "4.0.2");
+    assert_eq!(shown["profile"]["env"]["PROTON_XESS_UPGRADE"], "latest");
+    assert_eq!(shown["profile"]["gamescope"]["sharpness"], 6);
+    assert_eq!(shown["profile"]["gamescope"]["prefer_output"], "DP-2");
+}
+
+#[test]
+fn cli_profile_clean_fps_conflict_dry_run_and_apply_with_backups() {
+    let sb = Sandbox::new();
+    let steam = sb.data_home().join("Steam");
+    let mango_conf = sb.config_home().join("MangoHud/MangoHud.conf");
+    let mango_orig = "# User comment\ngpu_stats\nfps_limit=60\nvsync=3\n";
+    write_file(&mango_conf, mango_orig);
+
+    let bgmod_conf = sb.config_home().join("goverlay/bgmod.conf");
+    let bgmod_orig = "[Config]\nGOVERLAY_MANGOHUD=1\n[Env]\nMANGOHUD_CONFIG=fps_only,fps_limit=144\nMANGOHUD_FPS_LIMIT=120\nPROTON_USE_NTSYNC=1\n";
+    write_file(&bgmod_conf, bgmod_orig);
+
+    let launch_opts = format!("MANGOHUD_CONFIGFILE={} %command%", mango_conf.display());
+    create_steam_game(
+        &steam,
+        900_000_041,
+        "Pacing Cleanup Demo",
+        "PacingCleanupDemo",
+        &launch_opts,
+        None,
+    );
+    let game_dir = steam.join("steamapps/common/PacingCleanupDemo");
+    write_file(&game_dir.join("bgmod.conf"), bgmod_orig);
+
+    let disc = parse_json(&sb.run(BIN_ALIAS, &["discover", "--json"]));
+    let game_key = disc["games"][0]["key"].as_str().unwrap().to_owned();
+
+    // --dry-run leaves files untouched
+    let dry = sb.run(
+        BIN_ALIAS,
+        &[
+            "profile",
+            "clean-fps-conflict",
+            &game_key,
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert_eq!(dry.status.code(), Some(0), "{}", stderr_str(&dry));
+    let dry_json = parse_json(&dry);
+    assert_eq!(dry_json["dry_run"], true);
+    assert_eq!(dry_json["targets_found"], 2);
+    assert_eq!(fs::read_to_string(&mango_conf).unwrap(), mango_orig);
+    assert_eq!(
+        fs::read_to_string(game_dir.join("bgmod.conf")).unwrap(),
+        bgmod_orig
+    );
+
+    // Live apply cleans both MangoHud.conf and bgmod.conf with .gsa-orig.bak + .bak backups
+    let applied = sb.run(
+        BIN_ALIAS,
+        &["profile", "clean-fps-conflict", &game_key, "--json"],
+    );
+    assert_eq!(applied.status.code(), Some(0), "{}", stderr_str(&applied));
+    let applied_json = parse_json(&applied);
+    assert_eq!(applied_json["dry_run"], false);
+    assert_eq!(applied_json["targets_found"], 2);
+
+    let mango_after = fs::read_to_string(&mango_conf).unwrap();
+    assert!(mango_after.contains("# User comment\n"));
+    assert!(mango_after.contains("# Removed by GameSetupAdvisor: fps_limit=60\n"));
+    assert!(mango_after.contains("vsync=3\n"));
+    assert_eq!(
+        fs::read_to_string(sb.config_home().join("MangoHud/MangoHud.conf.gsa-orig.bak")).unwrap(),
+        mango_orig
+    );
+    assert_eq!(
+        fs::read_to_string(sb.config_home().join("MangoHud/MangoHud.conf.bak")).unwrap(),
+        mango_orig
+    );
+
+    let bgmod_after = fs::read_to_string(game_dir.join("bgmod.conf")).unwrap();
+    assert!(bgmod_after.contains("MANGOHUD_CONFIG=fps_only\n"));
+    assert!(bgmod_after.contains("# Removed by GameSetupAdvisor: MANGOHUD_FPS_LIMIT=120\n"));
+    assert!(bgmod_after.contains("PROTON_USE_NTSYNC=1\n"));
+    assert_eq!(
+        fs::read_to_string(game_dir.join("bgmod.conf.gsa-orig.bak")).unwrap(),
+        bgmod_orig
+    );
+    assert_eq!(
+        fs::read_to_string(game_dir.join("bgmod.conf.bak")).unwrap(),
+        bgmod_orig
+    );
+}

@@ -155,6 +155,66 @@ pub struct PowerSetup {
     pub wrapper_issue: Option<CollectionIssue>,
     pub policies: Vec<CpuPolicy>,
     pub policies_issue: Option<CollectionIssue>,
+    /// Live read-only D-Bus ActiveProfile from power-profiles-daemon / tuned-ppd.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ppd_active_profile: Option<String>,
+}
+
+#[cfg(feature = "dbus")]
+fn sanitize_ppd_profile(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if matches!(trimmed, "power-saver" | "balanced" | "performance") {
+        return Some(trimmed.to_owned());
+    }
+    (!trimmed.is_empty()
+        && trimmed.len() <= 32
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+    .then(|| trimmed.to_owned())
+}
+
+#[cfg(feature = "dbus")]
+fn probe_ppd_active_profile() -> Option<String> {
+    let conn = zbus::blocking::connection::Builder::system()
+        .ok()?
+        .method_timeout(std::time::Duration::from_millis(250))
+        .build()
+        .ok()?;
+    let dbus = zbus::blocking::fdo::DBusProxy::new(&conn).ok()?;
+    for (dest, path, iface) in [
+        (
+            "org.freedesktop.UPower.PowerProfiles",
+            "/org/freedesktop/UPower/PowerProfiles",
+            "org.freedesktop.UPower.PowerProfiles",
+        ),
+        (
+            "net.hadess.PowerProfiles",
+            "/net/hadess/PowerProfiles",
+            "net.hadess.PowerProfiles",
+        ),
+    ] {
+        let Ok(bus_name) = dest.try_into() else {
+            continue;
+        };
+        if !dbus.name_has_owner(bus_name).unwrap_or(false) {
+            continue;
+        }
+        let Ok(proxy) = zbus::blocking::Proxy::new(&conn, dest, path, iface) else {
+            continue;
+        };
+        if let Ok(profile) = proxy.get_property::<String>("ActiveProfile")
+            && let Some(sanitized) = sanitize_ppd_profile(&profile)
+        {
+            return Some(sanitized);
+        }
+    }
+    None
+}
+
+#[cfg(not(feature = "dbus"))]
+fn probe_ppd_active_profile() -> Option<String> {
+    None
 }
 
 fn policy_value(host: &impl Host, path: &Path) -> Result<Vec<u8>, CollectionIssue> {
@@ -188,6 +248,13 @@ pub(super) fn collect<H: Host>(c: &mut Collector<'_, H>, paths: &Paths, result: 
         }
         Err(CollectionIssue::Missing) => {}
         Err(issue) => result.wrapper_issue = Some(issue),
+    }
+    if c.host.is_live_host()
+        && paths.sys == Path::new("/sys")
+        && paths.proc == Path::new("/proc")
+        && paths.etc == Path::new("/etc")
+    {
+        result.ppd_active_profile = probe_ppd_active_profile();
     }
     let root = paths.sys.join("devices/system/cpu/cpufreq");
     let entries = match c.host.list(&root) {

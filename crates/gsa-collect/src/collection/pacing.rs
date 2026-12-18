@@ -7,6 +7,52 @@ use super::CollectionIssue;
 pub use collect::collect;
 #[doc(hidden)]
 pub use environment::record;
+
+/// Validate raw `MangoHud.conf` bytes against the bounded MangoHud pacing parser.
+#[doc(hidden)]
+pub fn validate_mangohud_conf_bytes(bytes: &[u8]) -> Result<(), CollectionIssue> {
+    let text = std::str::from_utf8(bytes).map_err(|_| CollectionIssue::UnsupportedFormat)?;
+    collect::parse(text, Source::MangoGlobal, None).map(|_| ())
+}
+
+/// Returns `true` when `layer` is an editable `MangoHud.conf` or GOverlay `bgmod.conf`
+/// layer containing a positive `fps_limit` / `MANGOHUD_FPS_LIMIT` declaration.
+pub fn is_cleanup_eligible_layer(layer: &Layer) -> bool {
+    if layer.issue.is_some() {
+        return false;
+    }
+    let has_positive_limit = layer.declarations.iter().any(|d| {
+        matches!(
+            d.option,
+            OptionKey::MangoFpsLimit | OptionKey::MangoFpsEnvironment
+        ) && matches!(&d.value, Value::Rates(rates) if rates.first().is_some_and(|v| *v > 0.0))
+    });
+    if !has_positive_limit {
+        return false;
+    }
+    matches!(
+        layer.source,
+        Source::MangoGlobal
+            | Source::MangoExplicit
+            | Source::MangoExecutableDirectory
+            | Source::MangoApplication
+    ) || (layer.origin == Some(Origin::GoverlayConfig)
+        && matches!(
+            layer.source,
+            Source::MangoEnvironment | Source::MangoFpsEnvironment
+        ))
+}
+
+/// Return distinct cleanup-eligible pacing sources in collection order.
+pub fn cleanup_eligible_sources(layers: &[Layer]) -> Vec<Source> {
+    let mut out = Vec::new();
+    for layer in layers {
+        if is_cleanup_eligible_layer(layer) && !out.contains(&layer.source) {
+            out.push(layer.source);
+        }
+    }
+    out
+}
 #[cfg(feature = "schema")]
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -680,5 +726,56 @@ pub fn mango_vulkan_fifo_effect(layers: &[Layer]) -> Option<MangoFifoEffect> {
         Some(3) => Some(MangoFifoEffect::ForcesFifo),
         Some(0..=2) => Some(MangoFifoEffect::AvoidsFifo),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod cleanup_eligibility_tests {
+    use super::*;
+
+    fn layer_with(source: Source, origin: Option<Origin>, option: OptionKey, rate: f64) -> Layer {
+        Layer {
+            source,
+            origin,
+            preset: None,
+            selection: Selection::Candidate,
+            declarations: vec![Declaration {
+                option,
+                value: Value::Rates(vec![rate]),
+                section: 0,
+                scope: Scope::Global,
+            }],
+            issue: None,
+        }
+    }
+
+    #[test]
+    fn identifies_cleanup_eligible_mangohud_and_goverlay_layers() {
+        let layers = vec![
+            layer_with(Source::MangoGlobal, None, OptionKey::MangoFpsLimit, 60.0),
+            layer_with(Source::MangoSystem, None, OptionKey::MangoFpsLimit, 60.0),
+            layer_with(Source::MangoGlobal, None, OptionKey::MangoFpsLimit, 0.0),
+            layer_with(
+                Source::MangoEnvironment,
+                Some(Origin::GoverlayConfig),
+                OptionKey::MangoFpsLimit,
+                120.0,
+            ),
+            layer_with(
+                Source::MangoFpsEnvironment,
+                Some(Origin::SteamLaunchOptions),
+                OptionKey::MangoFpsEnvironment,
+                90.0,
+            ),
+        ];
+        assert!(is_cleanup_eligible_layer(&layers[0]));
+        assert!(!is_cleanup_eligible_layer(&layers[1]));
+        assert!(!is_cleanup_eligible_layer(&layers[2]));
+        assert!(is_cleanup_eligible_layer(&layers[3]));
+        assert!(!is_cleanup_eligible_layer(&layers[4]));
+        assert_eq!(
+            cleanup_eligible_sources(&layers),
+            vec![Source::MangoGlobal, Source::MangoEnvironment]
+        );
     }
 }

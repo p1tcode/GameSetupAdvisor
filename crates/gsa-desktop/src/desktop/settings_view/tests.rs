@@ -30,7 +30,8 @@ use findings::{
 };
 use fps_and_pacing::{
     fps_overview_is_paused_and_optional_context_remains_accessible, gamescope_limits_are_readable,
-    low_latency_setup_proof_is_visible_and_neutral, pacing_sources_are_readable,
+    low_latency_setup_proof_is_visible_and_neutral,
+    pacing_cleanup_button_previews_and_applies_via_async_channel, pacing_sources_are_readable,
 };
 use goverlay_guides::selected_goverlay_profile_and_unset_values_are_visible;
 use launch_cards::non_steam_launch_card_and_polish_checks;
@@ -210,6 +211,7 @@ fn filters_details_and_responsive_layout() {
         structured_details_keep_conditions_and_draft_boundaries();
         gamescope_limits_are_readable();
         pacing_sources_are_readable();
+        pacing_cleanup_button_previews_and_applies_via_async_channel();
         component_session_labels_are_visible();
         fps_overview_is_paused_and_optional_context_remains_accessible();
         selected_goverlay_profile_and_unset_values_are_visible();

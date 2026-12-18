@@ -19,13 +19,14 @@ desktop = [
     "dep:adw",
     "gsa-collect/desktop",
     "gsa-workspace/desktop",
-    "gsa-collect/lutris-sqlite",
-    "gsa-workspace/lutris-sqlite",
+    "gsa-collect/sqlite",
+    "gsa-workspace/sqlite",
 ]
 
 [dependencies]
 adw = { workspace = true, optional = true }
 async-channel = { workspace = true }
+gsa-actions = { path = "../gsa-actions" }
 gsa-advice = { path = "../gsa-advice", default-features = false }
 gsa-collect = { path = "../gsa-collect", default-features = false }
 gsa-core = { path = "../gsa-core", default-features = false }

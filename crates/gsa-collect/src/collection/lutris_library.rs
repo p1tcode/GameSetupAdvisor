@@ -1,13 +1,13 @@
 //! Lutris library identity from a bounded, read-only in-memory SQLite copy.
 //! SQLite never receives a launcher path or opens a launcher database itself.
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 use super::sqlite::sql_error;
 use super::{
     io::{Host, MAX_CONFIG},
     model::CollectionIssue as Issue,
     sqlite,
 };
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 use std::time::Duration;
 use std::{
     collections::BTreeMap,
@@ -104,12 +104,12 @@ pub fn read(host: &(impl Host + ?Sized), path: &Path) -> Result<Library, Issue> 
     })
 }
 
-#[cfg(not(feature = "lutris-sqlite"))]
+#[cfg(not(feature = "sqlite"))]
 pub fn decode(_bytes: &[u8]) -> Result<BTreeMap<String, LibraryGame>, Issue> {
     Err(Issue::UnsupportedFormat)
 }
 
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 pub fn decode(bytes: &[u8]) -> Result<BTreeMap<String, LibraryGame>, Issue> {
     let db = sqlite::open_readonly_memory(bytes, MAX_DATABASE, Duration::from_secs(1))?;
     let schema = sqlite::validate_tables(&db, &["games", "categories", "games_categories"])?;

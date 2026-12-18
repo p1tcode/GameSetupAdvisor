@@ -268,6 +268,8 @@ fn umu_found(host: &(impl Host + ?Sized), paths: &Paths, game: &Game) -> bool {
     let directories = [
         custom,
         runtime.join("umu"),
+        paths.data.join("umu"),
+        paths.data.join("umu/steamrt3"),
         paths.share.join("umu"),
         "/usr/local/share/umu".into(),
         "/opt/umu".into(),
@@ -276,7 +278,9 @@ fn umu_found(host: &(impl Host + ?Sized), paths: &Paths, game: &Game) -> bool {
         .iter()
         .flat_map(|p| [p.join("umu-run"), p.join("umu_run.py")])
         .chain([
+            paths.home.join(".local/bin/umu-run"),
             paths.share.with_file_name("bin").join("umu-run"),
+            "/usr/bin/umu-run".into(),
             "/usr/local/bin/umu-run".into(),
         ]);
     candidates.into_iter().any(|p| {
@@ -555,6 +559,95 @@ pub(crate) fn collect<H: Host + ?Sized>(
             (Layout::Unresolved, Some(issue))
         }
     };
+    let source_origin = |source: ControlSource| -> &'static str {
+        match source {
+            ControlSource::LutrisGame => "lutris.game",
+            _ => "lutris.runner",
+        }
+    };
+    let is_proton_runner = layout == Layout::Proton
+        || layout == Layout::Dynamic
+        || config.chain.umu_requested
+        || config.runner_selection.as_ref().is_some_and(|s| {
+            let low = s.name.to_ascii_lowercase();
+            low.contains("proton") || low.contains("umu")
+        });
+
+    let dxvk_switch = switch("dxvk");
+    let vkd3d_switch = switch("vkd3d");
+    let esync_switch = switch("esync");
+    let fsync_switch = switch("fsync");
+    let nvapi_switch = switch("nvapi").or_else(|| switch("dxvk_nvapi"));
+    let eac_switch = switch("eac");
+    let battleye_switch = switch("battleye");
+    let wayland_switch = switch("wayland");
+    let hdr_switch = switch("hdr");
+
+    for (tool_key, sw) in [
+        ("lutris.wine.dxvk", &dxvk_switch),
+        ("lutris.wine.vkd3d", &vkd3d_switch),
+        ("lutris.wine.esync", &esync_switch),
+        ("lutris.wine.fsync", &fsync_switch),
+        ("lutris.wine.nvapi", &nvapi_switch),
+        ("lutris.wine.eac", &eac_switch),
+        ("lutris.wine.battleye", &battleye_switch),
+        ("lutris.wine.wayland", &wayland_switch),
+        ("lutris.wine.hdr", &hdr_switch),
+    ] {
+        if let Some(Switch { value: Some(b), .. }) = sw {
+            config
+                .tools
+                .insert(tool_key.into(), gsa_core::model::SettingValue::Boolean(*b));
+        }
+    }
+
+    if is_proton_runner {
+        if let Some(Switch {
+            value: Some(false),
+            source,
+        }) = esync_switch
+        {
+            adapters::env(config, &["PROTON_NO_ESYNC=1".into()], source_origin(source));
+        }
+        if let Some(Switch {
+            value: Some(false),
+            source,
+        }) = fsync_switch
+        {
+            adapters::env(config, &["PROTON_NO_FSYNC=1".into()], source_origin(source));
+        }
+        if let Some(Switch {
+            value: Some(true),
+            source,
+        }) = wayland_switch
+        {
+            adapters::env(
+                config,
+                &["PROTON_ENABLE_WAYLAND=1".into()],
+                source_origin(source),
+            );
+        }
+        if let Some(Switch {
+            value: Some(true),
+            source,
+        }) = hdr_switch
+        {
+            adapters::env(
+                config,
+                &["PROTON_ENABLE_HDR=1".into()],
+                source_origin(source),
+            );
+        }
+        let steamrt3 = paths.data.join("umu/steamrt3");
+        let steamrt3_present = c.host.resolve_root(&steamrt3).is_ok()
+            || c.host.list(&steamrt3).is_ok()
+            || c.host.file_info(&steamrt3.join("run")).is_ok();
+        config.tools.insert(
+            "umu.runtime_present".into(),
+            gsa_core::model::SettingValue::Boolean(steamrt3_present),
+        );
+    }
+
     if let Some(profile) = &mut config.launcher_configuration {
         let dll_overrides = [local, runner]
             .into_iter()
@@ -564,8 +657,8 @@ pub(crate) fn collect<H: Host + ?Sized>(
         profile.wine = Some(Setup {
             layout,
             issue,
-            dxvk: switch("dxvk"),
-            vkd3d: switch("vkd3d"),
+            dxvk: dxvk_switch,
+            vkd3d: vkd3d_switch,
             dll_overrides,
             umu_found: layout == Layout::Proton && umu_found(c.host, paths, game),
         });

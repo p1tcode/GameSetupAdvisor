@@ -125,7 +125,7 @@ pub(crate) fn parse(
                 .map_or((argument.as_str(), None), |(key, value)| (key, Some(value)))
         } else if argument.len() > 2
             && [
-                "-r", "-o", "-w", "-h", "-W", "-H", "-F", "-S", "-s", "-m", "-C",
+                "-r", "-o", "-w", "-h", "-W", "-H", "-F", "-S", "-s", "-m", "-C", "-O",
             ]
             .iter()
             .any(|short| argument.starts_with(short))
@@ -186,6 +186,18 @@ pub(crate) fn parse(
         if option == "--prefer-vk-device" {
             let val = next_value(inline, at)?;
             if !is_valid_pci_device_id(&val) || invocation.flags.len() + 2 > 64 {
+                return None;
+            }
+            invocation.flags.push(option.to_owned());
+            invocation.flags.push(val);
+            continue;
+        }
+
+        if matches!(option, "-O" | "--prefer-output") {
+            let val = next_value(inline, at)?;
+            if !gsa_launch::env_registry::is_valid_gamescope_output_list(&val)
+                || invocation.flags.len() + 2 > 64
+            {
                 return None;
             }
             invocation.flags.push(option.to_owned());
@@ -276,6 +288,18 @@ pub fn safe_flags(raw: &[String]) -> (Vec<String>, bool) {
                 omitted = true;
                 i += 1;
             }
+        } else if matches!(token.as_str(), "-O" | "--prefer-output") {
+            let valid = raw
+                .get(i + 1)
+                .is_some_and(|next| gsa_launch::env_registry::is_valid_gamescope_output_list(next));
+            if valid && out.len() + 2 <= 64 {
+                out.push(token.clone());
+                out.push(raw[i + 1].clone());
+                i += 2;
+            } else {
+                omitted = true;
+                i += 1;
+            }
         } else if let Some((min_v, max_v)) = integer_flag_bounds(token.as_str()) {
             let valid_number = raw.get(i + 1).is_some_and(|next| {
                 !next.is_empty()
@@ -341,5 +365,51 @@ mod tests {
             unmapped.source_label(),
             "Unmapped source (private label withheld)"
         );
+    }
+
+    #[test]
+    fn parses_and_sanitizes_prefer_output_flags() {
+        for tokens in [
+            vec!["-O", "DP-1", "--"],
+            vec!["-ODP-1", "--"],
+            vec!["--prefer-output", "DP-1,HDMI-A-1", "--"],
+            vec!["--prefer-output=DP-1", "--"],
+        ] {
+            let words: Vec<gsa_core::launch::Token> = tokens
+                .iter()
+                .map(|t| gsa_core::launch::Token {
+                    text: (*t).to_owned(),
+                    unquoted_name: false,
+                    plain: true,
+                })
+                .collect();
+            let mut at = 0;
+            let inv = parse(&words, &mut at).expect("valid prefer-output gamescope flags");
+            assert_eq!(inv.flags.len(), 2);
+            let (safe, omitted) = safe_flags(&inv.flags);
+            assert!(!omitted);
+            assert_eq!(safe, inv.flags);
+        }
+
+        // Invalid output list is rejected in parse and omitted in safe_flags
+        let bad_words: Vec<gsa_core::launch::Token> = ["--prefer-output", "DP-1;rm", "--"]
+            .iter()
+            .map(|t| gsa_core::launch::Token {
+                text: (*t).to_owned(),
+                unquoted_name: false,
+                plain: true,
+            })
+            .collect();
+        let mut at = 0;
+        assert!(parse(&bad_words, &mut at).is_none());
+
+        let (safe, omitted) = safe_flags(&[
+            "-O".into(),
+            "DP-1,HDMI-A-1".into(),
+            "--prefer-output".into(),
+            "DP-1;rm".into(),
+        ]);
+        assert!(omitted);
+        assert_eq!(safe, vec!["-O".to_owned(), "DP-1,HDMI-A-1".to_owned()]);
     }
 }

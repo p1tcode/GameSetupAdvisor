@@ -139,8 +139,8 @@ pub(super) fn graphics_configuration_is_searchable_and_reviewable() {
             .join("\n")
     };
     assert_eq!(visible_cards(&settings.root).len(), 5);
-    assert_eq!(priority_count(&settings.root, "gsa-high"), "0");
-    assert_eq!(priority_count(&settings.root, "gsa-medium"), "2");
+    assert_eq!(priority_count(&settings.root, "gsa-high"), "1");
+    assert_eq!(priority_count(&settings.root, "gsa-medium"), "1");
     for expected in [
         "DRI_PRIME=1002:744c!",
         "MESA_SHADER_CACHE_DISABLE=true",

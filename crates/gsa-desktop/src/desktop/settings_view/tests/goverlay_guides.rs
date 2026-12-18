@@ -449,7 +449,7 @@ fn gsa_profile_quick_apply_dialog_and_manager_save_cascading_profiles() {
                 executable: Some("/games/SM2/sm2.exe".into()),
                 prefix_dir: None,
             }),
-            Some(gsa_collect::launcher_setup::LauncherTarget::Lutris {
+            Some(gsa_actions::launcher_setup::LauncherTarget::Lutris {
                 game_yaml: lutris_game_yml.clone(),
                 system_yaml: lutris_sys_yml,
             }),

@@ -16,7 +16,7 @@ name = "gamesetupadvisor"
 path = "src/bin/gamesetupadvisor.rs"
 
 [features]
-default = ["schema", "lutris-sqlite"]
+default = ["schema", "sqlite"]
 schema = [
     "gsa-core/schema",
     "gsa-collect/schema",
@@ -24,10 +24,14 @@ schema = [
     "gsa-snapshots/schema",
     "gsa-workspace/schema",
 ]
-lutris-sqlite = ["gsa-collect/lutris-sqlite", "gsa-workspace/lutris-sqlite"]
+sqlite = ["gsa-collect/sqlite", "gsa-workspace/sqlite"]
+lutris-sqlite = ["sqlite"]
 
 [dependencies]
 clap = { workspace = true }
+clap_complete = { workspace = true }
+clap_mangen = { workspace = true }
+gsa-actions = { path = "../gsa-actions" }
 gsa-advice = { path = "../gsa-advice", default-features = false }
 gsa-collect = { path = "../gsa-collect", default-features = false }
 gsa-core = { path = "../gsa-core", default-features = false }

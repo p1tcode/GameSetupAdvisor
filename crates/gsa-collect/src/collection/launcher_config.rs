@@ -12,6 +12,7 @@ pub enum EnvironmentOrder {
     LutrisCascade,
     HeroicGameList,
     HeroicGlobalList,
+    BottlesBottle,
 }
 impl EnvironmentOrder {
     pub fn label(self) -> &'static str {
@@ -20,6 +21,7 @@ impl EnvironmentOrder {
             Self::LutrisCascade => "Game settings override runner and system settings",
             Self::HeroicGameList => "Game environment list replaces global list",
             Self::HeroicGlobalList => "Global environment list selected",
+            Self::BottlesBottle => "Bottle parameters and environment apply to this program",
         }
     }
     pub fn description(self) -> &'static str {
@@ -36,6 +38,9 @@ impl EnvironmentOrder {
             Self::HeroicGlobalList => {
                 "This game has no environment-list override, so the saved global enviromentOptions list is selected."
             }
+            Self::BottlesBottle => {
+                "Bottles stores per-bottle environment variables and parameter switches (GameMode, MangoHud, Gamescope, sync, DXVK/VKD3D) in bottle.yml."
+            }
         }
     }
     pub fn launcher(self) -> Launcher {
@@ -43,6 +48,7 @@ impl EnvironmentOrder {
             Self::FaugusGlobalLast => Launcher::Faugus,
             Self::LutrisCascade => Launcher::Lutris,
             Self::HeroicGameList | Self::HeroicGlobalList => Launcher::Heroic,
+            Self::BottlesBottle => Launcher::Bottles,
         }
     }
     pub fn reference(self) -> &'static str {
@@ -55,6 +61,9 @@ impl EnvironmentOrder {
             }
             Self::HeroicGameList | Self::HeroicGlobalList => {
                 "C042 · Heroic selected environment list\nhttps://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/blob/59fd6cc39418415dec5c99339d63fd4d62f1d584/src/backend/game_config.ts\nRevision: 59fd6cc39418415dec5c99339d63fd4d62f1d584\nThe defaultSettings/gameSettings merge is shallow. Generated compatibility settings, quotes, wrappers and inherited environment remain separate from these saved lists."
+            }
+            Self::BottlesBottle => {
+                "Bottles · bottle.yml configuration\nhttps://github.com/bottlesdevs/Bottles\nSaved bottle parameters and environment variables remain separate from runner defaults and inherited environment."
             }
         }
     }
@@ -98,6 +107,7 @@ pub enum ControlSource {
     LutrisGame,
     HeroicGlobal,
     HeroicGame,
+    BottlesBottle,
 }
 impl ControlSource {
     pub fn label(self) -> &'static str {
@@ -109,6 +119,7 @@ impl ControlSource {
             Self::LutrisGame => "Lutris game settings",
             Self::HeroicGlobal => "Heroic global settings",
             Self::HeroicGame => "Heroic game settings",
+            Self::BottlesBottle => "Bottles bottle settings",
         }
     }
 }

@@ -268,6 +268,8 @@ pub(super) fn change_summary(
         vec!["GOverlay → OptiScaler (GOVERLAY_OPTISCALER=0)".into()]
     } else if action.target == "gamescope.upscaler_filter" {
         vec!["Gamescope → Upscaler filter (-F) or in-game VSync".into()]
+    } else if action.target == "gamescope.resolution_scaling" {
+        vec!["Gamescope → Game resolution (-w/-h) & Upscaler filter (-F)".into()]
     } else if matches!(
         action.target.as_str(),
         "PROTON_USE_WINED3D"
@@ -344,8 +346,51 @@ pub(super) fn suggested_value(action: &advice::Action) -> String {
         (_, "RLIMIT_NOFILE", _) => "RLIMIT_NOFILE hard ≥ 524288".into(),
         (_, "system.filesystem", _) => "Linux filesystem (ext4 / btrfs / xfs)".into(),
         (_, "cpu.sched_ext", _) => "Use sched_ext without extra priority wrappers".into(),
+        (_, "lutris.umu_launcher", _) => "Install umu-launcher".into(),
+        (_, "umu.runtime", _) => "Initialize umu steamrt3 runtime".into(),
+        (_, "prefix.arch", _) => "Use a 64-bit Wine prefix".into(),
+        (_, "prefix.user_reg", _) => "Remove leftover DLL overrides".into(),
+        (_, "gpu.rebar", _) => "Enable Resizable BAR in BIOS/UEFI".into(),
+        (_, "gpu.pcie_link_width", _) => "Check primary x16 PCIe slot".into(),
+        (_, "nvidia_drm.modeset", _) => "nvidia_drm.modeset=1".into(),
+        (_, "nvidia.preserve_vram", _) => "NVreg_PreserveVideoMemoryAllocations=1".into(),
+        (_, "nvidia.open_kernel_module", _) => "Consider nvidia-open".into(),
+        (_, "amdgpu.power_dpm_force_performance_level", _) => "Reset DPM level to auto".into(),
+        (_, "display.vrr_capable", _) => "Check monitor VRR / Adaptive Sync".into(),
+        (_, "cpu.scaling_governor", _) => "schedutil or performance".into(),
+        (_, "cpu.scaling_driver", _) => "amd_pstate=active (amd-pstate-epp)".into(),
+        (_, "amd_x3d_mode", _) => "amd_x3d_mode = cache".into(),
+        (_, "WINE_CPU_TOPOLOGY", _) => "Pin P-core / V-Cache CPU IDs".into(),
+        (_, "flatpak.device_all", _) => "Grant --device=all".into(),
+        (_, "flatpak.filesystems", _) => "Grant required filesystem access".into(),
+        (_, "flatpak.wayland_socket", _) => "Grant --socket=wayland".into(),
+        (_, "system.disk_space", _) => "Free disk space (>= 5 GiB)".into(),
+        (_, "system.memory_swap", _) => "Enable ZRAM or swap".into(),
+        (_, "vm.swappiness", _) => "Lower vm.swappiness (10-20) or use ZRAM".into(),
+        (_, "system.display", _) => "Connect display or virtual output".into(),
+        (_, "pacing.fps_cap", _) => "Keep one active FPS limiter".into(),
+        (
+            advice::Operation::Set,
+            "heroic.eacRuntime"
+            | "heroic.battlEyeRuntime"
+            | "lutris.wine.eac"
+            | "lutris.wine.battleye"
+            | "heroic.autoInstallDxvk"
+            | "heroic.autoInstallVkd3d"
+            | "heroic.autoInstallNvapi"
+            | "bottles.dxvk"
+            | "bottles.vkd3d"
+            | "bottles.nvapi"
+            | "lutris.wine.dxvk"
+            | "lutris.wine.vkd3d"
+            | "lutris.wine.nvapi",
+            Some(advice::Value::Boolean(true)),
+        ) => "Enable (true)".into(),
         (_, "gamescope.upscaler_filter", _) => {
             "Disable in-game VSync or set Upscaler filter to Off".into()
+        }
+        (_, "gamescope.resolution_scaling", _) => {
+            "Match Gamescope game resolution to output & upscale in-game".into()
         }
         (_, "DXVK_CONFIG", Some(value)) => {
             super::super::cards::advice_literal(value).unwrap_or_else(|| advice_value(value))

@@ -1,14 +1,15 @@
 #![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
 
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
-mod docs_gen;
 mod format;
 mod network;
 mod profile;
 mod remediate;
+mod rules;
 mod snapshots;
+mod system_fix;
 use format::{CellTone, TableCell, format_iso8601_utc, render_table, should_use_color};
-use gsa_advice::rules;
+use gsa_advice::rules as advice_rules;
 use gsa_collect::collection;
 use gsa_core::{DISPLAY_NAME, TOOL_ID, VERSION};
 use gsa_core::{
@@ -140,6 +141,12 @@ fn analyze_command() -> Command {
                 .long("preview-advice")
                 .action(ArgAction::SetTrue)
                 .help("Show unapproved advice candidates for source/applicability review; does not activate rules"),
+        )
+        .arg(
+            Arg::new("include-ignored")
+                .long("include-ignored")
+                .action(ArgAction::SetTrue)
+                .help("Show recommendations suppressed by ignored rules"),
         )
         .after_help(concat!(
             "Run discover first and copy a GAME key (or pass --all). No DLL/EXE selection or manual facts are required.\n",
@@ -429,6 +436,8 @@ pub fn command() -> Command {
         .subcommand(snapshots::command())
         .subcommand(profile::command())
         .subcommand(remediate::command())
+        .subcommand(system_fix::command())
+        .subcommand(rules::command())
         .subcommand(network::command())
         .subcommand(discover_command())
         .subcommand(analyze_command())
@@ -518,6 +527,12 @@ fn analyze_all(args: &ArgMatches) -> Result<i32, (i32, String)> {
 
     let cancel = collection::CancelToken::new();
     let batch = gsa_advice::analyze_batch(&games, None, &cancel, |_, _, _| {});
+    let include_ignored = args.get_flag("include-ignored");
+    let ignored = if include_ignored {
+        gsa_workspace::ignored_rules::IgnoredRules::default()
+    } else {
+        rules::load_ignored_rules()
+    };
 
     let mut summary = AnalyzeAllSummary {
         total: games.len(),
@@ -529,10 +544,17 @@ fn analyze_all(args: &ArgMatches) -> Result<i32, (i32, String)> {
         results: Vec::with_capacity(games.len()),
     };
 
+    let mut suppressed_counts = Vec::with_capacity(games.len());
     for (game, (_, res)) in games.iter().zip(batch) {
         match res {
             Ok(mut report) => {
                 apply_analyze_args(&mut report, args).map_err(|(c, m)| (c, m.to_owned()))?;
+                let suppressed = if include_ignored {
+                    0
+                } else {
+                    rules::suppress_ignored_entries(&mut report, &ignored)
+                };
+                suppressed_counts.push(suppressed);
                 let status = report.status;
                 match status {
                     AnalysisStatus::Completed => summary.completed += 1,
@@ -551,6 +573,7 @@ fn analyze_all(args: &ArgMatches) -> Result<i32, (i32, String)> {
                 });
             }
             Err(err) => {
+                suppressed_counts.push(0);
                 summary.failed += 1;
                 summary.results.push(AnalyzeAllEntry {
                     key: game.key.clone(),
@@ -572,7 +595,8 @@ fn analyze_all(args: &ArgMatches) -> Result<i32, (i32, String)> {
         let rows: Vec<Vec<TableCell>> = summary
             .results
             .iter()
-            .map(|entry| {
+            .zip(suppressed_counts.iter().copied())
+            .map(|(entry, suppressed)| {
                 let tone = match entry.status {
                     AnalysisStatus::Completed => CellTone::Positive,
                     AnalysisStatus::Partial => CellTone::Warning,
@@ -582,7 +606,11 @@ fn analyze_all(args: &ArgMatches) -> Result<i32, (i32, String)> {
                 };
                 let advice_cell = if let Some(ref rep) = entry.report {
                     if let Some(ref adv) = rep.assessment.advice {
-                        format!("{} finding(s)", adv.findings.len())
+                        if suppressed > 0 {
+                            format!("{} finding(s) ({suppressed} ignored)", adv.findings.len())
+                        } else {
+                            format!("{} finding(s)", adv.findings.len())
+                        }
                     } else {
                         "none".to_owned()
                     }
@@ -752,19 +780,19 @@ fn execute(matches: &ArgMatches) -> Result<i32, (i32, String)> {
     match name {
         "profile" => return profile::execute(args),
         "remediate" => return remediate::execute(args),
+        "system-fix" => return system_fix::execute(args),
+        "rules" => return rules::execute(args),
         "network" => return network::execute(args),
         "snapshot" => return snapshots::execute(args).map_err(|(c, m)| (c, m.to_owned())),
         "debug-bundle" => return exec_debug_bundle(args),
         "completions" => {
             let shell_raw = get(args, "shell");
-            let shell = docs_gen::Shell::parse(shell_raw)
-                .ok_or_else(|| (2, format!("Unsupported shell '{shell_raw}'.")))?;
-            let script = docs_gen::render_completions(&command(), shell);
+            let script = render_completions(shell_raw)?;
             emit(&script).map_err(|(c, m)| (c, m.to_owned()))?;
             return Ok(0);
         }
         "manpage" => {
-            let page = docs_gen::render_manpage(&command());
+            let page = render_manpage()?;
             emit(&page).map_err(|(c, m)| (c, m.to_owned()))?;
             return Ok(0);
         }
@@ -829,15 +857,32 @@ fn execute_legacy(name: &str, args: &ArgMatches) -> Result<i32, (i32, &'static s
                     2,
                     "Game key not found. Run discover and copy an exact GAME key.",
                 ))?;
-            let report = analyze_game(game, args)?;
+            let mut report = analyze_game(game, args)?;
+            let include_ignored = args.get_flag("include-ignored");
+            let ignored = if include_ignored {
+                gsa_workspace::ignored_rules::IgnoredRules::default()
+            } else {
+                rules::load_ignored_rules()
+            };
+            let suppressed = if include_ignored {
+                0
+            } else {
+                rules::suppress_ignored_entries(&mut report, &ignored)
+            };
             emit(&if args.get_flag("json") {
                 serde_json::to_string_pretty(&report)
                     .map_err(|_| (1, "Cannot render automatic assessment."))?
                     + "\n"
             } else {
                 let mut text = gsa_workspace::report_text(&report);
-                if let Some(quick_apply) = quick_apply_text(&report) {
+                if let Some(quick_apply) = quick_apply_text(&report, &ignored) {
                     text.push_str(&quick_apply);
+                }
+                if suppressed > 0 {
+                    let _ = writeln!(
+                        text,
+                        "\nSuppressed {suppressed} ignored finding(s) via IgnoredRules (pass --include-ignored to show)."
+                    );
                 }
                 text
             })?;
@@ -935,7 +980,7 @@ fn execute_legacy(name: &str, args: &ArgMatches) -> Result<i32, (i32, &'static s
             let id = GameId::try_from(get(args, "id").to_owned()).map_err(usage)?;
             let profile_id = GameId::try_from(get(args, "profile").to_owned()).map_err(usage)?;
             let registration = registry.load(&id, &profile_id).map_err(usage)?;
-            let report = rules::assess(&registration).map_err(|e| (1, e))?;
+            let report = advice_rules::assess(&registration).map_err(|e| (1, e))?;
             let text = if args.get_flag("json") {
                 reports::json(&report).map_err(|_| (1, "Cannot render report."))?
             } else {
@@ -1088,13 +1133,71 @@ fn shell_quote_assignment(key: &str, value: &str) -> String {
     }
 }
 
-fn quick_apply_text(report: &collection::AutomaticReport) -> Option<String> {
+fn render_completions(shell_raw: &str) -> Result<String, (i32, String)> {
+    let shell = match shell_raw {
+        "bash" => clap_complete::Shell::Bash,
+        "zsh" => clap_complete::Shell::Zsh,
+        "fish" => clap_complete::Shell::Fish,
+        _ => return Err((2, format!("Unsupported shell '{shell_raw}'."))),
+    };
+    let mut buf = Vec::new();
+    for bin in ["gsadvisor", "gamesetupadvisor"] {
+        let mut cmd = command();
+        clap_complete::generate(shell, &mut cmd, bin, &mut buf);
+    }
+    String::from_utf8(buf)
+        .map_err(|_| (1, "Generated completions were not valid UTF-8.".to_owned()))
+}
+
+fn render_manpage() -> Result<String, (i32, String)> {
+    let mut buf = Vec::new();
+    let cmd = command().display_name("gsadvisor");
+    clap_mangen::Man::new(cmd)
+        .title("GSADVISOR")
+        .render(&mut buf)
+        .map_err(|_| (1, "Cannot render manpage.".to_owned()))?;
+    let mut out = String::from_utf8(buf)
+        .map_err(|_| (1, "Generated manpage was not valid UTF-8.".to_owned()))?;
+    out.push_str(
+        ".SH ENVIRONMENT\n\
+         .TP\n.B XDG_CONFIG_HOME\nConfiguration root (registrations, integrations, launch profiles, ignored rules, network preferences).\n\
+         .TP\n.B XDG_DATA_HOME\nSnapshot storage root.\n\
+         .TP\n.B XDG_STATE_HOME\nSnapshot user marks and exported diagnostics bundles.\n\
+         .TP\n.B NO_COLOR\nDisable ANSI color output in terminal tables when non\\-empty.\n\
+         .TP\n.B GSA_LOG\nMinimum tracing level for the path\\-redacted diagnostics ring buffer (error, warn, info, debug, trace).\n\
+         .SH EXIT STATUS\n\
+         .TP\n.B 0\nSuccess.\n\
+         .TP\n.B 1\nUnexpected execution or I/O failure.\n\
+         .TP\n.B 2\nInvalid CLI usage, missing target, or safety validation rejection.\n\
+         .TP\n.B 3\nPartial analysis report (expected when manual facts are incomplete or runtime use is unverified).\n\
+         .TP\n.B 4\nBlocked by the running\\-game or running\\-launcher process guard.\n\
+         .TP\n.B 5\nAborted mid\\-collection because a target game process started.\n",
+    );
+    Ok(out)
+}
+
+fn quick_apply_text(
+    report: &collection::AutomaticReport,
+    ignored: &gsa_workspace::ignored_rules::IgnoredRules,
+) -> Option<String> {
     use gsa_launch::launch_profile::GsaWrapper;
-    use gsa_workspace::{ProfileAction, ProfileScopeAdvice, launch_builder};
+    use gsa_workspace::{
+        ProfileAction, ProfileScopeAdvice, ignored_rules::rule_key_for_profile_item_name,
+        launch_builder,
+    };
     let launch = launch_builder::build(report)?;
-    if launch.profile_items.is_empty()
-        && launch.gsa_setup_command.is_none()
-        && !launch.gsa_wrapper_active
+    let visible_items: Vec<_> = launch
+        .profile_items
+        .iter()
+        .filter(|item| {
+            item.action == ProfileAction::Keep
+                || !ignored.is_ignored(
+                    &report.game.key,
+                    &rule_key_for_profile_item_name(&item.name),
+                )
+        })
+        .collect();
+    if visible_items.is_empty() && launch.gsa_setup_command.is_none() && !launch.gsa_wrapper_active
     {
         return None;
     }
@@ -1137,7 +1240,7 @@ fn quick_apply_text(report: &collection::AutomaticReport) -> Option<String> {
     let mut global_flags = Vec::new();
     let mut game_flags = Vec::new();
     let mut baseline_items = Vec::new();
-    for item in &launch.profile_items {
+    for item in visible_items {
         if item.action == ProfileAction::Keep {
             let label = match &item.value {
                 Some(val) => format!("{}={val}", item.name),
@@ -1405,8 +1508,10 @@ mod tests {
 
     #[test]
     fn quick_apply_text_emits_steam_and_lutris_commands() {
+        let empty_ignored = gsa_workspace::ignored_rules::IgnoredRules::default();
         let steam_inactive = sample_actionable_report(Launcher::Steam, false);
-        let text = quick_apply_text(&steam_inactive).expect("expected quick-apply section");
+        let text = quick_apply_text(&steam_inactive, &empty_ignored)
+            .expect("expected quick-apply section");
         assert!(text.contains("Suggested Quick-Apply (gsa-run):"));
         assert!(text.contains("not detected in launch chain"));
         assert!(text.contains("%command%"));
@@ -1415,49 +1520,67 @@ mod tests {
         assert!(text.contains("gsadvisor profile set steam-native-999999-0123456789ab"));
         assert!(text.contains("MESA_SHADER_CACHE_DISABLE=false"));
 
+        let mut ignored_ntsync = gsa_workspace::ignored_rules::IgnoredRules::default();
+        ignored_ntsync.ignore_global("env:PROTON_USE_NTSYNC");
+        let filtered_text = quick_apply_text(&steam_inactive, &ignored_ntsync)
+            .expect("expected quick-apply section");
+        assert!(!filtered_text.contains("PROTON_USE_NTSYNC=1"));
+        assert!(filtered_text.contains("MESA_SHADER_CACHE_DISABLE=false"));
+
         let lutris_inactive = sample_actionable_report(Launcher::Lutris, false);
-        let ltext = quick_apply_text(&lutris_inactive).expect("expected quick-apply section");
+        let ltext = quick_apply_text(&lutris_inactive, &empty_ignored)
+            .expect("expected quick-apply section");
         assert!(ltext.contains("gsadvisor profile enable-launcher lutris-native-0123456789ab"));
 
         let steam_active = sample_actionable_report(Launcher::Steam, true);
-        let atext = quick_apply_text(&steam_active).expect("expected quick-apply section");
+        let atext =
+            quick_apply_text(&steam_active, &empty_ignored).expect("expected quick-apply section");
         assert!(atext.contains("active in launch chain"));
         assert!(!atext.contains("Setup ("));
     }
 
     #[test]
     fn quick_apply_text_returns_none_without_advice() {
+        let empty_ignored = gsa_workspace::ignored_rules::IgnoredRules::default();
         let mut r = sample_actionable_report(Launcher::Steam, false);
         r.assessment.advice = None;
-        assert!(quick_apply_text(&r).is_none());
+        assert!(quick_apply_text(&r, &empty_ignored).is_none());
     }
 
     #[test]
     fn completions_and_manpage_are_deterministic_and_cover_new_subcommands() {
-        let cmd = command();
-        let bash_a = docs_gen::render_completions(&cmd, docs_gen::Shell::Bash);
-        let bash_b = docs_gen::render_completions(&cmd, docs_gen::Shell::Bash);
+        let bash_a = render_completions("bash").unwrap();
+        let bash_b = render_completions("bash").unwrap();
         assert_eq!(bash_a, bash_b);
         assert!(bash_a.contains("debug-bundle"));
         assert!(bash_a.contains("completions"));
         assert!(bash_a.contains("manpage"));
+        assert!(bash_a.contains("system-fix"));
+        assert!(bash_a.contains("rules"));
+        assert!(bash_a.contains("enable-steam-all"));
         assert!(bash_a.contains("--gamescope-enable"));
+        assert!(bash_a.contains("--prefer-output"));
 
-        let zsh = docs_gen::render_completions(&cmd, docs_gen::Shell::Zsh);
-        assert!(zsh.contains("#compdef gsadvisor gamesetupadvisor"));
+        let zsh = render_completions("zsh").unwrap();
+        assert!(zsh.contains("#compdef gsadvisor"));
+        assert!(zsh.contains("#compdef gamesetupadvisor"));
         assert!(zsh.contains("debug-bundle"));
 
-        let fish = docs_gen::render_completions(&cmd, docs_gen::Shell::Fish);
+        let fish = render_completions("fish").unwrap();
         assert!(fish.contains("complete -c gsadvisor"));
         assert!(fish.contains("complete -c gamesetupadvisor"));
 
-        let man_a = docs_gen::render_manpage(&cmd);
-        let man_b = docs_gen::render_manpage(&cmd);
+        let man_a = render_manpage().unwrap();
+        let man_b = render_manpage().unwrap();
         assert_eq!(man_a, man_b);
         assert!(man_a.contains(".TH GSADVISOR 1"));
-        assert!(man_a.contains("gsadvisor debug\\-bundle"));
-        assert!(man_a.contains("gsadvisor snapshot remove"));
-        assert!(man_a.contains("gsadvisor profile list"));
+        assert!(man_a.contains(".SH SUBCOMMANDS"));
+        assert!(man_a.contains(".SH ENVIRONMENT"));
+        assert!(man_a.contains(".SH EXIT STATUS"));
+        assert!(man_a.contains("NO_COLOR"));
+        assert!(man_a.contains("debug\\-bundle"));
+        assert!(man_a.contains("system\\-fix"));
+        assert!(man_a.contains("rules"));
     }
 
     #[test]

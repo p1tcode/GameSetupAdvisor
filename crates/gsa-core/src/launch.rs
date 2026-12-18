@@ -102,14 +102,11 @@ fn assignment_value(text: &str, origin: Origin, profile: &mut LaunchProfile) -> 
             let mut flags = std::collections::BTreeSet::new();
             let mut supported = true;
             for flag in value.split(',').filter(|s| !s.is_empty()) {
-                match flag {
-                    "wined3d" => {
-                        flags.insert(CompatFlag::Wined3d);
+                match CompatFlag::from_token(flag) {
+                    Some(parsed) => {
+                        flags.insert(parsed);
                     }
-                    "vkd3dlowlatency" => {
-                        flags.insert(CompatFlag::Vkd3dLowLatency);
-                    }
-                    _ => supported = false,
+                    None => supported = false,
                 }
             }
             if supported {
@@ -271,6 +268,43 @@ mod tests {
             quoted
                 .diagnostics
                 .contains(&Diagnostic::UnsupportedLaunchSyntax)
+        );
+    }
+
+    #[test]
+    fn parse_recognizes_full_steam_compat_config_token_set() {
+        let parsed = parse(
+            "STEAM_COMPAT_CONFIG=nofsync,noesync,nontsync,forcelgadd,enablewayland,enablehdr,nosteaminput,vkd3dlowlatency,dxvklowlatency,wined3d %command%",
+            &[],
+        );
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let Some(SettingValue::CompatFlags(flags)) = parsed.environment
+            [&EnvironmentKey::CompatConfig]
+            .value
+            .as_ref()
+        else {
+            panic!("expected CompatFlags");
+        };
+        assert!(flags.contains(&CompatFlag::NoFsync));
+        assert!(flags.contains(&CompatFlag::NoEsync));
+        assert!(flags.contains(&CompatFlag::NoNtsync));
+        assert!(flags.contains(&CompatFlag::ForceLargeAddressAware));
+        assert!(flags.contains(&CompatFlag::EnableWayland));
+        assert!(flags.contains(&CompatFlag::EnableHdr));
+        assert!(flags.contains(&CompatFlag::NoSteamInput));
+        assert!(flags.contains(&CompatFlag::Vkd3dLowLatency));
+        assert!(flags.contains(&CompatFlag::DxvkLowLatency));
+        assert!(flags.contains(&CompatFlag::Wined3d));
+
+        for flag in flags {
+            assert_eq!(CompatFlag::from_token(flag.as_token()), Some(*flag));
+        }
+
+        let unknown = parse("STEAM_COMPAT_CONFIG=wined3d,invented_flag %command%", &[]);
+        assert!(unknown.diagnostics.contains(&Diagnostic::InvalidValue));
+        assert_eq!(
+            unknown.environment[&EnvironmentKey::CompatConfig].value,
+            Some(SettingValue::Unknown)
         );
     }
 }

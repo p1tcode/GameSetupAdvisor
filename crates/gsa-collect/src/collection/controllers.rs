@@ -95,6 +95,44 @@ pub struct Controllers {
     pub power: Option<power::PowerSetup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub falcond: Option<falcond::FalcondSetup>,
+    /// Live read-only D-Bus ClientCount from com.feralinteractive.GameMode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gamemode_active_clients: Option<u32>,
+}
+
+#[cfg(feature = "dbus")]
+fn probe_gamemode_active_clients() -> Option<u32> {
+    use zbus::zvariant::Value as ZValue;
+    let conn = zbus::blocking::connection::Builder::session()
+        .ok()?
+        .method_timeout(std::time::Duration::from_millis(250))
+        .build()
+        .ok()?;
+    let dbus = zbus::blocking::fdo::DBusProxy::new(&conn).ok()?;
+    let bus_name = "com.feralinteractive.GameMode".try_into().ok()?;
+    if !dbus.name_has_owner(bus_name).unwrap_or(false) {
+        return None;
+    }
+    let proxy = zbus::blocking::Proxy::new(
+        &conn,
+        "com.feralinteractive.GameMode",
+        "/com/feralinteractive/GameMode",
+        "com.feralinteractive.GameMode",
+    )
+    .ok()?;
+    let val: zbus::zvariant::OwnedValue = proxy.get_property("ClientCount").ok()?;
+    match &*val {
+        ZValue::I32(n) => u32::try_from(*n).ok(),
+        ZValue::U32(n) => Some(*n),
+        ZValue::I64(n) => u32::try_from(*n).ok(),
+        ZValue::U64(n) => u32::try_from(*n).ok(),
+        _ => None,
+    }
+}
+
+#[cfg(not(feature = "dbus"))]
+fn probe_gamemode_active_clients() -> Option<u32> {
+    None
 }
 
 #[doc(hidden)]
@@ -278,6 +316,13 @@ pub fn collect<H: Host>(c: &mut Collector<'_, H>, paths: &Paths) -> Controllers 
     result.name_only.sort();
     if let Some(issue) = result.scan_issue {
         gap(&mut c.gaps, Area::System, "controllers.process_scan", issue);
+    }
+    if c.host.is_live_host()
+        && paths.sys == Path::new("/sys")
+        && paths.proc == Path::new("/proc")
+        && paths.etc == Path::new("/etc")
+    {
+        result.gamemode_active_clients = probe_gamemode_active_clients();
     }
     result
 }
@@ -655,4 +700,31 @@ pub fn policy_example_unassessed() -> AutomaticReport {
         ..Default::default()
     });
     report
+}
+
+#[cfg(test)]
+mod dbus_probe_tests {
+    use super::*;
+    use crate::collection::test_fixtures::{Memory, paths};
+
+    #[test]
+    fn mock_host_leaves_dbus_fields_none_and_serde_backward_compat_works() {
+        let host = Memory::default();
+        let p = paths();
+        let mut c = Collector::new(&host);
+        let ctrls = collect(&mut c, &p);
+        assert!(ctrls.gamemode_active_clients.is_none());
+        assert!(
+            ctrls
+                .power
+                .as_ref()
+                .is_some_and(|pw| pw.ppd_active_profile.is_none())
+        );
+
+        let json = serde_json::to_string(&ctrls).unwrap();
+        assert!(!json.contains("gamemode_active_clients"));
+        assert!(!json.contains("ppd_active_profile"));
+        let roundtrip: Controllers = serde_json::from_str(&json).unwrap();
+        assert!(roundtrip.gamemode_active_clients.is_none());
+    }
 }

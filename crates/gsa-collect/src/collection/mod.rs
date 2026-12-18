@@ -24,6 +24,7 @@ pub mod discovery;
 pub mod environment;
 #[doc(hidden)]
 pub mod fgmod;
+pub mod flatpak_overrides;
 #[doc(hidden)]
 pub mod formats;
 pub mod frame_limits;
@@ -36,6 +37,7 @@ pub use gamescope::safe_flags as safe_gamescope_flags;
 pub mod gpu_names;
 pub mod graphics;
 pub mod graphics_config;
+pub mod host_health;
 pub mod host_snapshot;
 pub use host_snapshot::HostSnapshot;
 #[doc(hidden)]
@@ -55,6 +57,7 @@ pub use nvapi::{
 };
 pub mod launcher_config;
 pub mod policy;
+pub mod prefix_integrity;
 pub mod presentation;
 mod progress;
 pub mod proton_config;
@@ -553,7 +556,13 @@ fn analyze_guarded_with_snapshot_and_log(
                         | Launcher::Faugus
                         | Launcher::Bottles
                         | Launcher::Itch
-                ) {
+                ) || (matches!(
+                    game.instance.launcher,
+                    Launcher::Steam | Launcher::Manual
+                ) && (config.chain.umu_requested
+                    || config.tool_paths.contains_key("PROTONPATH")
+                    || config.runner.is_some()))
+                {
                     protonfixes::collect_non_steam(&mut c, paths, game, &mut config);
                 }
             }
@@ -597,10 +606,43 @@ fn analyze_guarded_with_snapshot_and_log(
                     .prefix
                     .as_deref()
                     .and_then(system::probe_filesystem_type);
-                if game_fs_type.is_some() || prefix_fs_type.is_some() {
+                let game_free_bytes = host_health::probe_free_bytes(c.host, &selected.installation);
+                let prefix_free_bytes = config
+                    .prefix
+                    .as_deref()
+                    .and_then(|p| host_health::probe_free_bytes(c.host, p));
+                let flatpak_overrides =
+                    flatpak_overrides::collect(&mut c, paths, &selected, &config);
+                let prefix_integrity = prefix_integrity::collect(&mut c, &config);
+                if game_fs_type.is_some()
+                    || prefix_fs_type.is_some()
+                    || game_free_bytes.is_some()
+                    || prefix_free_bytes.is_some()
+                    || flatpak_overrides.is_some()
+                    || prefix_integrity.is_some()
+                {
                     let telemetry = system.telemetry.get_or_insert_with(Default::default);
-                    telemetry.game_fs_type = game_fs_type;
-                    telemetry.prefix_fs_type = prefix_fs_type;
+                    if game_fs_type.is_some() {
+                        telemetry.game_fs_type = game_fs_type;
+                    }
+                    if prefix_fs_type.is_some() {
+                        telemetry.prefix_fs_type = prefix_fs_type;
+                    }
+                    if game_free_bytes.is_some() || prefix_free_bytes.is_some() {
+                        let disk = telemetry.disk_free.get_or_insert_with(Default::default);
+                        if game_free_bytes.is_some() {
+                            disk.game_free_bytes = game_free_bytes;
+                        }
+                        if prefix_free_bytes.is_some() {
+                            disk.prefix_free_bytes = prefix_free_bytes;
+                        }
+                    }
+                    if flatpak_overrides.is_some() {
+                        telemetry.flatpak_overrides = flatpak_overrides;
+                    }
+                    if prefix_integrity.is_some() {
+                        telemetry.prefix_integrity = prefix_integrity;
+                    }
                 }
                 tools::collect(&mut c, &selected, &mut config);
                 pacing::collect(&mut c, paths, &selected, &mut config);

@@ -428,7 +428,7 @@ fn library_assess_all_updates_badges_filters_and_supports_stop() {
                 .expect("Space Marine 2 report");
             let mut rules = controller.ignored_rules.borrow_mut();
             for setting in report.suggested_changes() {
-                let key = crate::desktop::ignored_rules::rule_key_for_setting(setting);
+                let key = gsa_workspace::ignored_rules::rule_key_for_setting(setting);
                 rules.ignore_game("steam-native-2183900-0123456789ab", &key);
             }
         }

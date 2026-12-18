@@ -4,10 +4,12 @@
 mod cards;
 mod graphics;
 pub mod history;
+pub mod ignored_rules;
 mod jobs;
 pub mod launch_builder;
 mod launcher;
 pub mod links;
+pub mod profile_changes;
 
 pub fn report_text(report: &gsa_collect::collection::AutomaticReport) -> String {
     let build_launch = |r: &gsa_collect::collection::AutomaticReport| {
@@ -50,6 +52,7 @@ mod session;
 mod settings;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub(crate) use crate as workspace;
+use gsa_actions::launcher_setup;
 use gsa_advice::advice;
 use gsa_collect::{
     collection::{
@@ -58,7 +61,6 @@ use gsa_collect::{
     },
     guard::{GuardReason, GuardState},
     inspection::PeFormat,
-    launcher_setup,
 };
 #[cfg(any(test, feature = "test-fixtures"))]
 pub(crate) use gsa_collect::{guard, inspection};
@@ -1369,6 +1371,32 @@ fn known_declaration_name(key: &str) -> Option<&'static str> {
         "mangohud.launcher_requested",
         "gamescope.launcher_requested",
         "gamemode.launcher_requested",
+        "pacing.fps_cleanup_eligible",
+        "heroic.eacRuntime",
+        "heroic.battlEyeRuntime",
+        "heroic.autoInstallDxvk",
+        "heroic.autoInstallVkd3d",
+        "heroic.autoInstallNvapi",
+        "heroic.enableFSR",
+        "bottles.dxvk",
+        "bottles.vkd3d",
+        "bottles.nvapi",
+        "bottles.fsr",
+        "bottles.arch",
+        "bottles.arch_win32",
+        "umu.runtime_present",
+        "umu.gameid_declared",
+        "umu.store_declared",
+        "lutris.wine.dxvk",
+        "lutris.wine.vkd3d",
+        "lutris.wine.esync",
+        "lutris.wine.fsync",
+        "lutris.wine.nvapi",
+        "lutris.wine.eac",
+        "lutris.wine.battleye",
+        "lutris.wine.wayland",
+        "lutris.wine.hdr",
+        "prefix.proton_major",
         "unreal.default.bUseVSync",
         "unreal.default.FrameRateLimit",
         "unreal.saved_windows.bUseVSync",

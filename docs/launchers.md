@@ -6,7 +6,7 @@ GameSetupAdvisor discovers games through a pluggable `LauncherProvider` architec
 
 | Launcher | Variants Supported | Discovery & Config Read | `gsa-run` Setup |
 | --- | --- | --- | --- |
-| **Steam** | Native, Flatpak, Snap, Non-Steam `shortcuts.vdf` | `libraryfolders.vdf`, `appmanifest_*.acf`, `loginusers.vdf`, `localconfig.vdf`, `shortcuts.vdf`, `appinfo.vdf` | Guarded offline `localconfig.vdf` patching + manual `gsa-run %command%` copy helper |
+| **Steam** | Native, Flatpak, Snap, Non-Steam `shortcuts.vdf` | `libraryfolders.vdf`, `appmanifest_*.acf`, `loginusers.vdf`, `localconfig.vdf`, `shortcuts.vdf`, `appinfo.vdf` | Guarded offline `localconfig.vdf` patching (Native & Snap Steam); read-only discovery + copyable `gsa-run` helper for Flatpak Steam (`flatpak-spawn --host ... gsa-run %command%`) & non-Steam `shortcuts.vdf` (`gsa-run %command%`) |
 | **Lutris** | Native, Flatpak | `pga.db` (read-only + WAL fallback) and `games/*.yml` | Automatic YAML patching (`prefix_command` / `command_wrapper`) with `.gsa-orig.bak` + ring backups |
 | **Heroic** | Native, Flatpak (Epic/Legendary, GOG, Amazon/Nile, Sideload) | Store install manifests + `GamesConfig/<id>.json` + `config.json` | Automatic JSON `wrapperOptions` patching preserving key order & defaults |
 | **Faugus** | Native, Flatpak | `games.json`, `envar.json`, `config.ini` | Automatic JSON launch-option patching using token spans |
@@ -15,7 +15,7 @@ GameSetupAdvisor discovers games through a pluggable `LauncherProvider` architec
 
 ## Guarded Offline Steam `localconfig.vdf` Automation
 
-Historically, Steam users had to paste `gsa-run %command%` manually into every game's **Launch Options** dialog because Steam overwrites `localconfig.vdf` while running. GameSetupAdvisor supports **guarded offline patching** of `localconfig.vdf` (and non-Steam `shortcuts.vdf`):
+Historically, Steam users had to paste `gsa-run %command%` manually into every game's **Launch Options** dialog because Steam overwrites `localconfig.vdf` while running. GameSetupAdvisor supports **guarded offline patching** of Native and Snap Steam `localconfig.vdf` (while Flatpak Steam and non-Steam `shortcuts.vdf` remain read-only discovery with a copyable `gsa-run` launch helper: `flatpak_run_bridge_command_for` / `gsa-run %command%`):
 
 1. **Process safety gate:** Verifies via `/proc` (`RunningGameCheck`) that `steam` and `steamwebhelper` are **not** running before touching any Steam config. If Steam is running, writes fail closed and you are prompted to close Steam or copy `gsa-run %command%` manually.
 2. **Directory lock:** Acquires an exclusive `flock` on `userdata/<uid>/config/`.

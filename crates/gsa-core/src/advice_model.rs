@@ -309,11 +309,54 @@ pub fn parse_advice_declaration(key: &str, raw: &str, source: &str) -> Option<De
             .unwrap_or(Value::Unknown)
     } else if matches!(
         key,
-        "MESA_SHADER_CACHE_MAX_SIZE" | "__GL_SHADER_DISK_CACHE_SIZE" | "AMD_VULKAN_ICD"
+        "MESA_SHADER_CACHE_MAX_SIZE"
+            | "__GL_SHADER_DISK_CACHE_SIZE"
+            | "AMD_VULKAN_ICD"
+            | "DXVK_FILTER_DEVICE_NAME"
+            | "MESA_VK_WSI_PRESENT_MODE"
+            | "VKD3D_FEATURE_LEVEL"
+            | "VKD3D_DISABLE_EXTENSIONS"
+            | "DXVK_NVAPI_DRS_SETTINGS"
+            | "NVPRESENT_QUEUE_FAMILY"
+            | "SDL_VIDEO_DRIVER"
+            | "SDL_AUDIO_DRIVER"
+            | "SDL_VIDEODRIVER"
     ) {
         gsa_launch::env_registry::graphics_literal(key, raw)
             .map(|v| Value::Tokens(vec![v]))
             .unwrap_or(Value::Unknown)
+    } else if key == "PROTON_FSR4_MODEL" {
+        gsa_launch::env_registry::proton_fsr4_model(raw)
+            .map(|v| Value::Tokens(vec![v.to_owned()]))
+            .unwrap_or(Value::Unknown)
+    } else if key == "WINE_AUDIO_DRIVER" {
+        gsa_launch::env_registry::wine_audio_driver(raw)
+            .map(|v| Value::Tokens(vec![v.to_owned()]))
+            .unwrap_or(Value::Unknown)
+    } else if matches!(key, "WAYLANDDRV_PRIMARY_MONITOR" | "PROTON_WAYLAND_MONITOR") {
+        gsa_launch::env_registry::validate_connector_name(raw)
+            .ok()
+            .map(|v| Value::Tokens(vec![v]))
+            .unwrap_or(Value::Unknown)
+    } else if key == "WINEDEBUG" {
+        gsa_launch::env_registry::validate_winedebug(raw)
+            .ok()
+            .map(|v| Value::Tokens(vec![v]))
+            .unwrap_or(Value::Unknown)
+    } else if matches!(
+        key,
+        "PROTON_DLSS_UPGRADE"
+            | "PROTON_FSR4_UPGRADE"
+            | "PROTON_FSR4_RDNA3_UPGRADE"
+            | "PROTON_XESS_UPGRADE"
+            | "PROTON_MLFG_UPGRADE"
+    ) {
+        match gsa_launch::env_registry::validate_bool_or_version_pin(raw) {
+            Ok(val) if val == "0" => Value::Integer(0),
+            Ok(val) if val == "1" => Value::Integer(1),
+            Ok(pin) => Value::Tokens(vec![pin]),
+            Err(_) => Value::Unknown,
+        }
     } else if key == "VKD3D_LOW_LATENCY_OFFSET" {
         crate::launch::decimal_integer(raw)
             .filter(|n| (-1..=65536).contains(n))
@@ -331,4 +374,81 @@ pub fn parse_advice_declaration(key: &str, raw: &str, source: &str) -> Option<De
         source: source.into(),
         kind: FactKind::Configured,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_advice_declaration_covers_track1_and_track4_keys() {
+        assert_eq!(
+            parse_advice_declaration("DXVK_FILTER_DEVICE_NAME", "NVIDIA GeForce RTX 4090", "test")
+                .unwrap()
+                .value,
+            Value::Tokens(vec!["NVIDIA GeForce RTX 4090".into()])
+        );
+        assert_eq!(
+            parse_advice_declaration("DXVK_FILTER_DEVICE_NAME", "bad;cmd", "test")
+                .unwrap()
+                .value,
+            Value::Unknown
+        );
+        assert_eq!(
+            parse_advice_declaration("MANGOHUD", "1", "test")
+                .unwrap()
+                .value,
+            Value::Integer(1)
+        );
+        assert_eq!(
+            parse_advice_declaration("MANGOHUD_DLSYM", "1", "test")
+                .unwrap()
+                .value,
+            Value::Integer(1)
+        );
+        assert_eq!(
+            parse_advice_declaration("ENABLE_VKBASALT", "1", "test")
+                .unwrap()
+                .value,
+            Value::Integer(1)
+        );
+        assert_eq!(
+            parse_advice_declaration("MESA_VK_WSI_PRESENT_MODE", "MAILBOX", "test")
+                .unwrap()
+                .value,
+            Value::Tokens(vec!["mailbox".into()])
+        );
+        assert_eq!(
+            parse_advice_declaration("PROTON_DLSS_UPGRADE", "310.2.1", "test")
+                .unwrap()
+                .value,
+            Value::Tokens(vec!["310.2.1".into()])
+        );
+        assert_eq!(
+            parse_advice_declaration("PROTON_DLSS_UPGRADE", "1", "test")
+                .unwrap()
+                .value,
+            Value::Integer(1)
+        );
+        assert_eq!(
+            parse_advice_declaration("PROTON_FSR4_MODEL", "INT8_LITE", "test")
+                .unwrap()
+                .value,
+            Value::Tokens(vec!["int8_lite".into()])
+        );
+        assert_eq!(
+            parse_advice_declaration("PROTON_VKD3D_HEAP", "1", "test")
+                .unwrap()
+                .value,
+            Value::Integer(1)
+        );
+        assert_eq!(
+            parse_advice_declaration("NVPRESENT_ENABLE_SMOOTH_MOTION", "1", "test")
+                .unwrap()
+                .value,
+            Value::Integer(1)
+        );
+        assert!(parse_advice_declaration("GAMEID", "umu-123", "test").is_none());
+        assert!(parse_advice_declaration("STORE", "gog", "test").is_none());
+    }
 }

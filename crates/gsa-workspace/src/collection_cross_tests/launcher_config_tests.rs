@@ -155,7 +155,7 @@ fn lutris_checkboxes_cascade_and_empty_game_hook_clears_saved_command() {
     );
 }
 
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 #[test]
 fn lutris_results_name_the_game_platform_and_scope_the_empty_gpu_check() {
     use crate::{AttemptToken, ReportView};
@@ -384,7 +384,7 @@ fn incomplete_profiles_cannot_establish_saved_precedence_or_publish_tuning_actio
     );
 }
 
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 fn wine_host(local: &str, runner: &str) -> Memory {
     let mut host = Memory::default();
     host.put(
@@ -398,11 +398,12 @@ fn wine_host(local: &str, runner: &str) -> Memory {
     host.put("/fixture/data/lutris/runners/wine.yml", runner);
     host
 }
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 fn proton_files(host: &mut Memory, root: &str) {
     host.put("/fixture/bin/umu-run", "fixture launcher");
     host.executable_modes
         .insert("/fixture/bin/umu-run".into(), true);
+    host.put("/fixture/data/umu/steamrt3/run", "fixture steamrt3");
     host.put(format!("{root}/proton"), "fixture entry");
     host.put(format!("{root}/files/bin/wine"), "fixture Wine");
     host.put(
@@ -411,7 +412,7 @@ fn proton_files(host: &mut Memory, root: &str) {
     );
 }
 
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 #[test]
 fn named_lutris_runner_matches_an_installation_and_keeps_graphics_scope() {
     use gsa_collect::collection::lutris_wine::Layout;
@@ -455,7 +456,7 @@ fn named_lutris_runner_matches_an_installation_and_keeps_graphics_scope() {
     assert!(view.settings.iter().any(|s| s.title == "VKD3D · Lutris graphics" && s.suggested.contains("Proton manages")));
 }
 
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 #[test]
 fn inherited_custom_roots_private_names_and_dynamic_builds_are_distinct() {
     use gsa_collect::collection::lutris_wine::Layout;
@@ -512,7 +513,7 @@ fn inherited_custom_roots_private_names_and_dynamic_builds_are_distinct() {
     }
 }
 
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 #[test]
 fn steam_library_aliases_deduplicate_and_conflicting_lutris_installs_stay_unresolved() {
     use gsa_collect::collection::lutris_wine::Layout;
@@ -549,7 +550,7 @@ fn steam_library_aliases_deduplicate_and_conflicting_lutris_installs_stay_unreso
     );
 }
 
-#[cfg(feature = "lutris-sqlite")]
+#[cfg(feature = "sqlite")]
 #[test]
 fn lutris_renderer_advice_uses_saved_settings_and_a_reviewed_script_for_any_title() {
     use crate::{

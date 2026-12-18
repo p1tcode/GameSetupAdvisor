@@ -1,15 +1,14 @@
 //! Clean single-column Advice workspace (Option A) and Gamescope/Tweaks tab hosts.
 use super::{
-    OpenDetail, RecheckAction, RemediateAction, priority_badge, priority_style, value_comparison,
+    CleanFpsConflictAction, CleanFpsConflictResult, OpenDetail, RecheckAction, RemediateAction,
+    priority_badge, priority_style, value_comparison,
 };
 use crate::desktop::{
     apply_profile_dialog::{self, ProfileChangeSet, StagedReviewContext},
     async_guard::RequestGate,
     clear, code_preview_block,
     detail_view::DetailContent,
-    expander, heading,
-    ignored_rules::{IgnoredRules, rule_key_for_profile_item_name, rule_key_for_setting},
-    label, show_toast, show_undo_toast,
+    expander, heading, label, show_toast, show_undo_toast,
     system_fix::{
         AdminApplyAvailability, HostSystemEnv, SystemFixKind, build_plan, present_apply_dialog,
     },
@@ -19,13 +18,20 @@ use crate::desktop::{
     },
 };
 use adw::prelude::*;
-use gsa_collect::launcher_setup::{
-    LauncherWriteScope, disable_gsa_run, has_launcher_backup, restore_launcher_backup,
+use gsa_actions::launcher_setup::{
+    LauncherTarget, LauncherWriteScope, LutrisGlobalShadow, disable_gsa_run, has_launcher_backup,
+    lutris_global_shadow, restore_launcher_backup,
+};
+use gsa_actions::remediation::{
+    RemediationAction, RemediationInventory, inspect_remediation_state,
 };
 use gsa_launch::launch_profile::{
     display_compact_command, display_compact_path, resolve_gsa_run_command,
 };
 use gsa_launch::tweak_catalog::{self, StagedProfileDraft};
+use gsa_workspace::ignored_rules::{
+    IgnoredRules, rule_key_for_profile_item_name, rule_key_for_setting,
+};
 use gsa_workspace::*;
 use gtk::{accessible::Property, glib};
 use std::{
@@ -105,7 +111,7 @@ struct InspectorApplyCtx {
     game_title: String,
     game_key: String,
     lookup: Option<gsa_launch::launch_profile::GsaLookupEntry>,
-    launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
+    launcher_target: Option<LauncherTarget>,
     wrapper_active: bool,
     setup_label: Option<String>,
     setup_command: SharedSetupCommand,
@@ -118,6 +124,7 @@ struct InspectorApplyCtx {
     on_ignored_changed: Option<Rc<dyn Fn()>>,
     on_reassess: Option<Rc<dyn Fn()>>,
     on_profile_saved: Option<ProfileSavedCallback>,
+    on_clean_fps_conflict: Option<CleanFpsConflictAction>,
     rehydrate_inactive: RehydrateSlot,
     on_switch_tab: Rc<dyn Fn(&'static str)>,
 }
@@ -129,7 +136,7 @@ pub(super) struct WorkspaceAdvice {
     pub pending_bar: gtk::Box,
     pub tweaks: TweaksView,
     pub actionable_count: usize,
-    pub wrapper_active: bool,
+    pub wrapper_active: Option<bool>,
     selected: Rc<RefCell<Option<String>>>,
     card_ids: Vec<(String, gtk::glib::WeakRef<gtk::Widget>)>,
     lists: Vec<(gtk::ListBox, Vec<String>, Option<gtk::Expander>)>,
@@ -174,13 +181,14 @@ pub(super) fn build(
     on_switch_tab: Rc<dyn Fn(&'static str)>,
     on_reassess: Option<Rc<dyn Fn()>>,
     on_profile_saved: Option<ProfileSavedCallback>,
+    on_clean_fps_conflict: Option<CleanFpsConflictAction>,
     default_tweaks_filter: crate::desktop::tweaks_view::CatalogFilter,
     lookup: Option<gsa_launch::launch_profile::GsaLookupEntry>,
-    launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
+    launcher_target: Option<LauncherTarget>,
     quick_apply_modes: super::QuickApplyModes,
     discovered_titles: BTreeMap<String, String>,
     on_remediate: Option<RemediateAction>,
-    remediation_inventory: Option<gsa_collect::remediation::RemediationInventory>,
+    remediation_inventory: Option<RemediationInventory>,
     online: &Rc<crate::desktop::online_panel::OnlineController>,
     ignored_rules: Rc<RefCell<IgnoredRules>>,
     on_ignored_changed: Option<Rc<dyn Fn()>>,
@@ -362,13 +370,14 @@ pub(super) fn build(
         let on_remediate_bg = on_remediate.clone();
         let on_reassess_bg = on_reassess.clone();
         glib::MainContext::default().spawn_local(async move {
-            let inv_opt = gtk::gio::spawn_blocking(move || {
-                gsa_collect::remediation::inspect_remediation_state(&install_dir).ok()
-            })
-            .await
-            .ok()
-            .flatten()
-            .filter(|inv| !inv.quarantined_files.is_empty() || !inv.disabled_files.is_empty());
+            let inv_opt =
+                gtk::gio::spawn_blocking(move || inspect_remediation_state(&install_dir).ok())
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|inv| {
+                        !inv.quarantined_files.is_empty() || !inv.disabled_files.is_empty()
+                    });
             if let (Some(slot), Some(inv)) = (slot_w.upgrade(), inv_opt) {
                 slot.append(&build_mod_restore_card(
                     &inv,
@@ -479,7 +488,9 @@ pub(super) fn build(
             .change(false)
             .and_then(|c| SystemFixKind::from_targets(&c.targets))
             .is_some();
-        let is_automated = item.profile_item.is_some() || is_system_fix;
+        let is_automated = item.profile_item.is_some()
+            || is_system_fix
+            || (item.setting.is_pacing_cleanup_eligible() && on_clean_fps_conflict.is_some());
         if is_automated {
             auto_recommended.push(item);
         } else {
@@ -518,6 +529,7 @@ pub(super) fn build(
         on_ignored_changed: on_ignored_changed.clone(),
         on_reassess: on_reassess.clone(),
         on_profile_saved: on_profile_saved.clone(),
+        on_clean_fps_conflict: on_clean_fps_conflict.clone(),
         rehydrate_inactive: rehydrate_inactive.clone(),
         on_switch_tab: on_switch_tab.clone(),
     });
@@ -791,8 +803,10 @@ pub(super) fn build(
     {
         let tw_w = tweaks.downgrade();
         let game_key_bg = view.installation.key.clone();
-        let load_active_details = is_live && !is_flatpak && !is_manual && wrapper_active;
-        let load_inactive_shadow = is_live && !is_flatpak && !is_manual && !wrapper_active;
+        let load_active_details =
+            is_live && finalizable && !is_flatpak && !is_manual && wrapper_active;
+        let load_inactive_shadow =
+            is_live && finalizable && !is_flatpak && !is_manual && !wrapper_active;
         let active_target_bg = if load_active_details {
             launcher_target.clone()
         } else {
@@ -867,7 +881,7 @@ pub(super) fn build(
                         };
                         let lutris_shadow = shadow_target_bg
                             .as_ref()
-                            .and_then(gsa_collect::launcher_setup::lutris_global_shadow);
+                            .and_then(lutris_global_shadow);
                         (
                             saved_global,
                             saved_game,
@@ -1231,7 +1245,7 @@ pub(super) fn build(
         pending_bar,
         tweaks,
         actionable_count,
-        wrapper_active,
+        wrapper_active: finalizable.then_some(wrapper_active),
         selected,
         card_ids,
         lists,
@@ -1245,7 +1259,7 @@ fn build_tweaks_context(
     view: &ReportView,
     initial_filter: crate::desktop::tweaks_view::CatalogFilter,
     lookup: Option<gsa_launch::launch_profile::GsaLookupEntry>,
-    launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
+    launcher_target: Option<LauncherTarget>,
     editable_native: bool,
     wrapper_active: bool,
     setup_label: Option<String>,
@@ -1331,7 +1345,7 @@ enum StatusStripHydration {
         ctrl_row: Option<glib::WeakRef<gtk::Box>>,
         game_title: String,
         game_key: String,
-        launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
+        launcher_target: Option<LauncherTarget>,
         on_reassess: Option<Rc<dyn Fn()>>,
     },
     Inactive {
@@ -1354,7 +1368,7 @@ fn build_gsa_status_strip(
     is_flatpak: bool,
     is_manual: bool,
     lookup: Option<gsa_launch::launch_profile::GsaLookupEntry>,
-    launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
+    launcher_target: Option<LauncherTarget>,
     setup_cmd_shared: SharedSetupCommand,
     on_reassess: Option<Rc<dyn Fn()>>,
     narrow_bp: &adw::Breakpoint,
@@ -1385,6 +1399,28 @@ fn build_gsa_status_strip(
             "Flatpak sandboxes cannot invoke host gsa-run directly; use the copyable launcher options below.",
             "metadata",
         ));
+        strip.append(&text_col);
+        return (strip, None, None);
+    }
+
+    if !view.finalizable() {
+        let launcher = view.installation.launcher;
+        let (heading_text, detail_text) = match view.guard_reason() {
+            Some(gsa_collect::guard::GuardReason::TargetRunning) => (
+                "gsa-run status unavailable while game is running",
+                format!(
+                    "Close the game and reassess to check whether gsa-run is enabled in {launcher}."
+                ),
+            ),
+            _ => (
+                "gsa-run status unavailable",
+                format!(
+                    "Collection did not finish reading {launcher}'s launch options. Reassess to verify whether gsa-run is enabled."
+                ),
+            ),
+        };
+        text_col.append(&label(heading_text, "heading"));
+        text_col.append(&label(&detail_text, "metadata"));
         strip.append(&text_col);
         return (strip, None, None);
     }
@@ -1758,7 +1794,7 @@ fn hydrate_gsa_status_strip(
     effective: Option<gsa_launch::launch_profile::EffectiveGsaProfile>,
     receipt: Option<gsa_launch::launch_profile::GsaLaunchReceipt>,
     backup_path: Option<PathBuf>,
-    lutris_shadow: Option<gsa_collect::launcher_setup::LutrisGlobalShadow>,
+    lutris_shadow: Option<LutrisGlobalShadow>,
 ) {
     match hydration {
         StatusStripHydration::Active {
@@ -2018,7 +2054,6 @@ fn hydrate_gsa_status_strip(
                     + usize::from(p.gamescope.is_some())
             });
             if let Some(shadow) = lutris_shadow {
-                use gsa_collect::launcher_setup::LutrisGlobalShadow;
                 if let Some(head) = head_lbl.upgrade() {
                     head.set_label(match shadow {
                         LutrisGlobalShadow::EmptyGameOverride => {
@@ -2268,6 +2303,8 @@ fn build_advice_card(
     };
 
     let is_system_fix = system_fix_kind.is_some();
+    let is_pacing_cleanup =
+        !keep && setting.is_pacing_cleanup_eligible() && apply_ctx.on_clean_fps_conflict.is_some();
     let is_launcher_toggle =
         change_opt.is_some_and(|c| c.targets.iter().any(|t| t == "launcher.gamemode"));
     let pills_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -2300,6 +2337,17 @@ fn build_advice_card(
         sys_pill.set_valign(gtk::Align::Center);
         sys_pill.set_wrap(false);
         pills_row.append(&sys_pill);
+        has_pill = true;
+    } else if is_pacing_cleanup {
+        let clean_pill = label("MangoHud / GOverlay cleanup", "gsa-scope-pill");
+        clean_pill.add_css_class("gsa-neutral");
+        clean_pill.set_halign(gtk::Align::Start);
+        clean_pill.set_valign(gtk::Align::Center);
+        clean_pill.set_wrap(false);
+        clean_pill.set_tooltip_text(Some(
+            "An active fps_limit entry in MangoHud.conf or GOverlay bgmod.conf can be commented out safely with automatic backups.",
+        ));
+        pills_row.append(&clean_pill);
         has_pill = true;
     } else if is_launcher_toggle {
         let toggle_pill = label("Launcher toggle", "gsa-scope-pill");
@@ -2720,20 +2768,147 @@ fn build_advice_card(
         });
     } else if !keep
         && apply_ctx.wrapper_active
-        && change_opt.is_some_and(|c| c.targets.iter().any(|t| t == "gamescope.upscaler_filter"))
+        && change_opt.is_some_and(|c| {
+            c.targets.iter().any(|t| {
+                t.starts_with("Gamescope → ")
+                    || t == "gamescope.upscaler_filter"
+                    || t == "gamescope.resolution_scaling"
+            })
+        })
     {
         has_left_action = true;
         let open_gs_btn = gtk::Button::with_label("Open Gamescope");
         open_gs_btn.set_widget_name("inspector-open-gamescope");
         open_gs_btn.add_css_class("gsa-action-btn");
         open_gs_btn.set_tooltip_text(Some(
-            "Jump to the Gamescope tab to change or turn off the upscaler filter (-F)",
+            "Jump to the Gamescope tab to adjust resolution scaling (-w/-h) or upscaler filter (-F)",
         ));
         let switch_tab = apply_ctx.on_switch_tab.clone();
         open_gs_btn.connect_clicked(move |_| {
             switch_tab("gamescope");
         });
         left_actions.append(&open_gs_btn);
+    } else if is_pacing_cleanup && let Some(clean_cb) = apply_ctx.on_clean_fps_conflict.clone() {
+        has_left_action = true;
+        let clean_btn = gtk::Button::with_label("Clean fps_limit conflict…");
+        clean_btn.set_widget_name("gsa-clean-fps-conflict");
+        clean_btn.add_css_class("suggested-action");
+        clean_btn.add_css_class("gsa-action-btn");
+        clean_btn.set_tooltip_text(Some(
+            "Preview and comment out conflicting fps_limit entries in MangoHud.conf or bgmod.conf (with automatic .bak backups)",
+        ));
+        let reassess_cb = apply_ctx.on_reassess.clone();
+        clean_btn.connect_clicked(move |btn| {
+            let host = btn.clone();
+            let btn_w = btn.downgrade();
+            btn.set_sensitive(false);
+            let clean_exec = clean_cb.clone();
+            let reassess_exec = reassess_cb.clone();
+            clean_cb(
+                true,
+                Box::new(move |res| {
+                    if let Some(b) = btn_w.upgrade() {
+                        b.set_sensitive(true);
+                    }
+                    match res {
+                        Ok(CleanFpsConflictResult::Preview(previews)) => {
+                            let changed: Vec<_> =
+                                previews.into_iter().filter(|p| p.changed).collect();
+                            if changed.is_empty() {
+                                show_toast(
+                                    &host,
+                                    "No active fps_limit entries remain to clean.",
+                                );
+                                return;
+                            }
+                            let mut summary_lines = Vec::new();
+                            for p in &changed {
+                                summary_lines.push(format!(
+                                    "• {} ({})",
+                                    display_compact_path(&p.target.path),
+                                    p.removed_entries.join(", ")
+                                ));
+                            }
+                            let prompt = adw::AlertDialog::builder()
+                                .heading("Clean conflicting fps_limit entries?")
+                                .body(format!(
+                                    "Comment out only conflicting fps_limit entries while preserving all unrelated lines and comments (automatic .gsa-orig.bak and .bak backups are created first):\n\n{}",
+                                    summary_lines.join("\n")
+                                ))
+                                .build();
+                            prompt.add_responses(&[
+                                ("cancel", "Cancel"),
+                                ("clean", "Clean fps_limit"),
+                            ]);
+                            prompt.set_default_response(Some("cancel"));
+                            prompt.set_close_response("cancel");
+                            prompt.set_response_appearance(
+                                "clean",
+                                adw::ResponseAppearance::Suggested,
+                            );
+                            let host_apply = host.clone();
+                            let btn_apply_w = btn_w.clone();
+                            let clean_apply = clean_exec.clone();
+                            let reassess_apply = reassess_exec.clone();
+                            prompt.connect_response(Some("clean"), move |_, _| {
+                                if let Some(b) = btn_apply_w.upgrade() {
+                                    b.set_sensitive(false);
+                                }
+                                let host_done = host_apply.downgrade();
+                                let btn_done = btn_apply_w.clone();
+                                let reassess_done = reassess_apply.clone();
+                                clean_apply(
+                                    false,
+                                    Box::new(move |apply_res| {
+                                        if let Some(b) = btn_done.upgrade() {
+                                            b.set_sensitive(true);
+                                        }
+                                        let Some(h) = host_done.upgrade() else {
+                                            return;
+                                        };
+                                        match apply_res {
+                                            Ok(CleanFpsConflictResult::Applied {
+                                                modified_files,
+                                                removed_entries,
+                                            }) => {
+                                                let count = removed_entries.len();
+                                                show_toast(
+                                                    &h,
+                                                    &format!(
+                                                        "Cleaned {count} fps_limit entry/entries across {modified_files} file(s)"
+                                                    ),
+                                                );
+                                                if let Some(cb) = &reassess_done {
+                                                    cb();
+                                                }
+                                            }
+                                            Ok(CleanFpsConflictResult::Preview(_)) => {}
+                                            Err(err) => {
+                                                show_toast(
+                                                    &h,
+                                                    &format!(
+                                                        "Could not clean fps_limit conflict: {err}"
+                                                    ),
+                                                );
+                                            }
+                                        }
+                                    }),
+                                );
+                            });
+                            prompt.present(Some(&host));
+                        }
+                        Ok(CleanFpsConflictResult::Applied { .. }) => {}
+                        Err(err) => {
+                            show_toast(
+                                &host,
+                                &format!("Could not preview fps_limit cleanup: {err}"),
+                            );
+                        }
+                    }
+                }),
+            );
+        });
+        left_actions.append(&clean_btn);
     }
 
     if let (Some(run), Some(assess_btn)) = (recheck.filter(|_| item.can_recheck), assess) {
@@ -3103,7 +3278,7 @@ fn quick_apply_card(
     game_title: &str,
     game_key: &str,
     lookup: Option<gsa_launch::launch_profile::GsaLookupEntry>,
-    launcher_target: Option<gsa_collect::launcher_setup::LauncherTarget>,
+    launcher_target: Option<LauncherTarget>,
     on_reassess: Option<Rc<dyn Fn()>>,
     on_profile_saved: Option<ProfileSavedCallback>,
     saved_modes: Option<super::QuickApplyModes>,
@@ -3790,7 +3965,7 @@ fn build_mod_hygiene_card(
         for (btn, action, files_arg, verb, noun, desc, appearance) in [
             (
                 &quarantine_btn,
-                gsa_collect::remediation::RemediationAction::Quarantine,
+                RemediationAction::Quarantine,
                 files.clone(),
                 "Quarantine",
                 "Quarantine detected mod/proxy files?",
@@ -3799,7 +3974,7 @@ fn build_mod_hygiene_card(
             ),
             (
                 &disable_btn,
-                gsa_collect::remediation::RemediationAction::Disable,
+                RemediationAction::Disable,
                 regular_files,
                 "Disable",
                 "Disable detected mod/proxy files in place?",
@@ -3988,7 +4163,7 @@ fn build_mod_hygiene_card(
 }
 
 fn build_mod_restore_card(
-    inventory: &gsa_collect::remediation::RemediationInventory,
+    inventory: &RemediationInventory,
     is_live: bool,
     on_remediate: Option<RemediateAction>,
     on_reassess: Option<Rc<dyn Fn()>>,
@@ -4057,7 +4232,7 @@ fn build_mod_restore_card(
                 let btn_done = btn_w.clone();
                 let reassess_done = reassess_exec.clone();
                 cb_exec(
-                    gsa_collect::remediation::RemediationAction::Restore,
+                    RemediationAction::Restore,
                     Vec::new(),
                     Box::new(move |res| {
                         if let Some(b) = btn_done.upgrade() {
@@ -4245,7 +4420,7 @@ mod tests {
                 None,
                 None,
                 None,
-                Some(gsa_collect::launcher_setup::LutrisGlobalShadow::EmptyGameOverride),
+                Some(LutrisGlobalShadow::EmptyGameOverride),
             );
             assert_eq!(
                 inactive_head.label().as_str(),
@@ -4304,6 +4479,49 @@ mod tests {
                 .and_then(|w| w.downcast::<gtk::Button>().ok())
                 .expect("gsa-status-copy-setup button");
             assert_eq!(copy_btn.label().as_deref(), Some("Copy"));
+
+            // Blocked report while target game is running must not claim gsa-run is not enabled.
+            let mut blocked_report =
+                gsa_advice::test_fixtures::advice_report_fixture(2406770, false);
+            blocked_report.game.key = "steam-native-2406770-0123456789ab".into();
+            blocked_report.game.instance = "steam-native".into();
+            blocked_report.game.title = "Bodycam".into();
+            blocked_report.integration.id = "steam-native".into();
+            blocked_report.status = gsa_core::model::AnalysisStatus::Blocked;
+            blocked_report.guard.state = gsa_collect::guard::GuardState::Blocked;
+            blocked_report.guard.reason = Some(gsa_collect::guard::GuardReason::TargetRunning);
+            let blocked_view = ReportView::project(blocked_report, gsa_workspace::AttemptToken(99))
+                .expect("project blocked report");
+            let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+                adw::BreakpointConditionLengthType::MaxWidth,
+                600.0,
+                adw::LengthUnit::Px,
+            ));
+            let (blocked_strip, blocked_hydration, blocked_cmd_lbl) = build_gsa_status_strip(
+                &blocked_view,
+                false,
+                false,
+                false,
+                None,
+                None,
+                Rc::new(RefCell::new("gsa-run %command%".into())),
+                None,
+                &bp,
+            );
+            assert!(blocked_hydration.is_none());
+            assert!(blocked_cmd_lbl.is_none());
+            assert!(!blocked_strip.has_css_class("gsa-setup"));
+            let blocked_labels = all_labels(&blocked_strip);
+            assert!(
+                blocked_labels
+                    .iter()
+                    .any(|l| l == "gsa-run status unavailable while game is running"),
+                "{blocked_labels:?}"
+            );
+            assert!(
+                !blocked_labels.iter().any(|l| l.contains("not yet enabled")),
+                "{blocked_labels:?}"
+            );
         });
     }
 }

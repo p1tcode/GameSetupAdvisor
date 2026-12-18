@@ -273,7 +273,7 @@ pub(super) fn project(
         (SetupArea::Launcher, &report.configuration.tools),
     ] {
         for (index, (key, value)) in declarations.iter().enumerate() {
-            if key.starts_with("launch.misplaced.") {
+            if key.starts_with("launch.misplaced.") || key == "pacing.fps_cleanup_eligible" {
                 continue;
             }
             let legacy_pacing = key

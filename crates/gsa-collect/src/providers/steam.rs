@@ -1,20 +1,15 @@
 use super::LauncherProvider;
-use crate::{
-    collection::{
-        adapters::{
-            self, Collector, Configuration, MAX_LOCALCONFIG,
-            active_steam_account_from_loginusers_value,
-        },
-        appinfo,
-        discovery::{self, Candidate, Paths, Policies},
-        formats,
-        host_snapshot::HostSnapshot,
-        io::{Host, Kind, MAX_CONFIG, ReadOnly},
-        model::*,
-        steam, steam_execution,
+use crate::collection::{
+    adapters::{
+        self, Collector, Configuration, MAX_LOCALCONFIG, active_steam_account_from_loginusers_value,
     },
-    guard::physical_syntax,
-    launcher_setup::LauncherTarget,
+    appinfo,
+    discovery::{self, Candidate, Paths, Policies},
+    formats,
+    host_snapshot::HostSnapshot,
+    io::{Host, Kind, MAX_CONFIG, ReadOnly},
+    model::*,
+    steam, steam_execution,
 };
 use gsa_core::model::FactKind;
 use serde_json::Value;
@@ -151,28 +146,12 @@ impl LauncherProvider for SteamProvider {
         candidates.extend(self.artwork_candidates(host, root, id));
         candidates
     }
+}
 
-    fn setup_gsa_run(&self, game: &Game) -> Option<LauncherTarget> {
-        if !matches!(
-            game.instance.installation,
-            InstallationKind::Native | InstallationKind::Snap
-        ) || game.index.ends_with("shortcuts.vdf")
-        {
-            return None;
-        }
-        let app_id = game.steam_app_id()?;
-        let host = ReadOnly::new(None);
-        let account_id = resolve_single_or_active_account(&host, &game.launcher_root)?;
-        let localconfig_vdf = game
-            .launcher_root
-            .join("userdata")
-            .join(account_id)
-            .join("config/localconfig.vdf");
-        physical_syntax(&localconfig_vdf).then_some(LauncherTarget::Steam {
-            app_id: app_id.to_string(),
-            localconfig_vdf,
-        })
-    }
+#[doc(hidden)]
+pub fn resolve_single_or_active_account_readonly(steam_root: &Path) -> Option<String> {
+    let host = ReadOnly::new(None);
+    resolve_single_or_active_account(&host, steam_root)
 }
 
 fn valid_steam_accounts(host: &(impl Host + ?Sized), steam_root: &Path) -> Vec<String> {
@@ -584,6 +563,13 @@ fn collect_steam_shortcut<H: Host + ?Sized>(
         }
     };
 
+    let is_windows_exe = game
+        .executable
+        .as_deref()
+        .and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "exe" | "bat" | "msi"));
+
     let explicit_tool = numeric_id.and_then(|id_str| {
         config_vdf_ref.and_then(|cfg| {
             formats::string(
@@ -598,17 +584,40 @@ fn collect_steam_shortcut<H: Host + ?Sized>(
                     "name",
                 ],
             )
+            .filter(|s| !s.is_empty())
         })
     });
+    let global_tool = if explicit_tool.is_none() && is_windows_exe {
+        config_vdf_ref.and_then(|cfg| {
+            formats::string(
+                cfg,
+                &[
+                    "installconfigstore",
+                    "software",
+                    "valve",
+                    "steam",
+                    "compattoolmapping",
+                    "0",
+                    "name",
+                ],
+            )
+            .filter(|s| !s.is_empty())
+        })
+    } else {
+        None
+    };
 
-    if let Some(tool) = explicit_tool {
+    if let Some((tool, mapping_source)) = explicit_tool
+        .map(|t| (t, "steam.per_game_mapping"))
+        .or_else(|| global_tool.map(|t| (t, "steam.global_mapping")))
+    {
         config.runner_selection = Some(RunnerSelection {
             name: crate::collection::steam::label(tool),
-            source: "steam.per_game_mapping".into(),
+            source: mapping_source.into(),
             installation_found: false,
         });
         if tool == "native" {
-            steam_execution::native(config, "steam.per_game_mapping");
+            steam_execution::native(config, mapping_source);
             config.prefix = None;
         } else if let Some((root, platform, display_name)) =
             adapters::find_runner_with_name(c, paths, &game.launcher_root, tool)?
@@ -618,7 +627,7 @@ fn collect_steam_shortcut<H: Host + ?Sized>(
             {
                 sel.name = display_name;
             }
-            steam_execution::apply_platform(config, platform, "steam.per_game_mapping");
+            steam_execution::apply_platform(config, platform, mapping_source);
             config.runner = Some(root);
             if let Some(sel) = &mut config.runner_selection {
                 sel.installation_found = true;
@@ -627,28 +636,20 @@ fn collect_steam_shortcut<H: Host + ?Sized>(
             config.execution = Execution {
                 platform: LaunchPlatform::Windows,
                 compatibility: CompatibilityKind::WindowsCompatibility,
-                source: Some("steam.per_game_mapping".into()),
+                source: Some(mapping_source.into()),
                 steam_runtime: None,
             };
         }
+    } else if is_windows_exe {
+        config.execution = Execution {
+            platform: LaunchPlatform::Windows,
+            compatibility: CompatibilityKind::WindowsCompatibility,
+            source: Some("steam.shortcuts".into()),
+            steam_runtime: None,
+        };
     } else {
-        let is_windows_exe = game
-            .executable
-            .as_deref()
-            .and_then(|p| p.extension())
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "exe" | "bat" | "msi"));
-        if is_windows_exe {
-            config.execution = Execution {
-                platform: LaunchPlatform::Windows,
-                compatibility: CompatibilityKind::WindowsCompatibility,
-                source: Some("steam.shortcuts".into()),
-                steam_runtime: None,
-            };
-        } else {
-            steam_execution::native(config, "steam.shortcuts");
-            config.prefix = None;
-        }
+        steam_execution::native(config, "steam.shortcuts");
+        config.prefix = None;
     }
     Ok(())
 }

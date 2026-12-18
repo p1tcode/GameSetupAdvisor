@@ -53,6 +53,11 @@ controls! {
     DxvkStateCache => ("DXVK_STATE_CACHE", "Controls DXVK's on-disk pipeline state cache. Disabling it can cause repeated shader stutter."),
     DxvkHdr => ("DXVK_HDR", "Exposes HDR display capabilities through DXVK's swapchain path."),
     DxvkHud => ("DXVK_HUD", "Displays DXVK's built-in on-screen diagnostic HUD."),
+    DxvkFilterDeviceName => ("DXVK_FILTER_DEVICE_NAME", "Filters DXVK's enumerated GPUs to devices whose name contains this substring."),
+    Mangohud => ("MANGOHUD", "Requests the MangoHud overlay via environment variable."),
+    MangohudDlsym => ("MANGOHUD_DLSYM", "Requests MangoHud's dlsym hooking mode via environment variable."),
+    EnableVkbasalt => ("ENABLE_VKBASALT", "Requests the vkBasalt Vulkan post-processing layer."),
+    MesaVkWsiPresentMode => ("MESA_VK_WSI_PRESENT_MODE", "Overrides Mesa's Vulkan WSI swapchain presentation mode."),
 }
 
 impl Key {
@@ -78,8 +83,18 @@ impl Key {
             Self::Vkd3dDevice | Self::Vkd3dCache => {
                 "VKD3D-Proton · revision 0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506\nhttps://github.com/HansKristian-Work/vkd3d-proton/blob/0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506/README.md#environment-variables"
             }
-            Self::DxvkAsync | Self::DxvkStateCache | Self::DxvkHdr | Self::DxvkHud => {
+            Self::DxvkAsync
+            | Self::DxvkStateCache
+            | Self::DxvkHdr
+            | Self::DxvkHud
+            | Self::DxvkFilterDeviceName => {
                 "G001 · DXVK · environment variables\nhttps://github.com/doitsujin/dxvk/blob/a78a467cadb22bee928904290cf8e7921b121851/README.md"
+            }
+            Self::Mangohud | Self::MangohudDlsym => {
+                "C016 · MangoHud 0.8.4 environment variables\nhttps://github.com/flightlessmango/MangoHud/tree/992103e4fb744897826de04ea00a2f71e7018214"
+            }
+            Self::EnableVkbasalt => {
+                "vkBasalt · Vulkan post-processing layer\nhttps://github.com/DadSchoorse/vkBasalt"
             }
             _ => {
                 "C029 · Mesa · environment-variable reference, checked 2026-11-16\nhttps://docs.mesa3d.org/envvars.html\nThe installed Mesa implementation and application use remain unverified."
@@ -118,25 +133,7 @@ pub fn literal(key: Key, raw: &str) -> Option<String> {
 }
 
 /// Documented upstream VKD3D-Proton `VKD3D_CONFIG` token allowlist.
-pub const VKD3D_CONFIG_TOKENS: &[&str] = &[
-    "descriptor_heap",
-    "dxr",
-    "dxr11",
-    "force_host_cached",
-    "force_static_cbv",
-    "no_descriptor_heap",
-    "no_invariant_position",
-    "no_staggered_submit",
-    "no_upload_hvv",
-    "nodxr",
-    "pipeline_library_app_cache",
-    "single_queue",
-    "upload_hvv",
-];
-
-pub fn is_vkd3d_token(token: &str) -> bool {
-    VKD3D_CONFIG_TOKENS.contains(&token)
-}
+pub use gsa_launch::env_registry::{VKD3D_CONFIG_TOKENS, is_vkd3d_token};
 
 pub fn config_description(value: Option<&str>) -> &'static str {
     match value {
@@ -195,4 +192,24 @@ pub fn record(
         selection,
         issue: None,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vkd3d_config_tokens_include_vkd3d_3_2_flags() {
+        for token in [
+            "breadcrumbs",
+            "descriptor_heap_robustness",
+            "dxr12",
+            "force_raw_va_cbv",
+            "no_gpu_upload_heap",
+            "small_vram_rebar",
+        ] {
+            assert!(is_vkd3d_token(token), "missing VKD3D token {token}");
+            assert!(VKD3D_CONFIG_TOKENS.contains(&token));
+        }
+    }
 }

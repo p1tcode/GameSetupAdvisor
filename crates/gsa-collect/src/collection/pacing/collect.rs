@@ -377,12 +377,17 @@ pub fn collect<H: Host>(
         config.pacing.push(layer);
     }
     let mango_env = config.tool_environment.get("MANGOHUD_CONFIG").map(|raw| {
-        layer(
+        let mut built = layer(
             raw.as_bytes(),
             Source::MangoEnvironment,
             Selection::Configured,
             None,
-        )
+        );
+        built.0.origin = config
+            .tool_environment_sources
+            .get("MANGOHUD_CONFIG")
+            .and_then(|s| Origin::parse(s));
+        built
     });
     let load_files = mango_env
         .as_ref()
@@ -487,7 +492,10 @@ pub fn collect<H: Host>(
     if let Some(raw) = config.tool_environment.get("MANGOHUD_FPS_LIMIT") {
         config.pacing.push(Layer {
             source: Source::MangoFpsEnvironment,
-            origin: None,
+            origin: config
+                .tool_environment_sources
+                .get("MANGOHUD_FPS_LIMIT")
+                .and_then(|s| Origin::parse(s)),
             preset: None,
             selection: Selection::Configured,
             declarations: vec![Declaration {
@@ -515,7 +523,7 @@ pub fn collect<H: Host>(
             );
         }
         if let Some(raw) = config.tool_environment.get("DXVK_CONFIG") {
-            let layer = layer(
+            let mut layer = layer(
                 raw.as_bytes(),
                 Source::DxvkEnvironment,
                 Selection::Configured,
@@ -525,6 +533,10 @@ pub fn collect<H: Host>(
                     .and_then(|n| n.to_str()),
             )
             .0;
+            layer.origin = config
+                .tool_environment_sources
+                .get("DXVK_CONFIG")
+                .and_then(|s| Origin::parse(s));
             if let Some(issue) = layer.issue {
                 gap(&mut c.gaps, Area::Tools, layer.source.id(), issue);
             }
@@ -551,6 +563,100 @@ pub fn collect<H: Host>(
             Area::Tools,
             "pacing.container_file_visibility",
             CollectionIssue::NotCollected,
+        );
+    }
+    if config.pacing.iter().any(super::is_cleanup_eligible_layer) {
+        config.tools.insert(
+            "pacing.fps_cleanup_eligible".into(),
+            gsa_core::model::SettingValue::Boolean(true),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collection::{
+        adapters::Configuration,
+        chain,
+        discovery::Paths,
+        model::{Game, Instance, IntegrationPolicy, LaunchPlatform, Launcher},
+        test_fixtures::Memory,
+    };
+    use gsa_core::model::SettingValue;
+    use std::path::PathBuf;
+
+    #[test]
+    fn bgmod_conf_mango_env_preserves_goverlay_origin_and_cleanup_eligibility() {
+        let mut host = Memory::default();
+        let paths = Paths {
+            home: PathBuf::from("/home/u"),
+            config: PathBuf::from("/home/u/.config"),
+            data: PathBuf::from("/home/u/.local/share"),
+            sys: PathBuf::from("/sys"),
+            proc: PathBuf::from("/proc"),
+            share: PathBuf::from("/usr/share"),
+            etc: PathBuf::from("/etc"),
+        };
+        host.put("/fixture/game/bgmod", "#!/bin/sh\n");
+        host.executable_modes
+            .insert(PathBuf::from("/fixture/game/bgmod"), true);
+        host.put(
+            "/fixture/game/bgmod.conf",
+            "[Config]\nGOVERLAY_TWEAKS=1\n[Env]\nMANGOHUD_CONFIG=fps_limit=60,no_display\nMANGOHUD_FPS_LIMIT=60\n",
+        );
+
+        let game = Game {
+            key: "steam-12345".into(),
+            title: "Bgmod Test".into(),
+            instance: Instance {
+                id: "steam-native".into(),
+                launcher: Launcher::Steam,
+                installation: InstallationKind::Native,
+                policy: IntegrationPolicy::Enabled,
+                detected: true,
+                format: "steam-keyvalues1-subset".into(),
+            },
+            installation: PathBuf::from("/fixture/game"),
+            launcher_root: PathBuf::from("/fixture/steam"),
+            config_root: PathBuf::from("/fixture/steam"),
+            index: PathBuf::from("/fixture/steam/steamapps/appmanifest_12345.acf"),
+            local_id: "12345".into(),
+            executable: Some(PathBuf::from("/fixture/game/game.exe")),
+            build: None,
+            support_tool: false,
+            library_index: None,
+        };
+
+        let mut config = Configuration::default();
+        config.execution.platform = LaunchPlatform::Windows;
+        let mut c = Collector::with_paths(&host, &paths, &game.key);
+        chain::collect(
+            &mut c,
+            &mut config,
+            "./bgmod %command%",
+            &game.installation,
+            "steam.launch_options",
+        );
+        collect(&mut c, &paths, &game, &mut config);
+
+        let mango_env = config
+            .pacing
+            .iter()
+            .find(|l| l.source == Source::MangoEnvironment)
+            .expect("MangoEnvironment layer");
+        assert_eq!(mango_env.origin, Some(Origin::GoverlayConfig));
+
+        let mango_fps = config
+            .pacing
+            .iter()
+            .find(|l| l.source == Source::MangoFpsEnvironment)
+            .expect("MangoFpsEnvironment layer");
+        assert_eq!(mango_fps.origin, Some(Origin::GoverlayConfig));
+
+        assert_eq!(
+            config.tools.get("pacing.fps_cleanup_eligible"),
+            Some(&SettingValue::Boolean(true))
         );
     }
 }

@@ -543,7 +543,7 @@ windows_only = true
 private_path = false
 advice_key = true
 conflict_group = "fsr4_upgrade"
-grammar = "bool01"
+grammar = "bool_or_version_pin"
 default_value = "1"
 
 [[vars]]
@@ -554,7 +554,7 @@ windows_only = true
 private_path = false
 advice_key = true
 conflict_group = "fsr4_upgrade"
-grammar = "bool01"
+grammar = "bool_or_version_pin"
 default_value = "1"
 
 [[vars]]
@@ -564,7 +564,7 @@ scope = "proton"
 windows_only = true
 private_path = false
 advice_key = true
-grammar = "bool01"
+grammar = "bool_or_version_pin"
 default_value = "1"
 
 [[vars]]
@@ -574,7 +574,7 @@ scope = "proton"
 windows_only = true
 private_path = false
 advice_key = true
-grammar = "bool01"
+grammar = "bool_or_version_pin"
 default_value = "1"
 
 [[vars]]
@@ -751,7 +751,7 @@ default_value = "IMMEDIATE"
 
 [[vars]]
 key = "DXVK_FRAME_RATE"
-tier = "tier1"
+tier = "collect_only"
 scope = "pacing"
 windows_only = true
 private_path = false
@@ -859,7 +859,7 @@ tier = "tier1"
 scope = "overlay"
 windows_only = false
 private_path = false
-advice_key = false
+advice_key = true
 grammar = "bool01"
 default_value = "1"
 
@@ -869,7 +869,7 @@ tier = "tier1"
 scope = "overlay"
 windows_only = false
 private_path = false
-advice_key = false
+advice_key = true
 grammar = "bool01"
 default_value = "1"
 
@@ -910,7 +910,7 @@ tier = "tier1"
 scope = "overlay"
 windows_only = false
 private_path = false
-advice_key = false
+advice_key = true
 grammar = "bool01"
 default_value = "1"
 
@@ -920,7 +920,7 @@ tier = "tier1"
 scope = "wsi"
 windows_only = false
 private_path = false
-advice_key = false
+advice_key = true
 grammar = "enum"
 default_value = "mailbox"
 
@@ -962,4 +962,270 @@ scope = "graphics"
 windows_only = true
 private_path = false
 advice_key = true
+grammar = "presence_only"
+
+# ── Late-2026 Additions (Track 1 + Track 4) ──────────────────────────────────
+
+[[vars]]
+key = "DXVK_FILTER_DEVICE_NAME"
+tier = "tier1"
+scope = "graphics"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "safe_substring"
+default_value = ""
+
+[[vars]]
+key = "DXVK_SHADER_CACHE"
+tier = "tier1"
+scope = "graphics"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "VKD3D_FEATURE_LEVEL"
+tier = "tier1"
+scope = "graphics"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "enum"
+default_value = "12_2"
+
+[[vars]]
+key = "VKD3D_DISABLE_EXTENSIONS"
+tier = "tier1"
+scope = "graphics"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "vk_extensions"
+default_value = ""
+
+[[vars]]
+key = "NVPRESENT_ENABLE_SMOOTH_MOTION"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "NVPRESENT_QUEUE_FAMILY"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = true
+grammar = "nvpresent_queue"
+default_value = "graphics"
+
+[[vars]]
+key = "DXVK_NVAPI_DRS_SETTINGS"
+tier = "tier1"
+scope = "nvapi"
+windows_only = true
+private_path = false
+advice_key = true
+nvapi = true
+grammar = "drs_settings"
+default_value = ""
+
+[[vars]]
+key = "__GL_SHADER_DISK_CACHE"
+tier = "tier1"
+scope = "graphics"
+windows_only = false
+private_path = false
+advice_key = true
+conflict_group = "nvidia_shader_cache"
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_FSR4_MODEL"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "fsr4_model"
+grammar = "enum"
+default_value = "fp8"
+
+[[vars]]
+key = "PROTON_FSR4_INDICATOR"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_MLFG_UPGRADE"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool_or_version_pin"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_NVIDIA_LIBS_NO_32BIT"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_NO_STEAMINPUT"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_NO_WM_DECORATION"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = false
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "PROTON_MEDIA_FORCE_GST"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = false
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "WAYLANDDRV_PRIMARY_MONITOR"
+tier = "tier1"
+scope = "wine"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "wayland_monitor"
+grammar = "connector_name"
+default_value = ""
+
+[[vars]]
+key = "PROTON_WAYLAND_MONITOR"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+conflict_group = "wayland_monitor"
+grammar = "connector_name"
+default_value = ""
+
+[[vars]]
+key = "WINE_AUDIO_DRIVER"
+tier = "tier1"
+scope = "wine"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "enum"
+default_value = "pipewire"
+
+[[vars]]
+key = "SteamDeck"
+tier = "tier1"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "WINEDEBUG"
+tier = "tier1"
+scope = "wine"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "winedebug"
+default_value = "-all"
+
+[[vars]]
+key = "PULSE_LATENCY_MSEC"
+tier = "tier1"
+scope = "wine"
+windows_only = false
+private_path = false
+advice_key = true
+grammar = "int_range"
+default_value = "60"
+
+[[vars]]
+key = "SDL_VIDEO_DRIVER"
+tier = "tier1"
+scope = "wsi"
+windows_only = false
+private_path = false
+advice_key = true
+conflict_group = "sdl_video_driver"
+grammar = "enum"
+default_value = "wayland"
+
+[[vars]]
+key = "SDL_AUDIO_DRIVER"
+tier = "tier1"
+scope = "wsi"
+windows_only = false
+private_path = false
+advice_key = true
+grammar = "enum"
+default_value = "pipewire"
+
+[[vars]]
+key = "PROTON_VKD3D_HEAP"
+tier = "collect_only"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = true
+grammar = "bool01"
+default_value = "1"
+
+[[vars]]
+key = "GAMEID"
+tier = "collect_only"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = false
+grammar = "presence_only"
+
+[[vars]]
+key = "STORE"
+tier = "collect_only"
+scope = "proton"
+windows_only = true
+private_path = false
+advice_key = false
 grammar = "presence_only"

@@ -239,7 +239,9 @@ impl Predicate {
             Self::NvapiMisconfigured => facts.nvapi_issue().is_some(),
             Self::OutdatedProtonBelow { major } => facts.runner_major.is_some_and(|m| m < *major),
             Self::StalePrefixVersion => match (facts.runner_major, facts.prefix_major) {
-                (Some(r), Some(p)) => p < r && r.saturating_sub(p) >= 1,
+                // Flag prefix downgrades (prefix > runner) or large forward jumps (>= 2 majors),
+                // suppressing normal 1-major forward migrations (runner == prefix + 1).
+                (Some(r), Some(p)) => p > r || r.saturating_sub(p) >= 2,
                 _ => false,
             },
             Self::ObsoleteRadvPerftest => {
@@ -328,7 +330,13 @@ fn dynamic_actual(rule_id: &str, facts: &FactView<'_>) -> String {
             .map(|m| format!("Proton {m}.x"))
             .unwrap_or_else(|| "older Proton".into()),
         "proton.stale_prefix_version" => match (facts.prefix_major, facts.runner_major) {
-            (Some(p), Some(r)) => format!("prefix Proton {p}.x vs runner Proton {r}.x"),
+            (Some(p), Some(r)) if p > r => {
+                format!("prefix Proton {p}.x downgraded to runner Proton {r}.x")
+            }
+            (Some(p), Some(r)) => format!(
+                "prefix Proton {p}.x vs runner Proton {r}.x ({}-major jump)",
+                r.saturating_sub(p)
+            ),
             _ => "mismatched prefix version".into(),
         },
         "proton.missing_steam_runtime" => facts

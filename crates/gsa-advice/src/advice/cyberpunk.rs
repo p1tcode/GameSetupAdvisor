@@ -3,6 +3,8 @@ use gsa_collect::collection::{
     self, AutomaticReport, InstallationKind,
     cyberpunk::{Mode, Multiplier},
     graphics_config::{self, Key},
+    system::HostTelemetry,
+    vulkan_probe::ExtendedVulkanExtension,
 };
 use gsa_core::model::GpuVendor;
 
@@ -41,6 +43,24 @@ fn capability(gpu: &collection::Gpu) -> Option<Capability> {
         | 0x2d18 | 0x2d19 | 0x2d58 | 0x2d59 | 0x2f04 | 0x2f18 | 0x2f58 => Capability::Multi,
         _ => return None,
     })
+}
+
+fn capability_with_telemetry(
+    gpu: &collection::Gpu,
+    telemetry: Option<&HostTelemetry>,
+) -> Option<Capability> {
+    if let Some(ext_dev) = telemetry.and_then(|t| {
+        t.extended_vulkan.iter().find(|d| {
+            d.device.vendor == gpu.vendor
+                && d.device.pci_device.eq_ignore_ascii_case(&gpu.pci_device)
+        })
+    }) && !ext_dev
+        .extended_extensions
+        .contains(&ExtendedVulkanExtension::NvOpticalFlow)
+    {
+        return Some(Capability::NoNativeDlssFg);
+    }
+    capability(gpu)
 }
 
 fn configured_gpu<'a>(
@@ -166,7 +186,10 @@ pub fn coverage(r: &AutomaticReport) -> &'static str {
     let Some((gpu, _)) = configured_gpu(r, &settings) else {
         return "The graphics setup could not be tied to one adapter";
     };
-    match (capability(gpu), saved.multiplier) {
+    match (
+        capability_with_telemetry(gpu, r.system.telemetry.as_ref()),
+        saved.multiplier,
+    ) {
         (Some(Capability::Single | Capability::Multi), None | Some(Multiplier::Other)) => {
             "DLSS multiplier unavailable"
         }
@@ -188,7 +211,10 @@ pub(super) fn evaluate(
         return None;
     }
     let (gpu, why) = configured_gpu(r, facts.graphics_settings())?;
-    let (target, value, instruction, undo) = match capability(gpu)? {
+    let (target, value, instruction, undo) = match capability_with_telemetry(
+        gpu,
+        r.system.telemetry.as_ref(),
+    )? {
         Capability::NoNativeDlssFg => (
             "FrameGeneration",
             Value::Boolean(false),

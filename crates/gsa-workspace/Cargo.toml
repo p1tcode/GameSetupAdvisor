@@ -8,23 +8,25 @@ repository.workspace = true
 publish = false
 
 [features]
-default = ["schema", "lutris-sqlite"]
+default = ["schema", "sqlite"]
 schema = ["gsa-core/schema", "gsa-collect/schema", "gsa-advice/schema", "gsa-snapshots/schema"]
-lutris-sqlite = ["gsa-collect/lutris-sqlite"]
+sqlite = ["gsa-collect/sqlite"]
+lutris-sqlite = ["sqlite"]
 desktop = ["gsa-collect/desktop"]
 test-fixtures = ["gsa-collect/test-fixtures", "gsa-advice/test-fixtures", "gsa-snapshots/test-fixtures"]
 
 [dependencies]
 async-channel = { workspace = true }
+gsa-actions = { path = "../gsa-actions" }
 gsa-advice = { path = "../gsa-advice", default-features = false }
 gsa-collect = { path = "../gsa-collect", default-features = false }
 gsa-core = { path = "../gsa-core", default-features = false }
 gsa-launch = { path = "../gsa-launch" }
 gsa-snapshots = { path = "../gsa-snapshots", default-features = false }
 gsa-storage = { path = "../gsa-storage" }
+rustix = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]

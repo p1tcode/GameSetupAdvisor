@@ -306,7 +306,7 @@ pub struct GsaGamescopeConfig {
     pub refresh_rate: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upscaler_filter: Option<GamescopeFilter>,
-    /// `-1` explicitly clears an inherited Global value; `0..=20` sets `--fsr-sharpness`.
+    /// `-1` explicitly clears an inherited Global value; `0..=20` sets `--sharpness`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sharpness: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -330,6 +330,8 @@ pub struct GsaGamescopeConfig {
     pub display_index: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefer_vk_device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefer_output: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generate_drm_mode: Option<GamescopeDrmMode>,
 
@@ -412,6 +414,7 @@ impl GsaGamescopeConfig {
                 .as_deref()
                 .is_some_and(|s| !s.is_empty()),
         );
+        n += usize::from(self.prefer_output.as_deref().is_some_and(|s| !s.is_empty()));
         n += usize::from(self.generate_drm_mode.is_some());
         n += usize::from(self.unfocused_refresh_rate.is_some_and(|v| v > 0));
         n += usize::from(self.framerate_limit.is_some_and(|v| v > 0));
@@ -511,6 +514,15 @@ impl GsaGamescopeConfig {
         {
             return Err("Gamescope prefer_vk_device must be formatted as VENDOR:DEVICE hex (e.g. 1002:7300).".into());
         }
+        if let Some(out) = &self.prefer_output
+            && !out.is_empty()
+            && !crate::env_registry::is_valid_gamescope_output_list(out)
+        {
+            return Err(
+                "Gamescope prefer_output must be connector name(s) such as DP-1 or DP-1,HDMI-A-1."
+                    .into(),
+            );
+        }
         Ok(())
     }
 
@@ -540,6 +552,7 @@ impl GsaGamescopeConfig {
             force_windows_fullscreen: pick!(force_windows_fullscreen),
             display_index: pick!(display_index),
             prefer_vk_device: pick!(prefer_vk_device),
+            prefer_output: pick!(prefer_output),
             generate_drm_mode: pick!(generate_drm_mode),
             unfocused_refresh_rate: pick!(unfocused_refresh_rate),
             framerate_limit: pick!(framerate_limit),
@@ -622,7 +635,7 @@ impl GsaGamescopeConfig {
             Some(GamescopeFilter::Fsr | GamescopeFilter::Nis)
         ) && let Some(s) = self.sharpness.filter(|&v| (0..=20).contains(&v))
         {
-            args.push("--fsr-sharpness".into());
+            args.push("--sharpness".into());
             args.push(s.to_string());
         }
         if let Some(m) = self.max_scale.as_deref().filter(|s| !s.is_empty()) {
@@ -642,6 +655,10 @@ impl GsaGamescopeConfig {
         if let Some(dev) = self.prefer_vk_device.as_deref().filter(|s| !s.is_empty()) {
             args.push("--prefer-vk-device".into());
             args.push(dev.to_owned());
+        }
+        if let Some(out) = self.prefer_output.as_deref().filter(|s| !s.is_empty()) {
+            args.push("-O".into());
+            args.push(out.to_owned());
         }
         if let Some(drm) = self.generate_drm_mode
             && let Some(v) = drm.cli_value()
@@ -910,6 +927,10 @@ impl GsaGamescopeConfig {
                     cfg.prefer_vk_device = val.map(str::to_owned);
                     i += value_step;
                 }
+                "-O" | "--prefer-output" => {
+                    cfg.prefer_output = val.map(str::to_owned);
+                    i += value_step;
+                }
                 "--backend" => {
                     cfg.backend = val.and_then(GamescopeBackend::from_cli);
                     i += value_step;
@@ -1073,7 +1094,7 @@ mod tests {
                 "1440",
                 "-F",
                 "fsr",
-                "--fsr-sharpness",
+                "--sharpness",
                 "2",
                 "--cursor-scale-height",
                 "1080",
@@ -1182,8 +1203,10 @@ mod tests {
             };
             let argv = cfg.to_argv();
             assert!(
-                !argv.iter().any(|a| a == "--fsr-sharpness"),
-                "filter {filter:?} should not emit --fsr-sharpness: {argv:?}"
+                !argv
+                    .iter()
+                    .any(|a| a == "--sharpness" || a == "--fsr-sharpness"),
+                "filter {filter:?} should not emit --sharpness: {argv:?}"
             );
         }
         for filter in [GamescopeFilter::Fsr, GamescopeFilter::Nis] {
@@ -1195,9 +1218,34 @@ mod tests {
             let argv = cfg.to_argv();
             assert!(
                 argv.windows(2)
-                    .any(|w| w[0] == "--fsr-sharpness" && w[1] == "2"),
-                "filter {filter:?} should emit --fsr-sharpness 2: {argv:?}"
+                    .any(|w| w[0] == "--sharpness" && w[1] == "2"),
+                "filter {filter:?} should emit --sharpness 2: {argv:?}"
             );
         }
+
+        // Verify -O / --prefer-output round-trip and validation.
+        let cfg = GsaGamescopeConfig {
+            enabled: Some(true),
+            prefer_output: Some("DP-1,HDMI-A-1".into()),
+            ..Default::default()
+        };
+        assert!(cfg.validate().is_ok());
+        assert_eq!(cfg.to_argv(), vec!["-O", "DP-1,HDMI-A-1"]);
+        let inv = GamescopeInvocation {
+            wrapper_index: 0,
+            source: "steam.launch_options".into(),
+            limits: Vec::new(),
+            mangoapp_requested: false,
+            flags: vec!["--prefer-output=DP-2".into(), "--sharpness=5".into()],
+        };
+        let parsed = GsaGamescopeConfig::from_invocation(&inv);
+        assert_eq!(parsed.prefer_output.as_deref(), Some("DP-2"));
+        assert_eq!(parsed.sharpness, Some(5));
+
+        let bad_out = GsaGamescopeConfig {
+            prefer_output: Some("DP-1;rm -rf".into()),
+            ..Default::default()
+        };
+        assert!(bad_out.validate().is_err());
     }
 }

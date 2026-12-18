@@ -348,12 +348,19 @@ fn literals_are_closed_and_do_not_retain_paths_commands_or_private_names() {
         (Key::NvidiaOrder, vec!["NVIDIA_only", "non_NVIDIA_only"]),
         (Key::MesaCache, vec!["true", "false"]),
         (Key::Vkd3dDevice, vec!["0", "255"]),
+        (
+            Key::DxvkFilterDeviceName,
+            vec!["NVIDIA GeForce RTX 4090", "AMD Radeon RX 7900 XTX"],
+        ),
     ] {
         for value in values {
             assert_eq!(literal(key, value).as_deref(), Some(value));
         }
     }
-    for key in Key::ALL.iter().filter(|key| !key.private_path()) {
+    for key in Key::ALL
+        .iter()
+        .filter(|key| !key.private_path() && **key != Key::DxvkFilterDeviceName)
+    {
         for value in [
             "/home/PRIVATE",
             "$(touch SECRET)",
@@ -368,6 +375,20 @@ fn literals_are_closed_and_do_not_retain_paths_commands_or_private_names() {
             assert!(literal(*key, value).is_none(), "{key:?}: {value}");
         }
     }
+    for bad_name in [
+        "",
+        "/home/PRIVATE",
+        "$(touch SECRET)",
+        "true\nnext",
+        "true=1",
+        "1!!",
+    ] {
+        assert!(
+            literal(Key::DxvkFilterDeviceName, bad_name).is_none(),
+            "DxvkFilterDeviceName: {bad_name}"
+        );
+    }
+    assert!(literal(Key::DxvkFilterDeviceName, &"A".repeat(65)).is_none());
     for (raw, expected) in [
         ("1", "true"),
         ("true", "true"),

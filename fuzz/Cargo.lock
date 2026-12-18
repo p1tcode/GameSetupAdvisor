@@ -173,6 +173,7 @@ checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
 name = "gamesetupadvisor"
 version = "0.2.7"
 dependencies = [
+ "gsa-actions",
  "gsa-advice",
  "gsa-collect",
  "gsa-core",
@@ -214,6 +215,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "gsa-actions"
+version = "0.2.7"
+dependencies = [
+ "gsa-collect",
+ "gsa-core",
+ "gsa-launch",
+ "gsa-storage",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tracing",
+]
+
+[[package]]
 name = "gsa-advice"
 version = "0.2.7"
 dependencies = [
@@ -224,7 +240,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "thiserror",
  "toml",
  "tracing",
 ]
@@ -243,7 +258,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "thiserror",
  "toml",
  "tracing",
 ]
@@ -271,6 +285,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "toml",
 ]
 
 [[package]]
@@ -286,7 +301,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "thiserror",
  "tracing",
 ]
 
@@ -302,15 +316,16 @@ name = "gsa-workspace"
 version = "0.2.7"
 dependencies = [
  "async-channel",
+ "gsa-actions",
  "gsa-advice",
  "gsa-collect",
  "gsa-core",
  "gsa-launch",
  "gsa-snapshots",
  "gsa-storage",
+ "rustix",
  "serde",
  "serde_json",
- "thiserror",
  "tracing",
 ]
 

@@ -1251,10 +1251,12 @@ pub fn yaml(bytes: &[u8]) -> Result<Value, Issue> {
     Ok(value)
 }
 
-pub(crate) fn at<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+#[doc(hidden)]
+pub fn at<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     keys.iter().try_fold(value, |value, key| value.get(key))
 }
-pub(crate) fn string<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
+#[doc(hidden)]
+pub fn string<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
     at(value, keys)?.as_str()
 }
 

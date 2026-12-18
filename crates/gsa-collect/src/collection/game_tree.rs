@@ -6,8 +6,10 @@ use super::io::{Host, Kind};
 use super::model::{AntiCheatHint, CollectionIssue};
 use super::{CancelToken, Guard};
 
-pub(crate) const MAX_DEPTH: usize = 8;
-pub(crate) const MAX_DIRS: usize = 512;
+#[doc(hidden)]
+pub const MAX_DEPTH: usize = 8;
+#[doc(hidden)]
+pub const MAX_DIRS: usize = 512;
 pub(crate) const MAX_ENTRIES: usize = 32_768;
 
 #[derive(Clone)]
@@ -70,7 +72,8 @@ fn ends_with_segment(rel_lower: &str, suffix: &str) -> bool {
             && rel_lower.as_bytes()[rel_lower.len() - suffix.len() - 1] == b'/')
 }
 
-pub(crate) fn is_pruned_asset_dir(rel_lower: &str, name_lower: &str) -> bool {
+#[doc(hidden)]
+pub fn is_pruned_asset_dir(rel_lower: &str, name_lower: &str) -> bool {
     if is_gsa_internal_dir(name_lower) {
         return true;
     }

@@ -8,8 +8,8 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 `data/engines/*.toml`.
 
 - **Knowledge catalog version (`advice.toml`):** `0.4.0`
-- **Total active rules:** **58** (43 core rules in `advice.toml` + 15 declarative DSL rules in `rules/*.toml`)
-- **Pinned sources:** 54
+- **Total active rules:** **82** (43 core rules in `advice.toml` + 39 declarative DSL rules in `rules/*.toml`)
+- **Pinned sources:** 68
 - **Component capabilities:** 1 (`components.toml` v`0.2.2`)
 - **Game & engine config probes:** 5 game(s), 1 engine(s)
 
@@ -41,7 +41,7 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 | `graphics.vkd3d_descriptor_heap` | `advice.toml` | v1 | `vkd3d_descriptor_heap` | — | Enable VKD3D descriptor heap for DirectX 12 | `K004`, `K032` |
 | `proton.ntsync` | `advice.toml` | v1 | `PROTON_USE_NTSYNC` | 60 | Enable kernel NTSYNC synchronization when supported | `K003`, `K033` |
 | `proton.wayland` | `advice.toml` | v1 | `proactive` | — | Opt in to Proton's native Wayland driver when needed | `K003`, `K033` |
-| `proton.hdr_prerequisites` | `advice.toml` | v1 | `proactive` | — | Ensure Wayland or Gamescope is enabled for Proton HDR | `K033` |
+| `proton.hdr_prerequisites` | `advice.toml` | v1 | `proactive` | — | Ensure Wayland or Gamescope is enabled for Proton HDR | `K033`, `K048` |
 | `proton.dlss_upgrade` | `advice.toml` | v1 | `proactive` | — | Upgrade bundled DLSS libraries when supported | `K003`, `K033` |
 | `proton.fsr4_upgrade` | `advice.toml` | v1 | `proactive` | — | Upgrade bundled AMD FSR libraries to FSR 4 when supported | `K003`, `K033` |
 | `proton.xess_upgrade` | `advice.toml` | v1 | `proactive` | — | Upgrade bundled Intel XeSS libraries when supported | `K003`, `K033` |
@@ -61,20 +61,44 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 | `graphics.amd_vulkan_icd` | `advice.toml` | v1 | `AMD_VULKAN_ICD` | 70 | Prefer Mesa RADV over AMDVLK for AMD Vulkan gaming | `K007`, `K033` |
 | `graphics.gamescope_nvidia_upscale_fifo` | `advice.toml` | v1 | `DXVK_CONFIG` | 75 | Avoid Gamescope upscaler + VSync crash on NVIDIA | `K029`, `K037`, `K045` |
 | `cpu.sched_ext_conflict` | `rules/cpu.toml` | v1 | `cpu.sched_ext` | 72 | Avoid stacking GameMode or ananicy-cpp on top of sched_ext | `K044`, `K033` |
+| `cpu.scaling_driver_policy` | `rules/cpu.toml` | v1 | `proactive` | 84 | Check CPU scaling driver and governor policy | `K057` |
+| `cpu.amd_x3d_vcache_mode` | `rules/cpu.toml` | v1 | `proactive` | 74 | Prefer 3D V-Cache CCD scheduling on dual-CCD AMD X3D CPUs | `K058` |
+| `cpu.hybrid_pe_topology` | `rules/cpu.toml` | v1 | `proactive` | 40 | Consider WINE_CPU_TOPOLOGY P-core pinning if hybrid Intel CPUs stutter | `K058` |
 | `bodycam.dlss_frame_generation` | `rules/games.toml` | v1 | `AllowDLSSGSwapchain` | 80 | Disable DLSS Frame Generation in Bodycam to avoid Proton crashes | `K046` |
 | `graphics.vulkan_icd_health` | `rules/graphics.toml` | v1 | `system.vulkan_icd` | 95 | Ensure hardware Vulkan drivers (and 32-bit support) are installed | `K041` |
 | `graphics.hybrid_prime_offload` | `rules/graphics.toml` | v1 | `__NV_PRIME_RENDER_OFFLOAD` | 78 | Clean up conflicting hybrid-GPU PRIME offload flags | `K007`, `K035` |
 | `graphics.obsolete_radv_perftest` | `rules/graphics.toml` | v1 | `RADV_PERFTEST` | 76 | Remove outdated RADV_PERFTEST placeholder flags | `K042` |
 | `graphics.nvapi_capability` | `rules/graphics.toml` | v1 | `DXVK_ENABLE_NVAPI` | 74 | Keep NVAPI enabled for NVIDIA DLSS and Reflex titles | `K043` |
+| `graphics.launcher_dxvk_vkd3d_disabled` | `rules/graphics.toml` | v1 | `proactive` | 84 | Re-enable DXVK or VKD3D-Proton in launcher settings | `K049`, `K031`, `K052` |
+| `graphics.launcher_nvapi_disabled` | `rules/graphics.toml` | v1 | `proactive` | 73 | Keep DXVK-NVAPI enabled in launcher settings for DLSS titles | `K043`, `K049`, `K052` |
+| `graphics.vkd3d_dxr_unsupported` | `rules/graphics.toml` | v1 | `proactive` | 78 | Remove VKD3D_CONFIG DXR flags when Vulkan ray tracing is unavailable | `K004`, `K041` |
+| `graphics.proton_no_d3d11_on_d3d11_only` | `rules/graphics.toml` | v1 | `proactive` | 93 | Remove PROTON_NO_D3D11=1 on Direct3D 11-only games | `K003` |
+| `graphics.gpu_rebar_and_pcie` | `rules/graphics.toml` | v1 | `proactive` | 68 | Check GPU Resizable BAR and PCIe link width | `K053` |
+| `graphics.nvidia_module_health` | `rules/graphics.toml` | v1 | `proactive` | 87 | Check NVIDIA kernel module settings (modeset, VRAM preservation, open module) | `K054` |
+| `graphics.amd_dpm_low` | `rules/graphics.toml` | v1 | `proactive` | 88 | Reset AMD GPU DPM performance level from low to auto | `K055` |
+| `graphics.vrr_not_capable` | `rules/graphics.toml` | v1 | `proactive` | 64 | Check display VRR capability for Gamescope --adaptive-sync | `K055`, `K029` |
+| `graphics.smooth_motion_dlss_fg_conflict` | `rules/graphics.toml` | v1 | `proactive` | 82 | Avoid combining NVIDIA Smooth Motion with in-game DLSS Frame Generation | `K056` |
+| `graphics.gamescope_double_upscaling` | `rules/graphics.toml` | v1 | `gamescope.resolution_scaling` | 62 | Avoid Gamescope upscaling when the game includes a built-in temporal upscaler | `K029` |
 | `pacing.conflicting_fps_caps` | `rules/pacing.toml` | v1 | `pacing.fps_cap` | 85 | Use one frame-rate limiter at a time | `K037` |
 | `proton.local_protonfix_overlap` | `rules/proton.toml` | v1 | `proton.protonfixes` | 65 | Avoid duplicating variables already applied by Protonfixes | `K040` |
 | `proton.outdated_runner` | `rules/proton.toml` | v1 | `proton.runner_version` | 70 | Consider a newer Proton release for better compatibility | `K003`, `K040` |
-| `proton.stale_prefix_version` | `rules/proton.toml` | v1 | `proton.prefix_version` | 60 | Refresh a Wine prefix created by an older Proton release | `K003` |
-| `proton.missing_wrapper` | `rules/proton.toml` | v1 | `launch.wrapper` | 88 | Install or remove missing launch wrapper commands | `K033` |
+| `proton.stale_prefix_version` | `rules/proton.toml` | v2 | `proton.prefix_version` | 60 | Refresh a Wine prefix after a Proton downgrade or multi-major jump | `K003` |
+| `proton.missing_wrapper` | `rules/proton.toml` | v1 | `launch.wrapper` | 88 | Install, fix, or remove missing launch wrapper commands | `K033` |
+| `proton.missing_steam_runtime` | `rules/proton.toml` | v1 | `steam.linux_runtime` | 96 | Install required Steam Linux Runtime container | `K047` |
+| `proton.launcher_anticheat_runtime` | `rules/proton.toml` | v1 | `proactive` | 92 | Enable launcher Easy Anti-Cheat or BattlEye runtime support | `K049`, `K031` |
+| `proton.lutris_missing_umu` | `rules/proton.toml` | v1 | `proactive` | 89 | Install umu-launcher for Lutris Proton runners | `K050`, `K031` |
+| `proton.missing_umu_runtime` | `rules/proton.toml` | v1 | `proactive` | 89 | Initialize the umu steamrt3 runtime for non-Steam Proton launches | `K050` |
+| `proton.prefix_arch_mismatch` | `rules/proton.toml` | v1 | `proactive` | 91 | Recreate 32-bit Wine prefix for 64-bit game executable | `K051` |
+| `proton.prefix_dll_overrides` | `rules/proton.toml` | v1 | `proactive` | 80 | Review leftover DLL overrides in prefix user.reg | `K051` |
+| `proton.retired_vkd3d_heap` | `rules/proton.toml` | v1 | `proactive` | 75 | Remove retired PROTON_VKD3D_HEAP variable | `K004`, `K032` |
 | `cpu.windows_filesystem` | `rules/system.toml` | v1 | `system.filesystem` | 90 | Avoid NTFS, exFAT, or FAT32 drives for Proton prefixes and games | `K039` |
 | `cpu.vm_max_map_count` | `rules/system.toml` | v1 | `vm.max_map_count` | 80 | Raise vm.max_map_count for memory-heavy games | `K038` |
-| `cpu.split_lock_mitigate` | `rules/system.toml` | v1 | `kernel.split_lock_mitigate` | 75 | Disable split-lock mitigation to prevent CPU stalls on Intel systems | `K038` |
+| `cpu.split_lock_mitigate` | `rules/system.toml` | v1 | `kernel.split_lock_mitigate` | 75 | Disable split-lock mitigation to prevent CPU stalls in Windows games | `K038` |
 | `cpu.rlimit_nofile` | `rules/system.toml` | v1 | `RLIMIT_NOFILE` | 70 | Raise open file descriptor limit for Proton ESync | `K039` |
+| `cpu.flatpak_sandbox_overrides` | `rules/system.toml` | v1 | `proactive` | 88 | Grant missing Flatpak sandbox permissions | `K059` |
+| `cpu.low_disk_space` | `rules/system.toml` | v1 | `proactive` | 90 | Free up disk space on game, prefix, or shader-cache drive | `K060` |
+| `cpu.memory_swap_health` | `rules/system.toml` | v1 | `proactive` | 78 | Check system swap and vm.swappiness configuration | `K060` |
+| `cpu.headless_display` | `rules/system.toml` | v1 | `proactive` | 65 | Verify display output connection | `K055` |
 
 ## Detailed Rule Specifications
 
@@ -314,9 +338,9 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 
 #### `proton.hdr_prerequisites` — Ensure Wayland or Gamescope is enabled for Proton HDR
 
-- **Metadata:** Version: `v1` · Evaluator: `proactive` · Reviewed: `2026-12-02` by Project owner (conversation approval)
-- **Rationale:** PROTON_ENABLE_HDR=1 requires either Proton's native Wayland driver (PROTON_ENABLE_WAYLAND=1) or a Gamescope HDR session to expose HDR output.
-- **Sources:** [`K033`](https://wiki.cachyos.org/configuration/gaming/)
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Reviewed: `2026-12-17` by Project owner (conversation approval)
+- **Rationale:** PROTON_ENABLE_HDR=1 requires either Proton's native Wayland driver (PROTON_ENABLE_WAYLAND=1) or a Gamescope HDR session to expose HDR output, and modern Mesa 25.1+ / NVIDIA 595+ drivers no longer need legacy ENABLE_HDR_WSI=1.
+- **Sources:** [`K033`](https://wiki.cachyos.org/configuration/gaming/), [`K048`](https://wiki.archlinux.org/title/HDR_monitor_support)
 - **Limitations & conditions:**
   - Monitor and compositor HDR enablement remain separate display settings.
 
@@ -458,12 +482,12 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 
 #### `graphics.gamescope_nvidia_upscale_fifo` — Avoid Gamescope upscaler + VSync crash on NVIDIA
 
-- **Metadata:** Version: `v1` · Target: `DXVK_CONFIG` · Evaluator: `proactive` · Priority: `75` · Reviewed: `2026-12-14` by Project owner (conversation approval)
-- **Rationale:** On NVIDIA GPUs, Gamescope's pre-emptive upscaling path with non-default filters (-F fsr, nis, nearest, pixel, sgsr) and resolution scaling can crash gamescope-wl with a Vulkan semaphore import error when a game commits frames with VSync (FIFO) enabled. Setting DXVK_CONFIG=dxgi.syncInterval=0, disabling in-game VSync, or leaving the Gamescope upscaler filter off prevents the crash.
+- **Metadata:** Version: `v1` · Target: `DXVK_CONFIG` · Evaluator: `proactive` · Priority: `75` · Reviewed: `2026-12-17` by Project owner (conversation approval)
+- **Rationale:** On NVIDIA proprietary drivers, Gamescope's pre-emptive upscaling path with non-default filters (-F fsr, nis, nearest, pixel, sgsr) and resolution scaling crashes gamescope-wl with a Vulkan semaphore import error when a Vulkan/DXVK/VKD3D swapchain presents with strict VSync (VK_PRESENT_MODE_FIFO_KHR). Setting DXVK_CONFIG=dxgi.syncInterval=0 (DXVK), VKD3D_SWAPCHAIN_PRESENT_MODE=IMMEDIATE (Direct3D 12), disabling in-game VSync, or leaving the Gamescope upscaler filter off prevents the crash.
 - **Sources:** [`K029`](https://github.com/ValveSoftware/gamescope/blob/309eee74f967d458cf71836619132010f88ee796/README.md#examples), [`K037`](https://github.com/doitsujin/dxvk/blob/a78a467cadb22bee928904290cf8e7921b121851/README.md), [`K045`](https://github.com/ValveSoftware/gamescope/issues/1662)
 - **Limitations & conditions:**
-  - Only affects games that present with VSync (FIFO) enabled while Gamescope scales with a non-linear -F filter on NVIDIA. Games that already run with in-game VSync off do not crash and can safely ignore this check.
-  - DXVK_CONFIG=dxgi.syncInterval=0 applies to Direct3D 9, 10, and 11 games running through DXVK; native Linux and Direct3D 12 (VKD3D-Proton) titles should disable in-game VSync or set Gamescope Upscaler filter to Off (default) instead.
+  - Only affects Vulkan, DXVK, and VKD3D-Proton swapchains presenting with strict VSync (FIFO) while Gamescope scales with a non-linear -F filter on the NVIDIA proprietary driver. Games with in-game VSync off, non-FIFO present modes, OpenGL/WineD3D rendering, or Gamescope WSI disabled do not crash.
+  - Raised to Medium priority when VSync (FIFO) is evidenced in saved game or pacing configs, and Low priority when in-game VSync state is unverified.
 
 ### Rules from `rules/cpu.toml`
 
@@ -474,6 +498,30 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 - **Sources:** [`K044`](https://wiki.cachyos.org/configuration/sched-ext/), [`K033`](https://wiki.cachyos.org/configuration/gaming/)
 - **Limitations & conditions:**
   - Using game-performance to toggle power-profiles-daemon alone stays safe alongside sched_ext.
+
+#### `cpu.scaling_driver_policy` — Check CPU scaling driver and governor policy
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `84` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** Using legacy acpi-cpufreq with the powersave governor pins CPU clocks to minimum, and modern AMD Ryzen CPUs (Zen 2+ with CPPC) perform better with amd-pstate-epp than legacy acpi-cpufreq.
+- **Sources:** [`K057`](https://www.kernel.org/doc/html/latest/admin-guide/pm/cpufreq.html)
+- **Limitations & conditions:**
+  - Pre-Zen AMD CPUs without CPPC remain on acpi-cpufreq.
+
+#### `cpu.amd_x3d_vcache_mode` — Prefer 3D V-Cache CCD scheduling on dual-CCD AMD X3D CPUs
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `74` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** On dual-CCD AMD Ryzen X3D processors (such as 7950X3D and 9950X3D), amd_x3d_mode=frequency biases scheduling toward the non-3D CCD rather than the 3D V-Cache CCD.
+- **Sources:** [`K058`](https://www.kernel.org/doc/html/latest/arch/x86/topology.html)
+- **Limitations & conditions:**
+  - Switch back to frequency mode if non-gaming compute workloads benefit from higher boost clocks.
+
+#### `cpu.hybrid_pe_topology` — Consider WINE_CPU_TOPOLOGY P-core pinning if hybrid Intel CPUs stutter
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `40` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** On Intel Hybrid P+E CPUs, Windows games under Wine/Proton can occasionally schedule render threads onto Efficiency cores unless constrained with WINE_CPU_TOPOLOGY.
+- **Sources:** [`K058`](https://www.kernel.org/doc/html/latest/arch/x86/topology.html)
+- **Limitations & conditions:**
+  - Apply only if frame pacing stutters; modern Linux kernels with EEVDF and Intel Thread Director handle many titles automatically.
 
 ### Rules from `rules/games.toml`
 
@@ -521,6 +569,87 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 - **Limitations & conditions:**
   - Keep NVAPI disabled only if you specifically disabled it to work around a crash in this game.
 
+#### `graphics.launcher_dxvk_vkd3d_disabled` — Re-enable DXVK or VKD3D-Proton in launcher settings
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `84` · Launchers: `heroic`, `lutris`, `bottles` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** Your launcher explicitly disables DXVK or VKD3D-Proton for a confirmed Direct3D 9-11 or Direct3D 12 Windows title, forcing slow WineD3D OpenGL fallback or breaking Direct3D 12.
+- **Sources:** [`K049`](https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/blob/main/src/backend/storeManagers/legendary/games.ts), [`K031`](https://github.com/lutris/lutris/blob/159d7a21e5f171b815328e7e85aa40cfc3125ac8/lutris/runners/wine.py#L1174-L1251), [`K052`](https://github.com/bottlesdevs/Bottles/blob/main/bottles/backend/models/config.py)
+- **Limitations & conditions:**
+  - Keep DXVK disabled only if you intentionally prefer WineD3D OpenGL for a specific compatibility workaround.
+
+#### `graphics.launcher_nvapi_disabled` — Keep DXVK-NVAPI enabled in launcher settings for DLSS titles
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `73` · Launchers: `heroic`, `lutris`, `bottles` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** Your launcher explicitly disables DXVK-NVAPI on a proprietary NVIDIA RTX setup for a title bundling DLSS or Streamline libraries, hiding DLSS and NVIDIA Reflex.
+- **Sources:** [`K043`](https://github.com/jp7677/dxvk-nvapi/blob/0f26995d8126617d4d99f62c9571715fc7765da1/README.md), [`K049`](https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/blob/main/src/backend/storeManagers/legendary/games.ts), [`K052`](https://github.com/bottlesdevs/Bottles/blob/main/bottles/backend/models/config.py)
+- **Limitations & conditions:**
+  - Keep NVAPI disabled only if deliberately troubleshooting a crash in this title.
+
+#### `graphics.vkd3d_dxr_unsupported` — Remove VKD3D_CONFIG DXR flags when Vulkan ray tracing is unavailable
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `78` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** VKD3D_CONFIG enables DXR ray tracing, but the probed Vulkan hardware device does not expose VK_KHR_ray_tracing_pipeline and VK_KHR_acceleration_structure.
+- **Sources:** [`K004`](https://github.com/HansKristian-Work/vkd3d-proton/blob/0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506/README.md#environment-variables), [`K041`](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderInterfaceArchitecture.md)
+- **Limitations & conditions:**
+  - Host vulkaninfo probe reflects the host Vulkan loader; container runtimes may expose different ICDs.
+
+#### `graphics.proton_no_d3d11_on_d3d11_only` — Remove PROTON_NO_D3D11=1 on Direct3D 11-only games
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `93` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** PROTON_NO_D3D11=1 disables Direct3D 11, but completed static PE inspection found only Direct3D 11 imports and no Direct3D 12, Vulkan, or OpenGL fallback.
+- **Sources:** [`K003`](https://github.com/CachyOS/proton-cachyos/blob/26827b131c93a1ef9e29f27e0260f1051fccbff5/proton)
+- **Limitations & conditions:**
+  - Keep PROTON_NO_D3D11=1 only if an external launcher argument or plugin switches the game to a non-D3D11 backend.
+
+#### `graphics.gpu_rebar_and_pcie` — Check GPU Resizable BAR and PCIe link width
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `68` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** Sysfs PCI device telemetry indicates either Resizable BAR is disabled (BAR1 <= 256 MiB) or the GPU is running at a narrower PCIe link width than its hardware maximum.
+- **Sources:** [`K053`](https://www.kernel.org/doc/html/latest/PCI/pci.html)
+- **Limitations & conditions:**
+  - Integrated GPUs sharing system memory can report <= 256 MiB BAR1 apertures normally.
+
+#### `graphics.nvidia_module_health` — Check NVIDIA kernel module settings (modeset, VRAM preservation, open module)
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `87` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** Missing nvidia_drm.modeset=1 breaks Wayland/Gamescope presentation, PreserveVideoMemoryAllocations=0 risks VRAM corruption on resume, and NVIDIA 560+ recommends the open kernel module for RTX 20+ GPUs.
+- **Sources:** [`K054`](https://download.nvidia.com/XFree86/Linux-x86_64/580.82.09/README/kernel_open.html)
+- **Limitations & conditions:**
+  - Keep the proprietary module on pre-Turing GTX 10/older GPUs or when a specific system workaround requires it.
+
+#### `graphics.amd_dpm_low` — Reset AMD GPU DPM performance level from low to auto
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `88` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** Sysfs power_dpm_force_performance_level is set to low, pinning AMD GPU clocks to minimum frequencies during play.
+- **Sources:** [`K055`](https://www.kernel.org/doc/html/latest/gpu/amdgpu/thermal.html)
+- **Limitations & conditions:**
+  - Keep low only when deliberately testing ultra-low-power limits.
+
+#### `graphics.vrr_not_capable` — Check display VRR capability for Gamescope --adaptive-sync
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `64` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** Gamescope requests --adaptive-sync, while connected AMD/Intel DRM outputs report vrr_capable=0 in sysfs.
+- **Sources:** [`K055`](https://www.kernel.org/doc/html/latest/gpu/amdgpu/thermal.html), [`K029`](https://github.com/ValveSoftware/gamescope/blob/309eee74f967d458cf71836619132010f88ee796/README.md#examples)
+- **Limitations & conditions:**
+  - vrr_capable sysfs reporting is checked for AMD and Intel DRM connectors only; NVIDIA proprietary connectors do not reliably expose vrr_capable in sysfs.
+
+#### `graphics.smooth_motion_dlss_fg_conflict` — Avoid combining NVIDIA Smooth Motion with in-game DLSS Frame Generation
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `82` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** NVPRESENT_ENABLE_SMOOTH_MOTION=1 enables driver-level frame generation while the game's saved configuration already enables DLSS Frame Generation, causing double-interpolated frames and extra latency.
+- **Sources:** [`K056`](https://download.nvidia.com/XFree86/Linux-x86_64/595.45/README/openglenvvariables.html)
+- **Limitations & conditions:**
+  - Keep NVPRESENT_ENABLE_SMOOTH_MOTION=1 only if you turn off in-game DLSS Frame Generation.
+
+#### `graphics.gamescope_double_upscaling` — Avoid Gamescope upscaling when the game includes a built-in temporal upscaler
+
+- **Metadata:** Version: `v1` · Target: `gamescope.resolution_scaling` · Evaluator: `proactive` · Priority: `62` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** Running Gamescope at a lower nested game resolution (-w/-h below -W/-H, or with a spatial -F fsr/nis/sgsr filter) adds a second post-UI spatial scaling pass on top of the game's built-in temporal upscaler (DLSS, FSR 2/3/4, or XeSS), softening the image and HUD while adding GPU filter overhead. Matching Gamescope's game resolution to the display output and letting the game's temporal upscaler handle scaling in a single pass yields sharper visuals, native-resolution UI, and lower overhead.
+- **Sources:** [`K029`](https://github.com/ValveSoftware/gamescope/blob/309eee74f967d458cf71836619132010f88ee796/README.md#examples)
+- **Limitations & conditions:**
+  - Skips pixel-art Nearest/Pixel integer filters and downsampling (nested resolution higher than output).
+  - DLSS is only counted on NVIDIA GPUs; FSR and XeSS apply across vendors. Keep Gamescope scaling only if a specific title's built-in upscaler is broken or fails to scale its UI.
+
 ### Rules from `rules/pacing.toml`
 
 #### `pacing.conflicting_fps_caps` — Use one frame-rate limiter at a time
@@ -549,21 +678,77 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 - **Limitations & conditions:**
   - Keep an older Proton release only if this specific game is known to regress on newer Proton builds.
 
-#### `proton.stale_prefix_version` — Refresh a Wine prefix created by an older Proton release
+#### `proton.stale_prefix_version` — Refresh a Wine prefix after a Proton downgrade or multi-major jump
 
-- **Metadata:** Version: `v1` · Target: `proton.prefix_version` · Priority: `60` · Reviewed: `2026-12-11` by Teamwork S3-M2 maintainer
-- **Rationale:** This game's Wine prefix was initialized by an older Proton major release than the runner now selected, which can leave outdated Windows runtime files behind.
+- **Metadata:** Version: `v2` · Target: `proton.prefix_version` · Priority: `60` · Reviewed: `2026-12-18` by Teamwork S3-M2 maintainer
+- **Rationale:** This game's Wine prefix was initialized by a newer Proton release (prefix downgrade) or an older release at least two major versions behind the selected runner, which can leave incompatible registry entries or runtime files behind. Normal 1-major forward migrations are handled automatically by Proton.
 - **Sources:** [`K003`](https://github.com/CachyOS/proton-cachyos/blob/26827b131c93a1ef9e29f27e0260f1051fccbff5/proton)
 - **Limitations & conditions:**
   - Recreating a Wine prefix removes prefix-local saves or installed redistributables unless backed up first.
 
-#### `proton.missing_wrapper` — Install or remove missing launch wrapper commands
+#### `proton.missing_wrapper` — Install, fix, or remove missing launch wrapper commands
 
 - **Metadata:** Version: `v1` · Target: `launch.wrapper` · Priority: `88` · Reviewed: `2026-12-11` by Teamwork S3-M2 maintainer
-- **Rationale:** Your launch configuration requests wrapper tools that were not found on this host, which can silently break launches or disable overlays.
+- **Rationale:** Your launch configuration requests wrapper tools or explicit wrapper scripts that were not found or lack executable permissions on this host, which can silently break launches or disable overlays.
 - **Sources:** [`K033`](https://wiki.cachyos.org/configuration/gaming/)
 - **Limitations & conditions:**
   - If you launch inside a custom container or Flatpak sandbox that bundles these tools, ignore host absence.
+
+#### `proton.missing_steam_runtime` — Install required Steam Linux Runtime container
+
+- **Metadata:** Version: `v1` · Target: `steam.linux_runtime` · Priority: `96` · Reviewed: `2026-12-17` by Project owner (conversation approval)
+- **Rationale:** The selected Proton or compatibility tool declares a required Steam Linux Runtime that was not found in your Steam library. Launching without it commonly fails immediately or crashes at startup.
+- **Sources:** [`K047`](https://github.com/ValveSoftware/steam-runtime/blob/63a2b0050a4466a92b5c314eef1e0de93c5f53f4/README.md)
+- **Limitations & conditions:**
+  - Checks installed Steam library manifests on disk; Steam may still download the runtime on first launch if online.
+
+#### `proton.launcher_anticheat_runtime` — Enable launcher Easy Anti-Cheat or BattlEye runtime support
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `92` · Launchers: `heroic`, `lutris` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** Anti-cheat files (Easy Anti-Cheat or BattlEye) were detected in this game, while your launcher explicitly disables the Proton anti-cheat runtime bridge.
+- **Sources:** [`K049`](https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/blob/main/src/backend/storeManagers/legendary/games.ts), [`K031`](https://github.com/lutris/lutris/blob/159d7a21e5f171b815328e7e85aa40cfc3125ac8/lutris/runners/wine.py#L1174-L1251)
+- **Limitations & conditions:**
+  - Requires the matching Proton anti-cheat runtime when playing online; single-player/offline modes may not need it.
+
+#### `proton.lutris_missing_umu` — Install umu-launcher for Lutris Proton runners
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `89` · Launchers: `lutris` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** Lutris is configured to launch this game with a Proton build, but no executable umu-run / umu-launcher binary was found in Lutris's checked paths.
+- **Sources:** [`K050`](https://github.com/Open-Wine-Components/umu-launcher/blob/main/README.md), [`K031`](https://github.com/lutris/lutris/blob/159d7a21e5f171b815328e7e85aa40cfc3125ac8/lutris/runners/wine.py#L1174-L1251)
+- **Limitations & conditions:**
+  - Checks standard host and Lutris runtime directories; custom PATH entries outside standard locations are unverified.
+
+#### `proton.missing_umu_runtime` — Initialize the umu steamrt3 runtime for non-Steam Proton launches
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `89` · Launchers: `lutris`, `heroic`, `faugus`, `bottles`, `itch` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** This non-Steam game uses umu-run / umu-launcher, but the required ~/.local/share/umu/steamrt3 runtime container was not detected on disk.
+- **Sources:** [`K050`](https://github.com/Open-Wine-Components/umu-launcher/blob/main/README.md)
+- **Limitations & conditions:**
+  - umu-run downloads steamrt3 on first online launch; offline launches fail without it.
+
+#### `proton.prefix_arch_mismatch` — Recreate 32-bit Wine prefix for 64-bit game executable
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `91` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** The Wine prefix (system.reg #arch=win32) or Bottles configuration (Arch: win32) is 32-bit, which cannot execute a 64-bit Windows game binary.
+- **Sources:** [`K051`](https://wiki.winehq.org/Wine_User%27s_Guide#Wine_Registry)
+- **Limitations & conditions:**
+  - Recreating a prefix removes local non-cloud saves unless backed up first.
+
+#### `proton.prefix_dll_overrides` — Review leftover DLL overrides in prefix user.reg
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `80` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** Leftover [Software\Wine\DllOverrides] entries such as dxgi=n,b, d3d12=n,b, or nvapi64=d in user.reg can override or disable Proton's DXVK, VKD3D-Proton, and NVAPI translation layers.
+- **Sources:** [`K051`](https://wiki.winehq.org/Wine_User%27s_Guide#Wine_Registry)
+- **Limitations & conditions:**
+  - Keep overrides that are intentionally required by a mod loader such as OptiScaler, ReShade, or Special K.
+
+#### `proton.retired_vkd3d_heap` — Remove retired PROTON_VKD3D_HEAP variable
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `75` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** PROTON_VKD3D_HEAP was an experimental Proton flag that has been retired and superseded by VKD3D-Proton 3.2+ and VKD3D_CONFIG (descriptor_heap / no_descriptor_heap).
+- **Sources:** [`K004`](https://github.com/HansKristian-Work/vkd3d-proton/blob/0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506/README.md#environment-variables), [`K032`](https://github.com/HansKristian-Work/vkd3d-proton/blob/0bb64c56c8f0dcc11ecc0f6c56e00e4f7bd8d506/include/private/config_flag_decl.h)
+- **Limitations & conditions:**
+  - Keep only if launching a pinned legacy Proton build that explicitly still reads PROTON_VKD3D_HEAP.
 
 ### Rules from `rules/system.toml`
 
@@ -583,10 +768,10 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 - **Limitations & conditions:**
   - Increasing vm.max_map_count raises virtual memory area limits globally for the OS session and requires sysctl configuration.
 
-#### `cpu.split_lock_mitigate` — Disable split-lock mitigation to prevent CPU stalls on Intel systems
+#### `cpu.split_lock_mitigate` — Disable split-lock mitigation to prevent CPU stalls in Windows games
 
 - **Metadata:** Version: `v1` · Target: `kernel.split_lock_mitigate` · Priority: `75` · Reviewed: `2026-12-11` by Teamwork S3-M2 maintainer
-- **Rationale:** Your kernel currently enforces split-lock mitigation, which deliberately throttles older Windows games that perform unaligned atomic memory locks.
+- **Rationale:** Your kernel currently enforces split-lock / bus-lock mitigation, which deliberately throttles older Windows games that perform unaligned atomic memory locks on Intel and AMD Zen 5 CPUs.
 - **Sources:** [`K038`](https://www.kernel.org/doc/html/latest/admin-guide/sysctl/vm.html)
 - **Limitations & conditions:**
   - Disabling split-lock detection trades strict alignment enforcement for smooth frame pacing in affected games.
@@ -598,6 +783,38 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 - **Sources:** [`K039`](https://github.com/ValveSoftware/Proton/wiki/Using-a-NTFS-disk-with-Linux-and-Windows)
 - **Limitations & conditions:**
   - Requires updating systemd DefaultLimitNOFILE (needs a reboot) or PAM limits.d (needs re-login).
+
+#### `cpu.flatpak_sandbox_overrides` — Grant missing Flatpak sandbox permissions
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `88` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** Flatpak sandboxes isolate devices, filesystems, and sockets by default, blocking /dev/ntsync, external game/config paths, or native Wine Wayland unless granted via overrides.
+- **Sources:** [`K059`](https://docs.flatpak.org/en/latest/sandbox-permissions.html)
+- **Limitations & conditions:**
+  - Grant only the specific device, filesystem, or socket permissions needed by your launcher.
+
+#### `cpu.low_disk_space` — Free up disk space on game, prefix, or shader-cache drive
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `90` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** Less than 5 GiB of free space was detected on your game library, Wine prefix, or shader cache filesystem, risking shader compilation failures, save corruption, or out-of-space crashes.
+- **Sources:** [`K060`](https://www.kernel.org/doc/html/latest/admin-guide/blockdev/zram.html)
+- **Limitations & conditions:**
+  - Measured via read-only statvfs on the resolved mount point.
+
+#### `cpu.memory_swap_health` — Check system swap and vm.swappiness configuration
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `78` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** Systems with <= 16 GiB RAM and zero swap risk out-of-memory kills during heavy shader compilation, while high vm.swappiness on disk-only swap (without ZRAM) causes gameplay stuttering.
+- **Sources:** [`K060`](https://www.kernel.org/doc/html/latest/admin-guide/blockdev/zram.html)
+- **Limitations & conditions:**
+  - High vm.swappiness values (such as 150) are intentional and exempted when ZRAM swap is active.
+
+#### `cpu.headless_display` — Verify display output connection
+
+- **Metadata:** Version: `v1` · Evaluator: `proactive` · Priority: `65` · Reviewed: `2026-12-18` by Project owner (conversation approval)
+- **Rationale:** DRM connector sysfs inspection detected zero connected physical displays, which can prevent fullscreen or Gamescope output negotiation.
+- **Sources:** [`K055`](https://www.kernel.org/doc/html/latest/gpu/amdgpu/thermal.html)
+- **Limitations & conditions:**
+  - Ignore if running intentionally inside a headless streaming host with a virtual compositor.
 
 ## Component Capabilities & Runner Artifacts
 
