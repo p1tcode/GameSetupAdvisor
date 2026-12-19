@@ -478,13 +478,23 @@ fn library_assess_all_updates_badges_filters_and_supports_stop() {
         settle();
 
         // Simulate a game removal while GSA is open: Assess all must refresh discovery first,
-        // drop Expedition 33 from the library list, and skip assessing it.
+        // drop Expedition 33 from the library list, and preserve surviving items & bound cards in place.
         assert!(
             controller
                 .session
                 .borrow()
                 .available("faugus-native-0123456789ab")
         );
+        let surviving_keys = [
+            "steam-native-2183900-0123456789ab",
+            "lutris-native-0123456789ab",
+            "heroic-native-0123456789ab",
+        ];
+        let (before_model_ptrs, before_button_ptrs) =
+            controller.library.snapshot_identity_ptrs(&surviving_keys);
+        assert_eq!(before_model_ptrs.len(), surviving_keys.len());
+        assert_eq!(before_button_ptrs.len(), surviving_keys.len());
+
         omit_expedition.store(true, Ordering::SeqCst);
         controller.library.assess_all.emit_clicked();
         until(|| {
@@ -505,6 +515,16 @@ fn library_assess_all_updates_badges_filters_and_supports_stop() {
                 .iter()
                 .any(|l| l == "Expedition 33"),
             "removed game must disappear from the library UI after Assess all"
+        );
+        let (after_model_ptrs, after_button_ptrs) =
+            controller.library.snapshot_identity_ptrs(&surviving_keys);
+        assert_eq!(
+            after_model_ptrs, before_model_ptrs,
+            "surviving games must retain identical ListStore object pointers across Assess all"
+        );
+        assert_eq!(
+            after_button_ptrs, before_button_ptrs,
+            "surviving game cards must remain bound without flicker/recreation across Assess all"
         );
 
         controller.remove_source();

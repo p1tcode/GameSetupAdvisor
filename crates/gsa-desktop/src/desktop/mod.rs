@@ -2437,6 +2437,13 @@ impl DesktopController {
         self.render_library();
         self.announce_operation(Some(&request));
     }
+    fn batch_or_pending(&self) -> bool {
+        self.batch.borrow().is_some()
+            || matches!(
+                *self.pending_after_discovery.borrow(),
+                Some(PendingAfterDiscovery::Batch)
+            )
+    }
     fn start_batch(self: &Rc<Self>) {
         if self.history.busy() || self.session.borrow().busy() || self.batch.borrow().is_some() {
             return;
@@ -2446,6 +2453,7 @@ impl DesktopController {
         self.pending_after_discovery
             .replace(Some(PendingAfterDiscovery::Batch));
         self.submit_intent(SessionIntent::Refresh);
+        self.render_batch();
     }
     fn begin_batch_from_discovered(self: &Rc<Self>) {
         if self.history.busy() || self.session.borrow().busy() || self.batch.borrow().is_some() {
@@ -2453,6 +2461,7 @@ impl DesktopController {
         }
         let targets = self.session.borrow().batch_targets();
         let Some((batch, first)) = BatchAssess::start(targets) else {
+            self.render_batch();
             return;
         };
         let total = batch.total();
@@ -2466,6 +2475,12 @@ impl DesktopController {
     fn stop_batch(&self) {
         if let Some(batch) = self.batch.borrow_mut().as_mut() {
             batch.request_stop();
+        } else if matches!(
+            *self.pending_after_discovery.borrow(),
+            Some(PendingAfterDiscovery::Batch)
+        ) {
+            self.pending_after_discovery.take();
+            self.render_attempts();
         }
         self.render_batch();
     }
@@ -2515,6 +2530,15 @@ impl DesktopController {
         self.render_library();
     }
     fn render_batch(&self) {
+        if self.batch.borrow().is_none()
+            && matches!(
+                *self.pending_after_discovery.borrow(),
+                Some(PendingAfterDiscovery::Batch)
+            )
+        {
+            self.library.render_batch_preparing();
+            return;
+        }
         let progress = self.batch.borrow().as_ref().map(BatchAssess::progress);
         let stage = self
             .session
@@ -2615,6 +2639,9 @@ impl DesktopController {
     fn handle_service_error(self: &Rc<Self>, error: ServiceError) {
         let active = self.session.borrow().active().cloned();
         self.pending_after_discovery.take();
+        if self.batch.borrow().is_none() {
+            self.render_batch();
+        }
         self.remove_source();
         if self.session.borrow().busy() {
             self.session.borrow_mut().fail_active(error);
@@ -2643,14 +2670,24 @@ impl DesktopController {
                 let initial = self.session.borrow().discovery().is_none();
                 let library_had_focus = gtk::prelude::GtkWindowExt::focus(&self.window)
                     .is_some_and(|focus| focus.is_ancestor(&self.library.root));
+                let preserved_scroll_y = self.library.scroll_y();
                 self.session
                     .borrow_mut()
                     .apply(JobEvent::Discovered { token, result });
                 self.remove_source();
                 self.render_library();
                 self.history.refresh_library();
-                if self.session.borrow().library_visible() && (initial || library_had_focus) {
-                    let anchor = self.session.borrow().library_anchor();
+                let focus_still_valid = gtk::prelude::GtkWindowExt::focus(&self.window)
+                    .is_some_and(|f| {
+                        f.is_ancestor(&self.library.root) && f.is_visible() && f.is_sensitive()
+                    });
+                if self.session.borrow().library_visible()
+                    && (initial || (library_had_focus && !focus_still_valid))
+                {
+                    let mut anchor = self.session.borrow().library_anchor();
+                    if !initial {
+                        anchor.scroll_y = preserved_scroll_y;
+                    }
                     self.library.restore(&anchor);
                 }
                 if discovered_ok {
@@ -2659,6 +2696,8 @@ impl DesktopController {
                 let pending = self.pending_after_discovery.take();
                 if discovered_ok {
                     discovery_followup = pending;
+                } else {
+                    self.render_batch();
                 }
             }
             JobEvent::Finished { token, key, result } => {
@@ -2744,7 +2783,7 @@ impl DesktopController {
         }
     }
     fn render_attempts(&self) {
-        let batch_active = self.batch.borrow().is_some();
+        let batch_active = self.batch_or_pending();
         let (ws_snap, lib_snap) = {
             let session = self.session.borrow();
             (

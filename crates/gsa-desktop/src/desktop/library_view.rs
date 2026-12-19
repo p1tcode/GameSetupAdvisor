@@ -11,7 +11,7 @@ use gtk::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     rc::Rc,
 };
 
@@ -1712,6 +1712,39 @@ impl LibraryView {
         }
     }
 
+    pub(super) fn scroll_y(&self) -> f64 {
+        self.scroller.vadjustment().value()
+    }
+
+    #[cfg(test)]
+    pub(super) fn snapshot_identity_ptrs(
+        &self,
+        keys: &[&'static str],
+    ) -> (BTreeMap<&'static str, usize>, BTreeMap<&'static str, usize>) {
+        let model_ptrs = (0..self.model.n_items())
+            .filter_map(|i| {
+                let obj = self.model.item(i).and_downcast::<glib::BoxedAnyObject>()?;
+                let key = obj.borrow::<InstallationView>().key.clone();
+                keys.iter()
+                    .copied()
+                    .find(|&k| k == key)
+                    .map(|k| (k, obj.as_ptr() as usize))
+            })
+            .collect();
+        let buttons = self.buttons.borrow();
+        let button_ptrs = keys
+            .iter()
+            .copied()
+            .filter_map(|k| {
+                buttons
+                    .get(k)
+                    .and_then(glib::WeakRef::upgrade)
+                    .map(|btn| (k, btn.as_ptr() as usize))
+            })
+            .collect();
+        (model_ptrs, button_ptrs)
+    }
+
     pub(super) fn focus_search(&self) -> bool {
         self.search.entry.is_sensitive() && self.search.entry.grab_focus()
     }
@@ -1909,6 +1942,23 @@ impl LibraryView {
         self.global_recs_bar.set_visible(true);
     }
 
+    pub(super) fn render_batch_preparing(&self) {
+        let heading = "Refreshing game list…";
+        if self.batch_heading.label() != heading {
+            self.batch_heading.set_label(heading);
+            self.batch_heading
+                .update_property(&[Property::Label(heading)]);
+        }
+        self.batch_progress.set_fraction(0.0);
+        self.batch_detail
+            .set_label("Checking launchers for added or removed games…");
+        self.assess_stop.set_sensitive(true);
+        self.assess_stop.set_label("Stop");
+        self.batch_spinner.set_spinning(true);
+        self.batch_spinner.update_state(&[State::Busy(true)]);
+        self.batch_card.set_visible(true);
+    }
+
     pub(super) fn render_batch(&self, progress: Option<&BatchProgress>, stage: Option<&str>) {
         let Some(progress) = progress else {
             self.batch_spinner.set_spinning(false);
@@ -1999,9 +2049,7 @@ impl LibraryView {
                     .and_downcast::<glib::BoxedAnyObject>()
                     .is_some_and(|object| *object.borrow::<InstallationView>() == *row)
             });
-        let refreshed = self.generation.get() != session.discovery_generation();
-        let updated_installations =
-            (!unchanged || refreshed).then(|| automatic.into_iter().cloned().collect());
+        let updated_installations = (!unchanged).then(|| automatic.into_iter().cloned().collect());
         let all_keys = installations.iter().map(|r| r.key.clone()).collect();
         let has_steam_games = installations
             .iter()
@@ -2045,11 +2093,7 @@ impl LibraryView {
         let badges_changed = snapshot.all_keys.iter().any(|k| changed(k));
         let structure_changed = snapshot.updated_installations.is_some() || refreshed;
         if let Some(automatic) = &snapshot.updated_installations {
-            let items: Vec<_> = automatic
-                .iter()
-                .map(|row| glib::BoxedAnyObject::new(row.clone()))
-                .collect();
-            self.model.splice(0, self.model.n_items(), &items);
+            reconcile_installations_model(&self.model, automatic);
         }
         if badges_changed {
             for key in snapshot.all_keys.iter().filter(|key| changed(key)) {
@@ -2087,16 +2131,16 @@ impl LibraryView {
         self.onboarding_card.set_visible(
             self.onboarding_available.get() && !self.onboarding_dismissed.get() && !no_games,
         );
+        let show_discovery_banner = !no_games
+            && (self.model.n_items() == 0
+                || !matches!(
+                    snapshot.discovery_state,
+                    DiscoveryState::Ready | DiscoveryState::Refreshing
+                ));
         self.heading.set_label(&snapshot.heading);
-        self.heading.set_visible(
-            !no_games
-                && (snapshot.discovery_state != DiscoveryState::Ready || self.model.n_items() == 0),
-        );
+        self.heading.set_visible(show_discovery_banner);
         self.explanation.set_label(snapshot.explanation);
-        self.explanation.set_visible(
-            !no_games
-                && (snapshot.discovery_state != DiscoveryState::Ready || self.model.n_items() == 0),
-        );
+        self.explanation.set_visible(show_discovery_banner);
         self.list.update_state(&[State::Busy(matches!(
             snapshot.discovery_state,
             DiscoveryState::Pending | DiscoveryState::Refreshing
@@ -2271,6 +2315,92 @@ impl LibraryView {
     }
 }
 
+/// Diff and reconcile `model` against `next` in place so unchanged
+/// `InstallationView` wrappers keep their `BoxedAnyObject` identity and
+/// `GtkGridView` does not unbind and re-load surviving game cards.
+pub(super) fn reconcile_installations_model(
+    model: &gtk::gio::ListStore,
+    next: &[InstallationView],
+) {
+    if model.n_items() == 0 {
+        if !next.is_empty() {
+            let items: Vec<_> = next
+                .iter()
+                .map(|row| glib::BoxedAnyObject::new(row.clone()))
+                .collect();
+            model.splice(0, 0, &items);
+        }
+        return;
+    }
+
+    let next_keys: BTreeSet<&str> = next.iter().map(|row| row.key.as_str()).collect();
+    let empty: [glib::BoxedAnyObject; 0] = [];
+    let mut remove_end: Option<u32> = None;
+    for pos in (0..model.n_items()).rev() {
+        let keep = model
+            .item(pos)
+            .and_downcast::<glib::BoxedAnyObject>()
+            .is_some_and(|obj| next_keys.contains(obj.borrow::<InstallationView>().key.as_str()));
+        if keep {
+            if let Some(end) = remove_end.take() {
+                let start = pos + 1;
+                model.splice(start, end - start, &empty);
+            }
+        } else if remove_end.is_none() {
+            remove_end = Some(pos + 1);
+        }
+    }
+    if let Some(end) = remove_end {
+        model.splice(0, end, &empty);
+    }
+
+    for (i, target) in next.iter().enumerate() {
+        let pos = i as u32;
+        let state = model
+            .item(pos)
+            .and_downcast::<glib::BoxedAnyObject>()
+            .map(|obj| {
+                let cur = obj.borrow::<InstallationView>();
+                (*cur == *target, cur.key == target.key)
+            });
+        match state {
+            Some((true, _)) => continue,
+            Some((false, true)) => {
+                model.splice(pos, 1, &[glib::BoxedAnyObject::new(target.clone())]);
+                continue;
+            }
+            _ => {}
+        }
+        let found = ((pos + 1)..model.n_items()).find_map(|j| {
+            let obj = model.item(j).and_downcast::<glib::BoxedAnyObject>()?;
+            let cur = obj.borrow::<InstallationView>();
+            if cur.key == target.key {
+                let same = *cur == *target;
+                drop(cur);
+                Some((j, same, obj))
+            } else {
+                None
+            }
+        });
+        if let Some((j, same, obj)) = found {
+            let moved = if same {
+                obj
+            } else {
+                glib::BoxedAnyObject::new(target.clone())
+            };
+            model.remove(j);
+            model.insert(pos, &moved);
+        } else {
+            model.insert(pos, &glib::BoxedAnyObject::new(target.clone()));
+        }
+    }
+
+    let target_len = next.len() as u32;
+    if model.n_items() > target_len {
+        model.splice(target_len, model.n_items() - target_len, &empty);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2405,5 +2535,122 @@ mod tests {
             sort_recent.compare_rows(&lutris_row, &steam_row),
             std::cmp::Ordering::Less
         );
+    }
+
+    #[test]
+    fn reconcile_installations_model_diffs_in_place_and_preserves_unchanged_objects() {
+        let model = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
+        let a = row(
+            "steam-native-1-aaaaaaaaaaaa",
+            "Alpha",
+            "Steam",
+            "Native",
+            None,
+        );
+        let b = row(
+            "steam-native-2-bbbbbbbbbbbb",
+            "Beta",
+            "Steam",
+            "Native",
+            None,
+        );
+        let c = row(
+            "lutris-native-3-cccccccccccc",
+            "Gamma",
+            "Lutris",
+            "Wine",
+            None,
+        );
+        let d = row(
+            "heroic-native-4-dddddddddddd",
+            "Delta",
+            "Heroic",
+            "Proton",
+            None,
+        );
+
+        let ptrs = |m: &gtk::gio::ListStore| -> Vec<(String, usize)> {
+            (0..m.n_items())
+                .map(|i| {
+                    let obj = m.item(i).and_downcast::<glib::BoxedAnyObject>().unwrap();
+                    let key = obj.borrow::<InstallationView>().key.clone();
+                    (key, obj.as_ptr() as usize)
+                })
+                .collect()
+        };
+
+        let events: Rc<RefCell<Vec<(u32, u32, u32)>>> = Rc::default();
+        let log = events.clone();
+        model.connect_items_changed(move |_, pos, removed, added| {
+            log.borrow_mut().push((pos, removed, added));
+        });
+
+        let initial = vec![a.clone(), b.clone(), c.clone(), d.clone()];
+        reconcile_installations_model(&model, &initial);
+        assert_eq!(events.borrow().as_slice(), &[(0, 0, 4)]);
+        let initial_ptrs = ptrs(&model);
+
+        // Identical list: zero items-changed signals, all wrappers preserved.
+        events.borrow_mut().clear();
+        reconcile_installations_model(&model, &initial);
+        assert!(events.borrow().is_empty());
+        assert_eq!(ptrs(&model), initial_ptrs);
+
+        // Remove B: only B is spliced out; A, C, D keep the exact same BoxedAnyObject identity.
+        events.borrow_mut().clear();
+        let without_b = vec![a.clone(), c.clone(), d.clone()];
+        reconcile_installations_model(&model, &without_b);
+        assert_eq!(events.borrow().as_slice(), &[(1, 1, 0)]);
+        assert_eq!(
+            ptrs(&model),
+            vec![
+                initial_ptrs[0].clone(),
+                initial_ptrs[2].clone(),
+                initial_ptrs[3].clone()
+            ]
+        );
+
+        // Insert B2 at position 1: A, C, D still keep their original wrappers.
+        events.borrow_mut().clear();
+        let b2 = row(
+            "steam-native-5-eeeeeeeeeeee",
+            "Beta Two",
+            "Steam",
+            "Native",
+            None,
+        );
+        let with_b2 = vec![a.clone(), b2.clone(), c.clone(), d.clone()];
+        reconcile_installations_model(&model, &with_b2);
+        assert_eq!(events.borrow().as_slice(), &[(1, 0, 1)]);
+        let after_insert_ptrs = ptrs(&model);
+        assert_eq!(after_insert_ptrs[0], initial_ptrs[0]);
+        assert_eq!(after_insert_ptrs[2], initial_ptrs[2]);
+        assert_eq!(after_insert_ptrs[3], initial_ptrs[3]);
+
+        // Update A's title in-place: B2, C, D keep their wrappers.
+        events.borrow_mut().clear();
+        let mut a_mod = a;
+        a_mod.title = "Alpha Remastered".into();
+        let with_a_mod = vec![a_mod.clone(), b2.clone(), c.clone(), d.clone()];
+        reconcile_installations_model(&model, &with_a_mod);
+        assert_eq!(events.borrow().as_slice(), &[(0, 1, 1)]);
+        let after_mod_ptrs = ptrs(&model);
+        assert_eq!(
+            model
+                .item(0)
+                .and_downcast::<glib::BoxedAnyObject>()
+                .unwrap()
+                .borrow::<InstallationView>()
+                .title,
+            "Alpha Remastered"
+        );
+        assert_eq!(after_mod_ptrs[1..], after_insert_ptrs[1..]);
+
+        // Reorder D to front: D, B2, C keep their wrappers.
+        reconcile_installations_model(&model, &[d, a_mod, b2, c]);
+        let after_reorder = ptrs(&model);
+        assert_eq!(after_reorder[0], after_mod_ptrs[3]);
+        assert_eq!(after_reorder[2], after_mod_ptrs[1]);
+        assert_eq!(after_reorder[3], after_mod_ptrs[2]);
     }
 }
