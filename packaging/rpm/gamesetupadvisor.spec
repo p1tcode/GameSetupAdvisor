@@ -3,7 +3,7 @@
 # vendored crates tarball (`cargo vendor`) and `.cargo/config.toml` pointing
 # crates.io to the vendor directory before running `cargo build --locked --offline`.
 Name:           gamesetupadvisor
-Version:        0.2.7
+Version:        0.2.8
 Release:        1%{?dist}
 Summary:        Read-only Linux game setup advisor and launch profile manager
 
@@ -84,6 +84,9 @@ appstreamcli validate --no-net %{buildroot}%{_metainfodir}/io.github.p1tcode.Gam
 %{_datadir}/icons/hicolor/512x512/apps/io.github.p1tcode.GameSetupAdvisor.png
 
 %changelog
+* Sat Dec 19 2026 GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues> - 0.2.8-1
+- Release 0.2.8: Expand knowledge catalog to 82 rules and 106 allowlisted tweaks, add Compact/List library views, offline host/Flatpak/prefix collectors, direct Gamescope advice staging, gsa-actions crate extraction, and full CLI parity
+
 * Wed Dec 16 2026 GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues> - 0.2.7-1
 - Release 0.2.7: Surface external GOverlay/launcher sources and multi-source overlaps/conflicts on Advice cards, scope Proton upscaler upgrades per-game with explicit removal reasons, and harden desktop state management and async guards
 

@@ -59,6 +59,12 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.8" type="stable" date="2026-12-19">
+      <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.8</url>
+      <description>
+        <p>Added Compact Grid and List library views with mini landscape banners; expanded the knowledge catalog to 82 source-pinned rules and 106 allowlisted environment variables across Proton, NVIDIA 580+, DXVK 3.x, VKD3D-Proton 3.2+, SDL3, and Gamescope; added 9 offline host, Flatpak override, ReBAR/PCIe, kernel module, disk, swap/ZRAM, audio, and prefix-integrity collectors plus direct Stage/Apply for GSA-managed Gamescope fixes; extracted the gsa-actions crate to keep collection strictly read-only while adding CLI parity commands and bounded fps_limit config cleanup; and hardened rule precision and running-game status reporting.</p>
+      </description>
+    </release>
     <release version="0.2.7" type="stable" date="2026-12-16">
       <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.7</url>
       <description>

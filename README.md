@@ -61,13 +61,13 @@ python3 scripts/install_desktop.py --uninstall
 
 ## What It Does
 
-- **Automatic game discovery:** Steam (Native, Flatpak, Snap, and non-Steam shortcuts — skipping Steam-hidden items & leftover installers), Lutris, Heroic (Epic, GOG, Amazon, Sideload), Faugus, Bottles, and itch.io.
-- **Source-pinned setup checks:** Runs 56 checks across Proton, DXVK, VKD3D, GPU drivers, Wayland/HDR, and sysctls, explaining each finding and its source. Run **Assess all** to also surface host-wide recommendations for your **Global Tweaks Profile**.
+- **Automatic game discovery:** Steam (Native, Flatpak, Snap, and non-Steam shortcuts — skipping Steam-hidden items & leftover installers), Lutris, Heroic (Epic, GOG, Amazon, Sideload), Faugus, Bottles, itch.io, and standalone `umu-launcher` configs across **Grid, Compact Grid, and List** library views (with mini landscape banners).
+- **Source-pinned setup checks:** Runs 82 checks across Proton/umu, DXVK, VKD3D-Proton, GPU drivers & kernel modules (ReBAR/PCIe link width, NVIDIA modeset/VRAM, AMD DPM & X3D V-Cache mode), Wayland/HDR/Gamescope, Flatpak sandbox overrides, prefix integrity, disk/memory/swap/ZRAM health, and sysctls, explaining each finding and its source. Run **Assess all** to also surface host-wide recommendations for your **Global Tweaks Profile**.
 - **4-tab game workspace:**
-  - **Advice** — Prioritized `Current → Recommended` cards, top **Quick apply**, 1-click **Stage / Apply** + Undo, persistent **Ignore / Restore** for intentional overrides, and guided system-fix commands (copy or optional `pkexec`).
-  - **Tweaks** — 83 allowlisted env vars (`data/knowledge/env_vars.toml`), dedicated **VKD3D Descriptor Heap** (`Auto | On | Off`), opt-in `custom_env`, and `game-performance` / `gamemoderun`. Unlocked even before assessing.
-  - **Gamescope** — Quick On/Off switch right in the left rail (no Assess needed) + full resolution, Steam Deck preset, FSR/NIS, HDR, VRR, and `--mangoapp` controls.
-  - **Diagnostics** — Hardware/Vulkan/sysctl overview, optional Proton log import, saved snapshots, and sanitized diagnostics export.
+  - **Advice** — Prioritized `Current → Recommended` cards highlighting external config overlaps (such as GOverlay, launcher, or protonfix sources), separate **Recommended Manual Changes**, top **Quick apply**, direct **Stage / Apply** + Undo (including GSA-managed Gamescope fixes), persistent **Ignore / Restore**, bounded `MangoHud.conf` / GOverlay `bgmod.conf` `fps_limit` conflict cleanup, and guided system-fix commands (copy or optional `pkexec`).
+  - **Tweaks** — 106 allowlisted env vars (117 tracked in `data/knowledge/env_vars.toml`), upscaler version pins (`PROTON_DLSS_UPGRADE`, `PROTON_FSR4_UPGRADE`, `PROTON_XESS_UPGRADE`, `PROTON_MLFG_UPGRADE`), validated freeform + preset inputs (`DXVK_CONFIG`, `MANGOHUD_CONFIG`, `WINE_CPU_TOPOLOGY`), dedicated **VKD3D Descriptor Heap** (`Auto | On | Off`), opt-in `custom_env`, and `game-performance` / `gamemoderun`. Unlocked even before assessing.
+  - **Gamescope** — Quick On/Off switch right in the left rail (no Assess needed) + full resolution, Steam Deck preset, output selection (`-O` / `--prefer-output`), `--sharpness`, FSR/NIS/SGSR filters, double-upscaling detection against in-game DLSS/FSR/XeSS, HDR, VRR, and `--mangoapp` controls.
+  - **Diagnostics** — Hardware/Vulkan/ReBAR/PCIe/kernel module/memory & swap/ZRAM/disk/Flatpak override/prefix integrity/sysctl overview, optional Proton log import, saved snapshots, and sanitized diagnostics export.
 - **Cascading `gsa-run` profiles:** Global defaults (`~/.config/gamesetupadvisor/launch/global.json`) cascade into per-game overrides (`games/<id>.json`). Includes automatic `.bak`-safe setup for Lutris/Heroic/Faugus and guarded offline Steam `localconfig.vdf` patching.
 - **Anti-cheat mod hygiene:** Flags leftover OptiScaler, ReShade, `fgmod`, `.asi`, or proxy DLLs next to EAC/BattlEye games with reversible **Quarantine**, **Disable**, and **Restore**.
 - **Community, Protonfixes & Themes:** 1-click links to ProtonDB, PCGamingWiki, and `umu-protonfixes`, read-only local protonfix parsing, opt-in online lookups, and 5 Light/Dark/System themes.
@@ -79,12 +79,16 @@ python3 scripts/install_desktop.py --uninstall
 Builds headless without GTK (`cargo build --locked --no-default-features -p gsa-cli -p gsa-run`):
 
 ```sh
-gsadvisor discover                                          # list installed games
-gsadvisor analyze --all                                     # assess every game
-gsadvisor profile set "GAME_KEY" --env PROTON_USE_NTSYNC=1  # edit a gsa-run profile
-gsadvisor remediate "GAME_KEY" --quarantine                 # quarantine anti-cheat mod conflicts
-gsadvisor debug-bundle                                      # export redacted bug-report bundle
-gsa-run --dry-run --game "GAME_KEY" -- /bin/echo test       # preview resolved launch env
+gsadvisor discover                                            # list installed games
+gsadvisor analyze --all                                       # assess every game
+gsadvisor profile set "GAME_KEY" --env PROTON_USE_NTSYNC=1    # edit a gsa-run profile
+gsadvisor profile enable-steam-all --dry-run                  # preview bulk Steam gsa-run setup
+gsadvisor profile clean-fps-conflict "GAME_KEY" --dry-run     # preview fps_limit config cleanup
+gsadvisor rules list                                          # list ignored advice rules
+gsadvisor system-fix --list                                   # list host sysctl/rlimit fixes
+gsadvisor remediate "GAME_KEY" --quarantine                   # quarantine anti-cheat mod conflicts
+gsadvisor debug-bundle                                        # export redacted bug-report bundle
+gsa-run --dry-run --game "GAME_KEY" -- /bin/echo test         # preview resolved launch env
 ```
 
 ---

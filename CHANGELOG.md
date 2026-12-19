@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-19
+
+### Added
+- **Compact Grid & List library views:** Added Compact Grid and List modes alongside Grid view in the desktop library, complete with mini landscape banners.
+- **82-rule knowledge catalog & 9 offline host/prefix/sandbox collectors:** Added offline probes and rules covering Flatpak sandbox overrides (`--device=all`, `filesystems=`, `wayland`), GPU Resizable BAR & PCIe link width, NVIDIA kernel module health (`modeset`, `fbdev`, `PreserveVideoMemoryAllocations`, open vs proprietary), `statvfs` disk free space, Wine prefix `#arch` & `user.reg` DLL overrides, memory/swap/ZRAM health (exempting ZRAM swappiness), active PipeWire/PulseAudio daemon checks, AMD DPM stuck `low` & dual-CCD `amd_x3d_mode`, DRM connector VRR capability, standalone `umu-launcher` discovery and runtime checks, launcher EAC/BattlEye/DXVK/VKD3D/NVAPI/umu toggle checks, extended Vulkan DXR/HDR/GPL/OpticalFlow rules, NVIDIA Smooth Motion + DLSS Frame Generation conflict detection (`graphics.smooth_motion_dlss_fg_conflict`), and `graphics.gamescope_double_upscaling` with direct per-game `Stage` / `Apply…` support for GSA-managed Gamescope profiles.
+- **Late-2026 options & freeform Tweaks controls:** Expanded the registry to 106 Tier-1 allowlisted variables (117 tracked), added Proton-CachyOS/GE/NVIDIA 580+/DXVK 3.x/VKD3D-Proton 3.2+/SDL3/Gamescope (`--sharpness`, `-O`/`--prefer-output`) options, upscaler version pins (`PROTON_DLSS_UPGRADE`, `PROTON_FSR4_UPGRADE`, `PROTON_XESS_UPGRADE`, `PROTON_MLFG_UPGRADE`), full `STEAM_COMPAT_CONFIG` token parsing, and validated freeform inputs alongside presets for `MANGOHUD_CONFIG`, `DXVK_CONFIG`, and `WINE_CPU_TOPOLOGY`.
+- **CLI parity, conflict cleanup & optional D-Bus probes:** Unlocked `gsadvisor system-fix`, `gsadvisor rules`, `gsadvisor analyze --include-ignored`, `gsadvisor profile enable-steam-all`, and bounded `MangoHud.conf` / GOverlay `bgmod.conf` `fps_limit` conflict cleanup (`gsadvisor profile clean-fps-conflict` and Desktop button); added optional feature-gated `dbus` (`zbus`) live PPD/GameMode probes in `gsa-collect` (absent from `gsa-run`).
+
+### Changed
+- **Crate boundary & build/packaging modernization:** Extracted `crates/gsa-actions` so `gsa-collect` stays strictly read-only at the Cargo boundary; moved `ignored_rules` and `profile_changes` into `crates/gsa-workspace`; replaced hand-rolled `env_vars.toml` & game-probe loading with `build.rs` TOML codegen; adopted `clap_complete` and `clap_mangen` for completions and manpages; retired/demoted stale environment variables (`DXVK_FRAME_RATE`, `DXVK_STATE_CACHE`, `ENABLE_HDR_WSI`, `AMD_VULKAN_ICD`, `PROTON_FSR4_RDNA3_UPGRADE`, `PROTON_PREFER_SDL`, `PROTON_VKD3D_HEAP`).
+
+### Fixed
+- **Deep rule & collector hardening:** Fixed Lavapipe hex device ID matching, Mesa NVK vs NVIDIA proprietary gating, FUSE `ntfs-3g` classification, NVIDIA Gamescope FIFO VSync scoping & evidence tiering, VKD3D 3.2+ descriptor heap defaults, Intel/Zen 5 split-lock gating, FSync/ntsync `RLIMIT_NOFILE` suppression, hybrid GPU active-dGPU checks, `prefix.proton_major` downgrade/jump detection, Heroic `--framerate-limit` mapping, Lutris/Bottles/Steam shortcut collection gaps, advice priority calibration, and `proton.unsupported_flag` deduplication.
+- **Desktop UX fixes:** Fixed `DXVK_CONFIG` `;` UI checkbox sync in `TweaksView` and prevented blocked/running-game reports from falsely claiming `gsa-run` is not yet enabled in the launcher.
+
 ## [0.2.7] - 2026-12-16
 
 ### Added

@@ -108,9 +108,9 @@ Remove this install, keeping saved launch profiles, registrations and captures:
   python3 scripts/install_desktop.py --uninstall
 
 Assessment and settings inspection are read-only. Stop the selected game before assessment.
-Launch profiles ($XDG_CONFIG_HOME/gamesetupadvisor/launch/) and opt-in Lutris/Heroic/Faugus
-`gsa-run` launcher setup (with .bak backups and reversible Disable/Restore actions) write
-only when explicitly requested; Steam remains manual (`gsa-run %command%`). Saving history
+Launch profiles ($XDG_CONFIG_HOME/gamesetupadvisor/launch/) and opt-in Steam (`localconfig.vdf`
+offline patching), Lutris, Heroic, and Faugus `gsa-run` launcher setup (with .bak backups
+and reversible Disable/Restore actions) write only when explicitly requested. Saving history
 is explicit; nothing is uploaded. Verify the SHA-256 checksum before installing.
 
 manifest.json records binary hashes and resolved normal/build dependency notices.

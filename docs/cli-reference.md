@@ -15,9 +15,9 @@ All `gsadvisor` subcommands support `--json` for machine-readable output and res
 
 - **`gsadvisor discover [--json]`**
   Lists discovered games across enabled launcher integrations and manual registrations. Read-only; safe while games are running.
-- **`gsadvisor analyze <GAME_KEY> [--session-log <PATH>] [--target-fps <1..1000> | --maximum-fps] [--preview-advice] [--json]`**
+- **`gsadvisor analyze <GAME_KEY> [--session-log <PATH>] [--target-fps <1..1000> | --maximum-fps] [--preview-advice] [--include-ignored] [--json]`**
   Runs a guarded automatic assessment for one discovered game. Fails closed with exit code `4` if the target game is running (or `5` if it starts mid-collection).
-- **`gsadvisor analyze --all [--target-fps <1..1000> | --maximum-fps] [--preview-advice] [--json]`**
+- **`gsadvisor analyze --all [--target-fps <1..1000> | --maximum-fps] [--preview-advice] [--include-ignored] [--json]`**
   Assesses all discovered games in parallel using a single shared `HostSnapshot`.
 - **`gsadvisor integrations [<INSTANCE> <auto|enabled|disabled>] [--json]`**
   Displays or updates per-launcher-instance collection policies.
@@ -31,11 +31,24 @@ All `gsadvisor` subcommands support `--json` for machine-readable output and res
   - `--env KEY=VAL` (repeatable), `--unset KEY` (repeatable)
   - `--wrapper <game-performance|gamemoderun>` (repeatable), `--disable-wrapper <NAME>` (repeatable)
   - `--enabled <true|false>`, `--launch-splash <true|false>`
-  - Gamescope flags: `--gamescope-enable`, `--gamescope-width`, `--gamescope-height`, `--gamescope-nested-width`, `--gamescope-nested-height`, `--gamescope-window-mode`, `--gamescope-refresh-rate`, `--gamescope-unfocused-refresh`, `--gamescope-framerate-limit`, `--gamescope-filter`, `--gamescope-sharpness`, `--gamescope-scaler`, `--gamescope-hdr`, `--gamescope-adaptive-sync`, `--gamescope-mangoapp`, `--gamescope-backend`, `--gamescope-grab-cursor`, `--gamescope-grab-keyboard`, `--gamescope-expose-wayland`, `--gamescope-steam`, `--gamescope-rt`, `--gamescope-immediate-flips`, `--gamescope-prefer-vk-device`, `--gamescope-orientation`, `--gamescope-drm-mode`.
+  - Gamescope flags: `--gamescope-enable`, `--gamescope-width`, `--gamescope-height`, `--gamescope-nested-width`, `--gamescope-nested-height`, `--gamescope-window-mode`, `--gamescope-refresh-rate`, `--gamescope-unfocused-refresh`, `--gamescope-framerate-limit`, `--gamescope-filter`, `--gamescope-sharpness`, `--gamescope-scaler`, `--gamescope-hdr`, `--gamescope-adaptive-sync`, `--gamescope-mangoapp`, `--gamescope-backend`, `--gamescope-grab-cursor`, `--gamescope-grab-keyboard`, `--gamescope-expose-wayland`, `--gamescope-steam`, `--gamescope-rt`, `--gamescope-immediate-flips`, `--gamescope-prefer-vk-device`, `--gamescope-prefer-output`, `--gamescope-orientation`, `--gamescope-drm-mode`.
 - **`gsadvisor profile clear (<GAME_KEY_OR_ID> | --global) ...`** — Clears selected fields or deletes a profile.
 - **`gsadvisor profile enable-launcher (<GAME_KEY> | --global) [--dry-run] [--json]`** — Wires `gsa-run` into the target launcher config (with running-launcher safety checks and `.gsa-orig.bak` backup).
 - **`gsadvisor profile disable-launcher (<GAME_KEY> | --global) [--dry-run] [--json]`** — Removes `gsa-run` from the launcher config cleanly.
 - **`gsadvisor profile restore-launcher (<GAME_KEY> | --global) [--dry-run] [--json]`** — Restores the pre-GSA launcher backup.
+- **`gsadvisor profile enable-steam-all [--dry-run] [--json]`** — Enables `gsa-run` offline across all discovered native/Snap Steam games.
+- **`gsadvisor profile clean-fps-conflict <GAME_KEY> [--dry-run] [--json]`** — Removes conflicting `fps_limit` entries from `MangoHud.conf` or GOverlay `bgmod.conf` (with automatic backups).
+
+### Ignored Advice Rules (`gsadvisor rules`)
+
+- **`gsadvisor rules list [--game <GAME_KEY>] [--json]`** — Lists globally ignored rules and per-game ignored rules (stored under `$XDG_CONFIG_HOME/gamesetupadvisor/ignored_rules.json` and shared with the desktop app).
+- **`gsadvisor rules ignore <RULE_KEY> (--game <GAME_KEY> | --global) [--json]`** — Ignores an advice rule globally or for one discovered game.
+- **`gsadvisor rules restore <RULE_KEY> [--game <GAME_KEY>] [--json]`** — Restores a previously ignored rule from global and/or `--game` scope.
+
+### Host System Fixes (`gsadvisor system-fix`)
+
+- **`gsadvisor system-fix --list [--json]`** — Lists allowlisted OS-level sysctl/rlimit fixes (`vm-max-map-count`, `split-lock-mitigate`, `rlimit-nofile`) and `pkexec` availability.
+- **`gsadvisor system-fix <FIX> [--dry-run] [--apply] [--json]`** — Inspects the exact drop-in plan and manual/undo commands, or applies it via `pkexec` when `--apply` is explicitly passed.
 
 ### Anti-Cheat Mod Remediation (`gsadvisor remediate`)
 

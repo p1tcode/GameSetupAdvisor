@@ -4,9 +4,9 @@ GameSetupAdvisor is a Linux desktop application (**GTK4** + **libadwaita**) and 
 
 ## Core Capabilities
 
-- **Multi-launcher discovery:** Auto-discovers games across **Steam** (Native, Flatpak, Snap, and non-Steam `shortcuts.vdf`), **Lutris** (Native & Flatpak), **Heroic** (Epic/Legendary, GOG, Amazon/Nile, Sideload — Native & Flatpak), **Faugus** (Native & Flatpak), **Bottles** (Native & Flatpak), and **itch.io**.
+- **Multi-launcher discovery:** Auto-discovers games across **Steam** (Native, Flatpak, Snap, and non-Steam `shortcuts.vdf`), **Lutris** (Native & Flatpak), **Heroic** (Epic/Legendary, GOG, Amazon/Nile, Sideload — Native & Flatpak), **Faugus** (Native & Flatpak), **Bottles** (Native & Flatpak), **itch.io**, and standalone **`umu-launcher`** TOML configs.
 - **Read-only setup assessment:** Evaluates saved launcher configs, Proton/Wine flags, DXVK / VKD3D-Proton / NVAPI components, GPU & Vulkan ICD inventory, host sysctls (`vm.max_map_count`, `split_lock_mitigate`, `RLIMIT_NOFILE`), filesystems, CPU/power controllers (`game-performance`, `gamemoderun`, `ananicy-cpp`, `falcond`, `sched_ext`), and anti-cheat mod hygiene without modifying game files or running scanned binaries.
-- **Unified 4-tab desktop workspace:** Browse **Advice**, **Tweaks**, **Gamescope**, and **Diagnostics & Evidence** for any game — including immediate Tweaks and Gamescope editing before running an assessment.
+- **Unified 4-tab desktop workspace:** Switch between **Grid**, **Compact Grid**, and **List** library views (with mini landscape banners) and browse **Advice**, **Tweaks**, **Gamescope**, and **Diagnostics & Evidence** for any game — including immediate Tweaks and Gamescope editing before running an assessment.
 - **Cascading `gsa-run` profiles:** Maintain shared global defaults (`global.json`) and per-game overrides (`games/<id>.json`), including environment variables, system wrappers, Gamescope configuration, and reversible launcher integration (with immutable `.gsa-orig.bak` backups).
 - **Offline by default:** Zero telemetry, zero background uploads, and strictly opt-in online lookups for ProtonDB and upstream `umu-protonfixes`.
 
