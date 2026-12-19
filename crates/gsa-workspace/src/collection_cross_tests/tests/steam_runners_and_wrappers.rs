@@ -742,6 +742,63 @@ fn discovery_separates_support_tools_and_labels_lutris_filename_fallbacks() {
 }
 
 #[test]
+fn discovery_excludes_proton_11_via_sharded_v42_and_metadata_fallback() {
+    let mut host = Memory::default();
+    steam(&mut host);
+    host.put(
+        "/fixture/data/Steam/steamapps/appmanifest_4628710.acf",
+        br#""appstate" { "appid" "4628710" "name" "Proton 11.0" "installdir" "Proton 11.0" }"#,
+    );
+    host.put(
+        "/fixture/data/Steam/appcache/appinfo/appinfo_00.vdf",
+        gsa_collect::collection::appinfo::fixture(0x2a, &[]),
+    );
+    host.put(
+        "/fixture/data/Steam/appcache/appinfo/appinfo_ff.vdf",
+        gsa_collect::collection::appinfo::fixture(
+            0x2a,
+            &[(
+                4_628_710,
+                json!({"appinfo":{"appid":4_628_710,"common":{"type":"Tool","name":"Proton 11.0"}}}),
+            )],
+        ),
+    );
+
+    let (games, report) = discovery::discover(&host, &paths(), &enabled("steam-native"));
+    assert_eq!(games.len(), 1);
+    assert_eq!(report.support_tools.len(), 1);
+    assert!(report.support_tools[0].key.contains("4628710"));
+    assert!(
+        report
+            .coverage
+            .iter()
+            .all(|g| g.source != "steam.application_types")
+    );
+
+    // Without any appinfo at all, fallback still excludes Proton 11.0 and future Proton 12.0
+    // using only manifest metadata, never opening paths under game.installation.
+    host.files.remove(Path::new(
+        "/fixture/data/Steam/appcache/appinfo/appinfo_00.vdf",
+    ));
+    host.files.remove(Path::new(
+        "/fixture/data/Steam/appcache/appinfo/appinfo_ff.vdf",
+    ));
+    host.put(
+        "/fixture/data/Steam/steamapps/appmanifest_9999991.acf",
+        br#""appstate" { "appid" "9999991" "name" "Proton 12.0" "installdir" "Proton 12.0" }"#,
+    );
+    host.opened.borrow_mut().clear();
+
+    let (games, report) = discovery::discover(&host, &paths(), &enabled("steam-native"));
+    assert_eq!(games.len(), 1);
+    assert_eq!(report.support_tools.len(), 2);
+    assert!(!host.opened.borrow().iter().any(|p| {
+        p.starts_with("/fixture/data/Steam/steamapps/common/Proton 11.0")
+            || p.starts_with("/fixture/data/Steam/steamapps/common/Proton 12.0")
+    }));
+}
+
+#[test]
 fn invalid_path_overrides_are_local_gaps_not_unknown_wrapper_syntax() {
     let mut host = Memory::default();
     steam(&mut host);

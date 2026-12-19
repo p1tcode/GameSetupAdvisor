@@ -333,12 +333,79 @@ fn discover_root(
             .get(&id)
             .and_then(|v| formats::string(v, &["appinfo", "common", "type"]))
             .map(|kind| kind.eq_ignore_ascii_case("tool"))
-            .unwrap_or(matches!(
-                id,
-                1070560 | 1391110 | 1628350 | 4183110 | 1493710 | 2180100 | 228980
-            ));
+            .unwrap_or_else(|| {
+                is_known_steam_support_tool_fallback(
+                    id,
+                    &game.title,
+                    game.installation.file_name().and_then(|n| n.to_str()),
+                )
+            });
     }
     Ok(())
+}
+
+fn is_valve_runtime_or_proton_label(label: &str) -> bool {
+    let lower = label.trim().to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "steamworks shared"
+            | "steamworks common redistributables"
+            | "steamlinuxruntime"
+            | "proton - experimental"
+            | "proton experimental"
+            | "proton hotfix"
+            | "proton easyanticheat runtime"
+            | "proton battleye runtime"
+    ) || lower.starts_with("steamlinuxruntime_")
+        || lower.starts_with("steam linux runtime ")
+    {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix("proton ") {
+        let version = rest
+            .strip_suffix(" (beta)")
+            .or_else(|| rest.strip_suffix(" - beta"))
+            .unwrap_or(rest)
+            .trim();
+        if let Some((major, minor)) = version.split_once('.') {
+            return !major.is_empty()
+                && !minor.is_empty()
+                && major.bytes().all(|b| b.is_ascii_digit())
+                && minor.bytes().all(|b| b.is_ascii_digit());
+        }
+    }
+    false
+}
+
+fn is_known_steam_support_tool_fallback(
+    id: u32,
+    title: &str,
+    install_dir_name: Option<&str>,
+) -> bool {
+    if matches!(
+        id,
+        228_980     // Steamworks Common Redistributables
+        | 1_070_560 // Steam Linux Runtime 1.0 (scout)
+        | 1_161_040 // Proton BattlEye Runtime
+        | 1_245_040 // Proton 5.0
+        | 1_391_110 // Steam Linux Runtime 2.0 (soldier)
+        | 1_420_170 // Proton 5.13
+        | 1_493_710 // Proton Experimental
+        | 1_580_130 // Proton 6.3
+        | 1_628_350 // Steam Linux Runtime 3.0 (sniper)
+        | 1_826_330 // Proton EasyAntiCheat Runtime
+        | 1_887_720 // Proton 7.0
+        | 2_180_100 // Proton Hotfix
+        | 2_348_590 // Proton 8.0
+        | 2_805_730 // Proton 9.0
+        | 3_658_110 // Proton 10.0
+        | 4_183_110 // Steam Linux Runtime 4.0
+        | 4_628_710 // Proton 11.0
+    ) {
+        return true;
+    }
+    is_valve_runtime_or_proton_label(title)
+        || install_dir_name.is_some_and(is_valve_runtime_or_proton_label)
 }
 
 fn discover_shortcuts(
@@ -991,8 +1058,66 @@ fn is_installer_filename(lower: &str) -> bool {
 
 #[cfg(test)]
 mod shortcut_filter_tests {
-    use super::{is_non_game_installer_shortcut, parse_hidden_shortcut_app_ids};
+    use super::{
+        is_known_steam_support_tool_fallback, is_non_game_installer_shortcut,
+        parse_hidden_shortcut_app_ids,
+    };
     use std::path::Path;
+
+    #[test]
+    fn classifies_proton_and_steam_runtime_fallbacks_without_false_positives() {
+        assert!(is_known_steam_support_tool_fallback(
+            4_628_710,
+            "Proton 11.0",
+            Some("Proton 11.0")
+        ));
+        assert!(is_known_steam_support_tool_fallback(
+            9_999_991,
+            "Proton 12.0",
+            Some("Proton 12.0")
+        ));
+        assert!(is_known_steam_support_tool_fallback(
+            9_999_992,
+            "Proton 12.0 (Beta)",
+            None
+        ));
+        assert!(is_known_steam_support_tool_fallback(
+            9_999_993,
+            "Custom Title",
+            Some("SteamLinuxRuntime_5")
+        ));
+        assert!(is_known_steam_support_tool_fallback(
+            9_999_994,
+            "Steam Linux Runtime 5.0 (trixie)",
+            None
+        ));
+        assert!(is_known_steam_support_tool_fallback(
+            9_999_995,
+            "Steamworks Shared",
+            Some("Steamworks Shared")
+        ));
+
+        assert!(!is_known_steam_support_tool_fallback(
+            1_091_500,
+            "Cyberpunk 2077",
+            Some("Cyberpunk 2077")
+        ));
+        assert!(!is_known_steam_support_tool_fallback(
+            555_001,
+            "Proton Racer",
+            Some("Proton Racer")
+        ));
+        assert!(!is_known_steam_support_tool_fallback(
+            555_002,
+            "Proton 2099",
+            Some("Proton 2099")
+        ));
+        assert!(!is_known_steam_support_tool_fallback(
+            555_003,
+            "Proton",
+            Some("Proton")
+        ));
+    }
 
     #[test]
     fn parses_steam_webstorage_hidden_shortcut_collections() {
