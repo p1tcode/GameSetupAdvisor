@@ -59,6 +59,12 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.9" type="stable" date="2026-12-20">
+      <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.9</url>
+      <description>
+        <p>Added support for Steam's sharded appcache/appinfo/appinfo_XX.vdf v42 cache and hardened Proton 11.0 / Steam Linux Runtime support-tool filtering so compatibility tools never appear in the game list; refreshed launcher discovery automatically before Assess all; and reconciled the desktop game library list in place to eliminate card unbinding, cover-art blinking, and scroll jumps on Refresh and Assess all.</p>
+      </description>
+    </release>
     <release version="0.2.8" type="stable" date="2026-12-19">
       <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.8</url>
       <description>

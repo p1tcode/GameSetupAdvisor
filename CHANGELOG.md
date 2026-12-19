@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-20
+
+### Added
+- **Sharded Steam `appinfo` v42 (`0x0756442A`) support:** Added full binary decoding for Steam's sharded `appcache/appinfo/appinfo_XX.vdf` v42 cache across discovery, runner resolution, and host snapshots while preserving legacy monolithic `appcache/appinfo.vdf` (v28/v29) support.
+
+### Changed
+- **Refresh discovery before `Assess all`:** Clicking **Assess all** now refreshes launcher discovery first so newly installed or removed games are reflected before batch assessments run.
+- **Flicker-free in-place library list reconciliation:** Replaced the full `ListStore` wipe on `Refresh` and `Assess all` with in-place diffing, keeping unchanged game cards and cover artwork bound, preserving scroll position, and transitioning smoothly inside the batch progress card without top-of-page banner jumps.
+
+### Fixed
+- **Hardened Steam support-tool exclusion (`Proton 11.0` & future runtimes):** Added `Proton 11.0` (`4628710`), additional known Proton / Steam Linux Runtime App IDs, and read-only manifest-metadata pattern fallbacks so compatibility tools never leak into the game library even when `appinfo` is absent.
+
 ## [0.2.8] - 2026-12-19
 
 ### Added

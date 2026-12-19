@@ -1,7 +1,7 @@
 {
   "schema_version": "v1",
   "tool": "gamesetupadvisor",
-  "tool_version": "0.2.8",
+  "tool_version": "0.2.9",
   "knowledge_version": "0.2.2",
   "knowledge_sha256": "431588df6ad58874b814861ea567a023fc4dcb67fd337834a547bc557816eeaf",
   "status": "partial",
