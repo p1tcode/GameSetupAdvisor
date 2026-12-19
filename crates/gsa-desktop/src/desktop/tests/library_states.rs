@@ -181,8 +181,14 @@ fn library_view_empty_error_coverage_and_retained_states() {
 #[ignore = "Requires an isolated GTK display; run explicitly under Xvfb"]
 fn library_assess_all_updates_badges_filters_and_supports_stop() {
     on_gtk_thread(|| {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
         struct BatchBackend {
             gate: Option<(mpsc::Sender<String>, mpsc::Receiver<()>)>,
+            omit_expedition: Arc<AtomicBool>,
         }
         impl Backend for BatchBackend {
             fn discover(
@@ -190,7 +196,13 @@ fn library_assess_all_updates_badges_filters_and_supports_stop() {
                 observer: &mut AnalysisObserver<'_>,
             ) -> Result<DiscoveryReport, ServiceError> {
                 observer(AnalysisStage::DiscoveringGames);
-                Ok(multi_launcher_discovery())
+                let mut report = multi_launcher_discovery();
+                if self.omit_expedition.load(Ordering::SeqCst) {
+                    report
+                        .games
+                        .retain(|g| g.key != "faugus-native-0123456789ab");
+                }
+                Ok(report)
             }
 
             fn assess(
@@ -198,6 +210,11 @@ fn library_assess_all_updates_badges_filters_and_supports_stop() {
                 key: &str,
                 observer: &mut AnalysisObserver<'_>,
             ) -> Result<AutomaticReport, ServiceError> {
+                assert!(
+                    !(self.omit_expedition.load(Ordering::SeqCst)
+                        && key == "faugus-native-0123456789ab"),
+                    "removed game must not be assessed after Assess all refreshes discovery"
+                );
                 observer(AnalysisStage::CheckingGame);
                 observer(AnalysisStage::CollectingEvidence);
                 if let Some((entered, release)) = &self.gate {
@@ -246,7 +263,12 @@ fn library_assess_all_updates_badges_filters_and_supports_stop() {
             temp.path().join("state"),
         ))
         .unwrap();
-        let service = WorkspaceService::with_backend(BatchBackend { gate: None }).unwrap();
+        let omit_expedition = Arc::new(AtomicBool::new(false));
+        let service = WorkspaceService::with_backend(BatchBackend {
+            gate: None,
+            omit_expedition: omit_expedition.clone(),
+        })
+        .unwrap();
         let app = adw::Application::builder()
             .application_id("io.github.p1tcode.GameSetupAdvisor.BatchTest")
             .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
@@ -453,6 +475,38 @@ fn library_assess_all_updates_badges_filters_and_supports_stop() {
                 .as_deref()
                 == Some("library")
         });
+        settle();
+
+        // Simulate a game removal while GSA is open: Assess all must refresh discovery first,
+        // drop Expedition 33 from the library list, and skip assessing it.
+        assert!(
+            controller
+                .session
+                .borrow()
+                .available("faugus-native-0123456789ab")
+        );
+        omit_expedition.store(true, Ordering::SeqCst);
+        controller.library.assess_all.emit_clicked();
+        until(|| {
+            controller.batch.borrow().is_none()
+                && !controller.session.borrow().busy()
+                && controller.library.assess_all.is_sensitive()
+        });
+        settle();
+        assert!(
+            !controller
+                .session
+                .borrow()
+                .available("faugus-native-0123456789ab"),
+            "removed game must be cleared from session after Assess all discovery refresh"
+        );
+        assert!(
+            !all_labels(&controller.library.root)
+                .iter()
+                .any(|l| l == "Expedition 33"),
+            "removed game must disappear from the library UI after Assess all"
+        );
+
         controller.remove_source();
         controller.history.finish();
         controller.window.close();
@@ -466,6 +520,7 @@ fn library_assess_all_updates_badges_filters_and_supports_stop() {
         let (release_tx, release_rx) = mpsc::channel();
         let gated_service = WorkspaceService::with_backend(BatchBackend {
             gate: Some((entered_tx, release_rx)),
+            omit_expedition: Arc::new(AtomicBool::new(false)),
         })
         .unwrap();
         let history2 = history::Service::with_store(Store::testing(
@@ -488,10 +543,16 @@ fn library_assess_all_updates_badges_filters_and_supports_stop() {
         settle();
 
         controller2.library.assess_all.emit_clicked();
-        let first_key = entered_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("first batch assessment started");
-        assert_eq!(first_key, "heroic-native-0123456789ab");
+        let mut first_key = None;
+        until(|| {
+            if let Ok(k) = entered_rx.try_recv() {
+                first_key = Some(k);
+                true
+            } else {
+                false
+            }
+        });
+        assert_eq!(first_key.as_deref(), Some("heroic-native-0123456789ab"));
         settle();
 
         let batch_card = descendants(&controller2.library.root)

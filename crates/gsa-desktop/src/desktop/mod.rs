@@ -440,13 +440,13 @@ pub struct DesktopController {
     source: RefCell<Option<glib::SourceId>>,
     close_guard: RefCell<CloseGuardState<adw::AlertDialog>>,
     nav_state: RefCell<WorkspaceNavState>,
-    pending_after_restart: RefCell<Option<PendingAfterRestart>>,
+    pending_after_discovery: RefCell<Option<PendingAfterDiscovery>>,
     service_gate: async_guard::RequestGate,
     badge_gate: async_guard::RequestGate,
     recs_gate: async_guard::RequestGate,
 }
 
-enum PendingAfterRestart {
+enum PendingAfterDiscovery {
     Intent(SessionIntent),
     Batch,
 }
@@ -542,7 +542,7 @@ fn build_library_page(
 ) -> LibraryPageWidgets {
     let refresh = gtk::Button::builder()
         .icon_name("view-refresh-symbolic")
-        .tooltip_text("Refresh library")
+        .tooltip_text("Refresh library (Ctrl+R)")
         .build();
     refresh.update_property(&[Property::Label("Refresh library")]);
 
@@ -1509,7 +1509,7 @@ impl DesktopController {
             source: RefCell::new(None),
             close_guard: RefCell::new(CloseGuardState::default()),
             nav_state: RefCell::new(WorkspaceNavState::default()),
-            pending_after_restart: RefCell::new(None),
+            pending_after_discovery: RefCell::new(None),
             service_gate: async_guard::RequestGate::new(),
             badge_gate: async_guard::RequestGate::new(),
             recs_gate: async_guard::RequestGate::new(),
@@ -2407,13 +2407,13 @@ impl DesktopController {
             self.service.replace(WorkspaceService::spawn().ok());
             self.attach_service_streams();
             if self.service.borrow().is_some() && !matches!(intent, SessionIntent::Refresh) {
-                self.pending_after_restart
-                    .replace(Some(PendingAfterRestart::Intent(intent)));
+                self.pending_after_discovery
+                    .replace(Some(PendingAfterDiscovery::Intent(intent)));
                 intent = SessionIntent::Refresh;
             }
         }
         let Some(request) = self.session.borrow_mut().intent(intent) else {
-            self.pending_after_restart.take();
+            self.pending_after_discovery.take();
             return;
         };
         let result = self
@@ -2426,7 +2426,7 @@ impl DesktopController {
             if matches!(error, ServiceError::Failed) {
                 self.drop_broken_service();
             }
-            self.pending_after_restart.take();
+            self.pending_after_discovery.take();
             self.session.borrow_mut().fail_active(error);
         } else {
             self.ensure_elapsed_timer();
@@ -2441,10 +2441,14 @@ impl DesktopController {
         if self.history.busy() || self.session.borrow().busy() || self.batch.borrow().is_some() {
             return;
         }
-        if self.service.borrow().is_none() {
-            self.pending_after_restart
-                .replace(Some(PendingAfterRestart::Batch));
-            self.submit_intent(SessionIntent::Refresh);
+        // Always refresh launcher discovery first so newly installed or removed games are
+        // reflected in the library before queuing batch assessments.
+        self.pending_after_discovery
+            .replace(Some(PendingAfterDiscovery::Batch));
+        self.submit_intent(SessionIntent::Refresh);
+    }
+    fn begin_batch_from_discovered(self: &Rc<Self>) {
+        if self.history.busy() || self.session.borrow().busy() || self.batch.borrow().is_some() {
             return;
         }
         let targets = self.session.borrow().batch_targets();
@@ -2610,7 +2614,7 @@ impl DesktopController {
     }
     fn handle_service_error(self: &Rc<Self>, error: ServiceError) {
         let active = self.session.borrow().active().cloned();
-        self.pending_after_restart.take();
+        self.pending_after_discovery.take();
         self.remove_source();
         if self.session.borrow().busy() {
             self.session.borrow_mut().fail_active(error);
@@ -2629,7 +2633,7 @@ impl DesktopController {
     }
     fn handle_job_event(self: &Rc<Self>, event: JobEvent) {
         let active = self.session.borrow().active().cloned();
-        let mut restart_followup: Option<PendingAfterRestart> = None;
+        let mut discovery_followup: Option<PendingAfterDiscovery> = None;
         match event {
             JobEvent::Discovered { token, result } => {
                 if self.session.borrow().active() != Some(&JobRequest::Discover { token }) {
@@ -2649,9 +2653,12 @@ impl DesktopController {
                     let anchor = self.session.borrow().library_anchor();
                     self.library.restore(&anchor);
                 }
-                let pending = self.pending_after_restart.take();
                 if discovered_ok {
-                    restart_followup = pending;
+                    self.refresh_global_profile_badge();
+                }
+                let pending = self.pending_after_discovery.take();
+                if discovered_ok {
+                    discovery_followup = pending;
                 }
             }
             JobEvent::Finished { token, key, result } => {
@@ -2712,10 +2719,10 @@ impl DesktopController {
         self.refresh_global_recommendations_bar(None);
         self.sensitivity();
         self.announce_operation(active.as_ref());
-        if let Some(followup) = restart_followup {
+        if let Some(followup) = discovery_followup {
             match followup {
-                PendingAfterRestart::Intent(intent) => self.submit_intent(intent),
-                PendingAfterRestart::Batch => self.start_batch(),
+                PendingAfterDiscovery::Intent(intent) => self.submit_intent(intent),
+                PendingAfterDiscovery::Batch => self.begin_batch_from_discovered(),
             }
         }
     }

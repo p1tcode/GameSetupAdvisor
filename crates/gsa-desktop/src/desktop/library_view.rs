@@ -1114,7 +1114,7 @@ impl LibraryView {
         assess_all.set_child(Some(&assess_row));
         assess_all.update_property(&[Property::Label("Assess all")]);
         assess_all.set_tooltip_text(Some(
-            "Assess every discovered game one at a time without launching any game or changing settings.",
+            "Refresh game discovery and assess every installed game one at a time without launching any game or changing settings.",
         ));
         assess_all.set_sensitive(false);
         rail_bottom.append(&assess_all);
