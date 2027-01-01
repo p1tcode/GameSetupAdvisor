@@ -238,9 +238,9 @@ jobs:
           for target in pe binary_vdf appinfo yaml; do
             echo "::group::Fuzzing ${target}"
             if [ "${target}" = "pe" ]; then
-              cargo +nightly fuzz run "${target}" "${PE_CORPUS}" -- -max_total_time=60 -timeout=5 -max_len=65536 -rss_limit_mb=2048
+              cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "${target}" "${PE_CORPUS}" -- -max_total_time=60 -timeout=5 -max_len=65536 -rss_limit_mb=2048
             else
-              cargo +nightly fuzz run "${target}" -- -max_total_time=60 -timeout=5 -max_len=65536 -rss_limit_mb=2048
+              cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "${target}" -- -max_total_time=60 -timeout=5 -max_len=65536 -rss_limit_mb=2048
             fi
             echo "::endgroup::"
           done

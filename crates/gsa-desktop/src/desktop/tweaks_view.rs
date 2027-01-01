@@ -5885,7 +5885,7 @@ mod tests {
             entry.set_text("not_a_key_value");
             stage_btn.emit_clicked();
             settle();
-            assert!(err_lbl.is_visible());
+            assert!(err_lbl.property::<bool>("visible"));
             assert!(err_lbl.label().contains("key=value"));
 
             // Valid freeform + preset normalizes to `;`-separated value.
@@ -6016,7 +6016,8 @@ mod tests {
             entry.set_text("bad_pin!!");
             stage_btn.emit_clicked();
             settle();
-            assert!(err_lbl.is_visible());
+            assert!(err_lbl.property::<bool>("visible"));
+            assert!(!err_lbl.label().is_empty());
 
             entry.set_text("310.2.1");
             stage_btn.emit_clicked();
@@ -6113,7 +6114,8 @@ mod tests {
             mh_entry.set_text("output_folder=/tmp");
             mh_stage.emit_clicked();
             settle();
-            assert!(mh_err.is_visible());
+            assert!(mh_err.property::<bool>("visible"));
+            assert!(!mh_err.label().is_empty());
 
             mh_entry.set_text("fps_only,font_size=24");
             mh_stage.emit_clicked();
@@ -6150,7 +6152,8 @@ mod tests {
             cpu_entry.set_text("4:0,1");
             cpu_stage.emit_clicked();
             settle();
-            assert!(cpu_err.is_visible());
+            assert!(cpu_err.property::<bool>("visible"));
+            assert!(!cpu_err.label().is_empty());
 
             cpu_entry.set_text("8:0-7");
             cpu_stage.emit_clicked();
