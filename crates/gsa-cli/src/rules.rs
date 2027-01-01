@@ -311,7 +311,6 @@ fn fallback_target_for_rule_id(rule_id: &str) -> Option<&'static str> {
         "space_marine_2.frame_generation_pacing" => Some("PROTON_VKD3D_LOWLATENCY"),
         "graphics.wined3d_low_latency" => Some("PROTON_USE_WINED3D"),
         "cs2.in_game_low_latency" => Some("cs2.saved.setting.r_low_latency"),
-        "bodycam.dlss_frame_generation" => Some("AllowDLSSGSwapchain"),
         "cpu.vm_max_map_count" => Some("vm.max_map_count"),
         "cpu.split_lock_mitigate" => Some("kernel.split_lock_mitigate"),
         "cpu.rlimit_nofile" => Some("RLIMIT_NOFILE"),

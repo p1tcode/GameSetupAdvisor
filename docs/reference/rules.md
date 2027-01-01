@@ -8,7 +8,7 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 `data/engines/*.toml`.
 
 - **Knowledge catalog version (`advice.toml`):** `0.4.0`
-- **Total active rules:** **82** (43 core rules in `advice.toml` + 39 declarative DSL rules in `rules/*.toml`)
+- **Total active rules:** **81** (43 core rules in `advice.toml` + 38 declarative DSL rules in `rules/*.toml`)
 - **Pinned sources:** 68
 - **Component capabilities:** 1 (`components.toml` v`0.2.2`)
 - **Game & engine config probes:** 5 game(s), 1 engine(s)
@@ -64,7 +64,6 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 | `cpu.scaling_driver_policy` | `rules/cpu.toml` | v1 | `proactive` | 84 | Check CPU scaling driver and governor policy | `K057` |
 | `cpu.amd_x3d_vcache_mode` | `rules/cpu.toml` | v1 | `proactive` | 74 | Prefer 3D V-Cache CCD scheduling on dual-CCD AMD X3D CPUs | `K058` |
 | `cpu.hybrid_pe_topology` | `rules/cpu.toml` | v1 | `proactive` | 40 | Consider WINE_CPU_TOPOLOGY P-core pinning if hybrid Intel CPUs stutter | `K058` |
-| `bodycam.dlss_frame_generation` | `rules/games.toml` | v1 | `AllowDLSSGSwapchain` | 80 | Disable DLSS Frame Generation in Bodycam to avoid Proton crashes | `K046` |
 | `graphics.vulkan_icd_health` | `rules/graphics.toml` | v1 | `system.vulkan_icd` | 95 | Ensure hardware Vulkan drivers (and 32-bit support) are installed | `K041` |
 | `graphics.hybrid_prime_offload` | `rules/graphics.toml` | v1 | `__NV_PRIME_RENDER_OFFLOAD` | 78 | Clean up conflicting hybrid-GPU PRIME offload flags | `K007`, `K035` |
 | `graphics.obsolete_radv_perftest` | `rules/graphics.toml` | v1 | `RADV_PERFTEST` | 76 | Remove outdated RADV_PERFTEST placeholder flags | `K042` |
@@ -522,18 +521,6 @@ This reference is generated directly from `data/knowledge/advice.toml`, `data/kn
 - **Sources:** [`K058`](https://www.kernel.org/doc/html/latest/arch/x86/topology.html)
 - **Limitations & conditions:**
   - Apply only if frame pacing stutters; modern Linux kernels with EEVDF and Intel Thread Director handle many titles automatically.
-
-### Rules from `rules/games.toml`
-
-#### `bodycam.dlss_frame_generation` — Disable DLSS Frame Generation in Bodycam to avoid Proton crashes
-
-- **Metadata:** Version: `v1` · Target: `AllowDLSSGSwapchain` · Evaluator: `bodycam_dlss_frame_generation` · Priority: `80` · Reviewed: `2026-12-15` by Project owner (conversation approval)
-- **Rationale:** Bodycam's saved Engine.ini enables NVIDIA DLSS Frame Generation (AllowDLSSGSwapchain=1). On Linux under Proton/VKD3D-Proton, Bodycam's Streamline DLSS-G swapchain integration triggers D3D12 descriptor-heap (d3d12core) and UE5 RHIThread access-violation crashes in the lobby and during play.
-- **Sources:** [`K046`](https://www.protondb.com/app/2406770)
-- **Limitations & conditions:**
-  - Applies only to Bodycam (Steam App ID 2406770) running via Windows compatibility (Proton/Wine) when AllowDLSSGSwapchain=1 is saved in Bodycam/Saved/Config/Windows/Engine.ini.
-  - Standard NVIDIA DLSS upscaling and DLAA are unaffected; only DLSS Frame Generation needs to be turned off.
-  - Future Bodycam, NVIDIA Streamline, or VKD3D-Proton updates may resolve this crash; re-test if desired and keep Frame Generation if it runs stably on your build.
 
 ### Rules from `rules/graphics.toml`
 

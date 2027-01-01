@@ -14,9 +14,6 @@ use std::path::{Path, PathBuf};
 
 const SOURCE: &str = "bodycam.engine_ini";
 const DEFAULT_ENGINE_INI_REL: &str = "Bodycam/Saved/Config/Windows/Engine.ini";
-const CRASHES_REL: &str = "Bodycam/Saved/Crashes";
-const MAX_CRASH_DIRS: usize = 16;
-const MAX_CRASH_XML_BYTES: u64 = 256 * 1024;
 
 /// Parse Bodycam's `Engine.ini` and report whether `[SystemSettings]` enables
 /// `AllowDLSSGSwapchain`.
@@ -81,21 +78,10 @@ pub(super) fn collect<H: Host>(c: &mut Collector<'_, H>, game: &Game, config: &m
         },
         Err(CollectionIssue::Missing) => {
             // Game has not written Engine.ini yet; do not record a spurious gap.
-            return;
         }
         Err(issue) => {
             gap(&mut c.gaps, Area::Game, SOURCE, issue);
-            return;
         }
-    }
-
-    // Check Bodycam's own Saved/Crashes directory for UE5 RHIThread crashes
-    // (which occur even after VKD3D_CONFIG=no_descriptor_heap removes d3d12core from the stack).
-    if has_bodycam_rhi_thread_crash(c.host, &local_appdata.join(CRASHES_REL)) {
-        config.game_declarations.insert(
-            "bodycam.saved.rhi_thread_crashes".into(),
-            SettingValue::Boolean(true),
-        );
     }
 }
 
@@ -146,51 +132,6 @@ fn resolve_local_appdata<H: Host>(
         }
     }
     matched
-}
-
-fn has_bodycam_rhi_thread_crash<H: Host>(host: &H, crashes_dir: &Path) -> bool {
-    let Ok(mut entries) = host.list(crashes_dir) else {
-        return false;
-    };
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
-    for dir in entries
-        .into_iter()
-        .filter(|e| e.kind == Kind::Directory)
-        .take(MAX_CRASH_DIRS)
-    {
-        let xml_path = crashes_dir.join(&dir.name).join("CrashContext.runtime-xml");
-        let Ok(data) = host.read(&xml_path, MAX_CRASH_XML_BYTES) else {
-            continue;
-        };
-        let Ok(text) = std::str::from_utf8(&data.bytes) else {
-            continue;
-        };
-        if crash_xml_is_rhi_thread_access_violation(text) {
-            return true;
-        }
-    }
-    false
-}
-
-fn crash_xml_is_rhi_thread_access_violation(xml: &str) -> bool {
-    let has_av = xml.contains("EXCEPTION_ACCESS_VIOLATION");
-    if !has_av {
-        return false;
-    }
-    // Check whether a <Thread> block marks both <IsCrashed>true</IsCrashed> and
-    // <ThreadName>RHIThread</ThreadName>.
-    for block in xml.split("<Thread>").skip(1) {
-        let Some(end) = block.find("</Thread>") else {
-            continue;
-        };
-        let body = &block[..end];
-        if body.contains("<IsCrashed>true</IsCrashed>")
-            && body.contains("<ThreadName>RHIThread</ThreadName>")
-        {
-            return true;
-        }
-    }
-    false
 }
 
 #[cfg(test)]
@@ -251,28 +192,17 @@ r.FidelityFX.FI.OverrideSwapChainDX12=0\r\n";
     }
 
     #[test]
-    fn collects_bodycam_engine_ini_and_rhi_crash() {
+    fn collects_bodycam_engine_ini_frame_generation() {
         let tmp = TempDir::new().unwrap();
         let install = tmp.path().join("game");
         let prefix = tmp.path().join("pfx");
         let ini_dir =
             prefix.join("drive_c/users/steamuser/AppData/Local/Bodycam/Saved/Config/Windows");
-        let crash_dir =
-            prefix.join("drive_c/users/steamuser/AppData/Local/Bodycam/Saved/Crashes/UECC-1");
         fs::create_dir_all(&install).unwrap();
         fs::create_dir_all(&ini_dir).unwrap();
-        fs::create_dir_all(&crash_dir).unwrap();
         fs::write(
             ini_dir.join("Engine.ini"),
             "[SystemSettings]\nAllowDLSSGSwapchain=1\n",
-        )
-        .unwrap();
-        fs::write(
-            crash_dir.join("CrashContext.runtime-xml"),
-            "<FGenericCrashContext><RuntimeProperties>\
-             <ErrorMessage>Unhandled Exception: EXCEPTION_ACCESS_VIOLATION reading address 0xffffffffffffffff</ErrorMessage>\
-             <Threads><Thread><IsCrashed>true</IsCrashed><ThreadName>RHIThread</ThreadName></Thread></Threads>\
-             </RuntimeProperties></FGenericCrashContext>",
         )
         .unwrap();
 
@@ -288,12 +218,6 @@ r.FidelityFX.FI.OverrideSwapChainDX12=0\r\n";
             config
                 .game_declarations
                 .get("bodycam.saved.allow_dlssg_swapchain"),
-            Some(&SettingValue::Boolean(true))
-        );
-        assert_eq!(
-            config
-                .game_declarations
-                .get("bodycam.saved.rhi_thread_crashes"),
             Some(&SettingValue::Boolean(true))
         );
         assert_eq!(

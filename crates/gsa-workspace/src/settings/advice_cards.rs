@@ -51,11 +51,6 @@ pub(super) fn project(
                         .as_ref()
                         .map_or("FrameGeneration", |a| a.target.as_str()),
                 ),
-                "bodycam.dlss_frame_generation" => (
-                    SetupArea::Game,
-                    "Bodycam · DLSS Frame Generation",
-                    "AllowDLSSGSwapchain",
-                ),
                 "graphics.stale_dri_prime" => {
                     (SetupArea::Graphics, "Mesa GPU selection", "DRI_PRIME")
                 }
@@ -216,8 +211,6 @@ pub(super) fn project(
                     .and_then(|s| s.value_for(target))
                     .unwrap_or("Not collected")
                     .into()
-            } else if finding.rule_id == "bodycam.dlss_frame_generation" {
-                "AllowDLSSGSwapchain=1 (DLSS Frame Gen ON)".into()
             } else if default_check.is_some() {
                 match saved_option {
                     Some(d) => d
@@ -629,8 +622,6 @@ pub(super) fn project(
                 |a| {
                     if let Some(edit) = wrapper_edit {
                         edit.suggested().into()
-                    } else if finding.rule_id == "bodycam.dlss_frame_generation" {
-                        "Frame Generation Off".into()
                     } else if finding.rule_id == "graphics.gamescope_double_upscaling" {
                         if let Some(filter) =
                             advice::proactive::gamescope_double_upscaling_filter(report)
@@ -1017,9 +1008,9 @@ pub(super) fn project(
                     AdviceCardKind::PacingCleanup
                 }
                 "pacing.conflicting_fps_caps" => AdviceCardKind::FrameLimit,
-                "bodycam.dlss_frame_generation"
-                | "cyberpunk.frame_generation_gpu"
-                | "space_marine_2.frame_generation_pacing" => AdviceCardKind::GameSpecific,
+                "cyberpunk.frame_generation_gpu" | "space_marine_2.frame_generation_pacing" => {
+                    AdviceCardKind::GameSpecific
+                }
                 "graphics.gamescope_double_upscaling" => AdviceCardKind::GamescopeFix(
                     gsa_launch::gamescope_profile::GamescopeAdviceFix::DisableDoubleUpscaling,
                 ),
@@ -1384,13 +1375,6 @@ fn classify_finding_priority(
                     | "proton.xess_upgrade"
                     | "proton.wow64_and_laa"
             ) && basis_anticheat)))
-        || (rule_id == "bodycam.dlss_frame_generation"
-            && (has_d3d12_crash
-                || report
-                    .configuration
-                    .game_declarations
-                    .get("bodycam.saved.rhi_thread_crashes")
-                    == Some(&SettingValue::Boolean(true))))
         || matches!(
             rule_id,
             "proton.missing_steam_runtime"
