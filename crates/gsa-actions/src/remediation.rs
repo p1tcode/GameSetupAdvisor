@@ -33,7 +33,9 @@ const QUARANTINE_DIR: &str = ".gsa-quarantine";
 const MANIFEST_FILE: &str = "manifest.json";
 const MANIFEST_SCHEMA_VERSION: u32 = 1;
 const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_HASH_FILE_BYTES: u64 = 64 * 1024 * 1024;
+// Modern upscaler DLLs (e.g. XeSS 2.x `libxess.dll`, DLSS Ray Reconstruction
+// `nvngx_dlssd.dll`) routinely exceed 64 MiB; `hash_regular_file` streams in fixed 64 KiB chunks.
+const MAX_HASH_FILE_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RemediationInventory {
@@ -270,7 +272,8 @@ fn hash_regular_file(parent_fd: &OwnedFd, name: &str) -> Result<String, Remediat
     }
     if st.st_size < 0 || st.st_size as u64 > MAX_HASH_FILE_BYTES {
         return Err(RemediationError::Io(format!(
-            "`{name}` exceeds {MAX_HASH_FILE_BYTES}-byte hashing limit."
+            "`{name}` exceeds the {} MiB hashing limit.",
+            MAX_HASH_FILE_BYTES / (1024 * 1024)
         )));
     }
     let mut file = File::from(fd);
@@ -287,7 +290,8 @@ fn hash_regular_file(parent_fd: &OwnedFd, name: &str) -> Result<String, Remediat
         total = total.saturating_add(count as u64);
         if total > MAX_HASH_FILE_BYTES {
             return Err(RemediationError::Io(format!(
-                "`{name}` exceeds {MAX_HASH_FILE_BYTES}-byte hashing limit."
+                "`{name}` exceeds the {} MiB hashing limit.",
+                MAX_HASH_FILE_BYTES / (1024 * 1024)
             )));
         }
         hasher.update(&buf[..count]);
@@ -1747,5 +1751,60 @@ mod tests {
         let manifest_clean: QuarantineManifest =
             serde_json::from_slice(&std::fs::read(qdir.join(MANIFEST_FILE)).unwrap()).unwrap();
         assert!(manifest_clean.entries.is_empty());
+    }
+
+    #[test]
+    fn remediation_handles_large_upscaler_dlls_above_64_mib_and_caps_at_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("Game.exe"), b"MZ").unwrap();
+
+        // Sparse 65 MiB libxess.dll exceeds the former 64 MiB hashing cap without allocating disk blocks.
+        let large_size = 65 * 1024 * 1024u64;
+        File::create(root.join("libxess.dll"))
+            .unwrap()
+            .set_len(large_size)
+            .unwrap();
+
+        let quarantined = remediate_with_test_guard(
+            root,
+            None,
+            RemediationAction::Quarantine,
+            Some(&["libxess.dll".into()]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(quarantined.processed.len(), 1);
+        assert_eq!(
+            quarantined.processed[0].sha256.as_deref().map(str::len),
+            Some(64)
+        );
+        assert!(!root.join("libxess.dll").exists());
+        assert!(root.join(QUARANTINE_DIR).join("libxess.dll").is_file());
+
+        let restored =
+            remediate_with_test_guard(root, None, RemediationAction::Restore, None, false).unwrap();
+        assert_eq!(restored.processed.len(), 1);
+        assert!(restored.skipped.is_empty());
+        assert_eq!(
+            std::fs::metadata(root.join("libxess.dll")).unwrap().len(),
+            large_size
+        );
+
+        // Files strictly above the new 512 MiB cap are still rejected clearly.
+        File::create(root.join("huge.dll"))
+            .unwrap()
+            .set_len(MAX_HASH_FILE_BYTES + 1)
+            .unwrap();
+        assert!(matches!(
+            remediate_with_test_guard(
+                root,
+                None,
+                RemediationAction::Quarantine,
+                Some(&["huge.dll".into()]),
+                false,
+            ),
+            Err(RemediationError::Io(msg)) if msg.contains("512 MiB hashing limit")
+        ));
     }
 }
