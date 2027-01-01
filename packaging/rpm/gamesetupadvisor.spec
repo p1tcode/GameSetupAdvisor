@@ -3,7 +3,7 @@
 # vendored crates tarball (`cargo vendor`) and `.cargo/config.toml` pointing
 # crates.io to the vendor directory before running `cargo build --locked --offline`.
 Name:           gamesetupadvisor
-Version:        0.2.9
+Version:        0.2.10
 Release:        1%{?dist}
 Summary:        Read-only Linux game setup advisor and launch profile manager
 
@@ -84,6 +84,9 @@ appstreamcli validate --no-net %{buildroot}%{_metainfodir}/io.github.p1tcode.Gam
 %{_datadir}/icons/hicolor/512x512/apps/io.github.p1tcode.GameSetupAdvisor.png
 
 %changelog
+* Fri Jan 01 2027 GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues> - 0.2.10-1
+- Release 0.2.10: Raise mod remediation streaming hash limit to 512 MiB for large upscaler DLLs and retire the Bodycam DLSS Frame Generation crash rule after Bodycam v0.9.3 (UE 5.7)
+
 * Sun Dec 20 2026 GameSetupAdvisor contributors <https://github.com/p1tcode/GameSetupAdvisor/issues> - 0.2.9-1
 - Release 0.2.9: Support sharded Steam appinfo v42 and harden Proton/runtime support-tool filtering, refresh discovery before Assess all, and reconcile the library list in place without blinking
 

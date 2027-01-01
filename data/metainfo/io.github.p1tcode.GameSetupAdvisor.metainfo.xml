@@ -59,6 +59,12 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.10" type="stable" date="2027-01-01">
+      <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.10</url>
+      <description>
+        <p>Raised the streaming SHA-256 hashing cap during mod quarantine, disable, and restore from 64 MiB to 512 MiB so large upscaler DLLs such as libxess.dll and nvngx_dlssd.dll can be remediated cleanly; and retired the Bodycam DLSS Frame Generation crash rule after Bodycam v0.9.3 (Unreal Engine 5.7) resolved the crash while retaining Bodycam Engine.ini collection for NVIDIA Smooth Motion conflict detection.</p>
+      </description>
+    </release>
     <release version="0.2.9" type="stable" date="2026-12-20">
       <url type="details">https://github.com/p1tcode/GameSetupAdvisor/releases/tag/v0.2.9</url>
       <description>

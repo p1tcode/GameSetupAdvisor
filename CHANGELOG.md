@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.10] - 2027-01-01
+
+### Changed
+- **Retired `bodycam.dlss_frame_generation` crash rule:** Removed the Bodycam DLSS Frame Generation crash warning after Bodycam v0.9.3 (Unreal Engine 5.7) resolved the Proton/VKD3D-Proton Frame Generation crashes, while retaining `Engine.ini` (`AllowDLSSGSwapchain`) collection and `K046` D3D12 metadata for NVIDIA Smooth Motion conflict detection (`81` active rules).
+
+### Fixed
+- **Mod remediation hashing limit for large upscaler DLLs:** Raised the streaming SHA-256 hashing cap in `gsa-actions::remediation` from 64 MiB to 512 MiB (with MiB-formatted limit errors) so quarantining, disabling, and restoring large upscaler DLLs such as XeSS 2.x `libxess.dll` and DLSS Ray Reconstruction `nvngx_dlssd.dll` succeed cleanly.
+
 ## [0.2.9] - 2026-12-20
 
 ### Added
